@@ -33,3 +33,16 @@ __pycache__/
 *.db
 *.db-wal
 *.db-shm
+
+# Local publishing instructions and machine-specific review notes
+/AGENTS.md
+/docs/product-context-capture.md
+/docs/product-qa-2026-12-14.md
+/docs/performance-sync.md
+*.cer
+*.pfx
+*.keychain*
+*.xcuserdatad/
+*.dSYM.zip
+*.orig
+*.bak

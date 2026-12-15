@@ -1,0 +1,173 @@
+"""End-to-end publication with fixture bundles and a private, offline Git remote."""
+import argparse
+import sys
+import unittest
+from pathlib import Path
+from unittest.mock import patch
+
+sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
+import release
+import release_store as store
+import test_release_git as fixture
+
+
+class PublishBuilds(unittest.TestCase):
+    def setUp(self):
+        # Reuse only setup, not the Git tests themselves.
+        box = fixture.ReleaseGitTests()
+        self.addCleanup(box.doCleanups)
+        box.setUp()
+        self.box = box
+        self.number = 1
+        store.LATEST.mkdir(parents=True)
+        self.unrelated = Path("build/archive/keep.txt")
+        self.unrelated.parent.mkdir()
+        self.unrelated.write_text("original")
+        self.addCleanup(lambda: self.assertEqual(self.unrelated.read_text(), "original"))
+        self.mock("release_store.inspect", side_effect=self.inspect)
+        self.mock("release.build", side_effect=self.build)
+        self.install = self.mock("release.install_device")
+        self.mac = self.mock("release.mac_script")
+
+    def mock(self, *args, **kwargs):
+        p = patch(*args, **kwargs)
+        self.addCleanup(p.stop)
+        return p.start()
+
+    def build(self, work, platforms):
+        (work / "cache").write_text("scratch")
+        for key in platforms:
+            app = work / "new" / key / store.APPS[key]
+            app.mkdir(parents=True)
+            (app / "binary").write_text(str(self.number))
+            if key == "iphone":
+                (app / "Watch").mkdir()
+                (app / "Watch/companion").write_text("embedded")
+
+    @staticmethod
+    def inspect(key, app):
+        return {"platform": key, "version": "1.0", "build": (app / "binary").read_text()}
+
+    @staticmethod
+    def run_update(*platforms, build_only=False):
+        release.release(argparse.Namespace(command="update", message="Update",
+                        platforms=platforms, build_only=build_only, iphone_id=None, watch_id=None))
+
+    def version(self, key):
+        return store.receipt(store.LATEST / key, key)["build"]
+
+    def test_replace_one_leave_other_two_untouched(self):
+        self.run_update("mac", "iphone", "watch")
+        self.assertEqual(self.install.call_count, 2)
+        self.mac.assert_called_once()
+        self.box.source.write_text("let version = 2\n")
+        self.number = 2
+        self.run_update("iphone", build_only=True)
+        self.assertEqual([self.version(k) for k in store.APPS], ["1", "2", "1"])
+        self.assertEqual(self.install.call_count, 2)
+        self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
+        self.assertTrue((store.LATEST / "iphone/SuishouJi.app/Watch/companion").exists())
+        self.assertEqual(sorted(p.name for p in store.BUILD.iterdir()), ["archive", "latest"])
+
+    def test_failed_push_never_discards_previous_and_retry_does_not_install(self):
+        self.run_update("iphone")
+        self.box.source.write_text("let version = 2\n")
+        self.number = 2
+        with patch.object(release.pub, "push", side_effect=RuntimeError("offline")):
+            with self.assertRaises(RuntimeError):
+                self.run_update("iphone")
+        self.assertEqual(self.version("iphone"), "1")
+        self.assertEqual(store.receipt(store.PENDING / "iphone", "iphone")["build"], "2")
+        self.assertEqual(self.box.remote_head(), self.box.base)
+        release.finish()
+        self.assertEqual(self.version("iphone"), "2")
+        self.assertEqual(self.install.call_count, 2)
+        self.assertFalse(store.PENDING.exists())
+
+    def test_failed_install_and_partial_success(self):
+        self.run_update("watch")
+        self.number = 2
+        self.box.source.write_text("let version = 2\n")
+        self.install.side_effect = RuntimeError("offline")
+        with self.assertRaises(RuntimeError):
+            self.run_update("watch")
+        self.assertEqual(self.version("watch"), "1")
+        self.assertEqual(self.box.remote_head(), self.box.base)
+        with self.assertRaises(RuntimeError):
+            self.run_update("mac", "watch")
+        self.assertEqual(self.version("mac"), "2")
+        self.assertEqual(self.version("watch"), "1")
+        self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
+
+    def test_next_publication_finishes_pending_job_first(self):
+        self.box.source.write_text("let version = 2\n")
+        with patch.object(release.pub, "push", side_effect=RuntimeError("offline")):
+            with self.assertRaises(RuntimeError):
+                self.run_update("watch")
+        self.box.source.write_text("let version = 3\n")
+        self.run_update("mac")
+        self.install.assert_called_once()
+        self.assertEqual(self.version("watch"), "1")
+        self.assertEqual(fixture.git("rev-list", "--count", "HEAD"), "3")
+        self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
+
+    def test_unmanaged_files_or_downgrade_do_not_touch_current_build(self):
+        self.number = 2
+        self.run_update("mac")
+        self.number = 1
+        with self.assertRaises(RuntimeError):
+            self.run_update("mac")
+        self.number = 3
+        extra = store.LATEST / "mac/keep.txt"
+        extra.write_text("important")
+        with self.assertRaises(RuntimeError):
+            self.run_update("mac")
+        self.assertEqual(extra.read_text(), "important")
+        self.mac.assert_called_once()
+
+    def test_symlink_cannot_redirect_cleanup(self):
+        (store.LATEST / "mac").symlink_to(self.unrelated.parent.resolve())
+        with self.assertRaises(RuntimeError):
+            self.run_update("mac")
+        self.mac.assert_not_called()
+
+    def test_old_mac_entry_point_verifies_build_and_publishes_once(self):
+        output = store.BUILD.resolve() / "mac-out"
+        app = output / store.APPS["mac"]
+        def mac_script(script, *paths):
+            if script == "build-macos":
+                app.mkdir(parents=True)
+                (app / "binary").write_text("1")
+        self.mac.side_effect = mac_script
+        self.mock("release.inspect", side_effect=self.inspect)
+        self.box.source.write_text("let version = 2\n")
+        release.prepare_mac(output)
+        self.assertEqual(self.box.base, self.box.remote_head())
+        args = argparse.Namespace(command="from-mac", installed=release.INSTALLED,
+                                  app=app, message=None, build_only=False)
+        self.box.source.write_text("let version = 3\n")
+        with self.assertRaises(RuntimeError):
+            release.release(args)
+        self.box.source.write_text("let version = 2\n")
+        with patch.object(release, "ROOT", Path.cwd()):
+            release.release(args)
+        self.assertEqual(self.mac.call_count, 2)
+        self.assertEqual(self.version("mac"), "1")
+        self.assertFalse(app.exists())
+        self.assertEqual(fixture.git("rev-list", "--count", "HEAD"), "2")
+        self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
+
+    def test_interrupted_replacement_can_resume_after_rename(self):
+        self.run_update("watch")
+        self.number = 2
+        with patch.object(release, "promote", side_effect=OSError("interrupted")):
+            with self.assertRaises(OSError):
+                self.run_update("watch")
+        (store.LATEST / "watch").rename(store.PENDING / "previous-watch")
+        release.finish()
+        self.assertEqual(self.version("watch"), "2")
+        self.assertFalse(store.PENDING.exists())
+
+
+if __name__ == "__main__":
+    unittest.main()

@@ -3,6 +3,9 @@ set -euo pipefail
 
 project_dir=${0:A:h:h}
 output_dir=${1:-"$project_dir/build"}
+if [[ -z "${NEVEN_RELEASE_ACTIVE:-}" && "$(git -C "$project_dir" config --local --bool --get neven.autoPublish 2>/dev/null || true)" == true ]]; then
+    exec python3 "$project_dir/scripts/release.py" prepare-mac "$output_dir"
+fi
 mkdir -p "$output_dir"
 output_dir=${output_dir:A}
 

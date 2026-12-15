@@ -1,0 +1,40 @@
+# Neven 更新与构建保留
+
+日常在项目根目录运行 `python3 scripts/release.py`。触发时机是一次改动通过验证、准备交付时。普通编辑、临时测试和 Xcode 的 Run 操作不会推送代码。
+
+| 场景 | 命令 |
+| --- | --- |
+| 检查项目状态及已保留的构建 | `python3 scripts/release.py check` |
+| 仅发布代码 | `python3 scripts/release.py publish -m "修复输入框定位"` |
+| 更新 Mac | `python3 scripts/release.py update mac` |
+| 更新 iPhone 与 Apple Watch | `python3 scripts/release.py update iphone watch` |
+| 三端一起更新 | `python3 scripts/release.py update mac iphone watch` |
+| 只编译留存，暂不安装 | `python3 scripts/release.py update iphone watch --build-only` |
+| 推送中断后继续 | `python3 scripts/release.py retry` |
+
+## 发布流程
+
+1. 先检查本次差异，运行相关测试。工作区内其他人尚未完成的改动应先分开。发布脚本检查分支、远端、暂存区、文件范围及常见私密信息，并记录源码树。构建和提交之间出现其他修改时会停止。
+2. 在临时目录编译、验证签名。Mac 由原安装脚本替换并确认进程启动。移动设备由 Xcode 安装并回读应用标识、版本和构建号。多台设备时可以传 `--iphone-id` 或 `--watch-id`，不要把设备 ID 写入仓库。
+3. 仅为有变化的源码创建提交，正常推送到 [nevenqing/Neven](https://github.com/nevenqing/Neven) 的 `main`，回读远端提交号。公开范围包括三端源码、资源、工程、测试、发布脚本和列入清单的文档。新增的第三方依赖或其他未识别的工程文件先单独审查。不要把数据导出、敏感配置或签名材料放进源码。
+4. 只替换本次核验成功的平台。最新构建由各自的 `.neven-release.json` 记录版本、提交和文件摘要。手机包内嵌的手表应用、扩展及调试符号随对应构建保存。
+
+| 平台 | 唯一保留的发布构建 |
+| --- | --- |
+| Mac | `build/latest/mac/Neven.app` |
+| iPhone | `build/latest/iphone/SuishouJi.app` |
+| Apple Watch | `build/latest/watch/SuishouWatch.app` |
+
+请勿把个人文件放进这三个目录。发现未接管的目录、符号链接、额外文件或降级时，脚本会停止覆盖。测试资料、历史源码归档、已安装应用和用户数据不参与轮换。
+
+## 失败处理
+
+- 所有设备均安装失败时，保留上次成功构建。部分成功时，已核验的平台照常发布，失败平台保留旧版并单独报告。重新连接后只更新缺失的平台。
+- 推送中断时，保留本地提交、`build/.neven-pending` 和上次成功构建。下次发布前会自动重试上次推送，也可以在网络恢复后执行 `retry`，无需再次安装。出现远端分叉时停止，先检查双方差异，将待处理目录另存到安全位置，协调合并后再从合并结果发布。禁止强推。
+- 并行发布由本仓库的文件锁串行保护。普通预检不会提交代码或操作设备。
+
+## 本地设置
+
+使用 Python 3.9 及以上版本、Git 和已签名的 Xcode 环境。远端为 `https://github.com/nevenqing/Neven.git`，使用已登录且有推送权限的 GitHub 账号和 GitHub noreply 提交邮箱。用 `git config --local neven.autoPublish true` 启用旧版 Mac 脚本的发布联动。旧入口会在编译时记录源码树和安装包摘要，在本地应用启动验证通过后调用统一发布流程。单独编译不会触发推送。
+
+流程本身的离线测试可用 `python3 -B -m unittest discover -s Tests -p 'test_release*.py'` 执行。测试使用临时 Git 仓库和模拟设备响应。
