@@ -1,0 +1,4021 @@
+import AVFAudio
+import CryptoKit
+import SwiftUI
+
+private enum PhonePage: String, Codable, Identifiable {
+    case all, task, idea, collection, memo, journal
+
+    static let primaryIDs = [Self.task, .idea, .collection, .journal].map(\.rawValue)
+
+    var id: String { rawValue }
+    var category: CaptureCategory? { CaptureCategory(rawValue: rawValue) }
+
+    var module: NevenModule? {
+        self == .journal ? .diary : category?.moduleGlyph
+    }
+
+    @MainActor @ViewBuilder func label(_ name: String) -> some View {
+        if let module { module.label(name) }
+        else { Label(name, systemImage: "tray") }
+    }
+
+    var title: String { self == .journal ? "日记" : category?.label ?? "全部" }
+
+
+}
+
+private typealias PhoneListGroup = RecordTimeGroup
+
+private struct PhoneBrowseScope: Identifiable, Equatable {
+    var id: PhonePage { page }
+    let page: PhonePage
+    let catalog: CaptureBrowseCatalog?
+    let selection: String?
+    var time: InboxSmartFilter?
+    var key: String { page.rawValue + "/" + (item?.id ?? "") }
+    var options: [InboxSmartFilter] {
+        guard let category = page.category else { return [] }
+        return InboxSmartFilter.timeOptions(for: category, selection: item?.id)
+    }
+    let now: Date
+    let calendar: Calendar
+    init(page: PhonePage, catalog: CaptureBrowseCatalog?, selection: String?, now: Date, calendar: Calendar) {
+        self.page = page
+        self.catalog = catalog
+        self.selection = selection
+        self.now = now
+        self.calendar = calendar
+    }
+
+    func group(_ record: Capture) -> PhoneListGroup {
+        page == .task ? .task(record, now: now, calendar: calendar) : .recent
+    }
+
+    var sections: [InboxClassificationSection] {
+        guard let category = page.category else { return [] }
+        if let groups = catalog?.sections[category.rawValue], groups.contains(where: { !$0.items.isEmpty }) {
+            return groups.filter { !$0.isUngrouped || !$0.items.isEmpty }
+        }
+        return InboxClassificationSection.standard([], category)
+    }
+
+    var item: InboxClassificationItem? {
+        guard let category = page.category else { return nil }
+        let items = sections.flatMap(\.items)
+        return items.first { $0.id == selection }
+            ?? items.first { $0.smart == .initial(for: category) }
+    }
+
+    var title: String { item?.name ?? page.category.map { "全部" + $0.label } ?? "全部记录" }
+    var displayTitle: String { title + (time.map { " · " + $0.title } ?? "") }
+
+    func matchesSearch(_ record: Capture, terms: [String]) -> Bool {
+        guard !terms.isEmpty else { return true }
+        let topic = catalog?.topicID(for: record).flatMap { key in
+            catalog?.sections[record.category.rawValue]?.lazy.compactMap { $0.items.first { $0.id == key }?.name }.first
+        }
+        return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
+    }
+
+    func insightRequest(records: [Capture], terms: [String]) -> ContextInsightRequest? {
+        guard let category = page.category else { return nil }
+        let selected = item
+        let smart = selected?.smart
+        let unfiled = smart == .ideaUnsorted || smart == .collectionUnsorted
+        let filter = unfiled ? smart : time ?? smart
+        let scoped = records.filter {
+            $0.archivedTaskStatus == nil && (smart != .taskAll || !$0.completed)
+                && matches($0, in: selected, forList: true) && matchesSearch($0, terms: terms)
+        }
+        let name = displayTitle + (terms.isEmpty ? "" : " · 搜索结果")
+        // Rank only the selected overdue items, never the entire Today list.
+        return ContextInsightRequest(title: name, category: category, filter: filter == .taskOverdue ? .taskToday : filter, records: scoped)
+    }
+
+    func matches(_ record: Capture, in selected: InboxClassificationItem?, forList: Bool = false) -> Bool {
+        guard let category = page.category else { return true }
+        guard record.category == category else { return false }
+        if forList, let time, !time.matches(record, hasTopic: false, now: now, calendar: calendar) { return false }
+        guard let selected else { return true }
+        guard let smart = selected.smart else { return catalog?.topicID(for: record) == selected.id }
+        if forList, smart == .taskAll { return record.archivedTaskStatus == nil }
+        let topic = (smart == .ideaUnsorted || smart == .collectionUnsorted) ? catalog?.topicID(for: record) : nil
+        return matches(smart, record: record, topic: topic)
+    }
+
+    private func matches(_ filter: InboxSmartFilter, record: Capture, topic: String?) -> Bool {
+        if filter == .collectionWeb { return record.phonePreviewURL != nil }
+        return filter.matches(record, hasTopic: topic != nil, now: now, calendar: calendar)
+    }
+
+    func counts(for records: [Capture]) -> [String: Int] {
+        let sections = sections
+        let items = sections.flatMap(\.items)
+        let smartFilters = items.compactMap(\.smart)
+        let historyTopics = Set(sections.filter { $0.id == "task.importedHistory" }.flatMap(\.items).map(\.id))
+        var totals: [String: Int] = [:]
+        for record in records where record.category == page.category {
+            let topic = catalog?.topicID(for: record)
+            if let topic, page != .task || historyTopics.contains(topic) || (!record.completed && record.archivedTaskStatus == nil) {
+                totals[topic, default: 0] += 1
+            }
+            for filter in smartFilters where matches(filter, record: record, topic: topic) {
+                totals[filter.rawValue, default: 0] += 1
+            }
+        }
+        return totals
+    }
+}
+
+// Hold only the active list. A drawer animation, notice or keyboard update should
+// not repeat search, grouping or sorting. Neither key compares records or attachments.
+private final class PhoneListCache {
+    private var listKey: (UInt64, PhoneBrowseScope, [String], TaskCompletionPlacement)?
+    private var current: PhoneListContent?
+    private var drawerKey: (UInt64, PhoneBrowseScope)?
+    private var totals: [String: Int] = [:]
+
+    func list(_ records: [Capture], revision: UInt64, scope: PhoneBrowseScope, terms: [String],
+              placement: TaskCompletionPlacement) -> PhoneListContent {
+        let key = (revision, scope, terms, placement)
+        if let listKey, listKey == key, let current { return current }
+        let content = PhoneListContent(placement.forGrouping(records), scope: scope, terms: terms)
+        current = content
+        listKey = key
+        return content
+    }
+
+    func counts(_ records: [Capture], revision: UInt64, scope: PhoneBrowseScope) -> [String: Int] {
+        let key = (revision, scope)
+        if let drawerKey, drawerKey == key { return totals }
+        totals = scope.counts(for: records)
+        drawerKey = key
+        return totals
+    }
+}
+
+private final class PhoneListContent {
+    let memos: [QuickMemoPeriod.Group]
+    private let catalog: CaptureBrowseCatalog?
+    private let topicNames: [String: [String: String]]
+    private let currentTopic: String?
+
+    func topic(for record: Capture) -> String? {
+        guard let id = catalog?.topicID(for: record), currentTopic != id else { return nil }
+        return topicNames[record.category.rawValue]?[id]
+    }
+
+    private var groups: [PhoneListGroup: [Capture]]
+    private var sortedGroups = Set<PhoneListGroup>()
+    var isEmpty: Bool { groups.isEmpty && memos.isEmpty }
+
+    init(_ records: [Capture], scope: PhoneBrowseScope, terms: [String]) {
+        let selected = scope.item
+        catalog = scope.catalog
+        currentTopic = selected?.smart == nil ? selected?.id : nil
+        topicNames = scope.catalog?.sections.mapValues { groups in
+            Dictionary(groups.flatMap(\.items).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+        } ?? [:]
+        let names = topicNames
+        let matches = records.lazy.filter { record in
+            guard scope.matches(record, in: selected, forList: true) else { return false }
+            guard !terms.isEmpty else { return true }
+            let topic = scope.catalog?.topicID(for: record).flatMap { names[record.category.rawValue]?[$0] }
+            return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
+        }
+        if scope.page == .idea || scope.page == .collection {
+            memos = QuickMemoPeriod.groups(Array(matches), now: scope.now, calendar: scope.calendar,
+                                           separatesToday: true, separatesYesterday: true)
+            groups = [:]
+        } else {
+            memos = []
+            groups = Dictionary(grouping: matches, by: scope.group)
+        }
+    }
+
+    func count(_ group: PhoneListGroup) -> Int { groups[group]?.count ?? 0 }
+
+    // Leave completed/history lists untouched until they are opened.
+    func ordered(_ group: PhoneListGroup) -> [Capture] {
+        if sortedGroups.insert(group).inserted {
+            switch group {
+            case .overdue, .today, .tomorrow, .upcoming, .later:
+                groups[group]?.sort { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
+            case .completed:
+                groups[group]?.sort { ($0.taskCompletedAt ?? $0.updatedAt) > ($1.taskCompletedAt ?? $1.updatedAt) }
+            default:
+                break
+            }
+        }
+        return groups[group] ?? []
+    }
+}
+
+private struct PhoneListReveal: Identifiable, Equatable {
+    let recordID: UUID
+    let id = UUID()
+}
+
+struct PhoneSaveFeedback: Identifiable {
+    let recordID: UUID
+    let message: String
+    var offersView = false
+    var offersAnother = false
+    let id = UUID()
+
+    static func dateMessage(_ record: Capture) -> String {
+        guard let date = record.dueDate else { return "日期已清除" }
+        return "已改到" + Capture.deadlineLabel(for: date) + record.deadlineSuffix
+    }
+}
+
+private enum PhoneRowAction: Identifiable {
+    case schedule(UUID), move(UUID)
+
+    var id: UUID {
+        switch self {
+        case .schedule(let id), .move(let id): id
+        }
+    }
+}
+
+struct PhoneInboxView: View {
+    @ObservedObject var store: CaptureStore
+    @ObservedObject var folderSync: CaptureFolderSync
+    @ObservedObject var watchVoice: PhoneWatchVoiceInbox
+    @Environment(\.calendar) private var calendar
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var todayActivity = PhoneTodayActivity.shared
+    @State private var pendingClockID: UUID?
+    #if NEVEN_PHONE
+    @ObservedObject private var commands = PhoneEntryCommands.shared
+    #endif
+    @State private var showingToday = false
+    @State private var pendingToday = false
+    @State private var hintKey: String?
+    @State private var filingNotice: FilingReceipt?
+    @AppStorage("phone.workspace.moduleOrder") private var moduleOrder = ""
+    @AppStorage("phone.workspace.page") private var lastPage = PhonePage.task.rawValue
+    @AppStorage("phone.workspace.filters") private var storedSelections = Data()
+    @AppStorage("phone.workspace.detail") private var lastDetail = ""
+    @AppStorage("phone.workspace.memoEditor") private var editorID = ""
+    @State private var listCache = PhoneListCache()
+    @StateObject private var completionMotion = TaskCompletionMotion()
+    @State private var creation: PhoneBrowseScope?
+    @State private var linkedJournalDay: String?
+    @State private var diaryDetail: String?
+    @State private var diaryDrawer = false
+    @FocusState private var diaryQueryFocused: Bool
+    @State private var didRestoreWorkspace = false
+
+    private var page: PhonePage {
+        get { PhonePage(rawValue: lastPage) ?? .task }
+        nonmutating set { lastPage = newValue.rawValue }
+    }
+    private var selections: [PhonePage: String] {
+        get { (try? JSONDecoder().decode([PhonePage: String].self, from: storedSelections)) ?? [:] }
+        nonmutating set { if let data = try? JSONEncoder().encode(newValue) { storedSelections = data } }
+    }
+    private var showingMemo: Bool { !editorID.isEmpty }
+    @StateObject private var memos: PhoneMemoArchive
+    @State private var sectionVisibility: [String: Bool] = [:]
+    @State private var groupVisibility: [PhoneListGroup: Bool] = [:]
+    @State private var path: [UUID] = []
+    @State private var showingCategories = false
+    @State private var showingTrash = false
+    @State private var showingSync = false
+    @State private var showingWatchVoice = false
+    @State private var showingHome = false
+    @State private var insight: ContextInsightRequest?
+    @State private var showingPhoneVoice = false
+    @State private var capturePress = PhoneCapturePress()
+    @State private var rowAction: PhoneRowAction?
+    @State private var searching = false
+    @State private var searchOrigin: PhonePage?
+    @State private var search = ""
+    @State private var now = Date()
+    @State private var feedback: PhoneSaveFeedback?
+    @State private var postponed: TaskPostponement?
+    @State private var reveal: PhoneListReveal?
+    @FocusState private var searchFocused: Bool
+
+    init(store: CaptureStore, folderSync: CaptureFolderSync, watchVoice: PhoneWatchVoiceInbox) {
+        self.store = store
+        self.folderSync = folderSync
+        self.watchVoice = watchVoice
+        _memos = StateObject(wrappedValue: PhoneMemoArchive(store: store))
+    }
+
+    @State private var timeByScope: [String: InboxSmartFilter] = [:]
+    @State private var memory = PhoneBrowseMemory()
+    private var scope: PhoneBrowseScope {
+        var scope = PhoneBrowseScope(page: page, catalog: folderSync.browseCatalog, selection: selections[page],
+                         now: now, calendar: calendar)
+        scope.time = timeByScope[scope.key]
+        return scope
+    }
+
+    private var completionNotice: TaskCompletionUndo? {
+        guard let notice = store.undoCompletion, notice.offeredAt == store.latestUndoDate else { return nil }
+        return notice
+    }
+
+    private var feedbackClockID: UUID? {
+        guard path.isEmpty, !showingMemo, completionNotice == nil, store.undoDeletion == nil else { return nil }
+        return feedback?.id
+    }
+
+    private var workspace: some View {
+        ZStack(alignment: .bottom) {
+            browseLayout
+                .overlay {
+                    // Keep the countdown in the visible workspace, away from the thumb and the footer.
+                    PhoneVoiceHoldIndicator(press: $capturePress)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .ignoresSafeArea(.keyboard, edges: showingMemo ? .bottom : [])
+                .allowsHitTesting(!showingMemo)
+                .accessibilityHidden(showingMemo)
+
+            // A sibling of both navigation stacks. SwiftUI recreates overlays
+            // on a replaced stack, which interrupts the in-flight indicator.
+            if showsModuleBar && !showingMemo {
+                moduleBar.padding(.bottom, 4)
+                    .transition(.opacity)
+            }
+
+            if let id = UUID(uuidString: editorID) {
+                PhoneMemoView(id: id, store: store, sync: folderSync, archive: memos,
+                              initialTopic: page == .idea && scope.item?.smart == nil ? scope.item?.id : nil, close: { toMemoList in
+                    if toMemoList { selectPage(.idea) }
+                    closeMemo()
+                }, remember: { editorID = $0.uuidString }, onSaved: { showSaved($0, message: $1) })
+                    .transition(reduceMotion ? .identity : .move(edge: .trailing))
+                    .zIndex(1)
+            }
+        }
+        .tint(PhonePalette.accent)
+    }
+
+    private var islandWorkspace: some View {
+        workspace
+        // A category transition briefly keeps both list identities alive.
+        // Drive the single system activity from the persistent workspace.
+        .background { listIsland }
+        .modifier(PhoneTodayLifecycle(activity: todayActivity, store: store, now: now))
+        .sheet(isPresented: $showingToday) {
+            PhoneTodaySettings(activity: todayActivity, records: store.records)
+        }
+        #if NEVEN_PHONE
+        .onChange(of: didRestoreWorkspace && scenePhase == .active ? commands.pending?.id : nil, initial: true) { _, id in
+            guard let id, let request = commands.pending, request.id == id else { return }
+            commands.pending = nil
+            guard Date().timeIntervalSince(request.issued) < 6 else { return }
+            guard canRouteToday else {
+                commands.result = "请先结束当前编辑，再快速录入"
+                return
+            }
+            clearSearch()
+            setCategories(open: false)
+            diaryDrawer = false
+            switch request.target {
+            case .note:
+                creation = PhoneBrowseScope(page: .idea, catalog: folderSync.browseCatalog,
+                                            selection: InboxSmartFilter.ideaUnsorted.rawValue, now: Date(), calendar: calendar)
+            case .voice: showingPhoneVoice = true
+            case .clipboard: break
+            }
+        }
+        .background {
+            if let result = commands.result {
+                PhoneIslandNotice(id: result, title: result, symbol: "doc.on.clipboard").delivery
+                    .task(id: result) {
+                        do { try await Task.sleep(for: .seconds(2)) } catch { return }
+                        if commands.result == result { commands.result = nil }
+                    }
+            }
+        }
+        #endif
+        .onOpenURL { url in
+            guard url.scheme == "suishouji" else { return }
+            if url.host == "today", url.path.isEmpty {
+                pendingClockID = nil
+                pendingToday = true
+            } else if url.host == "task", let id = UUID(uuidString: url.lastPathComponent),
+                      store.records.contains(where: { $0.id == id && $0.kind == .task }) {
+                pendingClockID = id
+                pendingToday = true
+            }
+        }
+        .onChange(of: pendingToday && canRouteToday) { _, ready in
+            guard ready else { return }
+            pendingToday = false
+            clearSearch()
+            setCategories(open: false)
+            selectPage(.task)
+            selections[.task] = InboxSmartFilter.taskToday.rawValue
+            timeByScope[scope.key] = nil
+            groupVisibility = [.today: true, .overdue: true]
+            reveal = nil
+            if let id = pendingClockID { path = [id]; pendingClockID = nil }
+            hintKey = nil
+        }
+        .onChange(of: scope.key + "/" + (scope.time?.rawValue ?? "")) { _, key in
+            hintKey = page.category != nil && !searching ? key : nil
+        }
+        .onChange(of: store.filingReceipts.mapValues(\.id)) { old, receipts in
+            guard let category = insight?.category, insight?.mode == .organize, old[category] != receipts[category] else { return }
+            filingNotice = store.filingReceipts[category]
+        }
+        .task(id: hintKey) {
+            guard let key = hintKey else { return }
+            do { try await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 9 : 4)) } catch { return }
+            if hintKey == key { hintKey = nil }
+        }
+        .task(id: insight == nil ? filingNotice?.id : nil) {
+            guard insight == nil, let id = filingNotice?.id else { return }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            if filingNotice?.id == id { filingNotice = nil }
+        }
+    }
+
+    var body: some View {
+        islandWorkspace
+        .onAppear {
+            guard !didRestoreWorkspace else { return }
+            didRestoreWorkspace = true
+            if page == .memo {
+                if let old = selections[.memo], old != "memo.all" { selections[.idea] = old }
+                page = .idea
+            } else if page == .all { page = .idea }
+            memos.migrate(to: store)
+            if let id = UUID(uuidString: lastDetail), store.records.contains(where: { $0.id == id && $0.category == .idea }) {
+                editorID = id.uuidString
+                lastDetail = ""
+            }
+            if let id = UUID(uuidString: lastDetail), store.records.contains(where: { $0.id == id && $0.category != .idea }) {
+                path = [id]
+            }
+        }
+        .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
+        .sheet(item: $creation) { target in
+            PhoneNewEntry(target: target, store: store, sync: folderSync) { record in
+                showSaved(record, message: "已保存" + record.category.label, another: true)
+            }
+        }
+        .sheet(isPresented: $showingTrash) { PhoneTrashView(store: store) }
+        .sheet(item: $insight) { request in
+            ContextInsightView(request: request, sync: folderSync, store: store)
+        }
+        .sheet(item: $rowAction) { action in
+            if let record = store.records.first(where: { $0.id == action.id }) {
+                switch action {
+                case .schedule:
+                    PhoneScheduleSheet(initial: TaskSchedule(record)) { next, previous in
+                        guard store.applySchedule(next, for: record.id, replacing: previous) else {
+                            store.clearError()
+                            return false
+                        }
+                        if let revised = store.records.first(where: { $0.id == record.id }), next != previous {
+                            recordEdited(revised, true)
+                        }
+                        return true
+                    }
+                case .move:
+                    PhoneMoveSheet(record: record, catalog: folderSync.browseCatalog) { topic in
+                        guard store.moveToTopic(record.id, category: record.category, topicID: topic,
+                                                catalog: folderSync.browseCatalog) else { return false }
+                        if let moved = store.records.first(where: { $0.id == record.id }) {
+                            let destination = topic.flatMap { id in folderSync.browseCatalog?.sections[moved.category.rawValue]?
+                                .flatMap(\.items).first { $0.id == id }?.name } ?? (moved.category == .task ? "未分类" : "待整理")
+                            showSaved(moved, message: "已移至" + destination)
+                        }
+                        return true
+                    }
+                }
+            } else {
+                ContentUnavailableView("这条记录已移除", systemImage: "tray")
+                    .presentationDetents([.medium])
+            }
+        }
+        .fullScreenCover(isPresented: $showingHome) {
+            PhoneContextFlow(store: store)
+        }
+        .sheet(isPresented: $showingPhoneVoice) {
+            PhoneVoiceCapture(store: store) { record in
+                showSaved(record, message: "已存入笔记")
+            }
+        }
+        .sheet(isPresented: $showingWatchVoice) {
+            PhoneWatchVoiceSheet(inbox: watchVoice)
+        }
+        .sheet(isPresented: $showingSync) {
+            NavigationStack {
+                CaptureSyncSettings(sync: folderSync)
+                    .navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) { Button("完成") { showingSync = false } }
+                    }
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)) { _ in now = Date() }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didEnterBackgroundNotification)) { _ in
+            PhoneMarkdownEditor.discardBlankEditor()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
+            PhoneMarkdownEditor.discardBlankEditor()
+        }
+        .task(id: postponed?.id) {
+            guard let id = postponed?.id else { return }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            if postponed?.id == id { postponed = nil }
+        }
+        .task(id: feedbackClockID) {
+            guard feedbackClockID != nil, let feedback else { return }
+            do { try await Task.sleep(for: .seconds(feedback.offersView ? 8 : 4)) } catch { return }
+            guard self.feedback?.id == feedback.id else { return }
+            self.feedback = nil
+            reveal = nil
+        }
+        .alert("Neven", isPresented: Binding(
+            get: { store.errorMessage != nil },
+            set: { if !$0 { store.clearError() } }
+        )) {
+            Button("好", role: .cancel, action: store.clearError)
+        } message: {
+            Text(store.errorMessage ?? "")
+        }
+    }
+
+    // Never pull the user out of a draft to service a lock-screen deep link.
+    private var canRouteToday: Bool {
+        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingHome && creation == nil &&
+        !showingPhoneVoice && !showingSync && !showingTrash && !showingWatchVoice && !showingToday &&
+        insight == nil && rowAction == nil && diaryDetail == nil
+    }
+
+    private var showsModuleBar: Bool {
+        if page == .journal { return diaryDetail == nil && !diaryDrawer && !diaryQueryFocused }
+        return path.isEmpty && !showingCategories && !searchFocused
+    }
+
+    private var browseLayout: some View {
+        GeometryReader { geometry in
+            let drawerWidth = min(340, geometry.size.width * 0.83)
+            ZStack(alignment: .leading) {
+                navigation
+                    .allowsHitTesting(!showingCategories)
+                    .accessibilityHidden(showingCategories)
+                    .offset(x: showingCategories ? drawerWidth : 0)
+                    .zIndex(1)
+
+                if showingCategories {
+                    let scope = scope
+                    PhoneCategoryDrawer(
+                        sync: folderSync,
+                        page: page,
+                        sections: scope.sections,
+                        selected: scope.item?.id,
+                        counts: listCache.counts(store.records, revision: store.recordsRevision, scope: scope),
+                        visibility: $sectionVisibility,
+                        moduleOrder: $moduleOrder,
+                        close: { setCategories(open: false) },
+                        selectPage: selectPage
+                    ) { id in
+                        if scope.item?.id != id {
+                            selections[page] = id
+                            groupVisibility = [:]
+                            reveal = nil
+                            clearSearch()
+                        }
+                        setCategories(open: false)
+                    }
+                    .frame(width: drawerWidth)
+                    .transition(reduceMotion ? .opacity : .move(edge: .leading))
+                    .zIndex(2)
+
+                    Color.black.opacity(0.16)
+                        .frame(width: geometry.size.width - drawerWidth)
+                        .contentShape(Rectangle())
+                        .ignoresSafeArea(.container, edges: .vertical)
+                        .onTapGesture { setCategories(open: false) }
+                        .gesture(phoneDrawerDismissGesture { setCategories(open: false) })
+                        .accessibilityHidden(true)
+                        .offset(x: drawerWidth)
+                        .transition(.opacity)
+                        .zIndex(3)
+                }
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+
+    @ViewBuilder private var navigation: some View {
+        if page == .journal {
+            PhoneDiary(sync: folderSync, store: store, linkedDay: $linkedJournalDay, now: now,
+                       showInsight: { insight = $0 }, viewTask: { id in
+                diaryDetail = nil
+                viewSavedRecord(id)
+                feedback = nil
+                path = [id]
+            }, queryFocused: $diaryQueryFocused, detail: $diaryDetail, drawer: $diaryDrawer) {
+                PhoneModuleBar(order: $moduleOrder, selection: .journal, showsTitle: true) { tab in
+                    if tab == .journal { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { diaryDrawer = false } }
+                    else { selectPage(tab) }
+                }
+            }
+        } else {
+            recordsNavigation
+        }
+    }
+
+    private var recordsNavigation: some View {
+        NavigationStack(path: $path) {
+            let scope = scope
+            let terms = searchTerms
+            let memoryKey = scope.key + "/" + (scope.time?.rawValue ?? "") + (terms.isEmpty ? "" : "/search")
+            PhoneRecordList(
+                memory: memory, memoryKey: memoryKey,
+                content: listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
+                                        placement: completionMotion.placement),
+                placement: completionMotion.placement,
+                page: page,
+                selectedFilter: scope.time ?? scope.item?.smart,
+                searching: !terms.isEmpty,
+                now: now,
+                calendar: calendar,
+                visibility: $groupVisibility,
+                reveal: reveal,
+                emptyState: PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
+                emptyAction: handleEmptyAction,
+                open: { id in
+                    memory.selected[memoryKey] = id
+                    if store.records.first(where: { $0.id == id })?.category == .idea {
+                        openMemo(id)
+                    } else {
+                        searchFocused = false
+                        path.append(id)
+                    }
+                },
+                complete: {
+                    postponed = nil
+                    feedback = nil
+                    reveal = nil
+                    completionMotion.toggle($0, store: store, reduceMotion: reduceMotion)
+                },
+                edit: { rowAction = $0 },
+                remove: { id in
+                    if store.delete(id) {
+                        postponed = nil
+                        feedback = nil
+                        reveal = nil
+                        PhoneFeedback.confirm()
+                    }
+                },
+                postpone: postponeTasks
+            )
+            // A newly selected section starts at the top of its own list.
+            .id(memoryKey)
+            .transition(.opacity)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
+            .overlay(alignment: .leading) {
+                if page != .all && path.isEmpty && !showingCategories {
+                    Color.clear.frame(width: 16)
+                        .contentShape(Rectangle())
+                        .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
+                            if drag.translation.width > 42 && drag.translation.width > abs(drag.translation.height) * 1.5 {
+                                setCategories(open: true)
+                            }
+                        })
+                        .accessibilityHidden(true)
+                }
+            }
+            .safeAreaInset(edge: .top, spacing: 0) {
+                if searching { searchBar }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
+            .navigationTitle(scope.displayTitle)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbarTitleMenu {
+                if searching {
+                    Button { page = .all } label: { Label("全部记录", systemImage: "tray.full") }
+                    if let searchOrigin {
+                        Button { page = searchOrigin } label: { searchOrigin.label("当前列表") }
+                    }
+                } else {
+                    timeMenu(scope)
+                }
+            }
+            .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
+            .toolbar {
+                if page != .all {
+                    ToolbarItem(placement: .topBarLeading) {
+                        Button { setCategories(open: true) } label: {
+                            Label(page == .idea ? "切换主题" : "切换分类", systemImage: "line.3.horizontal")
+                        }
+                        .tint(PhonePalette.ink)
+                        .accessibilityIdentifier("phoneBrowseCategories")
+                    }
+                }
+                ToolbarItemGroup(placement: .topBarTrailing) {
+                    if page.category != nil {
+                        PhoneInsightButton(cueKey: !searching && !showingCategories && canRouteToday ? hintKey : nil,
+                                           pageTitle: scope.displayTitle, cue: {
+                            scope.insightRequest(records: store.records, terms: terms).flatMap(PhoneInsightCue.label)
+                        }) {
+                            analyze(scope, terms: terms)
+                        }
+                    }
+                    Button(action: toggleSearch) {
+                        Label(searching ? "关闭搜索" : "搜索", systemImage: searching ? "xmark" : "magnifyingglass")
+                    }
+                    .tint(searching ? PhonePalette.accent : PhonePalette.ink)
+                    .accessibilityIdentifier("phoneSearch")
+                    Menu {
+                        notice?.menu
+                        if !searching {
+                            Button { showingHome = true } label: { Label(flowTitle, systemImage: "house") }
+                                .accessibilityIdentifier("phoneHome")
+                            Button { showingToday = true } label: { Label("今日灵动岛", systemImage: "capsule") }
+                                .accessibilityIdentifier("phoneIslandSettings")
+                        }
+                        Button { showingWatchVoice = true } label: {
+                            Label("手表录音", systemImage: "applewatch")
+                        }
+                        Button { showingSync = true } label: { Label("同步", systemImage: "icloud") }
+                        Button { showingTrash = true } label: { Label("最近删除", systemImage: "trash") }
+                    } label: {
+                        Label("更多操作", systemImage: "ellipsis")
+                    }
+                    .tint(PhonePalette.ink)
+                    .accessibilityIdentifier("phoneMore")
+                }
+            }
+            .navigationDestination(for: UUID.self) { id in
+                PhoneRecordView(id: id, store: store, folderSync: folderSync, completionMotion: completionMotion,
+                                onSaved: recordEdited, onJournalLink: { day in
+                    path.removeAll()
+                    lastDetail = ""
+                    feedback = nil
+                    linkedJournalDay = day
+                    selectPage(.journal)
+                })
+            }
+        }
+    }
+
+    @ViewBuilder
+    private func timeMenu(_ scope: PhoneBrowseScope) -> some View {
+        if let category = scope.page.category {
+            // A time shortcut replaces another time shortcut. A topic, type or inbox
+            // stays selected while its own date restriction changes.
+            let standalone = scope.options.isEmpty
+            let options = standalone ? InboxSmartFilter.timeOptions(for: category, selection: nil) : scope.options
+            let current = standalone ? options.first { $0 == scope.item?.smart } : scope.time
+            Picker("按时间筛选", selection: Binding(get: { current }, set: { value in
+                guard current != value else { return }
+                reveal = nil
+                groupVisibility = [:]
+                if standalone {
+                    selections[scope.page] = (value ?? .initial(for: category)).rawValue
+                } else {
+                    timeByScope[scope.key] = value
+                }
+            })) {
+                Text(standalone ? InboxSmartFilter.initial(for: category).title : "全部时间").tag(InboxSmartFilter?.none)
+                ForEach(options, id: \.rawValue) { filter in
+                    Text(filter.title).tag(Optional(filter)).accessibilityIdentifier("phoneTime-" + filter.rawValue)
+                }
+            }
+        }
+    }
+
+    private func setCategories(open: Bool) {
+        if open { searchFocused = false }
+        withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
+            showingCategories = open
+        }
+    }
+
+    private func handleEmptyAction(_ action: PhoneEmptyState.Action) {
+        switch action {
+        case .clearQuery:
+            search = ""
+            searchFocused = true
+        case .endSearch: clearSearch()
+        case .create: creation = scope
+        case .clearTime, .showAll:
+            reveal = nil
+            groupVisibility = [:]
+            if action == .showAll, let category = page.category {
+                selections[page] = InboxSmartFilter.initial(for: category).rawValue
+            }
+            timeByScope[scope.key] = nil
+        }
+    }
+
+    private func openMemo(_ id: UUID = UUID()) {
+        searchFocused = false
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+            editorID = id.uuidString
+        }
+    }
+
+    private func closeMemo() {
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.28)) {
+            editorID = ""
+        }
+    }
+
+    private var searchTerms: [String] { search.split(whereSeparator: \.isWhitespace).map(String.init) }
+
+    private func recordEdited(_ record: Capture, _ dateChanged: Bool) {
+        showSaved(record, message: dateChanged ? PhoneSaveFeedback.dateMessage(record) : "修改已保存")
+    }
+
+    private func postponeTasks(_ selection: [UUID: Date], offset: Int) {
+        let today = Date()
+        guard let target = calendar.date(byAdding: .day, value: offset, to: today),
+              let undo = store.postponeOverdue(selection, to: target, now: today, calendar: calendar) else { return }
+        feedback = nil
+        reveal = nil
+        postponed = undo
+        PhoneFeedback.confirm()
+        groupVisibility[offset == 0 ? .today : .tomorrow] = true
+    }
+
+    private func showSaved(_ record: Capture, message: String, another: Bool = false) {
+        postponed = nil
+        PhoneFeedback.confirm()
+        let visible = scope.matches(record, in: scope.item, forList: true) && scope.matchesSearch(record, terms: searchTerms)
+        feedback = PhoneSaveFeedback(recordID: record.id, message: message, offersView: !visible, offersAnother: another)
+        reveal = nil
+        if visible { revealRecord(record) }
+    }
+
+    private func revealRecord(_ record: Capture) {
+        groupVisibility[scope.group(record)] = true
+        reveal = PhoneListReveal(recordID: record.id)
+    }
+
+    private func viewSavedRecord(_ id: UUID) {
+        feedback = nil
+        guard let record = store.records.first(where: { $0.id == id }),
+              let targetPage = PhonePage(rawValue: record.category.rawValue) else { return }
+        let topic = folderSync.browseCatalog?.topicID(for: record)
+        let defaultFilter = record.kind == .task && record.completed ? InboxSmartFilter.taskCompleted : .initial(for: record.category)
+        let target = PhoneBrowseScope(page: targetPage, catalog: folderSync.browseCatalog,
+                                     selection: topic ?? defaultFilter.rawValue, now: now, calendar: calendar)
+        clearSearch()
+        groupVisibility = [:]
+        if target.matches(record, in: target.item, forList: true) {
+            page = targetPage
+            selections[targetPage] = target.selection
+            timeByScope[target.key] = nil
+        } else {
+            page = .all
+        }
+        revealRecord(record)
+        feedback = PhoneSaveFeedback(recordID: record.id, message: "已定位到记录")
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 9) {
+            Image(systemName: "magnifyingglass").foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+            TextField(page == .all ? "搜索笔记、任务、收藏" : "搜索当前列表", text: $search)
+                .focused($searchFocused)
+                .submitLabel(.search)
+                .accessibilityIdentifier("phoneSearchInput")
+            if !search.isEmpty {
+                Button { search = ""; searchFocused = true } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .padding(.trailing, -10)
+                .accessibilityLabel("清除搜索")
+            }
+        }
+        .padding(.horizontal, 12)
+        .frame(minHeight: 44)
+        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 12))
+        .padding(.horizontal, 16)
+        .padding(.bottom, 8)
+        .background(PhonePalette.canvas)
+    }
+
+    private func toggleSearch() {
+        if searching { clearSearch() }
+        else {
+            searchOrigin = page
+            page = .all
+            searching = true
+            searchFocused = true
+        }
+    }
+
+    private func clearSearch() {
+        searchFocused = false
+        if let searchOrigin { page = searchOrigin }
+        searchOrigin = nil
+        searching = false
+        search = ""
+    }
+
+    private func selectPage(_ tab: PhonePage) {
+        if tab == .journal { setCategories(open: false) }
+        guard page != tab else { return }
+        if page == .journal {
+            diaryDrawer = false
+            diaryDetail = nil
+            diaryQueryFocused = false
+        }
+        memory.visibility[scope.key] = groupVisibility
+        reveal = nil
+        clearSearch()
+        page = tab
+        groupVisibility = memory.visibility[scope.key] ?? [:]
+    }
+
+    private func analyze(_ scope: PhoneBrowseScope, terms: [String]) {
+        searchFocused = false
+        hintKey = nil
+        insight = scope.insightRequest(records: store.records, terms: terms)
+    }
+
+    @ViewBuilder
+    private var listIsland: some View {
+        if page != .journal && canRouteToday && !showingCategories && scenePhase != .background &&
+            !searchFocused && capturePress.start == nil {
+            if let notice {
+                notice.delivery
+            } else {
+                PhoneIslandActivityFeedback(watch: watchVoice, sync: folderSync)
+            }
+        }
+    }
+
+    private var notice: PhoneIslandNotice? {
+        if let postponed {
+            return .undo(postponed.id.uuidString, "已顺延 \(postponed.count) 项任务", symbol: "calendar.badge.clock") {
+                guard self.postponed?.id == postponed.id else { return }
+                if store.undoPostponement(postponed) {
+                    PhoneFeedback.confirm()
+                    groupVisibility[.overdue] = true
+                    self.postponed = nil
+                }
+            }
+        } else if let completion = completionNotice {
+            return .undo("done-\(completion.offeredAt.timeIntervalSince1970)", "任务已完成") {
+                guard completionNotice == completion else { return }
+                completionMotion.undo(completion, store: store, reduceMotion: reduceMotion)
+            }
+        } else if let deletion = store.undoDeletion {
+            return .undo("delete-\(deletion.deadline.timeIntervalSince1970)", "已移入最近删除", symbol: "trash") {
+                guard store.undoDeletion == deletion else { return }
+                if store.restoreDeleted(deletion.ids) { PhoneFeedback.confirm() }
+            }
+        } else if let feedback {
+            return PhoneIslandNotice.saved(feedback, view: {
+                guard self.feedback?.id == feedback.id else { return }
+                viewSavedRecord(feedback.recordID)
+            }, another: {
+                guard self.feedback?.id == feedback.id else { return }
+                self.feedback = nil
+                creation = scope
+            })
+        } else if let receipt = filingNotice {
+            return .undo(receipt.id.uuidString, "已整理 \(receipt.count) 条", symbol: "sparkles") {
+                if store.undoFiling(receipt, catalog: folderSync.insightCatalog) {
+                    _ = folderSync.publishFiling()
+                    PhoneFeedback.confirm()
+                }
+                filingNotice = nil
+            }
+        }
+        return nil
+    }
+
+    private var footer: some View {
+        VStack(spacing: 0) {
+            if !searchFocused && !searching {
+                addButton.padding(.trailing, 20)
+                    .frame(maxWidth: .infinity, alignment: .trailing)
+                    .padding(.bottom, 18)
+                    .opacity(creation == nil ? 1 : 0)
+                    .allowsHitTesting(creation == nil)
+                    .accessibilityHidden(creation != nil)
+            }
+            if !searchFocused { PhoneModuleBar.clearance }
+        }
+        .padding(.bottom, 4)
+    }
+
+    private var addButton: some View {
+        PhoneCaptureButton(category: page.category ?? .idea, press: $capturePress,
+                           available: path.isEmpty && !showingMemo && !showingHome && !showingCategories && !showingPhoneVoice &&
+                               creation == nil && rowAction == nil && insight == nil && !showingSync && !showingTrash && !showingWatchVoice,
+                           record: { showingPhoneVoice = true }) {
+            switch page {
+            case .journal: break
+            case .memo, .idea, .all, .task, .collection:
+                searchFocused = false
+                creation = scope
+            }
+        }
+        .id(page)
+    }
+
+    private var moduleBar: some View {
+        PhoneModuleBar(order: $moduleOrder, selection: searchOrigin ?? page) { tab in
+            if searching { clearSearch() }
+            selectPage(tab)
+        }
+    }
+}
+
+/// A single touch has only one outcome. Once the microphone appears, lifting
+/// early cancels the hold instead of opening the text editor.
+private struct PhoneCapturePress {
+    static let tapLimit = Duration.milliseconds(280)
+    static let holdTime = Duration.seconds(1)
+    static let travelLimit: CGFloat = 24
+    enum Outcome { case create, voice, cancel }
+    private(set) var start: ContinuousClock.Instant?
+    private var cancelled = false
+
+    mutating func track(distance: CGFloat, now: ContinuousClock.Instant = .now) {
+        guard !cancelled else { return }
+        if distance > Self.travelLimit {
+            cancel()
+        } else if start == nil {
+            start = now
+        }
+    }
+
+    mutating func cancel() {
+        start = nil
+        cancelled = true
+    }
+
+    mutating func finish(distance: CGFloat, now: ContinuousClock.Instant = .now) -> Outcome {
+        defer { cancel() }
+        guard let start, distance <= Self.travelLimit else { return .cancel }
+        let elapsed = start.duration(to: now)
+        if elapsed >= Self.holdTime { return .voice }
+        return elapsed < Self.tapLimit ? .create : .cancel
+    }
+}
+
+/// Only this overlay and the pressed button animate. Neither participates in list layout.
+private struct PhoneVoiceHoldIndicator: View {
+    @Binding var press: PhoneCapturePress
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        if let start = press.start {
+            TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
+                indicator(elapsed: start.duration(to: .now))
+            }
+        }
+        #if PHONE_INBOX_SNAPSHOTS
+        if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
+            indicator(elapsed: .milliseconds(680))
+        }
+        #endif
+    }
+
+    @ViewBuilder
+    private func indicator(elapsed: Duration) -> some View {
+        if elapsed >= PhoneCapturePress.tapLimit {
+            let progress = min(1, elapsed / PhoneCapturePress.holdTime)
+            let entry = reduceMotion ? 1.0 : min(1, (elapsed - PhoneCapturePress.tapLimit) / .milliseconds(115))
+            VStack(spacing: 0) {
+                ZStack {
+                    Circle().stroke(.white.opacity(0.18), lineWidth: 5)
+                    Circle().trim(from: 0, to: progress)
+                        .stroke(Color(red: 0.47, green: 0.72, blue: 1), style: StrokeStyle(lineWidth: 5, lineCap: .round))
+                        .rotationEffect(.degrees(-90))
+                    Image(systemName: "mic.fill")
+                        .font(.system(size: 31, weight: .medium))
+                }
+                .frame(width: 68, height: 68)
+                .padding(.bottom, 16)
+
+                Text("按住 1 秒录音")
+                    .font(.headline)
+                Text("松开取消")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.78))
+                    .padding(.top, 4)
+            }
+            .foregroundStyle(.white)
+            .multilineTextAlignment(.center)
+            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+            .fixedSize(horizontal: false, vertical: true)
+            .padding(.horizontal, 24)
+            .padding(.vertical, 20)
+            .frame(minWidth: 176)
+            .background {
+                let panel = RoundedRectangle(cornerRadius: 28, style: .continuous)
+                panel.fill(Color(red: 0.10, green: 0.12, blue: 0.17).opacity(0.97))
+                    .overlay { panel.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
+                    .shadow(color: .black.opacity(0.19), radius: 22, y: 9)
+            }
+            .padding(.horizontal, 20)
+            .scaleEffect(0.94 + 0.06 * entry)
+            .opacity(0.6 + 0.4 * entry)
+        }
+    }
+}
+
+private struct PhoneCaptureButton: View {
+    let category: CaptureCategory
+    @Binding var press: PhoneCapturePress
+    let available: Bool
+    let record: () -> Void
+    let create: () -> Void
+
+    @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @AppStorage("phone.capture.holdHintSeen") private var hintSeen = false
+    @State private var showTip = false
+    @GestureState private var touching = false
+
+    private var enabled: Bool { available && scene == .active }
+
+    var body: some View {
+        ZStack {
+            if let start = press.start {
+                TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
+                    appearance(elapsed: start.duration(to: .now), tip: false)
+                }
+            } else {
+                #if PHONE_INBOX_SNAPSHOTS
+                if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
+                    appearance(elapsed: .milliseconds(680), tip: false)
+                } else {
+                    appearance(elapsed: nil, tip: showTip)
+                }
+                #else
+                appearance(elapsed: nil, tip: showTip)
+                #endif
+            }
+        }
+        .frame(width: 60, height: 60)
+        .contentShape(Circle())
+        .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .global)
+            .updating($touching) { _, down, _ in down = true }
+            .onChanged { gesture in
+                guard enabled else { return }
+                showTip = false
+                press.track(distance: hypot(gesture.translation.width, gesture.translation.height))
+            }
+            .onEnded { gesture in
+                guard enabled else { return }
+                switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height)) {
+                case .create: create()
+                case .voice: beginVoice()
+                case .cancel: break
+                }
+            })
+        .onChange(of: touching) { _, down in
+            if !down { press = PhoneCapturePress() }
+        }
+        .onChange(of: enabled) { _, active in
+            if !active { showTip = false; press.cancel() }
+            else if !touching { press = PhoneCapturePress() }
+        }
+        .onDisappear { press = PhoneCapturePress(); showTip = false }
+        #if PHONE_INBOX_SNAPSHOTS
+        .task {
+            guard PhoneInboxSnapshots.scene == "holdDemo",
+                  await PhoneInboxSnapshots.waitForDemo() else { return }
+            press.track(distance: 0)
+            do { try await Task.sleep(for: PhoneCapturePress.holdTime) } catch { return }
+            press = PhoneCapturePress()
+            PhoneInboxSnapshots.finishDemo()
+        }
+        #endif
+        .task(id: press.start) {
+            guard let start = press.start else { return }
+            do { try await Task.sleep(until: start + PhoneCapturePress.holdTime, clock: .continuous) }
+            catch { return }
+            guard enabled, touching, press.start == start, !Task.isCancelled else { return }
+            press.cancel()
+            beginVoice()
+        }
+        .task(id: enabled) {
+            guard enabled else { return }
+            // Let navigation draw first. Tapping never waits for this task.
+            do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
+            guard !touching, !Task.isCancelled else { return }
+            PhoneMarkdownEditor.prepareBlankEditor()
+        }
+        .task(id: enabled) {
+            guard enabled, !hintSeen else { return }
+            do { try await Task.sleep(for: .milliseconds(550)) } catch { return }
+            guard !touching, !hintSeen else { return }
+            hintSeen = true
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { showTip = true }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { showTip = false }
+        }
+        .accessibilityElement(children: .ignore)
+        .accessibilityAddTraits(.isButton)
+        .accessibilityLabel("新建" + category.label)
+        .accessibilityHint("轻点新建，长按一秒语音录入")
+        .accessibilityIdentifier("phoneNewRecord")
+        .accessibilityAction { if enabled { create() } }
+        .accessibilityAction(named: Text("语音录入")) { if enabled { beginVoice() } }
+    }
+
+    private func beginVoice() {
+        hintSeen = true
+        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        record()
+    }
+
+    private func appearance(elapsed: Duration?, tip: Bool) -> some View {
+        let elapsedTime = elapsed ?? .zero
+        let progress = min(1, max(0, elapsedTime / PhoneCapturePress.holdTime))
+        let holding = elapsedTime >= PhoneCapturePress.tapLimit
+        let morph = reduceMotion ? (holding ? 1.0 : 0.0) : min(1, max(0, (progress - 0.22) / 0.18))
+        let scale = reduceMotion ? 1 : 1 - 0.06 * min(1, progress * 9) + 0.13 * morph
+        return ZStack {
+            Circle().fill(LinearGradient(colors: [PhonePalette.action, Color(red: 0.24, green: 0.38, blue: 0.91)],
+                                         startPoint: .top, endPoint: .bottom))
+            Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1)
+            Image(systemName: "plus").font(.system(size: 25, weight: .medium))
+                .opacity(1 - morph).scaleEffect(reduceMotion ? 1 : 1 - morph * 0.35)
+            Image(systemName: "mic.fill").font(.system(size: 24, weight: .medium))
+                .opacity(morph).scaleEffect(reduceMotion ? 1 : 0.65 + morph * 0.35)
+        }
+        .foregroundStyle(.white)
+        .frame(width: 60, height: 60)
+        .shadow(color: PhonePalette.action.opacity(0.14), radius: 8, y: 3)
+        .scaleEffect(scale)
+        .overlay(alignment: .trailing) {
+            if tip {
+                HStack(spacing: 7) {
+                    Image(systemName: "mic.fill").foregroundStyle(PhonePalette.accent)
+                    Text("轻点新建 · 长按 1 秒录音")
+                        .foregroundStyle(PhonePalette.ink)
+                }
+                .font(.footnote.weight(.medium))
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .lineLimit(1).fixedSize()
+                .padding(.horizontal, 14).frame(minHeight: 38)
+                .phoneEditorChrome(Capsule())
+                .padding(.trailing, 76)
+                .allowsHitTesting(false)
+            }
+        }
+    }
+}
+
+private struct PhoneModuleBar: View {
+    @Binding var order: String
+    let selection: PhonePage
+    var showsTitle = false
+    let select: (PhonePage) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
+    @Environment(\.layoutDirection) private var direction
+    @State private var selectionTaps = 0
+
+    static let targetHeight: CGFloat = 52
+    private static let inset: CGFloat = 4
+    private static let gap: CGFloat = 1
+
+    // Preserve the list's scroll insets, without a second hit target.
+    static var clearance: some View {
+        Color.clear.frame(height: targetHeight + 2 * inset)
+            .accessibilityHidden(true).allowsHitTesting(false)
+    }
+
+    var body: some View {
+        WorkspaceModuleList(axis: .horizontal, spacing: Self.gap, order: $order, defaults: PhonePage.primaryIDs) { id in
+            if let tab = PhonePage(rawValue: id) {
+                PhonePageTab(page: tab, selected: selection == tab, showsTitle: showsTitle) {
+                    if tab != selection { selectionTaps &+= 1 }
+                    select(tab)
+                }
+                .accessibilityIdentifier((showsTitle ? "phoneDrawerTab-" : "phoneTab-") + id)
+            }
+        }
+        // Only the controls animate. Never animate list diffs, scroll restoration
+        // or editor navigation when the user changes tabs.
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.16), value: selection)
+        .background {
+            // One continuous selection surface behind all hit targets. Resolve the
+            // actual user order, so a long-press reorder also moves the indicator.
+            let items = WorkspaceModuleOrder.resolve(order, defaults: PhonePage.primaryIDs)
+            if let index = items.firstIndex(of: selection.rawValue) {
+                GeometryReader { bounds in
+                    let step = (bounds.size.width + Self.gap) / CGFloat(items.count)
+                    let offset = CGFloat(index) * step * (direction == .rightToLeft ? -1 : 1)
+                    Capsule().fill(PhonePalette.tabSelection)
+                        .frame(width: max(0, step - Self.gap))
+                        .offset(x: offset)
+                        .animation(reduceMotion ? nil : .spring(duration: 0.34, bounce: 0.06), value: index)
+                }
+                .allowsHitTesting(false)
+                .accessibilityHidden(true)
+            }
+        }
+        .sensoryFeedback(.selection, trigger: selectionTaps)
+        .padding(Self.inset)
+        .frame(maxWidth: 276)
+        .background {
+            if reduceTransparency {
+                Capsule().fill(PhonePalette.surface).overlay { Capsule().strokeBorder(PhonePalette.line) }
+            } else {
+                Color.clear.phoneEditorChrome(Capsule())
+            }
+        }
+        .padding(.horizontal, 16)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+/// A regular Button can fire on release after a short reorder drag.
+/// Use tap recognition for activation and track contact only for appearance.
+private struct PhoneTabPressStyle: PrimitiveButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @GestureState private var pressed = false
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(pressed && !reduceMotion ? 0.93 : 1)
+            .opacity(pressed ? 0.76 : 1)
+            .animation(reduceMotion ? nil : pressed
+                       ? .easeOut(duration: 0.08) : .snappy(duration: 0.22), value: pressed)
+            .onTapGesture { configuration.trigger() }
+            .simultaneousGesture(DragGesture(minimumDistance: 0).updating($pressed) { value, state, _ in
+                state = hypot(value.translation.width, value.translation.height) < 8
+            })
+            .accessibilityAction { configuration.trigger() }
+    }
+}
+
+private struct PhonePageTab: View {
+    let page: PhonePage
+    let selected: Bool
+    let showsTitle: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            VStack(spacing: 3) {
+                Group {
+                    if let module = page.module {
+                        module.glyph(26, selected: selected)
+                    } else {
+                        Image(systemName: "tray").resizable().scaledToFit().frame(width: 22, height: 22)
+                    }
+                }
+                .frame(height: 26)
+                .overlay(alignment: .trailing) {
+                    if selected && !showsTitle {
+                        Circle().fill(PhonePalette.action).frame(width: 5, height: 5)
+                            .offset(x: 6, y: 8).allowsHitTesting(false)
+                    }
+                }
+                .accessibilityHidden(true)
+                if showsTitle {
+                    Text(page.title)
+                        .font(.caption2.weight(selected ? .semibold : .regular))
+                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                        .lineLimit(1)
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: PhoneModuleBar.targetHeight)
+            .contentShape(Rectangle())
+            .foregroundStyle(selected ? PhonePalette.ink : PhonePalette.icon)
+        }
+        .buttonStyle(PhoneTabPressStyle())
+        .accessibilityLabel(page.title)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityShowsLargeContentViewer { page.label(page.title) }
+    }
+}
+
+private final class PhoneBrowseMemory {
+    var top: [String: UUID] = [:]
+    var selected: [String: UUID] = [:]
+    var folded: [String: Set<QuickMemoPeriod>] = [:]
+    var visibility: [String: [PhoneListGroup: Bool]] = [:]
+}
+
+// Only offer creation if the new record can actually appear in this list.
+private struct PhoneEmptyState {
+    enum Action { case create, clearTime, showAll, clearQuery, endSearch }
+    let symbol: String
+    private var module: NevenModule?
+    let title: String
+    let label: String
+    let action: Action
+
+    init(scope: PhoneBrowseScope, searching: Bool, hasQuery: Bool) {
+        let smart = scope.item?.smart
+        if searching {
+            symbol = "magnifyingglass"
+            title = hasQuery ? "没有匹配的记录" : "还没有记录"
+            label = hasQuery ? "清除搜索" : "返回列表"
+            action = hasQuery ? .clearQuery : .endSearch
+        } else if let time = scope.time {
+            symbol = "calendar"
+            title = time.title + "没有匹配的记录"
+            label = "清除时间筛选"
+            action = .clearTime
+        } else if let smart, [.taskCompleted, .taskOverdue, .taskNextSeven, .ideaYesterday, .collectionYesterday,
+                              .collectionWeb, .collectionImage, .collectionFile].contains(smart) {
+            symbol = smart.symbol
+            switch smart {
+            case .taskCompleted: title = "还没有已完成的任务"
+            case .taskOverdue: title = "没有逾期任务"
+            case .taskNextSeven: title = "未来 7 天没有待办"
+            case .ideaYesterday: title = "昨天没有新笔记"
+            case .collectionYesterday: title = "昨天没有新收藏"
+            default: title = "还没有收藏" + smart.title
+            }
+            label = "查看" + InboxSmartFilter.initial(for: smart.category).title
+            action = .showAll
+        } else {
+            action = .create
+            module = scope.page.module
+            switch scope.page {
+            case .task:
+                symbol = "checkmark.circle"
+                title = smart == .taskToday ? "今天没有待办" : smart == .taskTomorrow ? "明天没有待办" : "这里还没有待办"
+                label = "添加任务"
+            case .collection:
+                symbol = "bookmark"
+                title = smart == .collectionUnsorted ? "收藏都整理好了" : "这里还没有收藏"
+                label = "添加收藏"
+            default:
+                symbol = "square.and.pencil"
+                title = smart == .ideaUnsorted ? "笔记都整理好了" : "这里还没有笔记"
+                label = "写笔记"
+            }
+        }
+    }
+
+    @MainActor func view(perform: @escaping (Action) -> Void) -> some View {
+        VStack(spacing: 10) {
+            Group {
+                if let module { module.glyph(32) }
+                else { Image(systemName: symbol).font(.title.weight(.regular)) }
+            }
+                .foregroundStyle(PhonePalette.icon)
+                .accessibilityHidden(true)
+            Text(title).font(.headline).foregroundStyle(PhonePalette.ink)
+            Button { perform(action) } label: {
+                Text(label).font(.callout.weight(.medium))
+                    .foregroundStyle(PhonePalette.accent)
+                    .padding(.horizontal, 16)
+                    .frame(minHeight: 44)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(PhonePressStyle())
+            .accessibilityIdentifier("phoneEmptyAction")
+        }
+        .multilineTextAlignment(.center)
+        .frame(maxWidth: .infinity)
+    }
+}
+
+private struct PhonePressStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .opacity(configuration.isPressed ? 0.54 : 1)
+            .animation(reduceMotion || configuration.isPressed ? nil : .easeOut(duration: 0.14),
+                       value: configuration.isPressed)
+    }
+}
+
+private struct PhoneDisclosure: View {
+    let expanded: Bool
+    @Environment(\.layoutDirection) private var direction
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Image(systemName: "chevron.down")
+            .font(.caption.weight(.medium))
+            .rotationEffect(.degrees(expanded ? 0 : direction == .rightToLeft ? 90 : -90))
+            .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expanded)
+            .accessibilityHidden(true)
+    }
+}
+
+private struct PhoneRecordList: View {
+    let memory: PhoneBrowseMemory
+    let memoryKey: String
+    @State private var tracking = false
+    let content: PhoneListContent
+    let placement: TaskCompletionPlacement
+    let page: PhonePage
+    let selectedFilter: InboxSmartFilter?
+    let searching: Bool
+    let now: Date
+    let calendar: Calendar
+    @Binding var visibility: [PhoneListGroup: Bool]
+    let reveal: PhoneListReveal?
+    let emptyState: PhoneEmptyState
+    let emptyAction: (PhoneEmptyState.Action) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    let open: (UUID) -> Void
+    let complete: (UUID) -> Void
+    let edit: (PhoneRowAction) -> Void
+    let remove: (UUID) -> Void
+    let postpone: ([UUID: Date], Int) -> Void
+    @State private var foldedPeriods = Set<QuickMemoPeriod>()
+    @State private var pendingDates: [UUID: Date] = [:]
+    @State private var choosingDate = false
+
+    var body: some View {
+        ScrollViewReader { proxy in
+            list.coordinateSpace(name: memoryKey)
+            .onChange(of: reveal?.id) { _, id in
+                if id != nil { memory.top[memoryKey] = reveal?.recordID }
+            }
+            .task {
+                foldedPeriods = memory.folded[memoryKey] ?? []
+                let target = memory.top[memoryKey]
+                await Task.yield()
+                if !Task.isCancelled, reveal == nil, let target { proxy.scrollTo(target, anchor: .top) }
+                await Task.yield()
+                tracking = true
+            }
+            .onChange(of: foldedPeriods) { _, next in memory.folded[memoryKey] = next }
+            .task(id: reveal?.id) {
+                guard let reveal else { return }
+                if let period = content.memos.first(where: { $0.records.contains { $0.id == reveal.recordID } })?.period {
+                    foldedPeriods.remove(period)
+                }
+                await Task.yield()
+                guard !Task.isCancelled else { return }
+                proxy.scrollTo(reveal.recordID, anchor: .center)
+            }
+        }
+    }
+
+    private var list: some View {
+        List {
+            if content.isEmpty {
+                emptyState.view(perform: emptyAction)
+                    .padding(.top, 46)
+                    .phoneListCell()
+            }
+            if page == .idea || page == .collection {
+                ForEach(content.memos) { group in
+                    memoGroup(group)
+                }
+            }
+            ForEach(page == .idea || page == .collection ? [] : PhoneListGroup.allCases) { group in
+                let count = content.count(group)
+                if count > 0 {
+                    let expanded = searching || (visibility[group] ?? defaultExpanded(group))
+                    card(name: group.title, identifier: group.rawValue, count: count,
+                         expanded: expanded, overdue: group == .overdue,
+                         toggle: { visibility[group] = !expanded }) {
+                        content.ordered(group)
+                    }
+                }
+            }
+        }
+        .environment(\.defaultMinListRowHeight, 0)
+        .listStyle(.plain)
+        .contentMargins(.top, 12, for: .scrollContent)
+        .scrollContentBackground(.hidden)
+        .scrollDismissesKeyboard(.interactively)
+        .background(PhonePalette.canvas.ignoresSafeArea())
+    }
+
+    private func regularRows(_ ordered: [Capture]) -> some View {
+        ForEach(ordered) { grouped in
+            let record = placement.displayed(grouped)
+            let last = record.id == ordered.last?.id
+            PhoneRecordRow(record: record, justCompleted: placement.holds(record),
+                           topic: content.topic(for: record), now: now, calendar: calendar,
+                           open: { open(record.id) }, complete: { complete(record.id) },
+                           schedule: { edit(.schedule(record.id)) })
+                .background(
+                    PhonePalette.surface,
+                    in: UnevenRoundedRectangle(topLeadingRadius: 0, bottomLeadingRadius: last ? 16 : 0,
+                                               bottomTrailingRadius: last ? 16 : 0, topTrailingRadius: 0)
+                )
+                .overlay(alignment: .bottom) {
+                    RoundedRectangle(cornerRadius: 10, style: .continuous)
+                        .fill(PhonePalette.accent.opacity(reveal?.recordID == record.id ? 0.09 : 0))
+                        .animation(reduceMotion ? nil : .easeOut(duration: 0.22), value: reveal?.recordID == record.id)
+                        .allowsHitTesting(false)
+                        .accessibilityHidden(true)
+                }
+                .onGeometryChange(for: Bool.self) { proxy in
+                    let rect = proxy.frame(in: .named(memoryKey))
+                    return rect.minY <= 1 && rect.maxY > 1
+                } action: { atTop in
+                    if tracking && atTop { memory.top[memoryKey] = record.id }
+                }
+                .overlay(alignment: .leading) {
+                    if memory.selected[memoryKey] == record.id {
+                        Capsule().fill(PhonePalette.accent).frame(width: 3, height: 20).allowsHitTesting(false)
+                    }
+                }
+                .phoneListCell()
+                .id(record.id)
+                .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                    // Trailing actions are laid out from the outside edge inward.
+                    Button(role: .destructive) { remove(record.id) } label: {
+                        Label("删除", systemImage: "trash")
+                    }
+                    .tint(.red)
+                    Button { edit(.move(record.id)) } label: {
+                        Label("移动", systemImage: "folder")
+                    }
+                    .tint(PhonePalette.icon)
+                    if record.category == .task && record.archivedTaskStatus == nil && !record.completed {
+                        Button { edit(.schedule(record.id)) } label: {
+                            Label("改日期", systemImage: "calendar")
+                        }
+                        .tint(PhonePalette.accent)
+                    }
+                }
+        }
+    }
+
+    @ViewBuilder
+    private func memoGroup(_ group: QuickMemoPeriod.Group) -> some View {
+        let expanded = searching || !foldedPeriods.contains(group.period)
+        card(name: group.period.title, identifier: group.period.title, count: group.records.count,
+             expanded: expanded, overdue: false, toggle: {
+            if !foldedPeriods.insert(group.period).inserted { foldedPeriods.remove(group.period) }
+        }) { group.records }
+    }
+
+    private func defaultExpanded(_ group: PhoneListGroup) -> Bool {
+        if group == .completed { return selectedFilter == .taskCompleted }
+        return group != .archived
+    }
+
+    @ViewBuilder
+    private func card(name: String, identifier: String, count: Int, expanded: Bool,
+                      overdue: Bool, toggle: @escaping () -> Void, rows: () -> [Capture]) -> some View {
+        groupHeader(name, identifier: identifier, count: count, expanded: expanded,
+                    canPostpone: overdue && expanded && !searching, toggle: toggle)
+            .background(PhonePalette.surface, in: UnevenRoundedRectangle(
+                topLeadingRadius: 16, bottomLeadingRadius: expanded ? 0 : 16,
+                bottomTrailingRadius: expanded ? 0 : 16, topTrailingRadius: 16))
+            .phoneListCell()
+        if expanded { regularRows(rows()) }
+        Color.clear.frame(height: 14).phoneListCell().accessibilityHidden(true)
+    }
+
+    private func groupHeader(_ name: String, identifier: String, count: Int, expanded: Bool,
+                             canPostpone: Bool, toggle: @escaping () -> Void) -> some View {
+        let fold = { withAnimation(reduceMotion ? nil : .snappy(duration: 0.23), toggle) }
+        return HStack(spacing: 2) {
+            Button(action: fold) {
+                Text(name)
+                    .font(.callout.weight(.semibold))
+                    .foregroundStyle(PhonePalette.ink)
+                    .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .disabled(searching)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(name)
+            .accessibilityValue(searching ? "\(count) 条" : "\(count) 条，" + (expanded ? "已展开" : "已折叠"))
+            .accessibilityIdentifier("phoneGroup-" + identifier)
+            if canPostpone {
+                Button {
+                    let pending = content.ordered(.overdue).filter { !placement.holds($0) }
+                    guard !pending.isEmpty else { return }
+                    pendingDates = Dictionary(uniqueKeysWithValues: pending.map { ($0.id, $0.updatedAt) })
+                    choosingDate = true
+                } label: {
+                    Text("顺延").font(.subheadline.weight(.regular))
+                        .foregroundStyle(PhonePalette.accent)
+                        .frame(minWidth: 46, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .accessibilityLabel("顺延这 \(count) 条逾期任务")
+                .accessibilityIdentifier("phonePostponeOverdue")
+                .confirmationDialog("顺延这 \(pendingDates.count) 条逾期任务", isPresented: $choosingDate, titleVisibility: .visible) {
+                    Button("移到今天") { postpone(pendingDates, 0) }
+                    Button("移到明天") { postpone(pendingDates, 1) }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("只调整当前分组，保留原来的时间和重复规则。")
+                }
+            }
+            Button(action: fold) {
+                HStack(spacing: 5) {
+                    Text(count, format: .number).font(.footnote).monospacedDigit()
+                        .contentTransition(.numericText())
+                    if !searching {
+                        PhoneDisclosure(expanded: expanded)
+                    }
+                }
+                .foregroundStyle(PhonePalette.tertiaryText)
+                .frame(minWidth: 44, minHeight: 44, alignment: .trailing)
+                .contentShape(Rectangle())
+            }
+            .disabled(searching)
+            .accessibilityHidden(true)
+        }
+        .buttonStyle(PhonePressStyle())
+        .padding(.leading, 18).padding(.trailing, 14)
+    }
+}
+
+private extension View {
+    func phoneListCell() -> some View {
+        listRowInsets(EdgeInsets(top: 0, leading: 16, bottom: 0, trailing: 16))
+            .listRowSeparator(.hidden)
+            .listRowBackground(Color.clear)
+    }
+}
+
+struct PhoneTaskMark: View {
+    let completed: Bool
+    var justCompleted = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var side: CGFloat = 17
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: side * 0.32, style: .continuous)
+        ZStack {
+            shape.strokeBorder(contrast == .increased ? PhonePalette.ink : PhonePalette.checkOutline,
+                               lineWidth: contrast == .increased ? 2 : 1.4)
+                .opacity(completed ? 0 : 1)
+            shape.fill(justCompleted ? PhonePalette.accent : PhonePalette.finished)
+                .opacity(completed ? 1 : 0)
+            TaskCheckStroke().trim(from: 0, to: completed ? 1 : 0)
+                .stroke(.white, style: StrokeStyle(lineWidth: min(side, 30) * 0.12, lineCap: .round, lineJoin: .round))
+                .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: completed)
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.09), value: completed)
+        .frame(width: min(side, 30), height: min(side, 30))
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PhoneRecordRow: View {
+    let record: Capture
+    let justCompleted: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
+    let topic: String?
+    let now: Date
+    let calendar: Calendar
+    let open: () -> Void
+    let complete: () -> Void
+    let schedule: () -> Void
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 16.5
+    @ScaledMetric(relativeTo: .body) private var firstLine: CGFloat = 21
+
+    private var canComplete: Bool { record.category == .task && record.archivedTaskStatus == nil }
+    private var muted: Bool { record.completed || record.archivedTaskStatus != nil }
+    private var canSchedule: Bool { canComplete && !record.completed }
+    // Keep the original date and line height until the row leaves its group.
+    private var displayedDate: Date? { justCompleted ? record.dueDate : record.phoneListDate }
+    private var dated: Bool { displayedDate != nil }
+
+    var body: some View {
+        HStack(alignment: .top, spacing: 0) {
+            if canComplete {
+                Button(action: complete) {
+                    PhoneTaskMark(completed: record.completed, justCompleted: justCompleted)
+                        .frame(width: 44, height: max(44, firstLine + 23))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(record.completed ? "标为未完成" : "标为完成")
+                .accessibilityHint(record.phoneListTitle)
+            }
+            VStack(alignment: .leading, spacing: 0) {
+                Button(action: open) {
+                    HStack(alignment: .top, spacing: 0) {
+                        if !canComplete {
+                            PhoneRowIcon(record: record)
+                                .frame(width: 44, height: max(44, firstLine + 23))
+                                .accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(record.phoneListTitle)
+                                .font(.system(size: titleSize)).lineSpacing(2)
+                                .foregroundStyle(muted ? PhonePalette.finished : PhonePalette.ink)
+                                .strikethrough(record.kind == .task && record.completed)
+                                .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
+                                .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                                .fixedSize(horizontal: false, vertical: true)
+                            if let summary = record.phoneListSummary {
+                                Text(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            }
+                            if record.category == .idea || record.category == .collection {
+                                let layout = typeSize.isAccessibilitySize
+                                    ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
+                                    : AnyLayout(HStackLayout(spacing: 8))
+                                layout {
+                                    Text(record.createdAt, format: creationFormat).monospacedDigit().layoutPriority(1)
+                                    if record.attachment != nil && record.category == .idea {
+                                        Image(systemName: "paperclip").accessibilityLabel("有附件")
+                                    }
+                                    if let topic {
+                                        Text(topic).lineLimit(1).frame(maxWidth: .infinity,
+                                            alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+                                    }
+                                }.font(.footnote).foregroundStyle(PhonePalette.tertiaryText)
+                            }
+                        }
+                        .padding(.top, 11)
+                        .padding(.bottom, dated ? 0 : 11)
+                        .frame(maxWidth: .infinity, minHeight: dated ? 32 : 44, alignment: .leading)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+                .accessibilityElement(children: .combine)
+                if let date = displayedDate {
+                    let layout = typeSize.isAccessibilitySize
+                        ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
+                        : AnyLayout(HStackLayout(spacing: 8))
+                    layout {
+                        if canSchedule {
+                            Button(action: schedule) { deadline(date) }
+                                .buttonStyle(PhonePressStyle()).layoutPriority(1)
+                                .accessibilityLabel("修改日期")
+                                .accessibilityValue(Capture.exactDeadlineLabel(for: date, calendar: calendar) + record.deadlineSuffix
+                                    + (record.taskRecurrence == nil ? "" : "，重复"))
+                                .accessibilityIdentifier("phoneListTaskDate")
+                        } else {
+                            deadline(date)
+                        }
+                        if let topic {
+                            Button(action: open) {
+                                Text(topic).font(.footnote)
+                                    .foregroundStyle(PhonePalette.tertiaryText)
+                                    .lineLimit(1)
+                                    .frame(maxWidth: .infinity, minHeight: 44,
+                                           alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+                                    .contentShape(Rectangle())
+                            }
+                            .buttonStyle(PhonePressStyle())
+                            .accessibilityLabel("分类，" + topic)
+                        }
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if canSchedule && !dated {
+                Button(action: schedule) {
+                    Image(systemName: "calendar.badge.plus")
+                        .font(.system(size: 15))
+                        .foregroundStyle(PhonePalette.tertiaryText)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(PhonePressStyle())
+                .padding(.trailing, -12)
+                .accessibilityLabel("设置日期")
+                .accessibilityIdentifier("phoneListTaskDate")
+            }
+        }
+        .padding(.leading, 2)
+        .padding(.trailing, 14)
+    }
+
+    private var creationFormat: Date.FormatStyle {
+        if calendar.isDate(record.createdAt, inSameDayAs: now) ||
+            calendar.date(byAdding: .day, value: -1, to: now).map({ calendar.isDate(record.createdAt, inSameDayAs: $0) }) == true {
+            return .dateTime.hour().minute()
+        }
+        return memoDateFormat(for: QuickMemoPeriod.containing(record.createdAt, now: now, calendar: calendar))
+    }
+
+    private func memoDateFormat(for period: QuickMemoPeriod) -> Date.FormatStyle {
+        switch period {
+        case .today, .yesterday: .dateTime.hour().minute()
+        case .week: .dateTime.weekday(.wide)
+        case .month, .recentMonth: .dateTime.month().day()
+        case .year: .dateTime.year().month().day()
+        }
+    }
+
+    private func deadline(_ day: Date) -> some View {
+        let overdue = !muted && day < calendar.startOfDay(for: now)
+        let label = muted && !justCompleted ? Capture.deadlineLabel(for: day)
+            : Capture.relativeDeadlineLabel(for: day, today: now, calendar: calendar) + record.deadlineSuffix
+        return HStack(spacing: 8) {
+            Text(label).monospacedDigit()
+            if record.taskRecurrence != nil && (!muted || justCompleted) {
+                Image(systemName: "repeat").font(.caption)
+                    .foregroundStyle(PhonePalette.tertiaryText).accessibilityHidden(true)
+            }
+        }
+        .font(.footnote)
+        .foregroundStyle(overdue ? PhonePalette.overdue : muted ? PhonePalette.finished : PhonePalette.accent)
+        .frame(minWidth: 52, minHeight: 44, alignment: .leading)
+        .contentShape(Rectangle())
+    }
+}
+
+private struct PhoneRowIcon: View {
+    let record: Capture
+    @State private var thumbnail: UIImage?
+
+    private var image: PhonePreviewImage.Source? {
+        guard record.archivedTaskStatus == nil else { return nil }
+        switch record.attachment {
+        case .image(let data): return .data(data)
+        case .files(let urls):
+            return urls.first { AttachmentFileKind($0) == .image }.map(PhonePreviewImage.Source.file)
+        case nil: return nil
+        }
+    }
+
+    var body: some View {
+        Group {
+            if let thumbnail {
+                Image(uiImage: thumbnail).resizable().scaledToFill()
+                    .frame(width: 30, height: 30)
+                    .clipShape(.rect(cornerRadius: 6))
+                    .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PhonePalette.line, lineWidth: 0.5) }
+            } else if let symbol = record.phoneListSymbol {
+                Image(systemName: symbol).font(.body.weight(.regular)).foregroundStyle(PhonePalette.icon)
+            } else {
+                record.category.moduleGlyph.glyph(20).foregroundStyle(PhonePalette.icon)
+            }
+        }
+        .task(id: image) {
+            thumbnail = nil
+            guard let image, !Task.isCancelled else { return }
+            let preview = await Task.detached(priority: .utility) { image.thumbnail(maxPixels: 100) }.value
+            if !Task.isCancelled { thumbnail = preview }
+        }
+    }
+}
+
+struct PhoneScheduleSheet: View {
+    let useAutomatic: (() -> Void)?
+    let save: (TaskSchedule, TaskSchedule) -> Bool
+    @State private var initial: TaskSchedule
+    @State private var day: Date
+    @State private var precision: CaptureDeadlinePrecision
+    @State private var clock: Date
+    @State private var recurrence: TaskRecurrence?
+    @State private var failed = false
+    @State private var confirmClear = false
+    @State private var invalidEnd = false
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    init(initial: TaskSchedule, useAutomatic: (() -> Void)? = nil,
+         save: @escaping (TaskSchedule, TaskSchedule) -> Bool) {
+        self.useAutomatic = useAutomatic
+        self.save = save
+        _initial = State(initialValue: initial)
+        _day = State(initialValue: initial.date ?? Date())
+        _precision = State(initialValue: initial.precision)
+        _recurrence = State(initialValue: initial.recurrence)
+        _clock = State(initialValue: initial.precision == .time ? initial.date ?? Date() : Date())
+    }
+
+    private var options: some View {
+        VStack(spacing: 0) {
+            HStack {
+                Toggle(isOn: Binding(get: { precision == .time }, set: { enabled in
+                    precision = enabled ? .time : .allDay
+                })) {
+                    Label("时间", systemImage: "clock")
+                }.toggleStyle(.switch).fixedSize().accessibilityIdentifier("phoneDueTime")
+                Spacer(minLength: 4)
+                if precision == .time {
+                    DatePicker("时间", selection: $clock, displayedComponents: .hourAndMinute)
+                        .labelsHidden().datePickerStyle(.compact)
+                } else if case .period(let text) = precision {
+                    Button(text, systemImage: "xmark.circle") { precision = .allDay }
+                        .accessibilityLabel("清除时段，当前为" + text)
+                } else {
+                    Text("全天").foregroundStyle(PhonePalette.secondaryText)
+                }
+            }.frame(minHeight: 50)
+            Divider()
+            Menu {
+                if let rule = initial.recurrence, rule != TaskRecurrence(frequency: rule.frequency) {
+                    Button("保留原规则 · " + rule.label) { recurrence = rule }
+                    Divider()
+                }
+                Button("不重复") { recurrence = nil }
+                ForEach(TaskRecurrence.Frequency.allCases, id: \.self) { frequency in
+                    let rule = TaskRecurrence(frequency: frequency)
+                    Button(rule.label) { recurrence = rule }
+                }
+            } label: {
+                HStack {
+                    Label("重复", systemImage: "repeat").foregroundStyle(.primary)
+                    Spacer()
+                    Text(recurrence?.label ?? "不重复")
+                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                }.frame(minHeight: 48).contentShape(Rectangle())
+            }.accessibilityIdentifier("phoneDueRepeat")
+        }.padding(.horizontal, 16).font(.callout)
+            .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    var body: some View {
+        NavigationStack {
+            ScrollView {
+                VStack(spacing: 10) {
+                    let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
+                    layout {
+                        shortcut("今天", symbol: "sun.max", offset: 0)
+                        shortcut("明天", symbol: "sunrise", offset: 1)
+                    }
+                    DatePicker("日期", selection: $day, displayedComponents: .date)
+                        .datePickerStyle(.graphical)
+                        .padding(.horizontal, 6)
+                        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 18))
+                    options
+                    if initial.date != nil || useAutomatic != nil {
+                        layout {
+                            if let useAutomatic {
+                                Button {
+                                    useAutomatic()
+                                    dismiss()
+                                } label: {
+                                    Text("按内容识别日期")
+                                        .frame(maxWidth: .infinity, minHeight: 46)
+                                        .contentShape(Rectangle())
+                                }
+                            }
+                            Button(role: .destructive) {
+                                if initial.recurrence != nil { confirmClear = true } else { apply(nil) }
+                            } label: {
+                                Text(recurrence != nil || initial.recurrence != nil ? "清除日期和重复" : "清除日期")
+                                    .frame(maxWidth: .infinity, minHeight: 46)
+                                    .contentShape(Rectangle())
+                            }
+                        }
+                        .font(.callout)
+                        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                }
+                .padding(.horizontal, 16).padding(.vertical, 10)
+            }
+            .background(PhonePalette.canvas)
+            .navigationTitle("任务日期").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) { Button("确定") { apply(day) } }
+            }
+        }
+        .confirmationDialog("清除日期会同时取消重复。", isPresented: $confirmClear, titleVisibility: .visible) {
+            Button("清除日期和重复", role: .destructive) { apply(nil) }
+            Button("取消", role: .cancel) {}
+        }
+        .alert("日期晚于重复结束日", isPresented: $invalidEnd) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("请选择更早的日期，或先调整重复规则。")
+        }
+        .alert("日期没有保存，请重新打开任务后重试。", isPresented: $failed) {
+            Button("好", role: .cancel) {}
+        }
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(646), .large])
+    }
+
+    private func shortcut(_ title: String, symbol: String, offset: Int) -> some View {
+        Button {
+            let today = calendar.startOfDay(for: Date())
+            if let target = calendar.date(byAdding: .day, value: offset, to: today) { apply(target) }
+        } label: {
+            Label(title, systemImage: symbol)
+                .font(.callout.weight(.medium))
+                .foregroundStyle(PhonePalette.accent)
+                .frame(maxWidth: .infinity, minHeight: 48)
+                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityHint("点按直接保存日期")
+    }
+
+    private func apply(_ date: Date?) {
+        if let date, let end = recurrence?.endDate,
+           calendar.compare(date, to: end, toGranularity: .day) == .orderedDescending {
+            invalidEnd = true
+            return
+        }
+        let selected = date.map { precision.date(on: $0, clock: clock, calendar: calendar) }
+        let next = TaskSchedule(date: selected, precision: precision, recurrence: recurrence)
+        if save(next, initial) { dismiss() } else { failed = true }
+    }
+}
+
+struct PhoneMoveSheet: View {
+    let record: Capture
+    let catalog: CaptureBrowseCatalog?
+    let save: (String?) -> Bool
+    @Environment(\.dismiss) private var dismiss
+    @State private var failed = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section { destination(nil, name: record.category == .task ? "未分类" : "待整理") }
+                    .listRowBackground(PhonePalette.surface)
+                ForEach(catalog?.sections[record.category.rawValue] ?? []) { section in
+                    let items = section.items.filter { $0.smart == nil }
+                    if !items.isEmpty {
+                        Section {
+                            ForEach(items) { item in destination(item.id, name: item.name) }
+                        } header: {
+                            if !section.isUngrouped {
+                                Text(section.name)
+                                    .font(.subheadline.weight(.semibold))
+                                    .foregroundStyle(PhonePalette.icon)
+                                    .textCase(nil)
+                            }
+                        }
+                        .listRowBackground(PhonePalette.surface)
+                    }
+                }
+            }
+            .listStyle(.insetGrouped)
+            .listSectionSpacing(.compact)
+            .scrollContentBackground(.hidden)
+            .background(PhonePalette.canvas)
+            .navigationTitle(record.category == .idea ? "移至主题" : "移至分类")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } } }
+        }
+        .alert("记录或分类可能已更改，请重新选择。", isPresented: $failed) {
+            Button("好", role: .cancel) {}
+        }
+        .presentationDetents([.medium, .large])
+    }
+
+    private func destination(_ id: String?, name: String) -> some View {
+        let selected = catalog?.topicID(for: record) == id
+        return Button {
+            if selected || save(id) { dismiss() } else { failed = true }
+        } label: {
+            HStack(spacing: 10) {
+                PhoneCategoryLabel(name: name, symbol: id == nil ? "tray" : "folder", active: selected)
+                Spacer(minLength: 4)
+                if selected {
+                    Image(systemName: "checkmark").font(.callout.weight(.semibold))
+                        .foregroundStyle(PhonePalette.accent).accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 46)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .listRowInsets(EdgeInsets(top: 2, leading: 16, bottom: 2, trailing: 16))
+        .accessibilityLabel(name)
+        .accessibilityIdentifier("phoneMove-" + (id ?? "unfiled"))
+        .accessibilityAddTraits(selected ? .isSelected : [])
+    }
+}
+
+// The drawer and move sheet share the same icon column, including imported emoji names.
+private struct PhoneCategoryLabel: View {
+    let name: String
+    let symbol: String
+    let active: Bool
+    var filter: InboxSmartFilter? = nil
+    var module: NevenModule? = nil
+    @Environment(\.calendar) private var calendar
+    @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 18
+
+    private var leadingEmoji: Character? {
+        guard filter == nil, let first = name.first,
+              first.unicodeScalars.contains(where: {
+                  $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3
+              }) else { return nil }
+        return first
+    }
+
+    var body: some View {
+        let emoji = leadingEmoji
+        let title = emoji == nil ? name : String(name.dropFirst()).trimmingCharacters(in: .whitespaces)
+        HStack(spacing: 11) {
+            Group {
+                if let emoji {
+                    Text(String(emoji)).font(.system(size: glyphSize))
+                } else if filter == .taskToday || filter == .ideaToday || filter == .collectionToday || filter == .taskNextSeven || filter == .taskUndated {
+                    TimelineView(.everyMinute) { _ in calendarGlyph }
+                } else if let glyph = module ?? filter?.moduleGlyph {
+                    glyph.glyph(glyphSize * 1.12, selected: active)
+                } else {
+                    Image(systemName: symbol)
+                        .font(.system(size: glyphSize, weight: .regular))
+                }
+            }
+            .foregroundStyle(active ? PhonePalette.accent : PhonePalette.icon)
+            .frame(width: glyphSize * 1.3, height: glyphSize * 1.3)
+            .accessibilityHidden(true)
+            if !title.isEmpty {
+                Text(title)
+                    .font(.body.weight(active ? .semibold : .regular))
+                    .foregroundStyle(active ? PhonePalette.accent : PhonePalette.ink)
+                    .multilineTextAlignment(.leading)
+            }
+        }
+    }
+
+    private var calendarGlyph: some View {
+        VStack(spacing: 0) {
+            Rectangle().frame(height: 1.4).padding(.top, glyphSize * 0.2)
+            Group {
+                if filter == .taskToday || filter == .ideaToday || filter == .collectionToday {
+                    Text(String(calendar.component(.day, from: .now)))
+                } else if filter == .taskNextSeven {
+                    HStack(spacing: 0) {
+                        Text("7")
+                        Image(systemName: "arrow.right").font(.system(size: glyphSize * 0.38, weight: .bold))
+                    }
+                } else {
+                    Image(systemName: "minus")
+                }
+            }
+            .font(.system(size: glyphSize * 0.5, weight: .bold, design: .rounded))
+            .lineLimit(1)
+            .frame(maxHeight: .infinity)
+        }
+        .frame(width: glyphSize, height: glyphSize)
+        .overlay { RoundedRectangle(cornerRadius: glyphSize * 0.24).strokeBorder(lineWidth: 1.5) }
+    }
+}
+
+private func phoneDrawerDismissGesture(close: @escaping () -> Void) -> some Gesture {
+    DragGesture(minimumDistance: 20).onEnded { drag in
+        if drag.translation.width < -42 && -drag.translation.width > abs(drag.translation.height) * 1.5 {
+            close()
+        }
+    }
+}
+
+private struct DrawerFrames: PreferenceKey {
+    static let defaultValue: [String: CGRect] = [:]
+    static func reduce(value: inout [String: CGRect], nextValue: () -> [String: CGRect]) {
+        value.merge(nextValue(), uniquingKeysWith: { _, new in new })
+    }
+}
+
+private struct PhoneCategoryDrawer: View {
+    let sync: CaptureFolderSync
+    @Namespace private var drawerSpace
+    @State private var frames: [String: CGRect] = [:]
+    @GestureState private var drag: (id: String, location: CGPoint)?
+
+    private struct Row: Identifiable {
+        let section: InboxClassificationSection
+        let item: InboxClassificationItem?
+        let frame: CGRect
+        var id: String { item?.id ?? section.id }
+        var title: String { item?.name ?? section.name }
+    }
+    private struct Slot {
+        let section: String?
+        let before: String?
+        let y: CGFloat
+    }
+    private var rows: [Row] {
+        sections.flatMap { section -> [Row] in
+            var list: [Row] = []
+            if let frame = frames[section.id] { list.append(Row(section: section, item: nil, frame: frame)) }
+            for item in section.items {
+                if let frame = frames[item.id] { list.append(Row(section: section, item: item, frame: frame)) }
+            }
+            return list
+        }
+    }
+
+    private func measured<V: View>(_ row: V, section: InboxClassificationSection, item: String? = nil) -> some View {
+        let key = item ?? section.id
+        return row.id(key)
+            .opacity(drag?.id == key ? 0.56 : 1)
+            .background(drag?.id == key ? PhonePalette.selection : Color.clear, in: RoundedRectangle(cornerRadius: 12))
+            .background {
+            GeometryReader { proxy in
+                Color.clear.preference(key: DrawerFrames.self, value: [key: proxy.frame(in: .named(drawerSpace))])
+            }
+        }
+    }
+
+    private func slot(_ source: Row, y: CGFloat) -> Slot? {
+        var slots: [Slot] = []
+        let visible = rows
+        for section in sections {
+            let group = visible.filter { $0.section.id == section.id }
+            guard let first = group.first, let last = group.last else { continue }
+            if source.item == nil {
+                guard !section.isOverview, !section.isUngrouped else { continue }
+                slots.append(Slot(section: nil, before: section.id, y: first.frame.minY))
+                if section.id == sections.last?.id {
+                    slots.append(Slot(section: nil, before: nil, y: last.frame.maxY))
+                }
+            } else {
+                guard section.id == source.section.id || (source.item?.smart == nil && !section.reserved) else { continue }
+                for row in group where row.item != nil {
+                    slots.append(Slot(section: section.id, before: row.id, y: row.frame.minY))
+                }
+                slots.append(Slot(section: section.id, before: nil, y: last.frame.maxY))
+            }
+        }
+        guard let nearest = slots.min(by: { abs($0.y - y) < abs($1.y - y) }),
+              abs(nearest.y - y) < (source.item == nil ? .infinity : 54) else { return nil }
+        return nearest
+    }
+
+    private func iconLayer(_ size: CGSize, proxy: ScrollViewProxy) -> some View {
+        let visible = rows
+        let edge = drag.map { $0.location.y < 36 ? -1 : ($0.location.y > size.height - 36 ? 1 : 0) } ?? 0
+        return ZStack(alignment: .topLeading) {
+            ForEach(visible) { row in
+                if row.item != nil || !row.section.isOverview {
+                    Color.clear.frame(width: 46, height: row.frame.height)
+                        .contentShape(Rectangle())
+                        .highPriorityGesture(DragGesture(minimumDistance: 4, coordinateSpace: .named(drawerSpace))
+                            .updating($drag) { value, state, _ in state = (row.id, value.location) }
+                            .onEnded { value in
+                                let point = value.location
+                                guard let category = page.category, point.x >= 0, point.x <= size.width,
+                                      point.y >= 0, point.y <= size.height, let dest = slot(row, y: point.y) else { return }
+                                if sync.reorderSidebar(row.id, in: category, section: dest.section, before: dest.before) {
+                                    if let to = dest.section { visibility[to] = true }
+                                    UISelectionFeedbackGenerator().selectionChanged()
+                                }
+                            })
+                        .onTapGesture {
+                            if let item = row.item { select(item.id) }
+                            else { visibility[row.id] = !(visibility[row.id] ?? (!row.section.collapsed || row.section.items.contains { $0.id == selected })) }
+                        }
+                        .position(x: row.frame.minX + 22, y: row.frame.midY)
+                }
+            }
+            if let drag, let source = visible.first(where: { $0.id == drag.id }) {
+                let y = drag.location.y
+                if let target = slot(source, y: y) {
+                    Capsule().fill(PhonePalette.accent).frame(width: size.width - 36, height: 2)
+                        .overlay(alignment: .leading) { Circle().fill(PhonePalette.accent).frame(width: 7, height: 7) }
+                        .position(x: size.width / 2, y: max(4, min(size.height - 4, target.y)))
+                }
+                Text(source.title).font(.callout.weight(.semibold)).lineLimit(1)
+                    .foregroundStyle(.white).padding(.horizontal, 14).padding(.vertical, 8)
+                    .background(PhonePalette.accent, in: Capsule()).shadow(radius: 3, y: 2)
+                    .frame(maxWidth: size.width * 0.6)
+                    .position(x: size.width * 0.58, y: max(22, min(size.height - 22, y < 52 ? y + 32 : y - 32)))
+                    .allowsHitTesting(false)
+            }
+        }.frame(width: size.width, height: size.height, alignment: .topLeading)
+            .clipped().accessibilityHidden(true)
+            .task(id: edge) {
+                guard edge != 0 else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(230)) } catch { return }
+                    let next = edge < 0 ? rows.last { $0.frame.minY < -1 } : rows.first { $0.frame.maxY > size.height + 1 }
+                    guard let next else { return }
+                    proxy.scrollTo(next.id, anchor: edge < 0 ? .top : .bottom)
+                }
+            }
+    }
+
+    let page: PhonePage
+    let sections: [InboxClassificationSection]
+    let selected: String?
+    let counts: [String: Int]
+    @Binding var visibility: [String: Bool]
+    @Binding var moduleOrder: String
+    let close: () -> Void
+    let selectPage: (PhonePage) -> Void
+    let select: (String) -> Void
+    @AccessibilityFocusState private var headingFocused: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var title: String { page == .idea ? "笔记主题" : page.title + "分类" }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Text(title)
+                    .font(.title2.bold())
+                    .foregroundStyle(PhonePalette.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($headingFocused)
+                ScrollViewReader { proxy in
+                ScrollView {
+                    VStack(spacing: 0) {
+                    ForEach(sections) { section in
+                        let containsSelection = section.items.contains { $0.id == selected }
+                        let expanded = section.isUngrouped || (visibility[section.id] ?? (containsSelection || !section.collapsed))
+                        if !section.isUngrouped {
+                            measured(Button {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
+                                    visibility[section.id] = !expanded
+                                }
+                            } label: {
+                                HStack(spacing: 8) {
+                                    if !section.id.hasSuffix(".overview") {
+                                        Image(systemName: expanded ? "folder.fill" : "folder")
+                                            .font(.subheadline)
+                                            .accessibilityHidden(true)
+                                    }
+                                    Text(section.name)
+                                        .multilineTextAlignment(.leading)
+                                    Spacer(minLength: 4)
+                                    PhoneDisclosure(expanded: expanded)
+                                        .accessibilityHidden(true)
+                                }
+                                .font(.subheadline.weight(.semibold))
+                                .foregroundStyle(!expanded && containsSelection ? PhonePalette.accent : PhonePalette.icon)
+                                .padding(.horizontal, 12)
+                                .frame(minHeight: 44)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain), section: section)
+                            .accessibilityAddTraits(.isHeader)
+                            .accessibilityValue(expanded ? "已展开" : "已折叠")
+                        }
+                        if expanded {
+                            ForEach(section.items) { item in
+                                measured(categoryRow(item), section: section, item: item.id)
+                            }
+                            Color.clear.frame(height: 12).accessibilityHidden(true)
+                        }
+                    }
+                }
+                    .padding(.horizontal, 16).padding(.top, 2)
+                }
+                .onPreferenceChange(DrawerFrames.self) { frames = $0 }
+                .overlay { GeometryReader { geo in iconLayer(geo.size, proxy: proxy) } }
+                .coordinateSpace(name: drawerSpace)
+                .id(page)
+                }
+            }
+            .simultaneousGesture(phoneDrawerDismissGesture(close: close))
+
+            PhoneModuleBar(order: $moduleOrder, selection: page, showsTitle: true, select: selectPage)
+            .padding(.vertical, 8)
+        }
+        .frame(maxHeight: .infinity)
+        .background(PhonePalette.drawer, ignoresSafeAreaEdges: .vertical)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(PhonePalette.line).frame(width: 1).ignoresSafeArea(.container, edges: .vertical)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, close)
+        .onAppear { headingFocused = true }
+    }
+
+    private func categoryRow(_ item: InboxClassificationItem) -> some View {
+        let active = selected == item.id
+        let count = counts[item.id, default: 0]
+        return Button {
+            select(item.id)
+        } label: {
+            HStack(spacing: 8) {
+                PhoneCategoryLabel(name: item.name, symbol: item.symbol, active: active, filter: item.smart)
+                    .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
+                Spacer(minLength: 4)
+                if count > 0 {
+                    Text(count, format: .number).font(.subheadline).monospacedDigit().lineLimit(1)
+                        .layoutPriority(1)
+                        .foregroundStyle(active ? PhonePalette.accent : PhonePalette.secondaryText)
+                        .accessibilityHidden(true)
+                }
+            }
+            .padding(.horizontal, 12)
+            .padding(.vertical, 6)
+            .frame(minHeight: 46)
+            .background(active ? PhonePalette.selection : .clear, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(PhonePressStyle())
+        .padding(.vertical, 1)
+        .accessibilityLabel(item.name)
+        .accessibilityValue("\(count) 条")
+        .accessibilityAddTraits(active ? .isSelected : [])
+        .accessibilityIdentifier("phoneCategory-" + item.id)
+    }
+}
+
+enum PhonePalette {
+    static let canvas = adaptive(light: 0xf4f3ef, dark: 0x151516)
+    static let surface = adaptive(light: 0xffffff, dark: 0x222224)
+    static let drawer = adaptive(light: 0xf9f8f5, dark: 0x19191b)
+    static let selection = adaptive(light: 0xeceef6, dark: 0x30384f)
+    static let line = adaptive(light: 0xe7e6e2, dark: 0x39393b)
+    static let accent = adaptive(light: 0x395ddd, dark: 0x93adff)
+    static let onAccent = adaptive(light: 0xffffff, dark: 0x101d35)
+    static let action = adaptive(light: 0x4c74fa, dark: 0x476cec)
+    static let overdue = adaptive(light: 0xc54e3a, dark: 0xff9780)
+    static let icon = adaptive(light: 0x646560, dark: 0xbfbfbb)
+    static let finished = adaptive(light: 0x6b6c69, dark: 0x99999c)
+    static let ink = adaptive(light: 0x1c1d21, dark: 0xf8f7f3)
+    static let secondaryText = adaptive(light: 0x62635f, dark: 0xc4c4c0)
+    static let tertiaryText = adaptive(light: 0x70716d, dark: 0xaaa9a6)
+    static let checkOutline = adaptive(light: 0x94958f, dark: 0x949595)
+    static let tabSelection = adaptive(light: 0xebeae6, dark: 0x3a3a3b)
+
+    private static func adaptive(light: UInt32, dark: UInt32) -> Color {
+        Color(uiColor: UIColor { traits in
+            let rgb = traits.userInterfaceStyle == .dark ? dark : light
+            return UIColor(red: CGFloat((rgb >> 16) & 255) / 255, green: CGFloat((rgb >> 8) & 255) / 255,
+                           blue: CGFloat(rgb & 255) / 255, alpha: 1)
+        })
+    }
+}
+
+private extension Capture {
+    private var phoneBareLink: URL? {
+        let title = phoneTitle
+        guard !title.contains(where: \.isWhitespace), let url = URL(string: title), url.host != nil,
+              ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
+        return url
+    }
+
+    var phoneListTitle: String {
+        if let host = phoneBareLink?.host { return host }
+        return phoneTitle.split(whereSeparator: \.isNewline).joined(separator: " ")
+    }
+
+    var phoneListDate: Date? {
+        guard category == .task, archivedTaskStatus == nil else { return nil }
+        return completed ? taskCompletedAt ?? dueDate : dueDate
+    }
+
+    var phoneListSymbol: String? {
+        if archivedTaskStatus != nil { return "archivebox" }
+        if category == .collection {
+            if case .files(let urls) = attachment, let first = urls.first {
+                switch AttachmentFileKind(first) {
+                case .image: return "photo"
+                case .video: return "film"
+                case .audio: return "waveform"
+                case .document: return "doc.text"
+                }
+            }
+            if attachment != nil { return "photo" }
+            if phonePreviewURL != nil { return "globe" }
+        }
+        return nil
+    }
+
+    var phoneListSummary: String? {
+        if let status = archivedTaskStatus { return status.label }
+        if let bareLink = phoneBareLink, bareLink.path.count > 1 { return bareLink.path }
+        let title = phoneListTitle
+        let titlePrefix = title.hasSuffix("…") ? String(title.dropLast()) : title
+        let summary = phoneBody.split(whereSeparator: \.isNewline).lazy
+            .prefix { $0.trimmingCharacters(in: .whitespaces) != "### 滴答清单迁移" }
+            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #"^(?:#{1,6}|[-*+>])\s+(?:\[[ xX]\]\s+)?"#, with: "", options: .regularExpression) }
+            .first { !$0.isEmpty && !$0.hasPrefix(titlePrefix) }
+        let host = link?.host ?? (category == .collection ? phonePreviewURL?.host : nil)
+        return summary ?? (host == title ? nil : host)
+            ?? (attachment?.title == title ? nil : attachment?.title)
+    }
+}
+
+// Fired only from successful local actions, never from a sync or a draft write.
+@MainActor
+enum PhoneFeedback {
+    static func confirm() {
+        UIImpactFeedbackGenerator(style: .light).impactOccurred(intensity: 0.6)
+    }
+}
+
+private struct PhoneWatchVoiceSheet: View {
+    @ObservedObject var inbox: PhoneWatchVoiceInbox
+    @StateObject private var preview = PhoneVoicePreview()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scenePhase
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var busy: Bool { inbox.isProcessing || inbox.activeID != nil }
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if inbox.pendingItems.isEmpty {
+                    Label(inbox.status, systemImage: "waveform")
+                } else {
+                    Section {
+                        ForEach(inbox.pendingItems) { item in
+                            recording(item)
+                        }
+                    } header: {
+                        HStack(spacing: 12) {
+                            Text("\(inbox.pendingItems.count) 条待处理")
+                            Spacer(minLength: 0)
+                            Button {
+                                preview.stop()
+                                inbox.retryPending()
+                            } label: {
+                                Text("重试全部").frame(minHeight: 44).contentShape(Rectangle())
+                            }
+                            .disabled(busy)
+                        }
+                        .font(.subheadline)
+                    } footer: {
+                        Text("转写成功后，文字存入笔记，录音自动移除。")
+                    }
+                }
+                if UIApplication.shared.backgroundRefreshStatus != .available {
+                    Section("后台接收受限") {
+                        Text(ProcessInfo.processInfo.isLowPowerModeEnabled
+                             ? "低电量模式可能推迟手表录音转写。"
+                             : "请在「设置 → 通用 → 后台 App 刷新」中允许 Neven 后台接收录音。")
+                        if let settings = URL(string: UIApplication.openSettingsURLString) {
+                            Link("打开 Neven 设置", destination: settings)
+                        }
+                    }
+                }
+                Section("表盘入口") {
+                    Text("长按表盘，点「编辑」，在复杂功能里选择「Neven 录音」。第一次开录时允许使用麦克风。")
+                }
+            }
+            .navigationTitle("手表录音")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { preview.stop(); dismiss() }
+                }
+            }
+        }
+        .tint(PhonePalette.accent)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
+        .presentationDragIndicator(.visible)
+        .onReceive(inbox.$isProcessing) { value in if value { preview.stop() } }
+        .onChange(of: inbox.pendingItems.map(\.id)) { _, ids in
+            if let id = preview.playingID, !ids.contains(id) { preview.stop() }
+        }
+        .onChange(of: scenePhase) { _, phase in if phase != .active { preview.stop() } }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
+            preview.stop()
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.routeChangeNotification)
+            .receive(on: RunLoop.main)) { change in
+            if change.userInfo?[AVAudioSessionRouteChangeReasonKey] as? UInt == AVAudioSession.RouteChangeReason.oldDeviceUnavailable.rawValue {
+                preview.stop()
+            }
+        }
+        .onDisappear { preview.stop() }
+    }
+
+    @ViewBuilder
+    private func recording(_ item: WatchVoiceRecording) -> some View {
+        let id = item.id
+        let timestamp = item.startedAt.formatted(date: .numeric, time: .standard)
+        let playing = preview.playingID == id
+        let details = VStack(alignment: .leading, spacing: 3) {
+            Text(timestamp).font(.subheadline.weight(.medium)).monospacedDigit()
+            Text(inbox.issueLabel(for: id)).font(.footnote).foregroundStyle(PhonePalette.icon)
+            if preview.failedID == id {
+                Text("暂时无法播放").font(.footnote).foregroundStyle(PhonePalette.overdue)
+            }
+        }
+        let play = Button {
+            guard !busy else { return }
+            preview.toggle(id, url: inbox.audioURL(for: id))
+        } label: {
+            Image(systemName: playing ? "stop.circle.fill" : "play.circle.fill")
+                .font(.title)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel((playing ? "停止试听 " : "试听 ") + timestamp)
+        let retry = Button {
+            preview.stop()
+            inbox.retry(id)
+        } label: {
+            Group {
+                if inbox.activeID == id { ProgressView() }
+                else { Text("重试").font(.subheadline) }
+            }
+            .frame(minWidth: 44, minHeight: 44)
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel((inbox.activeID == id ? "处理中 " : "重试 ") + timestamp)
+
+        Group {
+            if typeSize.isAccessibilitySize {
+                VStack(alignment: .leading, spacing: 8) {
+                    details
+                    HStack { play; Spacer(); retry }
+                }
+            } else {
+                HStack(spacing: 8) {
+                    play
+                    details
+                    Spacer(minLength: 0)
+                    retry
+                }
+            }
+        }
+        .buttonStyle(.borderless)
+        .disabled(busy)
+    }
+}
+
+@MainActor
+private final class PhoneVoicePreview: NSObject, ObservableObject, AVAudioPlayerDelegate {
+    @Published private(set) var playingID: UUID?
+    @Published private(set) var failedID: UUID?
+    private var player: AVAudioPlayer?
+
+    func toggle(_ id: UUID, url: URL) {
+        let wasPlaying = id == playingID
+        stop()
+        guard !wasPlaying else { return }
+        guard let audio = try? AVAudioPlayer(contentsOf: url) else { failedID = id; return }
+        audio.delegate = self
+        guard audio.play() else { failedID = id; return }
+        player = audio
+        playingID = id
+    }
+
+    func stop() {
+        guard player != nil || failedID != nil else { return }
+        player?.stop()
+        player = nil
+        playingID = nil
+        failedID = nil
+    }
+
+    nonisolated func audioPlayerDidFinishPlaying(_ player: AVAudioPlayer, successfully flag: Bool) {
+        finished(ObjectIdentifier(player), failed: !flag)
+    }
+
+    nonisolated func audioPlayerDecodeErrorDidOccur(_ player: AVAudioPlayer, error: Error?) {
+        finished(ObjectIdentifier(player), failed: true)
+    }
+
+    private nonisolated func finished(_ token: ObjectIdentifier, failed: Bool) {
+        Task { @MainActor [weak self] in
+            guard let self, let player, ObjectIdentifier(player) == token else { return }
+            let id = playingID
+            stop()
+            if failed { failedID = id }
+        }
+    }
+}
+
+private struct PhoneTrashView: View {
+    @ObservedObject var store: CaptureStore
+    @Environment(\.dismiss) private var dismiss
+    @State private var pending: DeletedCapture?
+    @State private var feedback: String?
+    @State private var failure: String?
+
+    var body: some View {
+        NavigationStack {
+            List {
+                if store.recentlyDeleted.isEmpty {
+                    ContentUnavailableView("最近没有删除的记录", systemImage: "trash")
+                } else {
+                    Section {
+                        ForEach(store.recentlyDeleted) { entry in
+                            HStack(alignment: .center, spacing: 8) {
+                                VStack(alignment: .leading, spacing: 5) {
+                                    Text(entry.record.phoneTitle).lineLimit(2)
+                                    Text(entry.record.category.label + " · " + expiry(entry))
+                                        .font(.caption).foregroundStyle(PhonePalette.secondaryText)
+                                }
+                                Spacer(minLength: 0)
+                                Button {
+                                    report(store.restoreDeleted(entry.id), "已恢复到" + entry.record.category.label)
+                                } label: {
+                                    Text("恢复").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                                }.buttonStyle(.borderless).accessibilityHint(entry.record.phoneTitle)
+                            }
+                            .contentShape(Rectangle())
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                Button(role: .destructive) { pending = entry } label: {
+                                    Label("彻底删除", systemImage: "trash")
+                                }.accessibilityLabel("彻底删除")
+                            }
+                            .contextMenu {
+                                Button(role: .destructive) { pending = entry } label: {
+                                    Label("彻底删除", systemImage: "trash")
+                                }
+                            }
+                        }
+                    } footer: {
+                        Text("本机保留 \(TrashRetention.days) 天，左滑可提前彻底删除。")
+                    }
+                }
+            }
+            .overlay(alignment: .bottom) {
+                if let feedback {
+                    Text(feedback).font(.callout.weight(.medium)).padding(.horizontal, 18)
+                        .padding(.vertical, 12).background(.regularMaterial, in: Capsule()).padding(.bottom, 12)
+                        .allowsHitTesting(false)
+                }
+            }
+            .task(id: feedback) {
+                guard feedback != nil else { return }
+                do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                feedback = nil
+            }
+            .navigationTitle("最近删除")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
+            .alert("彻底删除这条记录？", isPresented: Binding(
+                get: { pending != nil }, set: { if !$0 { pending = nil } }
+            ), presenting: pending) { entry in
+                Button("取消", role: .cancel) {}
+                Button("彻底删除", role: .destructive) {
+                    report(store.purgeDeleted([.init(id: entry.id, updatedAt: entry.deletedAt)]), "已从本机彻底删除")
+                }
+            } message: { entry in
+                Text("「\(entry.record.phoneTitle.prefix(45))」将从本机的最近删除中移除，无法撤销。")
+            }
+            .alert("最近删除", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+                Button("好", role: .cancel) {}
+            } message: { Text(failure ?? "") }
+        }
+    }
+
+    private func expiry(_ entry: DeletedCapture) -> String {
+        let remaining = entry.expiresAt.timeIntervalSinceNow
+        return remaining < 86_400 ? "不足 1 天" : "剩余 \(Int(ceil(remaining / 86_400))) 天"
+    }
+
+    private func report(_ saved: Bool, _ text: String) {
+        if let issue = store.errorMessage {
+            failure = issue
+            store.clearError()
+        } else if saved { feedback = text }
+        else { failure = "操作失败，请重新选择记录。" }
+    }
+}
+
+// Use the system paste control so the clipboard is read only on an
+// explicit tap. Match the rest of the toolbar in light and dark appearances.
+private struct PhoneEntryPaste: UIViewRepresentable {
+    let session: PhoneMarkdownSession
+
+    final class Coordinator: UIResponder {
+        weak var session: PhoneMarkdownSession?
+
+        override func paste(itemProviders: [NSItemProvider]) {
+            guard let provider = itemProviders.first(where: { $0.canLoadObject(ofClass: NSString.self) }) else { return }
+            provider.loadObject(ofClass: NSString.self) { [weak self] value, _ in
+                guard let text = value as? String else { return }
+                Task { @MainActor in self?.session?.insertPlainText(text) }
+            }
+        }
+    }
+
+    func makeCoordinator() -> Coordinator {
+        let target = Coordinator()
+        target.pasteConfiguration = UIPasteConfiguration(forAccepting: NSString.self)
+        return target
+    }
+
+    func makeUIView(context: Context) -> UIPasteControl {
+        let configuration = UIPasteControl.Configuration()
+        configuration.displayMode = .iconOnly
+        configuration.baseForegroundColor = UIColor(PhonePalette.icon)
+        configuration.baseBackgroundColor = UIColor(PhonePalette.surface)
+        let view = UIPasteControl(configuration: configuration)
+        view.target = context.coordinator
+        return view
+    }
+
+    func updateUIView(_ view: UIPasteControl, context: Context) {
+        context.coordinator.session = session
+    }
+}
+
+/// Drafts are local to their original entry point. Only the send button
+/// publishes a record. Dismissing the sheet never queues a sync.
+private struct PhoneEntryDraftFile {
+    private let url: URL
+
+    init(directory: URL, scope: String) {
+        let hash = SHA256.hash(data: Data(scope.utf8)).map { String(format: "%02x", $0) }.joined()
+        url = directory.appendingPathComponent("EntryDrafts").appendingPathComponent(hash + ".json")
+    }
+
+    func load<Draft: Decodable>(_ type: Draft.Type) -> Draft? {
+        guard let data = try? Data(contentsOf: url) else { return nil }
+        return try? JSONDecoder().decode(type, from: data)
+    }
+
+    func write<Draft: Encodable>(_ draft: Draft) throws {
+        try FileManager.default.createDirectory(at: url.deletingLastPathComponent(), withIntermediateDirectories: true)
+        try JSONEncoder().encode(draft).write(to: url, options: [.atomic, .completeFileProtectionUntilFirstUserAuthentication])
+    }
+
+    func clear() throws {
+        if FileManager.default.fileExists(atPath: url.path) { try FileManager.default.removeItem(at: url) }
+    }
+}
+
+/// Native sheet gestures keep the same live editor, insertion point and
+/// keyboard when switching between quick capture and full-height editing.
+private struct PhoneEntryPanel<Content: View, Tools: View>: View {
+    let saveLabel: String
+    let canSave: Bool
+    let save: () -> Void
+    var contentHeight: CGFloat = 56
+    var extraHeight: CGFloat = 0
+    @ViewBuilder let content: () -> Content
+    @ViewBuilder let tools: () -> Tools
+    @State private var expanded = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @ScaledMetric(relativeTo: .body) private var minimumHeight: CGFloat = 44
+
+    private var compact: PresentationDetent {
+        .height(max(minimumHeight, min(192, contentHeight)) + 62 + extraHeight)
+    }
+
+    var body: some View {
+        let small = compact
+        let fullSize = typeSize.isAccessibilitySize
+        VStack(spacing: 4) {
+            content()
+            HStack(spacing: 0) {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack(spacing: 0) {
+                        tools()
+                    }
+                    .font(.system(size: 19, weight: .regular))
+                    .foregroundStyle(PhonePalette.icon)
+                }
+                .scrollBounceBehavior(.basedOnSize)
+                .frame(height: 44)
+                Button(action: save) {
+                    Image(systemName: "arrow.up")
+                        .font(.system(size: 18, weight: .semibold))
+                        .foregroundStyle(.white)
+                        .frame(width: 32, height: 32)
+                        .background(PhonePalette.action.opacity(canSave ? 1 : 0.27), in: Circle())
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(saveLabel)
+                .accessibilityIdentifier("phoneSaveNewRecord")
+                .disabled(!canSave)
+            }
+            .padding(.leading, -10)
+            .padding(.trailing, -5)
+        }
+        .padding(.horizontal, 20)
+        .padding(.top, 18)
+        .padding(.bottom, 2)
+        .overlay(alignment: .top) {
+            if !fullSize {
+                Capsule().fill(.tertiary)
+                    .frame(width: 34, height: 5)
+                    .frame(maxWidth: .infinity, minHeight: 18)
+                    .contentShape(Rectangle())
+                    .accessibilityElement()
+                    .accessibilityLabel("输入区域")
+                    .accessibilityValue(expanded ? "全屏" : "紧凑")
+                    .accessibilityAdjustableAction { direction in
+                        expanded = direction == .increment
+                    }
+            }
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .global).onEnded { gesture in
+            let delta = gesture.translation
+            guard !expanded, !fullSize, delta.height < -42, -delta.height > abs(delta.width) * 1.4 else { return }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { expanded = true }
+        })
+        .presentationDragIndicator(.hidden)
+        .presentationCornerRadius(22)
+        // Offering .large before the first swipe lets the keyboard automatically
+        // fill the screen on focus. Enable native downward resizing once expanded.
+        .presentationDetents(fullSize ? [.large] : expanded ? [small, .large] : [small], selection: Binding(
+            get: { fullSize || expanded ? .large : small },
+            set: { if !fullSize { expanded = $0 == .large } }
+        ))
+        .presentationBackground(PhonePalette.surface)
+    }
+}
+
+private struct PhoneNewEntry: View {
+    let target: PhoneBrowseScope
+    let store: CaptureStore
+    @ObservedObject var sync: CaptureFolderSync
+    let journal: JournalTaskDraft?
+    let onSaved: (Capture) -> Void
+
+    init(target: PhoneBrowseScope, store: CaptureStore, sync: CaptureFolderSync, journal: JournalTaskDraft? = nil,
+         onSaved: @escaping (Capture) -> Void) {
+        self.target = target
+        self.store = store
+        self.sync = sync
+        self.journal = journal
+        self.onSaved = onSaved
+        // "明天" in last week's journal is not a deadline relative to today.
+        _automatic = State(initialValue: journal == nil)
+        _text = State(initialValue: String((journal?.quotation.split(whereSeparator: \.isNewline).first ?? "").prefix(100)))
+    }
+    @StateObject private var files = PhoneAttachmentDraft()
+    @State private var text = ""
+    @State private var date: Date?
+    @State private var automatic = true
+    @State private var precision: CaptureDeadlinePrecision = .allDay
+    @State private var recurrence: TaskRecurrence?
+    @State private var entryID = UUID()
+    @State private var topicID: String?
+    @State private var showToken = false
+    @State private var finished = false
+    @State private var draftError = false
+    @Environment(\.scenePhase) private var phase
+
+    private struct Draft: Codable, Equatable {
+        let id: UUID
+        let text: String
+        let topic: String?
+        let date: Date?
+        let automatic: Bool
+        let precision: CaptureDeadlinePrecision
+        let recurrence: TaskRecurrence?
+        let attachment: CaptureAttachment?
+        let folders: [UUID]
+    }
+
+    private var draft: Draft {
+        Draft(id: entryID, text: text, topic: topicID, date: date, automatic: automatic,
+              precision: precision, recurrence: recurrence, attachment: files.attachment, folders: files.importIDs)
+    }
+
+    private var draftFile: PhoneEntryDraftFile {
+        let scope = journal.map { $0.day + "/" + $0.quotation } ?? target.key
+        return PhoneEntryDraftFile(directory: store.localDirectory, scope: scope)
+    }
+
+    private func persist() {
+        guard initialized, !finished, !files.isImporting else { return }
+        do {
+            if hasContent {
+                try draftFile.write(draft)
+            } else {
+                try draftFile.clear()
+                if files.includesImports { files.discard() }
+            }
+            draftError = false
+        } catch { draftError = true }
+    }
+
+    private func finishDraft() {
+        finished = true
+        try? draftFile.clear()
+    }
+
+    private var match: CaptureClassifier.DeadlineMatch? {
+        guard category == .task, automatic, !text.isEmpty else { return nil }
+        return CaptureClassifier.detectedDeadline(in: text, defaultDay: date)
+    }
+
+    private var proposed: TaskSchedule {
+        if let match {
+            return TaskSchedule(date: match.date, precision: match.precision, recurrence: match.recurrence(in: text))
+        }
+        return TaskSchedule(date: date, precision: precision, recurrence: recurrence)
+    }
+
+    @State private var scheduling = false
+    @State private var countdown = false
+    @State private var failed = false
+    @StateObject private var markdown = PhoneMarkdownSession()
+    @State private var saving = false
+    @Environment(\.dismiss) private var dismiss
+
+    private var category: CaptureCategory { target.page.category?.unified ?? .idea }
+    private var hasContent: Bool {
+        !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty || files.attachment != nil
+    }
+
+    @State private var initialized = false
+
+    private var extraHeight: CGFloat {
+        (files.attachment == nil ? 0 : 76) + (link == nil ? 0 : 60) +
+        (files.failure == nil && !draftError ? 0 : 44)
+    }
+
+    private var prompt: String {
+        switch category {
+        case .task: "准备做什么？"
+        case .collection: "粘贴链接或添加收藏内容"
+        case .idea: "写下笔记…"
+        case .memo: "记一笔…"
+        }
+    }
+
+    private var link: URL? {
+        category == .collection && !text.isEmpty ? CaptureClassifier.foundLink(in: text) : nil
+    }
+
+    private var topics: [InboxClassificationItem] {
+        target.sections.flatMap(\.items).filter { $0.smart == nil }
+    }
+
+    private var destination: some View {
+        let selected = topics.first { $0.id == topicID }
+        return Menu {
+            Picker("保存位置", selection: $topicID) {
+                Text(category == .task ? "未分类" : "待整理").tag(nil as String?)
+                ForEach(topics) { item in Text(item.name).tag(Optional(item.id)) }
+            }
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "folder")
+                if let selected, category != .task {
+                    Text(selected.name).font(.footnote).lineLimit(1).frame(maxWidth: 88)
+                }
+            }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }.accessibilityLabel("保存位置").accessibilityValue(selected?.name ?? (category == .task ? "未分类" : "待整理"))
+            .accessibilityIdentifier("phoneEntryTopic")
+    }
+
+    @ViewBuilder private var entryTools: some View {
+        if category == .task {
+            let suggested = proposed
+            Button { markdown.dismissKeyboard(); scheduling = true } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: suggested.recurrence == nil ? "calendar" : "repeat")
+                    if let dateLabel = suggested.label {
+                        Text(dateLabel).font(.subheadline.weight(.medium)).fixedSize()
+                    }
+                }
+                .padding(.horizontal, 10)
+                .frame(minWidth: 44, minHeight: 44)
+                .contentShape(Rectangle())
+            }
+            .accessibilityLabel("任务日期")
+            .accessibilityValue([suggested.label ?? (automatic ? "自动识别" : "无日期"),
+                                 suggested.recurrence?.label].compactMap { $0 }.joined(separator: "，"))
+            .accessibilityIdentifier("phoneEntryDate")
+            .foregroundStyle(suggested.date == nil ? PhonePalette.icon : PhonePalette.accent)
+            if suggested.precision == .time && PhoneTodayActivity.canCountDown(suggested.date) {
+                Button { countdown.toggle() } label: {
+                    Image(systemName: countdown ? "timer.circle.fill" : "timer").frame(width: 44, height: 44)
+                }
+                .foregroundStyle(countdown ? PhonePalette.accent : PhonePalette.icon)
+                .accessibilityLabel(countdown ? "取消灵动岛倒计时" : "保存后开启灵动岛倒计时")
+                .accessibilityIdentifier("phoneEntryCountdown")
+            }
+        }
+        if category == .collection {
+            PhoneEntryPaste(session: markdown)
+                .frame(width: 44, height: 44)
+                .accessibilityLabel("粘贴链接或文字")
+                .accessibilityIdentifier("phoneEntryPaste")
+        }
+        PhoneMarkdownFormatMenu(session: markdown, includeLists: category != .idea, prepare: {})
+            .accessibilityIdentifier("phoneNewRecordFormat")
+        if category == .idea {
+            Menu {
+                PhoneListFormatActions { markdown.apply($0) }
+            } label: {
+                Image(systemName: "list.bullet").frame(width: 44, height: 44).contentShape(Rectangle())
+            }
+            .disabled(markdown.isSource)
+            .accessibilityLabel("列表")
+            .accessibilityIdentifier("phoneNewRecordList")
+        }
+        PhoneAttachmentButton(draft: files, directory: store.localDirectory, iconOnly: true,
+                              allowsCamera: true, prepare: { markdown.dismissKeyboard() }, resumeEditing: { markdown.focus() })
+        destination.foregroundStyle(topicID == nil ? PhonePalette.icon : PhonePalette.accent)
+    }
+
+    var body: some View {
+        PhoneEntryPanel(saveLabel: "保存" + category.label, canSave: hasContent && !files.isImporting,
+                        save: save, contentHeight: text.isEmpty ? 44 : markdown.height, extraHeight: extraHeight) {
+            PhoneMarkdownEditor(text: $text, session: markdown, isMemo: false,
+                                autoFocus: true, placeholder: prompt, compact: true,
+                                deadlineToken: match.map { String(text[$0.range]) },
+                                onDeadlineTap: { showToken = true })
+                .accessibilityLabel(category.label + "内容")
+                .accessibilityIdentifier("phoneNewRecordText")
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+            if let error = files.failure ?? (draftError ? "草稿未写入，请先保存" : nil) {
+                Text(error).font(.caption).foregroundStyle(PhonePalette.overdue).lineLimit(2)
+            }
+            if let link { EntryLinkCard(url: link).id(link) }
+            if let attachment = files.attachment {
+                PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
+                                       editing: true, busy: files.isImporting, remove: files.remove)
+                    .frame(height: 72)
+            }
+        } tools: {
+            entryTools
+        }
+        .disabled(saving)
+        .onChange(of: proposed.date) { _, date in
+            if !PhoneTodayActivity.canCountDown(date) { countdown = false }
+        }
+        .interactiveDismissDisabled(saving || files.isImporting || draftError)
+        .onAppear {
+            guard !initialized else { return }
+            initialized = true
+            topicID = target.item.flatMap { $0.smart == nil ? $0.id : nil }
+            if let saved = draftFile.load(Draft.self), !store.hasProcessed(saved.id) {
+                entryID = saved.id
+                text = saved.text
+                topicID = topics.first { $0.id == saved.topic }?.id
+                date = saved.date
+                precision = saved.precision
+                automatic = saved.automatic
+                recurrence = saved.recurrence
+                files.restore(saved.attachment, ids: saved.folders, directory: store.localDirectory)
+                return
+            }
+            guard journal == nil else { return }
+            let filter = target.time ?? target.item?.smart
+            let today = target.calendar.startOfDay(for: Date())
+            if filter == .taskToday { date = today }
+            if filter == .taskNextSeven || filter == .taskTomorrow { date = target.calendar.date(byAdding: .day, value: 1, to: today) }
+            if filter == .taskUndated { automatic = false }
+        }
+        .task(id: draft) {
+            do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
+            persist()
+        }
+        .onChange(of: phase) { _, next in if next != .active { persist() } }
+        .onChange(of: markdown.focused) { _, focused in if !focused { persist() } }
+        .onDisappear { persist() }
+        .confirmationDialog("已识别任务日期", isPresented: $showToken) {
+            Button("修改日期和时间") { markdown.dismissKeyboard(); scheduling = true }
+            Button("作为普通文字") { automatic = false; date = nil; precision = .allDay; recurrence = nil; markdown.focus() }
+            Button("取消", role: .cancel) {}
+        }
+        .sheet(isPresented: $scheduling, onDismiss: { markdown.focus() }) {
+            PhoneScheduleSheet(initial: proposed, useAutomatic: {
+                date = nil; automatic = true; precision = .allDay; recurrence = nil
+            }) { next, _ in
+                date = next.date; automatic = false; precision = next.precision; recurrence = next.recurrence
+                return true
+            }
+        }
+        .alert("保存失败，内容已保留，请重试", isPresented: $failed) { Button("好") {} }
+    }
+
+    private func save() {
+        guard !saving else { return }
+        saving = true
+        markdown.flush { ready in
+            saving = false
+            guard ready else { failed = true; return }
+            commit()
+        }
+    }
+
+    private func commit() {
+        let kind = category.kind(for: text, hasAttachment: files.attachment != nil)
+        let topic = topics.first { $0.id == topicID }?.id
+        var body = CaptureMarkdown.titleAndBody(text)
+        if let journal {
+            let details = [body?.markdown ?? "", journal.markdown].filter { !$0.isEmpty }.joined(separator: "\n\n")
+            let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            body = (body?.title ?? (plain.isEmpty ? files.attachment?.title ?? "日记任务" : plain), details)
+        }
+        guard let record = store.add(text, id: entryID, kindOverride: kind, attachment: files.attachment,
+                                     inferDueDate: category == .task && automatic, fallbackDueDate: date, fallbackPrecision: precision,
+                                     taskRecurrence: recurrence, formattedBody: body, topicID: topic,
+                                     quickMemoText: category == .idea ? text : nil,
+                                     origin: journal == nil ? .phoneInput : .journalTask)
+        else { failed = true; return }
+        finishDraft()
+        if countdown, record.deadlinePrecision == .time, PhoneTodayActivity.canCountDown(record.dueDate) {
+            PhoneTodayActivity.shared.toggleCountdown(record)
+        }
+        files.finish(keeping: record.attachment)
+        onSaved(record)
+        dismiss()
+    }
+}
+
+private struct PhoneInsightButton: View {
+    var cueKey: String?
+    var pageTitle = ""
+    var cue: () -> String? = { nil }
+    let action: () -> Void
+    @State private var caption: String?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @Environment(\.scenePhase) private var phase
+    @MainActor private static let history = PhoneInsightCue.History()
+
+    var body: some View {
+        Button {
+            caption = nil
+            action()
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: "sparkles")
+                    .symbolEffect(.bounce, options: .nonRepeating, value: !reduceMotion && caption != nil)
+                if let caption {
+                    Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
+                        .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .trailing)))
+                }
+            }
+            .fixedSize(horizontal: true, vertical: false)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: caption)
+        }
+        .tint(PhonePalette.accent)
+        .accessibilityLabel(caption.map { "Neven AI，" + $0 } ?? "Neven AI")
+        .accessibilityIdentifier("phoneContextInsight")
+        .task(id: phase == .active ? cueKey : nil) {
+            caption = nil
+            guard phase == .active, let key = cueKey, typeSize <= .xLarge else { return }
+            do { try await Task.sleep(for: .milliseconds(330)) } catch { return }
+            guard !Task.isCancelled, let label = cue() else { return }
+            let width = UIApplication.shared.connectedScenes.compactMap { scene -> CGFloat? in
+                guard scene.activationState == .foregroundActive else { return nil }
+                return (scene as? UIWindowScene)?.keyWindow?.bounds.width
+            }.first ?? 0
+            let titleWidth = (pageTitle as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .headline)]).width
+            let labelWidth = (label as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]).width
+            guard titleWidth + labelWidth + 235 <= width, Self.history.take(key) else { return }
+            caption = label
+            do { try await Task.sleep(for: .seconds(2)) } catch { return }
+            caption = nil
+        }
+    }
+}
+
+private struct PhoneDiary<DrawerBar: View>: View {
+    @ObservedObject var sync: CaptureFolderSync
+    let store: CaptureStore
+    @Binding var linkedDay: String?
+    let now: Date
+    let showInsight: (ContextInsightRequest) -> Void
+    let viewTask: (UUID) -> Void
+    @State private var taskDraft: JournalTaskDraft?
+    @State private var addedTask: PhoneSaveFeedback?
+    @State private var searchText = ""
+    @State private var searching = false
+    @FocusState.Binding var queryFocused: Bool
+    @Binding var detail: String?
+    @Binding var drawer: Bool
+    @ViewBuilder let drawerBar: () -> DrawerBar
+    @SceneStorage("phone.diary.category") private var category = ""
+    @SceneStorage("phone.diary.source") private var source = ""
+    @SceneStorage("phone.diary.window") private var range = HistoryWindow.all
+    @SceneStorage("phone.diary.calendarMode") private var calendarMode = false
+    @SceneStorage("phone.diary.lastDay") private var lastDay = ""
+    @State private var month = Date()
+    @State private var adding: String?
+    @State private var settings = false
+    @State private var folded: Set<QuickMemoPeriod> = []
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
+
+    private var filters: [String] { [category, source].filter { !$0.isEmpty } }
+    private var calendarTitle: String {
+        "\(String(DiaryBrowser.calendar.component(.year, from: month)))年\(DiaryBrowser.calendar.component(.month, from: month))月"
+    }
+    private var pages: [String: [DiaryBrowser.Line]] {
+        var days = sync.browseCatalog?.diary ?? [:]
+        for entry in sync.pendingDiary {
+            if days[entry.day]?.contains(where: { $0.id == entry.id }) != true {
+                days[entry.day, default: []].append(entry.line)
+            }
+        }
+        for day in Set(sync.pendingDiary.map(\.day)) {
+            days[day]?.sort { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
+        }
+        let statuses = sync.browseCatalog?.diaryStatus ?? [:]
+        return days.filter { day, rows in
+            !rows.isEmpty || (filters.isEmpty && statuses[day] != nil)
+        }.compactMapValues { rows in
+            let matching = rows.filter { line in
+                (category.isEmpty || line.section == category) && (source.isEmpty || DiaryBrowser.sources(line).contains(source)) &&
+                    !line.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+            }
+            return matching.isEmpty && !filters.isEmpty ? nil : matching
+        }
+    }
+
+    private func showDrawer(_ open: Bool) {
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { drawer = open }
+    }
+
+    private func open(_ key: String) {
+        lastDay = key
+        detail = key
+        month = DiaryBrowser.date(key) ?? now
+    }
+
+    private func add(_ day: String) {
+        if sync.folderName == nil { settings = true }
+        else { adding = day }
+    }
+
+    private func review(_ keys: [String], _ days: [String: [DiaryBrowser.Line]], title: String) {
+        var included: [String: [DiaryBrowser.Line]] = [:]
+        for day in keys { included[day] = days[day] }
+        showInsight(.init(title: ([title] + filters).joined(separator: " · "), days: included))
+    }
+
+    var body: some View {
+        let timelineDays = pages
+        let terms = searchText.split(whereSeparator: \.isWhitespace).map(String.init)
+        let days = terms.isEmpty ? timelineDays : matchingDays(in: timelineDays, terms: terms)
+        let groups = DiaryBrowser.groups(Array(days.keys), range: range, now: now)
+        let keys = groups.flatMap(\.days)
+        return GeometryReader { geometry in
+            let width = min(340, geometry.size.width * 0.83)
+            ZStack(alignment: .leading) {
+                NavigationStack {
+                    browser(groups, keys: keys, days: days)
+                        .navigationDestination(item: $detail) { day in
+                            timeline(day, days: timelineDays)
+                        }
+                }
+                .allowsHitTesting(!drawer).accessibilityHidden(drawer)
+                .offset(x: drawer ? width : 0)
+                if drawer {
+                    Color.black.opacity(0.16).ignoresSafeArea()
+                        .onTapGesture { showDrawer(false) }
+                        .gesture(phoneDrawerDismissGesture { showDrawer(false) })
+                    filterDrawer.frame(width: width)
+                        .transition(.move(edge: .leading))
+                }
+            }
+        }
+        .onAppear {
+            sync.syncNow()
+            month = DiaryBrowser.date(keys.contains(lastDay) ? lastDay : (keys.first ?? "")) ?? now
+            if let day = linkedDay {
+                category = ""
+                source = ""
+                range = .all
+                linkedDay = nil
+                open(day)
+            }
+        }
+        .onChange(of: [range.rawValue, category, source, searchText]) { _, _ in
+            folded.removeAll()
+            month = DiaryBrowser.date(keys.first ?? "") ?? now
+        }
+        .sheet(item: $taskDraft) { draft in
+            let target = PhoneBrowseScope(page: .task, catalog: sync.browseCatalog, selection: InboxSmartFilter.taskAll.rawValue,
+                                          now: now, calendar: .current)
+            PhoneNewEntry(target: target, store: store, sync: sync, journal: draft) { task in
+                addedTask = PhoneSaveFeedback(recordID: task.id, message: "已添加任务", offersView: true)
+            }
+        }
+        .sheet(isPresented: $settings) {
+            NavigationStack {
+                CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+                    .toolbar { Button("完成") { settings = false } }
+            }
+        }
+        .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
+            if let adding {
+                PhoneDiaryComposer(day: adding, category: category, now: now, directory: store.localDirectory) { entry in
+                    try sync.appendDiary(entry)
+                    if !source.isEmpty && source != DiaryBrowser.manual { source = "" }
+                    if !category.isEmpty { category = entry.section }
+                    if let date = DiaryBrowser.date(entry.day), !range.contains(date, now: now, calendar: DiaryBrowser.calendar) {
+                        range = .all
+                    }
+                    self.adding = nil
+                    open(entry.day)
+                }
+            }
+        }
+    }
+
+    private func matchingDays(in days: [String: [DiaryBrowser.Line]], terms: [String]) -> [String: [DiaryBrowser.Line]] {
+        var matches: [String: [DiaryBrowser.Line]] = [:]
+        for (day, rows) in days {
+            let result = rows.filter {
+                DiaryBrowser.matches(terms, day: day, sentence: $0.sentence, time: $0.time, section: $0.section,
+                                     sources: source.isEmpty ? DiaryBrowser.sources($0) : [source])
+            }
+            if !result.isEmpty { matches[day] = result }
+        }
+        return matches
+    }
+
+    private func browser(_ groups: [HistoryWindow.DayGroup], keys: [String], days: [String: [DiaryBrowser.Line]]) -> some View {
+        let monthKeys = keys.filter { $0.hasPrefix(DiaryBrowser.key(month).prefix(7)) }
+        let visible = calendarMode ? monthKeys : keys
+        return ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(spacing: 12) {
+                    if !filters.isEmpty {
+                        HStack {
+                            Text(filters.joined(separator: " · ")).font(.footnote.weight(.medium))
+                                .foregroundStyle(PhonePalette.secondaryText)
+                            Spacer()
+                            Button("清除筛选") { category = ""; source = "" }.font(.footnote).frame(minHeight: 44)
+                        }.padding(.horizontal, 6)
+                    }
+                    if calendarMode {
+                        DiaryMonthView(month: $month, dates: Set(keys), selected: lastDay, now: now,
+                                       allowsEmpty: range == .all && filters.isEmpty && searchText.isEmpty) { key in
+                            if days[key] == nil { add(key) } else { open(key) }
+                        }
+                            .padding(12).background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                        if !monthKeys.isEmpty { card(calendarTitle, dates: monthKeys, period: nil, days: days) }
+                    } else {
+                        ForEach(groups) { group in
+                            card(group.id.title, dates: group.days, period: group.id, days: days)
+                        }
+                    }
+                    if visible.isEmpty {
+                        ContentUnavailableView {
+                            if searchText.isEmpty {
+                                NevenModule.diary.label(calendarMode ? "本月没有日记" : "暂无日记", size: 44)
+                            } else {
+                                Label("没有找到相关日记", systemImage: "magnifyingglass")
+                            }
+                        } description: {
+                            if sync.folderName == nil { Text("连接与 Mac 相同的同步文件夹，即可查看日记。") }
+                            else if !searchText.isEmpty { Text("试试其他关键词，或清除当前筛选。") }
+                            else if !filters.isEmpty { Text("当前类型和来源下没有记录。") }
+                            else if range != .all { Text("这个时间段还没有记录。") }
+                        } actions: {
+                            if sync.folderName == nil { Button("同步设置") { settings = true } }
+                            else if range != .all || !filters.isEmpty || !searchText.isEmpty {
+                                Button("显示全部日记") {
+                                    queryFocused = false
+                                    category = ""
+                                    source = ""
+                                    range = .all
+                                    searchText = ""
+                                    searching = false
+                                    calendarMode = false
+                                }
+                            } else if calendarMode { Button("查看列表") { calendarMode = false } }
+                            else { Button("补记今天") { add(DiaryBrowser.key(now)) } }
+                        }
+                    }
+                }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 86)
+            }
+            .onAppear {
+                if !calendarMode, keys.contains(lastDay), lastDay != keys.first { proxy.scrollTo(lastDay) }
+            }
+        }
+        .background(PhonePalette.canvas.ignoresSafeArea())
+        .navigationTitle(range.rawValue).navigationBarTitleDisplayMode(.inline)
+        .toolbarTitleMenu {
+            Button {
+                if !calendarMode { month = DiaryBrowser.date(keys.contains(lastDay) ? lastDay : (keys.first ?? "")) ?? now }
+                calendarMode.toggle()
+            } label: {
+                Label(calendarMode ? "列表视图" : "日历视图", systemImage: calendarMode ? "list.bullet" : "calendar")
+            }
+            .accessibilityIdentifier("phoneDiaryToggle")
+            Divider()
+            Picker("按时间筛选", selection: $range) {
+                ForEach(HistoryWindow.allCases, id: \.self) { option in
+                    Group {
+                        if option == .all { NevenModule.diary.label(option.rawValue) }
+                        else { Label(option.rawValue, systemImage: option.glyphFilter.symbol) }
+                    }.tag(option)
+                }
+            }
+        }
+        .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
+        .safeAreaInset(edge: .top, spacing: 0) {
+            if searching {
+                HStack(spacing: 8) {
+                    Image(systemName: "magnifyingglass").foregroundStyle(PhonePalette.secondaryText)
+                    TextField("搜索日记", text: $searchText).focused($queryFocused)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .submitLabel(.search).onSubmit { queryFocused = false }
+                        .accessibilityIdentifier("phoneJournalQuery")
+                    Button("取消") { queryFocused = false; searchText = ""; searching = false }
+                        .frame(minWidth: 44, minHeight: 44)
+                }
+                .padding(.leading, 14).padding(.trailing, 8)
+                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 13))
+                .padding(.horizontal, 16).padding(.vertical, 6).background(PhonePalette.canvas)
+                .onAppear { queryFocused = true }
+            }
+        }
+        .toolbar {
+            ToolbarItem(placement: .topBarLeading) {
+                Button { showDrawer(true) } label: { Image(systemName: "line.3.horizontal") }
+                    .tint(PhonePalette.ink).accessibilityLabel("日记分类")
+            }
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                PhoneInsightButton(cueKey: !drawer && !searching && detail == nil ?
+                    (["journal", calendarMode ? calendarTitle : range.rawValue] + filters).joined(separator: "/") : nil,
+                    pageTitle: range.rawValue, cue: {
+                        visible.contains(where: { days[$0]?.isEmpty == false }) ? "回顾日记" : nil
+                    }) { review(visible, days, title: calendarMode ? calendarTitle : range.rawValue) }
+                    .disabled(visible.isEmpty)
+                Button {
+                    searching = true
+                    queryFocused = true
+                } label: { Label("搜索日记", systemImage: "magnifyingglass") }
+                    .accessibilityIdentifier("phoneDiarySearch")
+                    .tint(searching ? PhonePalette.accent : PhonePalette.ink)
+                Menu {
+                    Button { sync.syncNow() } label: { Label("立即同步", systemImage: "arrow.clockwise") }
+                    Button { settings = true } label: { Label("同步设置", systemImage: "icloud") }
+                } label: { Label("更多操作", systemImage: "ellipsis") }.tint(PhonePalette.ink)
+            }
+        }
+        .overlay(alignment: .leading) {
+            Color.clear.frame(width: 14).contentShape(Rectangle())
+                .gesture(DragGesture(minimumDistance: 24).onEnded {
+                    if $0.translation.width > max(40, abs($0.translation.height)) { showDrawer(true) }
+                })
+        }
+        .overlay(alignment: .bottomTrailing) {
+            Button {
+                let date = range == .yesterday ? DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
+                add(DiaryBrowser.key(date))
+            } label: {
+                Image(systemName: "plus").font(.system(size: 25, weight: .medium))
+                    .frame(width: 60, height: 60).foregroundStyle(.white)
+                    .background(PhonePalette.action, in: Circle())
+                    .shadow(color: PhonePalette.action.opacity(0.2), radius: 8, y: 4)
+            }.accessibilityLabel("补记日记").padding(.trailing, 20).padding(.bottom, 18)
+        }
+        .safeAreaInset(edge: .bottom, spacing: 0) {
+            if !queryFocused { PhoneModuleBar.clearance.padding(.bottom, 4) }
+        }
+    }
+
+    private func card(_ name: String, dates: [String], period: QuickMemoPeriod?, days: [String: [DiaryBrowser.Line]]) -> some View {
+        let expanded = period.map { !folded.contains($0) } ?? true
+        let header = HStack(spacing: 8) {
+            Text(name).font(.callout.weight(.medium)).foregroundStyle(PhonePalette.ink)
+            Spacer()
+            Text(String(dates.count)).font(.footnote).monospacedDigit()
+            if period != nil {
+                Image(systemName: "chevron.right")
+                    .font(.caption2.weight(.medium)).rotationEffect(.degrees(expanded ? 90 : 0))
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.leading, 18).padding(.trailing, 14).frame(minHeight: 46)
+        .foregroundStyle(PhonePalette.tertiaryText).contentShape(Rectangle())
+        return VStack(spacing: 0) {
+            if let period {
+                Button {
+                    withAnimation(foldAnimation) {
+                        if !folded.insert(period).inserted { folded.remove(period) }
+                    }
+                } label: { header }
+                .buttonStyle(.plain)
+                .accessibilityValue(expanded ? "已展开" : "已折叠")
+            } else {
+                header.accessibilityElement(children: .combine).accessibilityAddTraits(.isHeader)
+            }
+            if expanded {
+                ForEach(dates, id: \.self) { key in
+                    dateRow(key, lines: days[key] ?? []).id(key)
+                        .overlay(alignment: .bottom) {
+                            if key != dates.last { Divider().padding(.horizontal, 18) }
+                        }
+                        .transition(.opacity)
+                }
+            }
+        }.background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+    }
+
+    private func dateRow(_ key: String, lines: [DiaryBrowser.Line]) -> some View {
+        let status = sync.browseCatalog?.diaryStatus?[key]
+        let hint = filters.isEmpty && (lines.isEmpty || status?.incomplete == true) ? status?.label : nil
+        let metadata = [DiaryBrowser.breakdown(lines, source: source), hint].compactMap { $0 }.filter { !$0.isEmpty }
+        return Button { open(key) } label: {
+            VStack(alignment: .leading, spacing: 6) {
+                Text(DiaryBrowser.title(key, now: now)).font(.callout.weight(.medium))
+                    .monospacedDigit().foregroundStyle(PhonePalette.ink)
+                if !lines.isEmpty {
+                    DiarySummaryText(lines: lines).font(.callout).lineSpacing(2)
+                        .foregroundStyle(PhonePalette.secondaryText).lineLimit(2).fixedSize(horizontal: false, vertical: true)
+                }
+                if !metadata.isEmpty {
+                    Text(metadata.joined(separator: "  ·  ")).font(.footnote).monospacedDigit()
+                        .foregroundStyle(PhonePalette.tertiaryText)
+                }
+            }
+            .multilineTextAlignment(.leading).padding(.horizontal, 18).padding(.top, 10).padding(.bottom, 14)
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityIdentifier("phoneDiary-" + key)
+    }
+
+    private var filterDrawer: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Text("日记").font(.headline).frame(minHeight: 44).padding(.horizontal, 24).padding(.top, 8)
+                .accessibilityAddTraits(.isHeader)
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    filterHeading("速览")
+                    ForEach(HistoryWindow.allCases, id: \.self) { option in
+                        filterButton(option.rawValue, icon: option.glyphFilter.symbol, active: range == option, primary: true,
+                                     glyph: option == .all ? nil : option.glyphFilter, module: option == .all ? .diary : nil) { range = option }
+                    }
+                    filterHeading("类型")
+                    filterButton("全部类型", icon: "square.grid.2x2", active: category.isEmpty) { category = "" }
+                    filterButton("工作", icon: "briefcase", active: category == "工作") { category = "工作" }
+                    filterButton("生活", icon: "cup.and.saucer", active: category == "生活") { category = "生活" }
+                    filterHeading("来源")
+                    filterButton("全部来源", icon: "square.stack", active: source.isEmpty) { source = "" }
+                    filterButton("微信", icon: "bubble.left.and.bubble.right", active: source == "微信") { source = "微信" }
+                    filterButton("飞书", icon: "paperplane", active: source == "飞书") { source = "飞书" }
+                    filterButton(DiaryBrowser.manual, icon: "square.and.pencil", active: source == DiaryBrowser.manual) {
+                        source = DiaryBrowser.manual
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 12)
+            }
+            drawerBar().padding(.vertical, 8)
+        }
+        .frame(maxHeight: .infinity).background(PhonePalette.drawer.ignoresSafeArea())
+        .simultaneousGesture(phoneDrawerDismissGesture { showDrawer(false) })
+        .accessibilityAction(.escape) { showDrawer(false) }
+    }
+
+    private func filterHeading(_ title: String) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhonePalette.icon)
+            .padding(.horizontal, 12).frame(minHeight: 36).accessibilityAddTraits(.isHeader)
+    }
+
+    private func filterButton(_ name: String, icon: String, active: Bool, primary: Bool = false, glyph: InboxSmartFilter? = nil, module: NevenModule? = nil,
+                              change: @escaping () -> Void) -> some View {
+        Button {
+            change()
+            showDrawer(false)
+        } label: {
+            HStack(spacing: 8) {
+                PhoneCategoryLabel(name: name, symbol: icon, active: primary && active, filter: glyph, module: module)
+                Spacer(minLength: 0)
+                if !primary && active {
+                    Image(systemName: "checkmark").font(.footnote.weight(.semibold))
+                        .foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 44).padding(.horizontal, 12)
+            .background(primary && active ? PhonePalette.selection : .clear, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]]) -> some View {
+        let lines = days[day] ?? []
+        let normal = lines.filter { !$0.supplemental }
+        let pending = lines.filter(\.supplemental)
+        return ScrollView {
+            VStack(alignment: .leading, spacing: 12) {
+                if !filters.isEmpty {
+                    Text(filters.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+                }
+                if filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], lines.isEmpty || status.incomplete {
+                    Label(status.detail, systemImage: status.incomplete ? "clock" : "checkmark.circle")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                } else if lines.isEmpty {
+                    ContentUnavailableView { NevenModule.diary.label("这一天还没有日记", size: 44) }
+                }
+                lineList(normal, day: day)
+                if !pending.isEmpty {
+                    DisclosureGroup {
+                        lineList(pending, day: day)
+                    } label: {
+                        Text("补充记录（\(pending.count)）").font(.callout.weight(.medium))
+                            .monospacedDigit().foregroundStyle(PhonePalette.ink).frame(minHeight: 44)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 4)
+                    .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                }
+            }.padding(16)
+        }
+        .background(PhonePalette.canvas.ignoresSafeArea())
+        .background {
+            if let addedTask {
+                PhoneIslandNotice.saved(addedTask, view: { viewTask(addedTask.recordID) }).delivery
+                    .task(id: addedTask.id) {
+                        do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                        if self.addedTask?.id == addedTask.id { self.addedTask = nil }
+                    }
+            }
+        }
+        .navigationTitle(DiaryBrowser.title(day)).navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItemGroup(placement: .topBarTrailing) {
+                if let addedTask {
+                    Menu {
+                        PhoneIslandNotice.saved(addedTask, view: { viewTask(addedTask.recordID) }).menu
+                    } label: { Label("已添加的任务", systemImage: "checkmark.circle") }
+                    .accessibilityIdentifier("phoneJournalTaskMenu")
+                }
+                PhoneInsightButton(action: { review([day], days, title: day) }).disabled(lines.isEmpty)
+                Button { add(day) } label: { Label("补记", systemImage: "plus") }.tint(PhonePalette.ink)
+            }
+        }
+    }
+
+    @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String) -> some View {
+        if !lines.isEmpty {
+            LazyVStack(alignment: .leading, spacing: 0) {
+                ForEach(lines) { line in
+                    HStack(alignment: .top, spacing: 8) {
+                        if !typeSize.isAccessibilitySize {
+                            Text(line.time ?? "").font(.footnote.monospacedDigit())
+                                .foregroundStyle(PhonePalette.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
+                                .frame(width: 46, alignment: .trailing).padding(.top, 3)
+                            let emphasized = line.id == lines.first?.id && line.time != nil
+                            Circle().fill(emphasized ? PhonePalette.accent : PhonePalette.surface)
+                                .overlay { Circle().strokeBorder(emphasized ? .clear : PhonePalette.tertiaryText.opacity(0.65)) }
+                                .frame(width: 7, height: 7).padding(.top, 8).accessibilityHidden(true)
+                        }
+                        VStack(alignment: .leading, spacing: 7) {
+                            if typeSize.isAccessibilitySize, let time = line.time {
+                                Text(time).font(.footnote.monospacedDigit()).foregroundStyle(PhonePalette.secondaryText)
+                            }
+                            Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            let uploading = sync.pendingDiary.contains { $0.id == line.id }
+                            Text(([line.section] + DiaryBrowser.sources(line) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
+                                .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                        }.frame(maxWidth: .infinity, alignment: .leading)
+                        Button { taskDraft = .init(day: day, quotation: line.sentence) } label: {
+                            NevenModule.task.glyph(20)
+                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        }
+                        .foregroundStyle(PhonePalette.secondaryText)
+                        .accessibilityLabel("设为任务").accessibilityIdentifier("phoneDiaryTask")
+                        .padding(.top, -11).padding(.trailing, -10)
+                    }
+                    .padding(.vertical, 13)
+                    .background(alignment: .topLeading) {
+                        if typeSize.isAccessibilitySize {
+                            if line.id != lines.first?.id { Divider() }
+                        } else if lines.count > 1 {
+                            Rectangle().fill(PhonePalette.line).frame(width: 1, height: line.id == lines.last?.id ? 24 : nil)
+                                .padding(.leading, 57)
+                                .padding(.top, line.id == lines.first?.id ? 25 : 0)
+                                .accessibilityHidden(true)
+                        }
+                    }
+                }
+            }.padding(.vertical, 6).padding(.leading, typeSize.isAccessibilitySize ? 16 : 10).padding(.trailing, 16)
+                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+        }
+    }
+}
+
+private struct PhoneDiaryComposer: View {
+    private struct Draft: Codable, Equatable {
+        let id: UUID
+        var text: String
+        var date: Date
+        var category: String
+        var timed: Bool
+    }
+
+    let save: (CaptureBrowseCatalog.DiaryAddition) throws -> Void
+    private let file: PhoneEntryDraftFile
+    @Environment(\.scenePhase) private var phase
+    @State private var draft: Draft
+    @State private var finished = false
+    @State private var draftError = false
+    @State private var error = false
+    @FocusState private var focused: Bool
+
+    init(day: String, category: String, now: Date, directory: URL,
+         save: @escaping (CaptureBrowseCatalog.DiaryAddition) throws -> Void) {
+        self.save = save
+        // Changing the date in the editor must not orphan the original draft.
+        file = PhoneEntryDraftFile(directory: directory, scope: "diary/" + day)
+        let today = DiaryBrowser.key(now) == day
+        _draft = State(initialValue: file.load(Draft.self) ?? Draft(
+            id: UUID(), text: "", date: today ? now : DiaryBrowser.date(day) ?? now,
+            category: category.isEmpty ? "生活" : category, timed: today))
+    }
+
+    private func persist() {
+        guard !finished else { return }
+        do {
+            if isEmpty { try file.clear() }
+            else { try file.write(draft) }
+            draftError = false
+        } catch { draftError = true }
+    }
+
+    @State private var selectingDate = false
+    private var isEmpty: Bool { draft.text.allSatisfy(\.isWhitespace) }
+    private var dayLabel: String {
+        let date = draft.date
+        let calendar = DiaryBrowser.calendar
+        if calendar.isDateInToday(date) { return "今天" }
+        if calendar.isDateInYesterday(date) { return "昨天" }
+        let prefix = calendar.isDate(date, equalTo: Date(), toGranularity: .year) ? "" : "\(calendar.component(.year, from: date))年"
+        return prefix + "\(calendar.component(.month, from: date))月\(calendar.component(.day, from: date))日"
+    }
+
+    private func submit() {
+        guard !isEmpty, !finished else { return }
+        let c = DiaryBrowser.calendar.dateComponents([.hour, .minute], from: draft.date)
+        let minute: Int? = draft.timed ? (c.hour ?? 0) * 60 + (c.minute ?? 0) : nil
+        do {
+            try save(.init(id: draft.id, day: DiaryBrowser.key(draft.date), section: draft.category, minute: minute,
+                           sentence: draft.text.trimmingCharacters(in: .whitespacesAndNewlines)))
+            finished = true
+            try? file.clear()
+        } catch { self.error = true }
+    }
+
+    var body: some View {
+        PhoneEntryPanel(saveLabel: "添加", canSave: !isEmpty, save: submit,
+                        extraHeight: error || draftError ? 32 : 0) {
+            TextEditor(text: $draft.text)
+                .focused($focused)
+                .font(.body)
+                .scrollContentBackground(.hidden)
+                .padding(.horizontal, -5)
+                .padding(.top, -4)
+                .overlay(alignment: .topLeading) {
+                    if draft.text.isEmpty {
+                        Text("记下这一天发生的事…").foregroundStyle(.tertiary).padding(.top, 4)
+                            .allowsHitTesting(false).accessibilityHidden(true)
+                    }
+                }
+                .accessibilityLabel("补记日记")
+                .accessibilityIdentifier("phoneDiaryInput")
+            if error || draftError {
+                Text(error ? "保存失败，请重试。" : "草稿未写入，请先保存。")
+                    .font(.caption).foregroundStyle(PhonePalette.overdue)
+            }
+        } tools: {
+            Button {
+                focused = false
+                selectingDate = true
+            } label: {
+                HStack(spacing: 7) {
+                    Image(systemName: "calendar")
+                    Text(dayLabel).font(.subheadline.weight(.medium))
+                    if draft.timed { Text(draft.date, style: .time).font(.subheadline.monospacedDigit()) }
+                }
+                .fixedSize().padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("phoneDiaryWhen")
+            .foregroundStyle(PhonePalette.accent)
+            Menu {
+                Picker("类型", selection: $draft.category) {
+                    Text("工作").tag("工作")
+                    Text("生活").tag("生活")
+                }
+            } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: draft.category == "工作" ? "briefcase" : "leaf")
+                    Text(draft.category).font(.subheadline)
+                }.fixedSize().padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
+            }
+            .accessibilityIdentifier("phoneDiarySection")
+        }
+        .interactiveDismissDisabled(draftError)
+        .task(id: draft) {
+            do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
+            persist()
+        }
+        .onChange(of: phase) { _, next in if next != .active { persist() } }
+        .onDisappear { persist() }
+        .sheet(isPresented: $selectingDate, onDismiss: { focused = true }) {
+            NavigationStack {
+                Form {
+                    DatePicker("日期", selection: $draft.date, in: ...Date(), displayedComponents: .date)
+                    Toggle("记录时间", isOn: $draft.timed)
+                    if draft.timed { DatePicker("时间", selection: $draft.date, displayedComponents: .hourAndMinute) }
+                }
+                .navigationTitle("日记时间").navigationBarTitleDisplayMode(.inline)
+                .toolbar { Button("完成") { selectingDate = false } }
+            }
+            .presentationDetents([.medium, .large])
+        }
+        .onAppear { focused = true }
+        .environment(\.timeZone, DiaryBrowser.calendar.timeZone)
+        .environment(\.locale, Locale(identifier: "zh_CN"))
+    }
+}

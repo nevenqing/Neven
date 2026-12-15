@@ -1,0 +1,6 @@
+{
+  "images" : [
+    { "filename" : "NevenWatchIcon.png", "idiom" : "universal", "platform" : "watchos", "size" : "1024x1024" }
+  ],
+  "info" : { "author" : "xcode", "version" : 1 }
+}

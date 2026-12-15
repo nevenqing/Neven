@@ -1,0 +1,570 @@
+import Foundation
+import UniformTypeIdentifiers
+
+enum InboxSmartFilter: String, CaseIterable {
+    case taskAll = "task.all", taskToday = "task.today", taskTomorrow = "task.tomorrow", taskNextSeven = "task.week"
+    case taskOverdue = "task.overdue", taskUndated = "task.undated", taskCompleted = "task.completed"
+    case ideaAll = "idea.all", ideaToday = "idea.today", ideaYesterday = "idea.yesterday"
+    case memoAll = "memo.all", memoWeek = "memo.week", memoMonth = "memo.month", ideaUnsorted = "idea.unsorted"
+    case collectionAll = "collection.all", collectionToday = "collection.today", collectionYesterday = "collection.yesterday"
+    case collectionWeek = "collection.week", collectionMonth = "collection.month", collectionUnsorted = "collection.unsorted"
+    case collectionWeb = "collection.web", collectionImage = "collection.image"
+    case collectionFile = "collection.file"
+
+    var category: CaptureCategory {
+        switch self {
+        case .taskAll, .taskToday, .taskTomorrow, .taskOverdue, .taskNextSeven, .taskUndated, .taskCompleted: .task
+        case .ideaAll, .ideaToday, .ideaYesterday, .ideaUnsorted: .idea
+        case .memoAll: .memo
+        case .memoWeek, .memoMonth: .idea
+        default: .collection
+        }
+    }
+
+    var title: String {
+        switch self {
+        case .taskAll: "全部待办"
+        case .taskToday, .ideaToday, .collectionToday: "今天"
+        case .taskTomorrow: "明天"
+        case .taskOverdue: "已逾期"
+        case .ideaYesterday, .collectionYesterday: "昨天"
+        case .taskNextSeven: "未来 7 天"
+        case .taskUndated: "无日期"
+        case .taskCompleted: "已完成"
+        case .memoAll: "全部速记"
+        case .memoWeek, .collectionWeek: "过去 7 天"
+        case .memoMonth, .collectionMonth: "过去 30 天"
+        case .ideaAll: "全部笔记"
+        case .ideaUnsorted, .collectionUnsorted: "待整理"
+        case .collectionAll: "全部收藏"
+        case .collectionWeb: "网页"
+        case .collectionImage: "图片与视频"
+        case .collectionFile: "文件"
+        }
+    }
+
+    var symbol: String {
+        switch self {
+        case .taskAll: "checklist"
+        case .taskToday, .ideaToday, .collectionToday: "calendar"
+        case .taskTomorrow: "sunrise"
+        case .taskOverdue: "exclamationmark.circle"
+        case .ideaYesterday, .collectionYesterday: "clock.arrow.circlepath"
+        case .taskNextSeven: "calendar.badge.clock"
+        case .taskUndated: "calendar.badge.minus"
+        case .taskCompleted: "checkmark.circle"
+        case .memoAll: "square.and.pencil"
+        case .memoWeek, .collectionWeek: "calendar.badge.clock"
+        case .memoMonth, .collectionMonth: "calendar"
+        case .ideaAll: "note.text"
+        case .ideaUnsorted, .collectionUnsorted: "tray"
+        case .collectionAll: "books.vertical"
+        case .collectionWeb: "globe"
+        case .collectionImage: "photo.on.rectangle"
+        case .collectionFile: "doc"
+        }
+    }
+
+    static func initial(for category: CaptureCategory) -> Self {
+        switch category {
+        case .task: .taskAll
+        case .idea: .ideaAll
+        case .memo: .memoAll
+        case .collection: .collectionAll
+        }
+    }
+
+    static func isOverdue(_ record: Capture, now: Date = Date(), calendar: Calendar = .current) -> Bool {
+        record.kind == .task && !record.completed && record.archivedTaskStatus == nil &&
+            record.dueDate.map { calendar.compare($0, to: now, toGranularity: .day) == .orderedAscending } == true
+    }
+
+    func matches(_ record: Capture, hasTopic: Bool, now: Date, calendar: Calendar) -> Bool {
+        if category == .task && record.archivedTaskStatus != nil { return false }
+        switch self {
+        case .taskAll: return !record.completed
+        case .taskCompleted: return record.completed
+        case .taskUndated: return !record.completed && record.dueDate == nil
+        case .taskToday:
+            return !record.completed && record.dueDate.map {
+                calendar.compare($0, to: now, toGranularity: .day) != .orderedDescending
+            } == true
+        case .taskOverdue: return Self.isOverdue(record, now: now, calendar: calendar)
+        case .taskTomorrow, .taskNextSeven:
+            guard !record.completed, let due = record.dueDate else { return false }
+            let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
+            return self == .taskTomorrow ? delta == 1 : (1...7).contains(delta)
+        case .ideaAll, .collectionAll, .memoAll: return true
+        case .ideaToday, .collectionToday: return calendar.isDate(record.createdAt, inSameDayAs: now)
+        case .ideaYesterday, .collectionYesterday: return HistoryWindow.yesterday.contains(record.createdAt, now: now, calendar: calendar)
+        case .memoWeek, .collectionWeek: return HistoryWindow.week.contains(record.createdAt, now: now, calendar: calendar)
+        case .memoMonth, .collectionMonth: return HistoryWindow.month.contains(record.createdAt, now: now, calendar: calendar)
+        case .ideaUnsorted, .collectionUnsorted: return !hasTopic
+        case .collectionWeb: return record.link != nil
+        case .collectionImage, .collectionFile:
+            let visual = self == .collectionImage
+            if record.feishuMedia?.items.contains(where: {
+                $0.transcribed != true && ($0.kind == .image || $0.kind == .video) == visual
+            }) == true {
+                return true
+            }
+            switch record.attachment {
+            case .image: return visual
+            case .files(let urls):
+                return urls.contains {
+                    let kind = AttachmentFileKind($0)
+                    return (kind == .image || kind == .video) == visual
+                }
+            case nil: return false
+            }
+        }
+    }
+}
+
+struct InboxClassificationItem: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var name: String
+    var smart: InboxSmartFilter? { InboxSmartFilter(rawValue: id) }
+    var symbol: String { smart?.symbol ?? "folder" }
+}
+
+struct InboxClassificationSection: Codable, Identifiable, Equatable, Sendable {
+    let id: String
+    var name: String
+    var collapsed = false
+    var items: [InboxClassificationItem]
+    var isUngrouped: Bool { id.hasSuffix(".ungrouped") }
+
+    static func ungrouped(in category: CaptureCategory, items: [InboxClassificationItem]) -> Self {
+        .init(id: category.rawValue + ".ungrouped", name: "未分区", items: items)
+    }
+}
+
+struct CaptureTopicAssignment: Codable, Hashable, Sendable {
+    let category: CaptureCategory
+    let topicID: String?
+    let changedAt: Date
+
+    // Breaking timestamp ties the same way on each device keeps offline moves convergent.
+    func supersedes(_ other: Self?) -> Bool {
+        guard let other else { return true }
+        if changedAt != other.changedAt { return changedAt > other.changedAt }
+        return (topicID ?? "") > (other.topicID ?? "")
+    }
+}
+
+struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
+    struct DiaryLine: Codable, Equatable, Sendable, Identifiable {
+        let id: UUID
+        let time: String?
+        let section: String
+        let sentence: String
+        let sources: [String]
+        let supplemental: Bool
+    }
+    // A phone contributes only explicit additions, never a replacement day.
+    struct DiaryAddition: Codable, Equatable, Sendable, Identifiable {
+        let id: UUID
+        let day: String
+        let section: String
+        let minute: Int?
+        let sentence: String
+        var line: DiaryLine {
+            let time = minute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
+            return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: [], supplemental: false)
+        }
+    }
+    // Separate from diary lines: never count a source delay as a personal event.
+    struct DiaryStatus: Codable, Equatable, Sendable {
+        var waitingForWeChat: Bool
+        var waitingForFeishu: Bool
+        var latestWeChatDay: String?
+        var incomplete: Bool { waitingForWeChat || waitingForFeishu }
+
+        var label: String {
+            switch (waitingForWeChat, waitingForFeishu) {
+            case (true, true): "微信和飞书待补全"
+            case (true, false): "微信待补全"
+            case (false, true): "飞书待补全"
+            case (false, false): "已核对，暂无可整理的记录"
+            }
+        }
+
+        var detail: String {
+            guard waitingForWeChat, let latestWeChatDay else { return label }
+            return label + " · 微信记录截至 " + latestWeChatDay
+        }
+    }
+    var diaryStatus: [String: DiaryStatus]? = nil
+    var diary: [String: [DiaryLine]]? = nil
+    var diaryReceipts: Set<UUID>? = nil
+    var sections: [String: [InboxClassificationSection]] = [:]
+    var memberships: [String: [String: String]] = [:]
+    var membershipDates: [String: [String: Date]]?
+    var sidebarOrders: [String: SidebarOrder]?
+
+    // Reuse topic IDs and move stamps so delayed mobile edits still resolve.
+    var unifiedNotes: Self {
+        var result = mergedNotes
+        for category in CaptureCategory.filingDestinations {
+            let key = category.rawValue
+            result.sections[key] = InboxClassificationSection.standard(result.sections[key] ?? [], category)
+        }
+        return result
+    }
+
+    private var mergedNotes: Self {
+        var result = self
+        let old = CaptureCategory.memo.rawValue, key = CaptureCategory.idea.rawValue
+        var groups = result.sections[key] ?? []
+        let legacy = result.sections.removeValue(forKey: old) ?? []
+        guard !legacy.isEmpty || !groups.isEmpty else { return self }
+        let existing = Set(groups.flatMap { $0.items.map(\.id) })
+        let missing = InboxSmartFilter.allCases.filter { $0.category == .idea && !existing.contains($0.rawValue) }
+            .map { InboxClassificationItem(id: $0.rawValue, name: $0.title) }
+        if !missing.isEmpty {
+            if let i = groups.firstIndex(where: { $0.id == "idea.overview" }) {
+                groups[i].items += missing
+            } else {
+                groups.insert(.init(id: "idea.overview", name: "速览", items: missing), at: 0)
+            }
+        }
+        for var group in legacy {
+            group.items.removeAll { $0.smart != nil || existing.contains($0.id) }
+            if group.items.isEmpty && ["memo.overview", "memo.topics"].contains(group.id) { continue }
+            if let i = groups.firstIndex(where: { $0.id == group.id }) {
+                groups[i].items += group.items
+            } else { groups.append(group) }
+        }
+        result.sections[key] = groups
+        let moves = result.memberships.removeValue(forKey: old) ?? [:]
+        let dates = result.membershipDates?.removeValue(forKey: old) ?? [:]
+        for id in Set(moves.keys).union(dates.keys) {
+            let previous = result.membershipDates?[key]?[id]
+            guard previous == nil || (dates[id] ?? .distantPast) >= (previous ?? .distantPast) else { continue }
+            result.memberships[key, default: [:]][id] = moves[id]
+            result.membershipDates?[key, default: [:]][id] = dates[id]
+        }
+        return result
+    }
+
+    func containsTopic(_ id: String, in category: CaptureCategory) -> Bool {
+        sections[category.rawValue]?.contains { group in
+            group.items.contains { $0.id == id && $0.smart == nil }
+        } == true
+    }
+
+    func topicID(for record: Capture) -> String? {
+        let key = record.category.rawValue
+        if let assignment = record.topicAssignment, assignment.category.unified == record.category,
+           assignment.changedAt > (membershipDates?[key]?[record.id.uuidString] ?? .distantPast) {
+            return assignment.topicID.flatMap { containsTopic($0, in: record.category) ? $0 : nil }
+        }
+        if let assigned = memberships[key]?[record.id.uuidString] {
+            return assigned.isEmpty ? nil : assigned
+        }
+        guard record.category == .task, let inherited = record.inheritedTaskTopicID,
+              sections[key]?.contains(where: { $0.items.contains { $0.id == inherited } }) == true
+        else { return nil }
+        return inherited
+    }
+
+    struct Revision: Codable, Equatable, Sendable {
+        let catalog: CaptureBrowseCatalog
+        let updatedAt: Date
+    }
+}
+
+enum AttachmentFileKind {
+    case image, audio, video, document
+
+    private static let imageExtensions: Set<String> = ["png", "jpg", "jpeg", "gif", "heic", "heif", "webp", "bmp", "tif", "tiff", "avif"]
+    private static let audioExtensions: Set<String> = ["m4a", "m4b", "mp3", "wav", "aac", "aif", "aiff", "caf", "flac", "ogg", "opus", "amr"]
+    private static let videoExtensions: Set<String> = ["mp4", "mov", "m4v", "avi", "webm", "mkv", "mpeg", "mpg", "3gp", "wmv"]
+
+    static func supportsVisualPreview(_ url: URL) -> Bool {
+        switch Self(url) {
+        case .image, .video: true
+        case .audio: false
+        case .document: UTType(filenameExtension: url.pathExtension)?.conforms(to: .pdf) == true
+        }
+    }
+
+    init(_ url: URL) {
+        let suffix = url.pathExtension.lowercased()
+        if Self.imageExtensions.contains(suffix) { self = .image; return }
+        if Self.audioExtensions.contains(suffix) { self = .audio; return }
+        if Self.videoExtensions.contains(suffix) { self = .video; return }
+        let type = UTType(filenameExtension: suffix)
+        if type?.conforms(to: .image) == true {
+            self = .image
+        } else if type?.conforms(to: .audio) == true {
+            self = .audio
+        } else if type?.conforms(to: .movie) == true || type?.conforms(to: .video) == true {
+            self = .video
+        } else {
+            self = .document
+        }
+    }
+}
+
+
+enum QuickMemoPeriod: Hashable {
+    case today, yesterday, week, recentMonth, month(Date), year(Int)
+
+    static func containing(_ date: Date, now: Date, calendar: Calendar) -> Self {
+        let start = calendar.startOfDay(for: now)
+        let end = calendar.startOfDay(for: date)
+        let days = calendar.dateComponents([.day], from: end, to: start).day ?? 0
+        if days < 7 { return .week }
+        if days < 30 { return .recentMonth }
+        let year = calendar.component(.year, from: date)
+        if year == calendar.component(.year, from: now), let month = calendar.dateInterval(of: .month, for: date)?.start {
+            return .month(month)
+        }
+        return .year(year)
+    }
+
+    var title: String {
+        switch self {
+        case .today: "今天"
+        case .yesterday: "昨天"
+        case .week: "过去 7 天"
+        case .recentMonth: "过去 30 天"
+        case .month(let date): date.formatted(.dateTime.month(.wide).locale(Locale(identifier: "zh_CN")))
+        case .year(let year): "\(year)年"
+        }
+    }
+
+    struct Group: Identifiable {
+        var id: QuickMemoPeriod { period }
+        let period: QuickMemoPeriod
+        var records: [Capture]
+    }
+
+    static func groups(_ records: [Capture], now: Date = Date(), calendar: Calendar = .current,
+                       separatesToday: Bool = false, separatesYesterday: Bool = false) -> [Group] {
+        let ordered = records.sorted {
+            $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
+        }
+        var result: [Group] = []
+        for record in ordered {
+            let period: Self
+            if separatesToday && calendar.isDate(record.createdAt, inSameDayAs: now) {
+                period = .today
+            } else if separatesYesterday, let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
+                      calendar.isDate(record.createdAt, inSameDayAs: yesterday) {
+                period = .yesterday
+            } else {
+                period = containing(record.createdAt, now: now, calendar: calendar)
+            }
+            if result.last?.period == period {
+                result[result.count - 1].records.append(record)
+            } else {
+                result.append(Group(period: period, records: [record]))
+            }
+        }
+        return result
+    }
+}
+
+enum HistoryWindow: String, CaseIterable {
+    case all = "全部日记", today = "今天", yesterday = "昨天", week = "过去 7 天", month = "过去 30 天"
+    func contains(_ date: Date, now: Date, calendar: Calendar) -> Bool {
+        if self == .all { return true }
+        let days = calendar.dateComponents([.day], from: calendar.startOfDay(for: date), to: calendar.startOfDay(for: now)).day ?? -1
+        switch self {
+        case .all: return true
+        case .today: return days == 0
+        case .yesterday: return days == 1
+        case .week: return (0..<7).contains(days)
+        case .month: return (0..<30).contains(days)
+        }
+    }
+    static func groups(_ keys: [String], window: Self, now: Date, calendar: Calendar) -> [DayGroup] {
+        var output: [DayGroup] = []
+        for key in keys.sorted(by: >) {
+            let parts = key.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3, let date = calendar.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+                  window.contains(date, now: now, calendar: calendar) else { continue }
+            let period: QuickMemoPeriod = calendar.isDate(date, inSameDayAs: now) ? .today :
+                (Self.yesterday.contains(date, now: now, calendar: calendar) ? .yesterday : .containing(date, now: now, calendar: calendar))
+            if output.last?.id != period { output.append(DayGroup(id: period, days: [])) }
+            output[output.count - 1].days.append(key)
+        }
+        return output
+    }
+    struct DayGroup: Identifiable {
+        let id: QuickMemoPeriod
+        var days: [String]
+    }
+}
+
+extension InboxClassificationSection {
+    static func standard(_ original: [Self], _ category: CaptureCategory) -> [Self] {
+        var sections = original
+        let types: [InboxSmartFilter] = [.collectionWeb, .collectionImage, .collectionFile]
+        for i in sections.indices { sections[i].items.removeAll { $0.smart?.category == category } }
+        func insert(_ suffix: String, _ title: String, _ filters: [InboxSmartFilter], at index: Int) {
+            let id = category.rawValue + suffix
+            var group = Self(id: id, name: title, items: [])
+            let position = sections.firstIndex(where: { $0.id == id })
+            if let i = position { group = sections.remove(at: i) }
+            let old = original.first { $0.id == id }?.items.compactMap(\.smart).filter { filters.contains($0) } ?? []
+            let ordered = Set(old).count == old.count ? old + filters.filter { !old.contains($0) } : filters
+            group.items.insert(contentsOf: ordered.map { InboxClassificationItem(id: $0.rawValue, name: $0.title) }, at: 0)
+            sections.insert(group, at: suffix == ".overview" ? 0 : max(1, position ?? index))
+        }
+        insert(".overview", "速览", InboxSmartFilter.allCases.filter { $0.category == category && !types.contains($0) }, at: 0)
+        if category == .collection { insert(".types", "类型", types, at: 1) }
+        return sections
+    }
+}
+
+enum RecordTimeGroup: String, CaseIterable, Identifiable {
+    case recent, overdue, today, tomorrow, upcoming, later, undated, completed, archived
+
+    var id: String { rawValue }
+
+    var title: String {
+        switch self {
+        case .recent: "最近记录"
+        case .overdue: "已逾期"
+        case .today: "今天"
+        case .tomorrow: "明天"
+        case .upcoming: "未来 7 天"
+        case .later: "更远"
+        case .undated: "无日期"
+        case .completed: "已完成"
+        case .archived: "迁移历史"
+        }
+    }
+
+    static func task(_ record: Capture, now: Date, calendar: Calendar) -> Self {
+        if record.archivedTaskStatus != nil { return .archived }
+        if record.completed { return .completed }
+        guard let due = record.dueDate else { return .undated }
+        let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
+        switch delta {
+        case ..<0: return .overdue
+        case 0: return .today
+        case 1: return .tomorrow
+        case 2...7: return .upcoming
+        default: return .later
+        }
+    }
+}
+
+extension HistoryWindow {
+    var glyphFilter: InboxSmartFilter {
+        switch self {
+        case .all: .ideaAll
+        case .today: .ideaToday
+        case .yesterday: .ideaYesterday
+        case .week: .memoWeek
+        case .month: .memoMonth
+        }
+    }
+}
+
+extension InboxSmartFilter {
+    static func timeOptions(for category: CaptureCategory, selection: String?) -> [Self] {
+        if let smart = selection.flatMap(Self.init(rawValue:)) {
+            switch smart {
+            case .collectionFile, .collectionImage, .collectionWeb, .ideaUnsorted, .collectionUnsorted: break
+            default: return []
+            }
+        }
+        switch category {
+        case .task: return [.taskToday, .taskTomorrow, .taskNextSeven, .taskOverdue, .taskUndated, .taskCompleted]
+        case .idea, .memo: return [.ideaToday, .ideaYesterday, .memoWeek, .memoMonth]
+        case .collection: return [.collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth]
+        }
+    }
+}
+
+
+extension InboxClassificationSection {
+    var isOverview: Bool { id.hasSuffix(".overview") }
+    var reserved: Bool { isOverview || id == "collection.types" }
+}
+
+// Only identifiers cross devices. Names, new categories and deletions stay authoritative on Mac.
+struct SidebarOrder: Codable, Equatable, Sendable {
+    let changed: Date
+    let token: UUID
+    let sections: [String]
+    let items: [String: [String]]
+
+    init(_ groups: [InboxClassificationSection], after previous: SidebarOrder? = nil) {
+        changed = max(Date(), (previous?.changed ?? .distantPast).addingTimeInterval(0.001))
+        token = UUID()
+        sections = groups.map(\.id)
+        items = Dictionary(uniqueKeysWithValues: groups.map { ($0.id, $0.items.map(\.id)) })
+    }
+
+    func newer(than prior: Self?) -> Bool {
+        guard let prior else { return true }
+        return changed == prior.changed ? token.uuidString > prior.token.uuidString : changed > prior.changed
+    }
+
+    func applying(to groups: [InboxClassificationSection]) -> [InboxClassificationSection] {
+        let known = Dictionary(groups.map { ($0.id, $0) }, uniquingKeysWith: { a,_ in a })
+        var remaining = Dictionary(groups.flatMap { group in group.items.map { ($0.id, (group.id, $0)) } },
+                                   uniquingKeysWith: { a,_ in a })
+        var used = Set<String>()
+        var result = (groups.filter(\.isOverview).map(\.id) + sections + groups.map(\.id)).compactMap { id -> InboxClassificationSection? in
+            guard var group = known[id], used.insert(id).inserted else { return nil }
+            group.items = (items[id] ?? []).compactMap { key in
+                guard let (origin, item) = remaining[key],
+                      origin == id || (item.smart == nil && !group.reserved) else { return nil }
+                remaining[key] = nil
+                return item
+            }
+            return group
+        }
+        for i in result.indices {
+            let id = result[i].id
+            result[i].items += known[id]?.items.filter { remaining[$0.id] != nil } ?? []
+        }
+        return result.filter { !$0.isUngrouped || !$0.items.isEmpty }
+    }
+
+    static func move(_ id: String, section: String?, before target: String?,
+                     in groups: inout [InboxClassificationSection]) -> Bool {
+        guard id != target else { return false }
+        var next = groups
+        if let section {
+            guard let from = next.firstIndex(where: { $0.items.contains { $0.id == id } }),
+                  let row = next[from].items.firstIndex(where: { $0.id == id }),
+                  let to = next.firstIndex(where: { $0.id == section }),
+                  from == to || (next[from].items[row].smart == nil && !next[to].reserved) else { return false }
+            let item = next[from].items.remove(at: row)
+            let index = next[to].items.firstIndex { $0.id == target }
+            guard target == nil || index != nil else { return false }
+            next[to].items.insert(item, at: index ?? next[to].items.count)
+            next[to].collapsed = false
+            if next[from].isUngrouped && next[from].items.isEmpty { next.remove(at: from) }
+        } else {
+            guard let from = next.firstIndex(where: { $0.id == id && !$0.isOverview && !$0.isUngrouped }) else { return false }
+            let section = next.remove(at: from)
+            let index = next.firstIndex { $0.id == target && !$0.isOverview }
+            guard target == nil || index != nil else { return false }
+            next.insert(section, at: index ?? next.count)
+        }
+        guard next != groups else { return false }
+        groups = next
+        return true
+    }
+}
+
+extension CaptureBrowseCatalog {
+    mutating func mergeOrders(_ incoming: [String: SidebarOrder]) {
+        for (key, order) in incoming where order.newer(than: sidebarOrders?[key]) {
+            guard let groups = sections[key] else { continue }
+            sections[key] = order.applying(to: groups)
+            if sidebarOrders == nil { sidebarOrders = [:] }
+            sidebarOrders?[key] = order
+        }
+    }
+}

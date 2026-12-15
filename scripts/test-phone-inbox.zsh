@@ -1,0 +1,89 @@
+#!/bin/zsh
+set -euo pipefail
+cd "${0:A:h:h}"
+device=${1:?Pass a dedicated iPhone simulator UDID}
+shift
+scenes=("$@")
+if (( ! ${#scenes} )); then
+    scenes=(today tasks notes collection drawer new detail memo schedule large hold tip)
+fi
+styles=(${=${SNAPSHOT_STYLES:-light dark}})
+out=${SNAPSHOT_OUT:-build/phone-ui}
+source scripts/stage-phone-fixture.zsh
+xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -j 6 -D PHONE_INBOX_SNAPSHOTS \
+    -target "$(uname -m)-apple-ios17.0-simulator" -module-cache-path "$out/ModuleCache" \
+    "${copied[@]}" \
+    "$out/PhoneInboxView.swift" "$out/PhoneWatchVoiceInbox.swift" -o "$app/InboxSnapshots"
+xcrun simctl bootstatus "$device" -b
+xcrun simctl install "$device" "$app"
+trap 'xcrun simctl uninstall "$device" "$bundle"' EXIT
+reports="$(xcrun simctl get_app_container "$device" "$bundle" data)/Documents"
+
+# For hold, completion and module switching demos. Stop with SIGINT so simctl finishes the movie before uninstall.
+record_ui_demo() {
+    python3 - "$device" "$reports" "$out/$scene-$style.mov" <<'PY'
+from pathlib import Path
+import signal, subprocess, sys, time
+
+device, reports, output = sys.argv[1:]
+folder = Path(reports)
+recorder = subprocess.Popen(["xcrun", "simctl", "io", device, "recordVideo",
+                             "--codec=h264", "--force", output])
+try:
+    time.sleep(1)
+    if recorder.poll() is not None:
+        raise SystemExit("Could not start simulator recording")
+    (folder / "demo.play").touch()
+    deadline = time.monotonic() + 35
+    while not (folder / "demo.done").exists():
+        if recorder.poll() is not None or time.monotonic() >= deadline:
+            raise SystemExit("FAIL UI demo did not finish")
+        time.sleep(0.05)
+    time.sleep(0.5)
+finally:
+    recorder.send_signal(signal.SIGINT)
+    try:
+        recorder.wait(timeout=15)
+    except subprocess.TimeoutExpired:
+        recorder.kill()
+        recorder.wait()
+        raise
+if recorder.returncode or not Path(output).stat().st_size:
+    raise SystemExit("FAIL simulator did not write the demo movie")
+PY
+}
+
+for style in "${styles[@]}"; do
+    for scene in "${scenes[@]}"; do
+        case "$scene" in
+            (journal|journalCalendar|journalDetail|journalDrawer|journalFilter|journalComposer|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|new|quickNote|quickTask|quickCollection|detail|memo|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
+            (*) echo "Unknown scene $scene"; exit 1;;
+        esac
+        if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
+            rm -f "$reports/demo.play" "$reports/demo.done"
+        fi
+        SIMCTL_CHILD_SNAPSHOT_SCENE="$scene" SIMCTL_CHILD_SNAPSHOT_STYLE="$style" \
+            xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+        repeat 400; do
+            [[ -f "$reports/$scene.ready" ]] && break
+            sleep 0.1
+        done
+        [[ -f "$reports/$scene.ready" ]] || { print -u2 "FAIL $scene timed out"; exit 1; }
+        xcrun simctl io "$device" screenshot "$out/$scene-$style.png"
+        rm -f "$reports/$scene.ready"
+        if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
+            record_ui_demo
+        fi
+        if [[ -n "${SNAPSHOT_INTERACT_SECONDS:-}" ]]; then
+            print -r -- "Interactive voice test marker: $reports/voice-triggers.txt"
+            sleep "$SNAPSHOT_INTERACT_SECONDS"
+        fi
+        if [[ -f "$reports/voice-triggers.txt" ]]; then
+            cp "$reports/voice-triggers.txt" "$out/$scene-$style-voice-triggers.txt"
+            rm -f "$reports/voice-triggers.txt"
+        elif [[ -n "${SNAPSHOT_INTERACT_SECONDS:-}" ]]; then
+            : > "$out/$scene-$style-voice-triggers.txt"
+        fi
+    done
+done
+print -r -- "PASS isolated iPhone snapshots in $out"

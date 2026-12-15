@@ -1,0 +1,989 @@
+import Combine
+import CryptoKit
+import Foundation
+import ImageIO
+import UniformTypeIdentifiers
+import Darwin
+
+extension CaptureDocument {
+    /// Only compare divergent descendants of our last successful snapshot. Keep
+    /// the existing tombstone, origin and filing rules of reconcile(_:).
+    static func integrating(_ local: CaptureDocument, with remote: CaptureDocument,
+                            since base: CaptureDocument?) throws -> CaptureDocument {
+        if local == remote { return remote }
+        var result = try reconcile([remote, local])
+        guard let base else { return result }
+        let originals = Dictionary(base.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let changed = local.records.filter { item in
+            guard let old = originals[item.id] else { return false }
+            return item.updatedAt > old.updatedAt
+        }
+        guard !changed.isEmpty else { return result }
+        let peers = Dictionary(remote.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let positions = Dictionary(uniqueKeysWithValues: result.records.indices.map { (result.records[$0].id, $0) })
+        for item in changed {
+            guard let old = originals[item.id], let peer = peers[item.id], peer.updatedAt > old.updatedAt,
+                  let index = positions[item.id], peer != item,
+                  old.category == item.category, old.category == peer.category else { continue }
+            let winner = result.records[index]
+            var branch = item
+            branch.topicAssignment = winner.topicAssignment
+            branch.origin = winner.origin
+            let other = branch == winner ? peer : item
+            let revision = winner.updatedAt.addingTimeInterval(0.001)
+            if var combined = CaptureEdits.combine(base: old, local: other, remote: winner) {
+                guard combined != winner else { continue }
+                combined.updatedAt = revision
+                result.records[index] = combined
+            } else {
+                // Keep scheduling conflicts under the existing revision policy.
+                // Rescue divergent user content exactly once, even on replay.
+                func content(_ value: Capture) -> [String] {
+                    if value.category == .idea { return [value.unifiedNoteText] }
+                    return [value.text, value.noteTitle ?? "", value.taskMarkdown ?? "", value.noteBody, value.link?.absoluteString ?? ""]
+                }
+                guard (content(other) != content(old) && content(other) != content(winner)) ||
+                        (other.attachment != old.attachment && other.attachment != winner.attachment) else { continue }
+                let key = "edit-copy/\(item.id)/\(other.updatedAt.timeIntervalSinceReferenceDate.bitPattern)/\(winner.updatedAt.timeIntervalSinceReferenceDate.bitPattern)"
+                let id = SHA256.hash(data: Data(key.utf8)).withUnsafeBytes {
+                    UUID(uuid: $0.loadUnaligned(as: uuid_t.self))
+                }
+                guard positions[id] == nil, !result.deletions.contains(where: { $0.id == id }) else { continue }
+                result.records.append(CaptureEdits.copy(of: other, id: id, date: revision))
+            }
+        }
+        if result.records.count > positions.count { result.records.sort { $0.id < $1.id } }
+        return result
+    }
+
+    /// The folder contains one snapshot per device. Equal timestamps on a delete and an
+    /// edit resolve to deletion. Otherwise the most recent revision of each ID wins.
+    static func reconcile(_ documents: [CaptureDocument]) throws -> CaptureDocument {
+        var records: [UUID: Capture] = [:]
+        // A legacy device can edit a record while omitting its original attribution.
+        // Resolve this create-only field independently of edits and topic changes.
+        var origins: [UUID: (Date, CaptureOrigin)] = [:]
+        var assignments: [UUID: [CaptureCategory: CaptureTopicAssignment]] = [:]
+        var deletions: [UUID: CaptureDeletion] = [:]
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = [.sortedKeys]
+        for document in documents {
+            for var record in document.records {
+                if let origin = record.origin {
+                    let key = (record.createdAt, origin.source, origin.method)
+                    let earlier = origins[record.id].map { key < ($0.0, $0.1.source, $0.1.method) }
+                    if earlier ?? true { origins[record.id] = (record.createdAt, origin) }
+                }
+                record.origin = nil
+                if let assignment = record.topicAssignment,
+                   assignment.supersedes(assignments[record.id]?[assignment.category]) {
+                    assignments[record.id, default: [:]][assignment.category] = assignment
+                }
+                record.topicAssignment = nil
+                if let current = records[record.id] {
+                    if current.updatedAt > record.updatedAt { continue }
+                    if current.updatedAt == record.updatedAt {
+                        if current == record { continue }
+                        let currentData = try encoder.encode(current)
+                        let incomingData = try encoder.encode(record)
+                        if !currentData.lexicographicallyPrecedes(incomingData) { continue }
+                    }
+                }
+                records[record.id] = record
+            }
+            for deletion in document.deletions {
+                var winner = deletion
+                if let old = deletions[deletion.id] {
+                    if old.updatedAt > deletion.updatedAt { winner = old }
+                    winner.collection = [old.collection, deletion.collection].compactMap { $0 }.min {
+                        ($0.date, $0.origin.source, $0.origin.method) < ($1.date, $1.origin.source, $1.origin.method)
+                    }
+                }
+                deletions[deletion.id] = winner
+            }
+        }
+        for (id, deletion) in deletions {
+            if let record = records[id], record.updatedAt > deletion.updatedAt {
+                deletions[id] = nil
+            } else {
+                if deletion.collection == nil, let (date, origin) = origins[id] {
+                    deletions[id]?.collection = .init(date: date, origin: origin)
+                }
+                records[id] = nil
+            }
+        }
+        for (id, origin) in origins { records[id]?.origin = origin.1 }
+        for (id, kinds) in assignments {
+            if let category = records[id]?.category { records[id]?.topicAssignment = kinds[category] }
+        }
+        return CaptureDocument(
+            records: records.values.sorted { $0.id < $1.id },
+            deletions: deletions.values.sorted { $0.id < $1.id }
+        )
+    }
+}
+
+struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
+    private(set) var format = 1
+    let document: CaptureDocument
+    // Only the revision clock crosses devices. An unacknowledged edit's
+    // original text stays on its owner, never as another iCloud record.
+    var editParents: [String: Date]?
+    var sidebarOrders: [String: SidebarOrder]?
+    var diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]?
+    let browseCatalog: CaptureBrowseCatalog.Revision?
+
+    init(_ document: CaptureDocument, browseCatalog: CaptureBrowseCatalog.Revision? = nil) {
+        self.document = document
+        self.browseCatalog = browseCatalog
+    }
+
+    func validate() throws {
+        guard format == 1, document.recentDeletions == nil else { throw CaptureFolderError.badSnapshot }
+        let ids = document.records.map(\.id) + document.deletions.map(\.id)
+        guard Set(ids).count == ids.count else { throw CaptureFolderError.badSnapshot }
+    }
+}
+
+enum CaptureFolderError: LocalizedError {
+    case staleFolder, badSnapshot, badAsset, unavailableAttachment, localSaveFailed
+
+    var errorDescription: String? {
+        switch self {
+        case .staleFolder: "同步文件夹已不可用，请重新选择。"
+        case .badSnapshot: "同步目录中的记录无法读取，请稍后重试。"
+        case .badAsset: "同步附件仍在下载或校验失败，请稍后重试。"
+        case .unavailableAttachment: "有本机附件无法读取，请检查文件后重试。"
+        case .localSaveFailed: "同步记录暂未保存到本机，请重试。"
+        }
+    }
+}
+
+// Reuse only verified, locally available files. iCloud can replace an item at the
+// same path, and editors can preserve mtime. Check identity and ctime as well.
+final class CaptureExchangeCache: @unchecked Sendable {
+    private struct Stamp: Equatable {
+        let device: dev_t, inode: ino_t, size: off_t
+        let modified: Int, modifiedNS: Int, changed: Int, changedNS: Int
+
+        init?(_ url: URL) {
+            var info = stat()
+            guard url.isFileURL,
+                  url.withUnsafeFileSystemRepresentation({ path in path.map { Darwin.lstat($0, &info) } ?? -1 }) == 0,
+                  info.st_mode & S_IFMT == S_IFREG, info.st_flags & UInt32(SF_DATALESS) == 0 else { return nil }
+            device = info.st_dev
+            inode = info.st_ino
+            size = info.st_size
+            modified = info.st_mtimespec.tv_sec
+            modifiedNS = info.st_mtimespec.tv_nsec
+            changed = info.st_ctimespec.tv_sec
+            changedNS = info.st_ctimespec.tv_nsec
+        }
+    }
+
+    private let lock = NSLock()
+    private var snapshots: [URL: (Stamp, CaptureSyncSnapshot)] = [:]
+    private var digests: [URL: (Stamp, String)] = [:]
+
+    func snapshot(_ url: URL, read: () throws -> CaptureSyncSnapshot) throws -> CaptureSyncSnapshot {
+        guard let stamp = Stamp(url), stamp.size <= 4 * 1024 * 1024 else { return try read() }
+        if let entry = lock.withLock({ snapshots[url] }), entry.0 == stamp { return entry.1 }
+        let value = try read()
+        if Stamp(url) == stamp {
+            lock.withLock {
+                if snapshots.count >= 4 && snapshots[url] == nil { snapshots.removeAll() }
+                snapshots[url] = (stamp, value)
+            }
+        }
+        return value
+    }
+
+    func digest(_ url: URL, hash: () throws -> String) throws -> String {
+        guard let stamp = Stamp(url) else { return try hash() }
+        if let entry = lock.withLock({ digests[url] }), entry.0 == stamp { return entry.1 }
+        let value = try hash()
+        if Stamp(url) == stamp {
+            lock.withLock {
+                if digests.count >= 1024 && digests[url] == nil { digests.removeAll() }
+                digests[url] = (stamp, value)
+            }
+        }
+        return value
+    }
+}
+
+struct CaptureFolderExchange {
+    struct Result {
+        let document: CaptureDocument
+        let browseCatalog: CaptureBrowseCatalog?
+        let diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]
+    }
+
+    let folder: URL
+    let localDirectory: URL
+    let deviceID: UUID
+    var cache = CaptureExchangeCache()
+    private var cacheDirectory: URL {
+        localDirectory.appendingPathComponent("Attachments/同步附件", isDirectory: true)
+    }
+
+    static func snapshotDirectory(in folder: URL) -> URL {
+        folder.appendingPathComponent("随手记同步数据", isDirectory: true)
+    }
+
+    static func snapshotDevice(at url: URL) -> UUID? {
+        guard url.pathExtension == "json", url.lastPathComponent.hasPrefix("records-") else { return nil }
+        return UUID(uuidString: String(url.deletingPathExtension().lastPathComponent.dropFirst(8)))
+    }
+
+    func exchange(_ document: CaptureDocument, localBrowseCatalog: CaptureBrowseCatalog?, mobileOrders: [String: SidebarOrder]? = nil,
+                  diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = []) throws -> Result {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
+
+        let root = Self.snapshotDirectory(in: folder)
+        let assets = root.appendingPathComponent("附件", isDirectory: true)
+        try makeDirectory(assets)
+        let inboxFiles = try FileManager.default.contentsOfDirectory(at: root, includingPropertiesForKeys: nil)
+            .sorted { $0.lastPathComponent < $1.lastPathComponent }
+        let own = root.appendingPathComponent("records-\(deviceID.uuidString).json")
+        var snapshots: [CaptureDocument] = []
+        var peerParents: [UUID: (revision: Date, base: Date)] = [:]
+        var previous: CaptureSyncSnapshot?
+        var additions: [CaptureBrowseCatalog.DiaryAddition] = []
+        var orders = mobileOrders ?? [:]
+        var latestCatalog: CaptureBrowseCatalog.Revision?
+        for url in inboxFiles where Self.snapshotDevice(at: url) != nil {
+            let snapshot = try CaptureSyncSnapshot.read(from: url, cache: cache)
+            if url.lastPathComponent == own.lastPathComponent {
+                previous = snapshot
+            } else {
+                snapshots.append(snapshot.document)
+                if let parents = snapshot.editParents {
+                    for item in snapshot.document.records {
+                        if let base = parents[item.id.uuidString], base < item.updatedAt {
+                            peerParents[item.id] = (item.updatedAt, base)
+                        }
+                    }
+                }
+            }
+            if localBrowseCatalog != nil { additions += snapshot.diaryAdditions ?? [] }
+            for (key, order) in snapshot.sidebarOrders ?? [:] where order.newer(than: orders[key]) {
+                orders[key] = order
+            }
+            if let catalog = snapshot.browseCatalog, latestCatalog.map({ $0.updatedAt < catalog.updatedAt }) ?? true {
+                latestCatalog = catalog
+            }
+        }
+
+        var outgoingMedia: [URL: URL] = [:]
+        var localMedia: [URL: URL] = [:]
+        let outgoing = try replacingFiles(in: document) { file in
+            if let uploaded = outgoingMedia[file] { return uploaded }
+            guard file.isFileURL else { throw CaptureFolderError.unavailableAttachment }
+            let source = Self.relocatedImportedFile(for: file, localDirectory: localDirectory) ?? file
+            guard let digest = try? verifiedDigest(source) else {
+                guard let cached = try cachedReference(for: file) else { throw CaptureFolderError.unavailableAttachment }
+                // The cache moves with the iOS container, including new captures that have never uploaded.
+                let reference = try Self.parseReference(cached)
+                let rebased = cacheDirectory.appendingPathComponent(reference.digest).appendingPathComponent(reference.name)
+                if FileManager.default.fileExists(atPath: rebased.path) {
+                    guard try verifiedDigest(rebased) == reference.digest else { throw CaptureFolderError.badAsset }
+                    try copy(rebased, to: assets.appendingPathComponent(reference.digest), digest: reference.digest)
+                    localMedia[cached] = rebased
+                }
+                outgoingMedia[file] = cached
+                return cached
+            }
+            let name = file.lastPathComponent
+            let portable = try Self.reference(digest: digest, name: name)
+            let destination = assets.appendingPathComponent(digest)
+            try copy(source, to: destination, digest: digest)
+            outgoingMedia[file] = portable
+            localMedia[portable] = source
+            return portable
+        }
+        let remote = try CaptureDocument.reconcile(snapshots)
+        // Both devices may have written their own snapshots before iCloud
+        // delivers either of them. Use the older base only if BOTH branches
+        // identify it as their parent, never for an ordinary sequential edit.
+        let baseURL = localDirectory.appendingPathComponent("edit-bases-\(deviceID.uuidString).json")
+        var pending: [UUID: Capture] = [:]
+        if let parents = previous?.editParents, let data = try? Data(contentsOf: baseURL),
+           let saved = try? JSONDecoder().decode([Capture].self, from: data) {
+            for item in saved where parents[item.id.uuidString] == item.updatedAt { pending[item.id] = item }
+        }
+        let peers = Dictionary(uniqueKeysWithValues: remote.records.map { ($0.id, $0.updatedAt) })
+        var common = previous?.document
+        if !pending.isEmpty, var records = common?.records {
+            for i in records.indices {
+                let id = records[i].id
+                if let old = pending[id], let peer = peerParents[id],
+                   peer.base == old.updatedAt, peer.revision == peers[id] {
+                    records[i] = old
+                }
+            }
+            common?.records = records
+        }
+        let local: CaptureDocument
+        if let previous, previous.document != outgoing {
+            local = try CaptureDocument.reconcile([previous.document, outgoing])
+        } else {
+            local = outgoing
+        }
+        var merged = try CaptureDocument.integrating(local, with: remote, since: common)
+        // Upgrade only the winning version, on the exchange worker. Both copies
+        // must be verified before replacing inline bytes with a v1 file reference.
+        for index in merged.records.indices {
+            guard case .image(let bytes) = merged.records[index].attachment,
+                  let image = try? storeInlineImage(bytes, in: assets) else { continue }
+            localMedia[image.reference] = image.local
+            merged.records[index].attachment = .files([image.reference])
+        }
+        let incoming = try replacingFiles(in: merged) { file in
+            let reference = try Self.parseReference(file)
+            if let existing = localMedia[file] { return existing }
+            let digest = reference.digest
+            let cache = cacheDirectory.appendingPathComponent(digest, isDirectory: true)
+            try makeDirectory(cache)
+            let destination = cache.appendingPathComponent(reference.name)
+            let source = assets.appendingPathComponent(digest)
+            do {
+                try copy(source, to: destination, digest: digest, coordinatedSource: true)
+            } catch {
+                throw CaptureFolderError.badAsset
+            }
+            localMedia[file] = destination
+            return destination
+        }
+
+        let ownCatalog = localBrowseCatalog.map { catalog in
+            if let old = previous?.browseCatalog, old.catalog == catalog { return old }
+            return CaptureBrowseCatalog.Revision(catalog: catalog, updatedAt: Date())
+        }
+        var snapshot = CaptureSyncSnapshot(merged, browseCatalog: ownCatalog)
+        if localBrowseCatalog == nil {
+            snapshot.sidebarOrders = mobileOrders
+            // A reselected folder or a temporarily unreadable local queue must not
+            // erase an addition already published but not yet acknowledged by Mac.
+            let sent = Set(diaryAdditions.map(\.id))
+            let receipts = latestCatalog?.catalog.diaryReceipts
+            let undelivered = (previous?.diaryAdditions ?? []).filter {
+                !sent.contains($0.id) && receipts?.contains($0.id) != true
+            }
+            let queued = undelivered + diaryAdditions
+            if !queued.isEmpty { snapshot.diaryAdditions = queued }
+        }
+        var received = ownCatalog?.catalog ?? latestCatalog?.catalog
+        received?.mergeOrders(orders)
+        var nextBases: [Capture] = []
+        if let previous {
+            let last = Dictionary(uniqueKeysWithValues: previous.document.records.map { ($0.id, $0) })
+            for item in merged.records {
+                guard let prior = last[item.id], let peer = peers[item.id], peer < item.updatedAt,
+                      item.category == prior.category else { continue }
+                // A peer with a newer revision already participated in this merge.
+                let old = pending[item.id] ?? prior
+                guard peer == old.updatedAt, old.updatedAt < item.updatedAt else { continue }
+                nextBases.append(old)
+            }
+        }
+        if !nextBases.isEmpty {
+            snapshot.editParents = Dictionary(uniqueKeysWithValues: nextBases.map { ($0.id.uuidString, $0.updatedAt) })
+        }
+        if previous != snapshot {
+            if snapshot.editParents != previous?.editParents, !nextBases.isEmpty {
+                try makeDirectory(localDirectory)
+                try JSONEncoder().encode(nextBases).write(to: baseURL, options: .atomic)
+            }
+            try snapshot.write(to: own)
+            if nextBases.isEmpty && previous?.editParents != nil { try? FileManager.default.removeItem(at: baseURL) }
+        }
+        return Result(document: incoming, browseCatalog: received, diaryAdditions: additions)
+    }
+
+    private func storeInlineImage(_ bytes: Data, in assets: URL) throws -> (reference: URL, local: URL)? {
+        guard bytes.count >= 32 * 1024,
+              let source = CGImageSourceCreateWithData(bytes as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0, let typeID = CGImageSourceGetType(source) as String?,
+              let type = UTType(typeID), type.conforms(to: .image), let suffix = type.preferredFilenameExtension
+        else { return nil }
+        let hash = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+        let name = "图片.\(suffix)"
+        let reference = try Self.reference(digest: hash, name: name)
+        let directory = cacheDirectory.appendingPathComponent(hash, isDirectory: true)
+        let base = localDirectory.resolvingSymlinksInPath().standardizedFileURL
+        guard directory.resolvingSymlinksInPath().standardizedFileURL.path ==
+                base.appendingPathComponent("Attachments/同步附件/\(hash)").path else {
+            throw CaptureFolderError.badAsset
+        }
+        try makeDirectory(directory)
+        let target = directory.appendingPathComponent(name)
+        if !FileManager.default.fileExists(atPath: target.path) {
+            try bytes.write(to: target, options: .atomic)
+        }
+        guard try verifiedDigest(target) == hash else { throw CaptureFolderError.badAsset }
+        try copy(target, to: assets.appendingPathComponent(hash), digest: hash)
+        return (reference, target)
+    }
+
+    // An iOS update can move the app's data container. The cache path includes the
+    // content hash, so we can locate and verify the attachment in the new container.
+    private func cachedReference(for file: URL) throws -> URL? {
+        try Self.cachedReference(for: file, in: cacheDirectory)
+    }
+
+    static func relocatedCachedFile(for file: URL, localDirectory: URL) -> URL? {
+        let cache = localDirectory.appendingPathComponent("Attachments/同步附件", isDirectory: true)
+        guard file.isFileURL, let reference = try? cachedReference(for: file, in: cache),
+              let parts = try? parseReference(reference) else { return nil }
+        let current = cache.appendingPathComponent(parts.digest).appendingPathComponent(parts.name)
+        guard current.standardizedFileURL != file.standardizedFileURL,
+              (try? digest(current)) == parts.digest else { return nil }
+        return current
+    }
+
+    static func relocatedImportedFile(for file: URL, localDirectory: URL) -> URL? {
+        let parts = file.standardizedFileURL.pathComponents
+        let attachmentPath = ["Library", "Application Support", "SuishouInbox", "Attachments"]
+        let parent = parts.dropLast(3)
+        let container = parent.dropLast(attachmentPath.count).suffix(3)
+        guard file.isFileURL, parent.suffix(attachmentPath.count).elementsEqual(attachmentPath),
+              container.dropLast().elementsEqual(["Data", "Application"]),
+              container.last.flatMap(UUID.init(uuidString:)) != nil else { return nil }
+        let relative = Array(parts.suffix(3))
+        guard UUID(uuidString: relative[0]) != nil, relative[1] == "existing" || Int(relative[1]).map({ $0 >= 0 }) == true else {
+            return nil
+        }
+        let base = localDirectory.resolvingSymlinksInPath().appendingPathComponent("Attachments", isDirectory: true)
+        let current = relative.reduce(base) { $0.appendingPathComponent($1) }
+        guard current != file.standardizedFileURL, current.resolvingSymlinksInPath().path == current.path,
+              let values = try? current.resourceValues(forKeys: [.isRegularFileKey]), values.isRegularFile == true else { return nil }
+        return current
+    }
+
+    private static func cachedReference(for file: URL, in cacheDirectory: URL) throws -> URL? {
+        let components = file.standardizedFileURL.pathComponents
+        let cacheComponents = cacheDirectory.standardizedFileURL.pathComponents
+        let parentComponents = components.dropLast(2)
+        let relativeCachePath = ["Library", "Application Support", "SuishouInbox", "Attachments", "同步附件"]
+        let container = parentComponents.dropLast(relativeCachePath.count).suffix(3)
+        let isPhoneCache = parentComponents.suffix(relativeCachePath.count).elementsEqual(relativeCachePath) &&
+            container.dropLast().elementsEqual(["Data", "Application"]) &&
+            container.last.flatMap(UUID.init(uuidString:)) != nil
+        guard parentComponents.elementsEqual(cacheComponents) || isPhoneCache else { return nil }
+        let digest = components[components.count - 2]
+        guard Self.validDigest(digest) else { return nil }
+        return try Self.reference(digest: digest, name: file.lastPathComponent)
+    }
+
+    private func replacingFiles(in document: CaptureDocument, _ convert: (URL) throws -> URL) throws -> CaptureDocument {
+        let records = try document.records.map { original in
+            var record = original
+            if case .files(let urls) = record.attachment { record.attachment = .files(try urls.map(convert)) }
+            if var receipt = record.feishuMedia {
+                for index in receipt.items.indices {
+                    if let local = receipt.items[index].localURL {
+                        receipt.items[index].localURL = try convert(local)
+                    }
+                }
+                record.feishuMedia = receipt
+            }
+            return record
+        }
+        return CaptureDocument(records: records, deletions: document.deletions)
+    }
+
+    private func makeDirectory(_ directory: URL) throws {
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+        let values = try directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
+        guard values.isDirectory == true, values.isSymbolicLink != true else { throw CaptureFolderError.badAsset }
+    }
+
+    private static func reference(digest: String, name: String) throws -> URL {
+        guard validName(name) else { throw CaptureFolderError.badAsset }
+        var components = URLComponents()
+        components.scheme = "suishou-file"
+        components.host = digest
+        components.path = "/" + name
+        guard let url = components.url else { throw CaptureFolderError.badAsset }
+        return url
+    }
+
+    private static func parseReference(_ url: URL) throws -> (digest: String, name: String) {
+        guard url.scheme == "suishou-file", let digest = url.host, validDigest(digest),
+              url.pathComponents.count == 2, validName(url.lastPathComponent) else { throw CaptureFolderError.badAsset }
+        return (digest, url.lastPathComponent)
+    }
+
+    private static func validName(_ name: String) -> Bool {
+        !name.isEmpty && name != "." && name != ".." && !name.contains("/") && !name.utf8.contains(0)
+    }
+
+    private static func validDigest(_ digest: String) -> Bool {
+        digest.utf8.count == 64 && digest.utf8.allSatisfy { (48...57).contains($0) || (97...102).contains($0) }
+    }
+
+    private func verifiedDigest(_ url: URL) throws -> String {
+        try cache.digest(url) { try Self.digest(url) }
+    }
+
+    private static func digest(_ url: URL) throws -> String {
+        let values = try url.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+        guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CaptureFolderError.badAsset }
+        let file = try FileHandle(forReadingFrom: url)
+        defer { try? file.close() }
+        var hash = SHA256()
+        while let bytes = try file.read(upToCount: 256 * 1024), !bytes.isEmpty { hash.update(data: bytes) }
+        return hash.finalize().map { String(format: "%02x", $0) }.joined()
+    }
+
+    private func copy(_ source: URL, to destination: URL, digest: String, coordinatedSource: Bool = false) throws {
+        let manager = FileManager.default
+        if FileManager.default.fileExists(atPath: destination.path) {
+            if (try? verifiedDigest(destination)) == digest { return }
+        }
+        if coordinatedSource, (try? source.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
+            try? manager.startDownloadingUbiquitousItem(at: source)
+        }
+        let staging = destination.deletingLastPathComponent().appendingPathComponent("staging-\(UUID())")
+        defer { try? manager.removeItem(at: staging) }
+        func stage(_ url: URL) throws {
+            guard (try? verifiedDigest(url)) == digest else { throw CaptureFolderError.badAsset }
+            try manager.copyItem(at: url, to: staging)
+            guard try Self.digest(staging) == digest else { throw CaptureFolderError.badAsset }
+        }
+        if coordinatedSource { try coordinate(source, read: true, action: stage) }
+        else { try stage(source) }
+        try coordinate(destination, read: false) { target in
+            if manager.fileExists(atPath: target.path) {
+                if (try? Self.digest(target)) == digest { return }
+                _ = try manager.replaceItemAt(target, withItemAt: staging)
+            } else {
+                try manager.moveItem(at: staging, to: target)
+            }
+        }
+    }
+}
+
+private extension CaptureSyncSnapshot {
+    static func read(from url: URL, cache: CaptureExchangeCache) throws -> CaptureSyncSnapshot {
+        if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
+            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+        }
+        return try coordinate(url, read: true) { target in
+            let values = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
+            guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CaptureFolderError.badSnapshot }
+            return try cache.snapshot(target) {
+                let snapshot = try JSONDecoder().decode(Self.self, from: Data(contentsOf: target))
+                try snapshot.validate()
+                return snapshot
+            }
+        }
+    }
+
+    func write(to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let data = try encoder.encode(self)
+        try coordinate(url, read: false) { target in try data.write(to: target, options: .atomic) }
+    }
+}
+
+private func coordinate<Value>(_ url: URL, read: Bool, action: (URL) throws -> Value) throws -> Value {
+    let coordinator = NSFileCoordinator()
+    var error: NSError?
+    var result: Result<Value, Error>?
+    if read {
+        coordinator.coordinate(readingItemAt: url, options: [], error: &error) { target in
+            result = Result { try action(target) }
+        }
+    } else {
+        coordinator.coordinate(writingItemAt: url, options: .forReplacing, error: &error) { target in
+            result = Result { try action(target) }
+        }
+    }
+    if let error { throw error }
+    guard let result else { throw CaptureFolderError.staleFolder }
+    return try result.get()
+}
+
+private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
+    let presentedItemURL: URL?
+    let presentedItemOperationQueue: OperationQueue
+    private let directory: URL
+    private let folder: URL
+    private let scoped: Bool
+    private let deviceID: UUID
+    private let onChange: @Sendable () -> Void
+
+    init?(folder: URL, deviceID: UUID, onChange: @escaping @Sendable () -> Void) {
+        let scoped = folder.startAccessingSecurityScopedResource()
+        let directory = CaptureFolderExchange.snapshotDirectory(in: folder)
+        guard (try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
+            .map({ $0.isDirectory == true && $0.isSymbolicLink != true }) == true else {
+            if scoped { folder.stopAccessingSecurityScopedResource() }
+            return nil
+        }
+        self.folder = folder
+        self.scoped = scoped
+        self.directory = directory.resolvingSymlinksInPath()
+        self.deviceID = deviceID
+        self.onChange = onChange
+        presentedItemURL = directory
+        presentedItemOperationQueue = OperationQueue()
+        presentedItemOperationQueue.maxConcurrentOperationCount = 1
+        super.init()
+        NSFileCoordinator.addFilePresenter(self)
+    }
+
+    func invalidate() {
+        NSFileCoordinator.removeFilePresenter(self)
+        if scoped { folder.stopAccessingSecurityScopedResource() }
+    }
+
+    func presentedSubitemDidAppear(at url: URL) { snapshotChanged(at: url) }
+    func presentedSubitemDidChange(at url: URL) { snapshotChanged(at: url) }
+    func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { snapshotChanged(at: newURL) }
+
+    private func snapshotChanged(at url: URL) {
+        guard let changedDevice = CaptureFolderExchange.snapshotDevice(at: url), changedDevice != deviceID,
+              url.deletingLastPathComponent().resolvingSymlinksInPath().path == directory.path else { return }
+        onChange()
+    }
+}
+
+@MainActor
+final class CaptureFolderSync: ObservableObject {
+    @Published private(set) var folderName: String?
+    @Published private(set) var state: State = .ready
+    @Published private(set) var browseCatalog: CaptureBrowseCatalog?
+    @Published private(set) var pendingDiary: [CaptureBrowseCatalog.DiaryAddition] = []
+    var acceptDiary: ((CaptureBrowseCatalog.DiaryAddition) -> Bool)?
+
+    private var diaryQueueURL: URL? {
+        guard let bookmark = preferences.data(forKey: bookmarkKey) else { return nil }
+        let digest = SHA256.hash(data: bookmark).map { String(format: "%02x", $0) }.joined()
+        return store.localDirectory.appendingPathComponent("diary-inbox-" + digest + ".json")
+    }
+
+    // Do not overwrite a queue when the device is locked or its file cannot be decoded.
+    private var diaryQueueUnavailable = false
+
+    private func loadDiaryQueue() {
+        pendingDiary = []
+        diaryQueueUnavailable = false
+        guard localBrowseCatalog == nil, let url = diaryQueueURL else { return }
+        do {
+            let data = try Data(contentsOf: url)
+            pendingDiary = try JSONDecoder().decode([CaptureBrowseCatalog.DiaryAddition].self, from: data)
+        } catch CocoaError.fileReadNoSuchFile {
+            return
+        } catch {
+            diaryQueueUnavailable = true
+        }
+    }
+
+    private func saveDiaryQueue(_ entries: [CaptureBrowseCatalog.DiaryAddition]) throws {
+        guard let url = diaryQueueURL else { throw CaptureFolderError.staleFolder }
+        try FileManager.default.createDirectory(at: store.localDirectory, withIntermediateDirectories: true)
+        try JSONEncoder().encode(entries).write(to: url, options: .atomic)
+        pendingDiary = entries
+    }
+
+    func appendDiary(_ entry: CaptureBrowseCatalog.DiaryAddition) throws {
+        if diaryQueueUnavailable { loadDiaryQueue() }
+        guard !diaryQueueUnavailable, localBrowseCatalog == nil else { throw CaptureFolderError.localSaveFailed }
+        guard !pendingDiary.contains(where: { $0.id == entry.id }) else { return }
+        try saveDiaryQueue(pendingDiary + [entry])
+        schedule()
+    }
+
+
+    enum State: Equatable {
+        case ready, syncing, finished(Date), failed(String)
+    }
+
+    private let store: CaptureStore
+    private let preferences: UserDefaults
+    private let deviceID: UUID
+    private let bookmarkKey = "recordsSync.folderBookmark"
+    private let folderNameKey = "recordsSync.folderName"
+    private let browseCatalogKey = "recordsSync.browseCatalog"
+    private let localBrowseCatalog: (() -> CaptureBrowseCatalog)?
+    private let applyOrder: (([String: SidebarOrder]) -> Bool)?
+    private let applyMobileTopics: (([Capture]) -> Bool)?
+    private var exchangeCache = CaptureExchangeCache()
+    private var job: Task<Void, Never>?
+    private var scheduled: Task<Void, Never>?
+    private var scheduledIncoming: Task<Void, Never>?
+    private var shouldRepeat = false
+    private var retryIndex = 0
+    private var assetRetry: Task<Void, Never>?
+    private var openSession: UUID?
+    private var presenter: CaptureSnapshotPresenter?
+    private var presenterID: UUID?
+
+    init(store: CaptureStore, preferences: UserDefaults = .standard,
+         localBrowseCatalog: (() -> CaptureBrowseCatalog)? = nil,
+         applyOrder: (([String: SidebarOrder]) -> Bool)? = nil,
+         applyMobileTopics: (([Capture]) -> Bool)? = nil) {
+        self.applyOrder = applyOrder
+        self.store = store
+        self.preferences = preferences
+        self.localBrowseCatalog = localBrowseCatalog
+        self.applyMobileTopics = applyMobileTopics
+        let key = "recordsSync.deviceID"
+        deviceID = preferences.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
+        preferences.set(deviceID.uuidString, forKey: key)
+        if preferences.data(forKey: bookmarkKey) != nil {
+            folderName = preferences.string(forKey: folderNameKey)
+        }
+        if localBrowseCatalog == nil, let data = preferences.data(forKey: browseCatalogKey) {
+                if let saved = try? JSONDecoder().decode(CaptureBrowseCatalog.self, from: data) {
+                    let normalized = saved.unifiedNotes
+                    browseCatalog = normalized
+                    if normalized != saved, let encoded = try? JSONEncoder().encode(normalized) {
+                        preferences.set(encoded, forKey: browseCatalogKey)
+                    }
+                }
+        }
+        loadDiaryQueue()
+        store.onLocalSyncChange = { [weak self] in self?.schedule() }
+    }
+
+    func connect(to url: URL) {
+        guard job == nil else { return }
+        let scoped = url.startAccessingSecurityScopedResource()
+        defer { if scoped { url.stopAccessingSecurityScopedResource() } }
+        do {
+            guard try url.resourceValues(forKeys: [.isDirectoryKey]).isDirectory == true else { throw CaptureFolderError.staleFolder }
+            let bookmark = try url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil, relativeTo: nil)
+            stopObservingFolder()
+            exchangeCache = CaptureExchangeCache()
+            updateBrowseCatalog(nil)
+            preferences.set(bookmark, forKey: bookmarkKey)
+            loadDiaryQueue()
+            preferences.set(url.lastPathComponent, forKey: folderNameKey)
+            folderName = url.lastPathComponent
+            observeFolder(url)
+            syncNow()
+        } catch {
+            state = .failed("无法使用这个文件夹，请在 iCloud 云盘里重新选择。")
+        }
+    }
+
+    func disconnect() {
+        guard job == nil else { return }
+        scheduled?.cancel()
+        scheduled = nil
+        stopObservingFolder()
+        exchangeCache = CaptureExchangeCache()
+        preferences.removeObject(forKey: bookmarkKey)
+        pendingDiary = []
+        preferences.removeObject(forKey: folderNameKey)
+        updateBrowseCatalog(nil)
+        folderName = nil
+        state = .ready
+    }
+
+    func runWhileOpen() async {
+        guard !Task.isCancelled else { return }
+        let session = UUID()
+        openSession = session
+        defer { if openSession == session { stopWatching() } }
+        syncNow()
+        while openSession == session {
+            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            guard openSession == session else { return }
+            if job == nil { syncNow() }
+        }
+    }
+
+    func stopWatching() {
+        openSession = nil
+        stopObservingFolder()
+    }
+
+    // A background transition can suspend the debounce timer before it fires.
+    func flushPendingChanges() async {
+        while !Task.isCancelled {
+            if scheduled != nil {
+                scheduled?.cancel()
+                scheduled = nil
+                syncNow()
+            }
+            guard let active = job else { return }
+            await active.value
+        }
+    }
+
+    // A running exchange may have captured its snapshot before the new memo.
+    func flushVoiceMemo() async {
+        syncNow()
+        await flushPendingChanges()
+    }
+
+    func syncNow() {
+        guard let bookmark = preferences.data(forKey: bookmarkKey) else { return }
+        guard job == nil else { shouldRepeat = true; return }
+        guard let document = store.folderSyncDocument else {
+            state = .failed("本机记录暂时无法读取。")
+            return
+        }
+        let cache = exchangeCache
+        let directory = store.localDirectory
+        let deviceID = deviceID
+        let outgoingCatalog = localBrowseCatalog?()
+        let mobileOrders = browseCatalog?.sidebarOrders
+        if diaryQueueUnavailable { loadDiaryQueue() }
+        let additions = pendingDiary
+        scheduled?.cancel()
+        scheduled = nil
+        assetRetry?.cancel()
+        assetRetry = nil
+        scheduledIncoming?.cancel()
+        scheduledIncoming = nil
+        state = .syncing
+        job = Task {
+            defer {
+                job = nil
+                if shouldRepeat {
+                    shouldRepeat = false
+                    syncNow()
+                }
+            }
+            do {
+                let url = try await Task.detached(priority: .utility) {
+                    var stale = false
+                    let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
+                    guard !stale else { throw CaptureFolderError.staleFolder }
+                    return url
+                }.value
+                observeFolder(url)
+                let incoming = try await Task.detached(priority: .utility) {
+                    try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
+                        .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, diaryAdditions: additions)
+                }.value
+                if observeFolder(url) { scheduleIncoming() }
+                guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
+                if let applyMobileTopics, !applyMobileTopics(store.records) { throw CaptureFolderError.localSaveFailed }
+                if let applyOrder, !applyOrder(incoming.browseCatalog?.sidebarOrders ?? [:]) { throw CaptureFolderError.localSaveFailed }
+                if localBrowseCatalog == nil {
+                    var received = incoming.browseCatalog ?? browseCatalog
+                    received?.mergeOrders(browseCatalog?.sidebarOrders ?? [:])
+                    updateBrowseCatalog(received)
+                    if let receipts = received?.diaryReceipts, !pendingDiary.isEmpty {
+                        let remaining = pendingDiary.filter { !receipts.contains($0.id) }
+                        if remaining.count != pendingDiary.count {
+                            try saveDiaryQueue(remaining)
+                            shouldRepeat = true
+                        }
+                    }
+                } else if let acceptDiary {
+                    for entry in incoming.diaryAdditions where outgoingCatalog?.diaryReceipts?.contains(entry.id) != true {
+                        guard acceptDiary(entry) else { throw CaptureFolderError.localSaveFailed }
+                        shouldRepeat = true
+                    }
+                }
+                retryIndex = 0
+                state = .finished(Date())
+            } catch let error as CaptureFolderError {
+                state = .failed(error.localizedDescription)
+                if case .badAsset = error { retryPendingDownload() }
+            } catch {
+                state = .failed("同步文件暂时无法读取或写入，请检查 iCloud 云盘后重试。")
+            }
+        }
+    }
+
+    @discardableResult
+    private func observeFolder(_ url: URL) -> Bool {
+        guard openSession != nil, presenter == nil else { return false }
+        let id = UUID()
+        presenter = CaptureSnapshotPresenter(folder: url, deviceID: deviceID) { [weak self] in
+            Task { @MainActor in
+                guard let self, self.presenterID == id else { return }
+                self.scheduleIncoming()
+            }
+        }
+        guard presenter != nil else { return false }
+        presenterID = id
+        return true
+    }
+
+    private func stopObservingFolder() {
+        assetRetry?.cancel()
+        assetRetry = nil
+        retryIndex = 0
+        presenterID = nil
+        presenter?.invalidate()
+        presenter = nil
+        scheduledIncoming?.cancel()
+        scheduledIncoming = nil
+    }
+
+    // An iCloud snapshot notification can precede the attachment's download.
+    // Retry briefly while visible, then rely on the ordinary 20-second poll.
+    private func retryPendingDownload() {
+        let delays = [1, 3, 7]
+        guard openSession != nil, retryIndex < delays.count, assetRetry == nil else { return }
+        let delay = delays[retryIndex]
+        retryIndex += 1
+        assetRetry = Task {
+            do { try await Task.sleep(for: .seconds(delay)) } catch { return }
+            assetRetry = nil
+            syncNow()
+        }
+    }
+
+    private func scheduleIncoming() {
+        guard scheduledIncoming == nil else { return }
+        scheduledIncoming = Task {
+            do { try await Task.sleep(for: .milliseconds(150)) } catch { return }
+            scheduledIncoming = nil
+            syncNow()
+        }
+    }
+
+    var insightCatalog: CaptureBrowseCatalog {
+        localBrowseCatalog?() ?? browseCatalog ?? CaptureBrowseCatalog().unifiedNotes
+    }
+
+    func publishFiling() -> Bool {
+        let saved = applyMobileTopics?(store.records) ?? true
+        schedule()
+        return saved
+    }
+
+    func reorderSidebar(_ id: String, in category: CaptureCategory, section: String?, before target: String?) -> Bool {
+        let key = category.rawValue
+        var catalog = browseCatalog ?? CaptureBrowseCatalog().unifiedNotes
+        guard var groups = catalog.sections[key], SidebarOrder.move(id, section: section, before: target, in: &groups) else { return false }
+        catalog.mergeOrders([key: SidebarOrder(groups, after: catalog.sidebarOrders?[key])])
+        updateBrowseCatalog(catalog)
+        schedule()
+        return true
+    }
+
+    private func updateBrowseCatalog(_ incoming: CaptureBrowseCatalog?) {
+        let catalog = incoming?.unifiedNotes
+        guard catalog != browseCatalog else { return }
+        if let catalog, let encoded = try? JSONEncoder().encode(catalog) {
+            preferences.set(encoded, forKey: browseCatalogKey)
+        } else {
+            preferences.removeObject(forKey: browseCatalogKey)
+        }
+        browseCatalog = catalog
+    }
+
+    func schedule() {
+        // Bound the wait from the first edit, even during continuous input.
+        guard folderName != nil, scheduled == nil else { return }
+        scheduled = Task {
+            do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+            scheduled = nil
+            syncNow()
+        }
+    }
+}

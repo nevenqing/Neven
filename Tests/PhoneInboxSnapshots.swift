@@ -1,0 +1,396 @@
+import SwiftUI
+import WebKit
+
+// The simulator harness runs from a unique, unsigned test bundle with no app groups,
+// cloud session, incoming shares, voice capture, or shortcuts enabled.
+@main @MainActor
+struct PhoneInboxSnapshots: App {
+    static let scene = ProcessInfo.processInfo.environment["SNAPSHOT_SCENE"] ?? "today"
+    static let dark = ProcessInfo.processInfo.environment["SNAPSHOT_STYLE"] == "dark"
+    static let documents = URL.documentsDirectory
+
+    // Let the simulator recorder start after the list settles. Never open the microphone.
+    static func waitForDemo() async -> Bool {
+        let marker = documents.appendingPathComponent("demo.play")
+        for _ in 0..<2500 {
+            guard !Task.isCancelled else { return false }
+            if FileManager.default.fileExists(atPath: marker.path) { return true }
+            do { try await Task.sleep(for: .milliseconds(20)) } catch { return false }
+        }
+        return false
+    }
+
+    static func finishDemo() {
+        try! Data().write(to: documents.appendingPathComponent("demo.done"), options: .atomic)
+    }
+
+    private let store: CaptureStore
+    private let sync: CaptureFolderSync
+    private let watch: PhoneWatchVoiceInbox
+
+    private static func verifyPress() {
+        let origin = ContinuousClock.now
+        func outcome(after milliseconds: Int, travel: CGFloat = 1) -> PhoneCapturePress.Outcome {
+            var press = PhoneCapturePress()
+            press.track(distance: 0, now: origin)
+            press.track(distance: travel, now: origin + .milliseconds(50))
+            let result = press.finish(distance: 0, now: origin + .milliseconds(milliseconds))
+            precondition(press.finish(distance: 0, now: origin + .seconds(2)) == .cancel)
+            return result
+        }
+        precondition(outcome(after: 85) == .create)
+        precondition(outcome(after: 279) == .create)
+        precondition(outcome(after: 280) == .cancel)
+        precondition(outcome(after: 999) == .cancel)
+        precondition(outcome(after: 1000) == .voice)
+        precondition(outcome(after: 1100, travel: 28) == .cancel)
+        precondition(outcome(after: 90, travel: 28) == .cancel)
+    }
+
+    private static func verifyTodayIsland() {
+        let calendar = Calendar.current
+        let now = calendar.date(bySettingHour: 8, minute: 30, second: 0, of: Date())!
+        let start = calendar.startOfDay(for: now)
+        func sample(_ name: String, day: Int = 0, hour: Int = 0, completed: Bool = false) -> Capture {
+            let date = calendar.date(byAdding: .day, value: day, to: start)!
+            return Capture(id: UUID(), text: name, kind: .task, createdAt: now,
+                           dueDate: calendar.date(byAdding: .hour, value: hour, to: date),
+                           completed: completed, updatedAt: now, dueDateIsManual: true,
+                           manualPrecision: hour == 0 ? .allDay : .time)
+        }
+        var archive = sample("归档")
+        archive.archivedTaskStatus = .abandoned
+        var note = sample("笔记")
+        note.kind = .thought
+        var undated = sample("没有日期")
+        undated.dueDate = nil
+        let excluded = [sample("明天", day: 1), archive, note, sample("已完成", completed: true), undated]
+        precondition(TodayAttributes.snapshot(excluded, showTitles: true, now: now).count == 0)
+        let records = excluded + [sample("已过期", day: -1), sample("全天"), sample("傍晚", hour: 18), sample("上午", hour: 9)]
+        let state = TodayAttributes.snapshot(records, showTitles: true, now: now)
+        precondition(state.count == 4 && state.items.map(\.title) == ["上午", "傍晚", "全天", "已过期"])
+        precondition(state.items.last?.time == "已过期")
+        let hidden = TodayAttributes.snapshot(records, showTitles: false, now: now)
+        precondition(hidden.count == 4 && hidden.items.isEmpty && hidden.current == nil)
+        let long = Array(repeating: sample(String(repeating: "☕️整理", count: 90)), count: 20)
+        let limited = TodayAttributes.snapshot(long, showTitles: true, now: now)
+        let data = try! JSONEncoder().encode(limited)
+        precondition(limited.count == 20 && limited.items.count == 6 && data.count < 3600)
+        let urgent = TodayAttributes.snapshot(records + [sample("紧急回电"), sample("不紧急")], showTitles: true, now: now)
+        precondition(urgent.items.prefix(2).map(\.title) == ["上午", "紧急回电"])
+        precondition(!PhoneTodayActivity.canCountDown(now, now: now))
+        precondition(PhoneTodayActivity.canCountDown(now.addingTimeInterval(600), now: now))
+        precondition(!PhoneTodayActivity.canCountDown(now.addingTimeInterval(8 * 3600), now: now))
+        let history = PhoneInsightCue.History()
+        precondition(history.take("a", now: now) && history.take("b", now: now))
+        precondition(!history.take("a", now: now.addingTimeInterval(59)))
+        precondition(history.take("a", now: now.addingTimeInterval(60)))
+
+        // Exercise the same guarded writes as lock-screen actions without requesting a live activity.
+        let file = Self.documents.appendingPathComponent(UUID().uuidString).appendingPathComponent("commands.json")
+        try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+        let store = CaptureStore(fileURL: file)
+        let task = store.add("校对", kindOverride: .task, inferDueDate: false,
+                             fallbackDueDate: now.addingTimeInterval(1800), fallbackPrecision: .time,
+                             taskRecurrence: .init(frequency: .daily))!
+        let item = TodayAttributes.item(task, today: start)
+        let restored = try! JSONDecoder().decode(TodayAttributes.Item.self, from: JSONEncoder().encode(item))
+        precondition(!item.token.isEmpty && restored.token == item.token)
+        try! PhoneTodayActivity.apply(.later, item: restored, store: store, now: now)
+        let later = store.records.first(where: { $0.id == task.id })!
+        precondition(later.dueDate == now.addingTimeInterval(2400) && later.taskRecurrence == task.taskRecurrence)
+        precondition((try? PhoneTodayActivity.apply(.complete, item: item, store: store, now: now)) == nil)
+        let current = TodayAttributes.item(later, today: start)
+        try! PhoneTodayActivity.apply(.complete, item: current, store: store, now: now)
+        precondition((try? PhoneTodayActivity.apply(.complete, item: current, store: store, now: now)) == nil)
+        precondition(store.records.count == 2 && store.records.filter(\.completed).map(\.id) == [task.id])
+        precondition(store.records.first(where: { $0.id != task.id })?.taskRecurrence == task.taskRecurrence)
+    }
+
+    init() {
+        Self.verifyPress()
+        Self.verifyTodayIsland()
+        let prefs = UserDefaults.standard
+        let scene = Self.scene
+        prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
+        let page: CaptureCategory = ["notes", "emptyNote", "memo", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
+        prefs.set(page.rawValue, forKey: "phone.workspace.page")
+        if scene == "journalTabs" {
+            prefs.set("idea,collection,task,journal", forKey: "phone.workspace.moduleOrder")
+        } else {
+            prefs.removeObject(forKey: "phone.workspace.moduleOrder")
+        }
+        prefs.set("", forKey: "phone.workspace.detail")
+        prefs.set("", forKey: "phone.workspace.memoEditor")
+        prefs.removeObject(forKey: "phone.workspace.filters")
+        let groups: [InboxClassificationSection] = [
+            .init(id: "task.overview", name: "速览", items: InboxSmartFilter.allCases.filter { $0.category == .task }.map {
+                .init(id: $0.rawValue, name: $0.title)
+            }),
+            .init(id: "task.topics", name: "我的分类", items: [
+                .init(id: "work", name: "👨🏻‍💻 工作"),
+                .init(id: "reading", name: "阅读清单"),
+                .init(id: "life", name: "🦴 生活")
+            ])
+        ]
+        var catalog = CaptureBrowseCatalog(sections: [
+            "task": groups,
+            "idea": [.init(id: "idea.topics", name: "主题", items: [.init(id: "design", name: "产品与设计")])]
+        ])
+        if scene.hasPrefix("journal") || scene == "tabDemo" {
+            if scene != "tabDemo" { prefs.set("journal", forKey: "phone.workspace.page") }
+            prefs.set("示例", forKey: "recordsSync.folderName")
+            let topics = ["和团队敲定了下周的发布计划。", "修改了阅读清单的分组方式。", "整理了本周的客户访谈记录。", "讨论了手表录音的交互细节。", "试用了新的日历视图。"]
+            catalog.diary = Dictionary(uniqueKeysWithValues: zip([-1,-2,-4,-11,-44], topics).map { offset, text in
+                let day = DiaryBrowser.calendar.date(byAdding: .day, value: offset, to: .now)!
+                let lines: [CaptureBrowseCatalog.DiaryLine] = [
+                    .init(id: UUID(), time: "09:30", section: "工作", sentence: text, sources: ["飞书"], supplemental: false),
+                    .init(id: UUID(), time: "下午", section: "工作", sentence: "收到试用反馈，确认两个需要调整的细节。", sources: ["微信"], supplemental: false),
+                    .init(id: UUID(), time: "19:20", section: "生活", sentence: "晚饭后沿着河边散步。", sources: [], supplemental: false)
+                ]
+                return (DiaryBrowser.key(day), lines)
+            })
+            let missing = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -3, to: .now)!)
+            catalog.diary?[missing] = []
+            catalog.diaryStatus = [missing: .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: nil)]
+        }
+        // A dummy (unresolvable) bookmark enables the normal read-only catalog cache.
+        prefs.set(Data(), forKey: "recordsSync.folderBookmark")
+        prefs.set(try! JSONEncoder().encode(catalog), forKey: "recordsSync.browseCatalog")
+        // A previous test may intentionally leave its editor open. Never
+        // restore that draft or its attachment folders in a different launch.
+        let fixture = Self.documents.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try! FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
+        let store = CaptureStore(fileURL: fixture.appendingPathComponent("records.json"))
+        if scene.hasPrefix("empty") {
+            self.store = store
+            sync = CaptureFolderSync(store: store)
+            watch = PhoneWatchVoiceInbox(store: store, sync: sync)
+            return
+        }
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        func offset(_ n: Int) -> Date { calendar.date(byAdding: .day, value: n, to: today)! }
+        func task(_ name: String, _ days: Int?, _ frequency: TaskRecurrence.Frequency? = nil, _ topic: String = "life", _ body: String = "") -> Capture {
+            store.add(name, kindOverride: .task, inferDueDate: false, fallbackDueDate: days.map(offset),
+                      taskRecurrence: frequency.map { .init(frequency: $0) },
+                      formattedBody: (name, body), topicID: topic)!
+        }
+        let long = task("整理周末徒步的路线和集合地点，确认两条路线分别需要多长时间", -12, .monthly, "life",
+                        "先看天气预报，再把路线和集合时间发到群里，提醒大家带好雨具。")
+        _ = task("给阳台的迷迭香浇水", -11, .weekly)
+        _ = task("准备生日礼物", -3, .yearly)
+        _ = task("整理产品评审记录", 1, nil, "work", "补充试用反馈和改版建议")
+        _ = task("和设计师确认第一版细节", 4, .monthly, "work")
+        _ = task("预订假期的车票", 14)
+        _ = task("读完《设计心理学》", nil, nil, "reading")
+        let done = task("给自行车打气", -1)
+        store.toggleCompleted(done.id)
+        let notes = [
+            ("收集灵感的方式", "一句话先记下来，整理留给稍后的自己。"),
+            ("花市随想", "在窗台留一小块地方种薄荷和迷迭香。"),
+            ("设计走查", "检查图标与文字的对齐方式。\n\n- [ ] 任务列表\n- [ ] 编辑状态")
+        ]
+        for (i, entry) in notes.enumerated() {
+            let date = [offset(-4), offset(-1), Date()][i]
+            let note = Capture(id: UUID(), text: entry.0, kind: .thought, link: nil, createdAt: date, dueDate: nil,
+                               completed: false, updatedAt: date, noteTitle: entry.0, noteMarkdown: entry.1,
+                               topicAssignment: i == 1 ? nil : .init(category: .idea, topicID: "design", changedAt: date),
+                               quickMemoText: entry.0 + "\n" + entry.1)
+            precondition(store.importRecords([note]) == 1)
+            if scene == "memo" && i == 2 { prefs.set(note.id.uuidString, forKey: "phone.workspace.detail") }
+        }
+        _ = store.add("周末阅读", kindOverride: .article, formattedBody: ("城市建筑手绘地图", "周末沿着河边慢慢走"))
+        _ = store.add("灵感", kindOverride: .article, formattedBody: ("色彩与版式", "用层级与留白组织信息"))
+        _ = store.add("阅读", link: URL(string: "https://example.org/reading"), kindOverride: .article,
+                      formattedBody: ("本月书单", "设计、旅行与摄影"))
+        if ["filing", "knowledge", "recap"].contains(scene) {
+            for text in ["产品设计 · 首屏按钮与图标间距", "产品设计 · 加快录入", "明天联系产品经理", "明天联系产品经理"] {
+                _ = store.add(text, kindOverride: .thought, quickMemoText: text)
+            }
+        }
+        if ["detail", "overlap", "parallel"].contains(scene) { prefs.set(long.id.uuidString, forKey: "phone.workspace.detail") }
+        if ["media", "video", "web", "webError"].contains(scene) {
+            let url = Self.documents.appendingPathComponent("Attachments", isDirectory: true)
+            try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
+            let record: Capture
+            if scene == "web" || scene == "webError" {
+                let base = ProcessInfo.processInfo.environment["LOCAL_READER_FIXTURE"]!
+                let address = URL(string: base + (scene == "web" ? "/article" : "/empty"))!
+                record = store.add("网页阅读", link: address, kindOverride: .article)!
+            } else if scene == "video" {
+                let movie = Bundle.main.url(forResource: "VideoFixture", withExtension: "mp4")!
+                let file = url.appendingPathComponent(UUID().uuidString + ".mp4")
+                try! FileManager.default.copyItem(at: movie, to: file)
+                record = store.add("短片", kindOverride: .article, attachment: .files([file]))!
+            } else {
+                let image = url.appendingPathComponent("sample.png")
+                let document = url.appendingPathComponent("sample.pdf")
+                let bounds = CGRect(x: 0, y: 0, width: 360, height: 240)
+                let png = UIGraphicsImageRenderer(bounds: bounds).pngData { ctx in
+                    UIColor.systemBlue.setFill()
+                    ctx.fill(bounds)
+                }
+                try! png.write(to: image)
+                let pdf = UIGraphicsPDFRenderer(bounds: bounds).pdfData { ctx in
+                    ctx.beginPage()
+                    ("出行计划" as NSString).draw(at: CGPoint(x: 20, y: 30), withAttributes: nil)
+                }
+                try! pdf.write(to: document)
+                record = store.add("周末安排", kindOverride: .article, attachment: .files([image, document]))!
+            }
+            prefs.set("collection", forKey: "phone.workspace.page")
+            prefs.set(record.id.uuidString, forKey: "phone.workspace.detail")
+        }
+        self.store = store
+        sync = CaptureFolderSync(store: store)
+        watch = PhoneWatchVoiceInbox(store: store, sync: sync)
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
+                    guard ["overlap", "parallel"].contains(Self.scene),
+                          var remote = store.records.first(where: { $0.text.hasPrefix("整理周末徒步") }) else { return }
+                    if Self.scene == "overlap" { remote.text = "Desktop revision" }
+                    else { remote.taskMarkdown = "Desktop body" }
+                    precondition(store.update(remote, preserveDueDate: true))
+                }
+                .preferredColorScheme(Self.dark ? .dark : .light)
+                .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
+                .dynamicTypeSize(["large", "holdLarge"].contains(Self.scene) ? .accessibility1 : .large)
+        }
+    }
+}
+
+#if PHONE_INBOX_SNAPSHOTS
+// Match the recorder sheet's initializer without linking the microphone implementation.
+private struct PhoneVoiceCapture: View {
+    let store: CaptureStore
+    let saved: (Capture) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @State private var logged = false
+
+    var body: some View {
+        VStack(spacing: 24) {
+            Text("语音录入")
+            Button("关闭") { dismiss() }
+        }
+        .onAppear {
+            guard !logged else { return }
+            logged = true
+            let url = PhoneInboxSnapshots.documents.appendingPathComponent("voice-triggers.txt")
+            var log = (try? Data(contentsOf: url)) ?? Data()
+            log.append(Data((PhoneInboxSnapshots.scene + "\n").utf8))
+            try! log.write(to: url, options: .atomic)
+        }
+    }
+}
+#endif
+
+// Appended to a test-only copy of PhoneInboxView so no preview switches or launch
+// arguments are shipped in the production application.
+private extension PhoneNewEntry {
+    static func seedAttachmentDraft(directory: URL, scope: String) throws {
+        let input = directory.appendingPathComponent("entry-test.txt")
+        try Data("Fixture".utf8).write(to: input)
+        let imported = try RecordAttachmentPicker.importFiles([input], addingTo: nil,
+            directory: directory.appendingPathComponent("Attachments", isDirectory: true))
+        let draft = Draft(id: UUID(), text: "", topic: nil, date: nil, automatic: false,
+                          precision: .allDay, recurrence: nil, attachment: imported.attachment,
+                          folders: [UUID(uuidString: imported.directory.lastPathComponent)!])
+        try PhoneEntryDraftFile(directory: directory, scope: scope).write(draft)
+    }
+}
+
+private extension PhoneInboxView {
+    func showSnapshot() async {
+        let scene = PhoneInboxSnapshots.scene
+        if ["today", "large", "drawer", "new", "schedule", "hold", "holdDemo", "tip"].contains(scene) {
+            selections = [.task: InboxSmartFilter.taskToday.rawValue]
+        }
+        if scene == "filing" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
+        if scene == "recap" { selections = [.idea: InboxSmartFilter.memoWeek.rawValue] }
+        if scene == "priority" { selections = [.task: InboxSmartFilter.taskToday.rawValue] }
+        try? await Task.sleep(for: .milliseconds(250))
+        switch scene {
+        case "filing", "recap", "priority", "knowledge":
+            insight = scope.insightRequest(records: store.records, terms: [])
+            try? await Task.sleep(for: .milliseconds(800))
+        case "drawer": setCategories(open: true)
+        case "new", "quickNote", "quickTask", "quickCollection": creation = scope
+        case "entryAttachment":
+            try! PhoneNewEntry.seedAttachmentDraft(directory: store.localDirectory, scope: scope.key)
+            creation = scope
+        case "search": toggleSearch()
+        case "schedule":
+            if let first = store.records.first(where: { $0.category == .task && $0.taskRecurrence != nil }) {
+                rowAction = .schedule(first.id)
+            }
+        default: break
+        }
+        if ["memo", "detail", "new", "quickNote", "quickTask", "quickCollection"].contains(scene) {
+            // Cold WebKit startup on the simulator can take several seconds.
+            for _ in 0..<80 {
+                let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
+                if let editor = windows.lazy.compactMap({ snapshotEditor($0) }).first,
+                   !editor.isLoading, let ready = try? await editor.evaluateJavaScript(
+                        "document.readyState === 'complete' && !!noteInput.dataset.placeholder"
+                   ) as? Bool, ready {
+                    if scene == "quickNote" || scene == "quickTask" {
+                        _ = try? await editor.evaluateJavaScript("focusPhone(); if (!currentMarkdown()) document.execCommand('insertText', false, '明天下午三点 和客户讨论产品方案')")
+                    }
+                    break
+                }
+                try? await Task.sleep(for: .milliseconds(100))
+            }
+        }
+        try? await Task.sleep(for: .milliseconds(scene == "new" ? 1150 : 680))
+        let marker = PhoneInboxSnapshots.documents.appendingPathComponent(scene + ".ready")
+        try? Data(scene.utf8).write(to: marker, options: .atomic)
+        if scene == "completeDemo", await PhoneInboxSnapshots.waitForDemo() {
+            for title in ["给阳台的迷迭香浇水", "准备生日礼物"] {
+                try? await Task.sleep(for: .milliseconds(950))
+                if let task = store.records.first(where: { $0.phoneListTitle == title }) {
+                    completionMotion.toggle(task.id, store: store, reduceMotion: reduceMotion)
+                }
+            }
+            try? await Task.sleep(for: .milliseconds(1100))
+            if let undo = completionNotice {
+                completionMotion.undo(undo, store: store, reduceMotion: reduceMotion)
+            }
+            try? await Task.sleep(for: .milliseconds(850))
+            PhoneInboxSnapshots.finishDemo()
+        }
+        if scene == "tabDemo", await PhoneInboxSnapshots.waitForDemo() {
+            for tab in [PhonePage.idea, .collection, .journal, .task, .journal, .idea, .task] {
+                try? await Task.sleep(for: .milliseconds(800))
+                selectPage(tab)
+            }
+            try? await Task.sleep(for: .milliseconds(650))
+            PhoneInboxSnapshots.finishDemo()
+        }
+    }
+
+    private func snapshotEditor(_ view: UIView) -> WKWebView? {
+        if let web = view as? WKWebView { return web }
+        for child in view.subviews {
+            if let editor = snapshotEditor(child) { return editor }
+        }
+        return nil
+    }
+}
+
+private extension PhoneDiary {
+    func showDiarySnapshot(_ keys: [String]) {
+        switch PhoneInboxSnapshots.scene {
+        case "journalCalendar": calendarMode = true
+        case "journalDetail": if let key = keys.first { open(key) }
+        case "journalDrawer": showDrawer(true)
+        case "journalFilter": category = "工作"; source = "飞书"
+        case "journalComposer": if let key = keys.first { add(key) }
+        default: break
+        }
+    }
+}

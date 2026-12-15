@@ -1,0 +1,2897 @@
+import AppKit
+import SwiftUI
+
+private enum RecordListInset {
+    static let content: CGFloat = 16
+    static let highlight: CGFloat = 10
+    static let insideRow: CGFloat = 12
+    static let glyph: CGFloat = 24
+    static let glyphSpacing: CGFloat = 4
+    static let rowText = insideRow + glyph + glyphSpacing
+}
+
+@MainActor
+private final class InboxRowHighlights: ObservableObject {
+    @Published var ids: Set<UUID> = []
+}
+
+private struct InboxHoverRow<Content: View>: View {
+    @State private var hovered = false
+    @ViewBuilder let content: (Bool) -> Content
+
+    var body: some View {
+        content(hovered).onHover { hovered = $0 }
+    }
+}
+
+// Changing the selected ID need only invalidate the background and accessibility
+// traits, not rebuild every realized row's controls.
+private struct RecordSelectionStyle: ViewModifier {
+    let id: UUID
+    @ObservedObject var highlights: InboxRowHighlights
+    let hovered: Bool
+
+    func body(content: Content) -> some View {
+        let selected = highlights.ids.contains(id)
+        content
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .padding(.trailing, 10)
+            .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
+            .overlay(alignment: .trailing) {
+                if selected { Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
+                    .padding(.trailing, 9).allowsHitTesting(false).accessibilityHidden(true) }
+            }
+            .overlay(alignment: .bottom) {
+                if !selected && !hovered {
+                    Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
+                        .padding(.leading, RecordListInset.rowText)
+                        .padding(.trailing, RecordListInset.insideRow)
+                        .allowsHitTesting(false)
+                }
+            }
+    }
+}
+
+private struct TrashPurgeRequest {
+    let records: Set<CaptureDeletion>
+    let classifications: Set<UUID>
+    var count: Int { records.count + classifications.count }
+}
+
+private struct TrashPurgeConfirmation: ViewModifier {
+    @Binding var request: TrashPurgeRequest?
+    let confirm: (TrashPurgeRequest) -> Void
+
+    func body(content: Content) -> some View {
+        content.alert("彻底删除？", isPresented: Binding(
+            get: { request != nil },
+            set: { if !$0 { request = nil } }
+        ), presenting: request) { pending in
+            Button("取消", role: .cancel) { request = nil }
+            Button("彻底删除 \(pending.count) 项", role: .destructive) {
+                request = nil
+                confirm(pending)
+            }
+        } message: { pending in
+            Text("将从最近删除中移除所选的 \(pending.count) 项。此操作不可撤销。")
+        }
+    }
+}
+
+private struct InboxRecordRowIdentity: Hashable {
+    let id: UUID
+    let category: CaptureCategory
+    let archive: Capture.ArchivedTaskStatus?
+}
+
+private extension Capture {
+    var inboxRowIdentity: InboxRecordRowIdentity {
+        .init(id: id, category: category, archive: category == .task ? archivedTaskStatus : nil)
+    }
+}
+
+// Per window. Hovering, resizing and dragging must not rescan the library.
+// A record edit, classification change or day boundary invalidates all derived data.
+@MainActor
+private final class InboxListCache: ObservableObject {
+    private var key: (ObjectIdentifier, UInt64, ObjectIdentifier, UInt64, Calendar, Date)?
+    private var snapshot: InboxListIndex?
+
+    func index(_ store: CaptureStore, _ model: InboxClassificationStore) -> InboxListIndex {
+        let calendar = Calendar.current
+        let day = calendar.startOfDay(for: Date())
+        let version = (ObjectIdentifier(store), store.recordsRevision, ObjectIdentifier(model), model.revision, calendar, day)
+        if let key, key == version, let snapshot { return snapshot }
+        let next = InboxListIndex(records: store.records, day: day, calendar: calendar)
+        key = version
+        snapshot = next
+        return next
+    }
+}
+
+@MainActor
+private final class InboxListIndex {
+    private let records: [Capture]
+    private let day: Date
+    private let calendar: Calendar
+    private var totals: [CaptureCategory: [String: Int]] = [:]
+    private final class Scope {
+        let records: [Capture]
+        var search: ([String], UInt64, InboxSmartFilter?)?
+        var results: InboxListResults?
+        init(_ records: [Capture]) { self.records = records }
+    }
+    private var scopes: [String: Scope] = [:]
+    private var recent: [String] = []
+    private var rowText: [UUID: (title: String, summary: String?)] = [:]
+    private var noteText: [UUID: (title: String, summary: String?)] = [:]
+    private var settling: (TaskCompletionPlacement, InboxListIndex)?
+
+    // The working index remains authoritative for selection, editing and drag
+    // actions. Only the visible list holds completed rows in their old groups.
+    func presenting(_ placement: TaskCompletionPlacement) -> InboxListIndex {
+        guard !placement.isEmpty else {
+            settling = nil
+            return self
+        }
+        if let settling, settling.0 == placement { return settling.1 }
+        let index = InboxListIndex(records: placement.forGrouping(records), day: day, calendar: calendar)
+        settling = (placement, index)
+        return index
+    }
+
+    init(records: [Capture], day: Date, calendar: Calendar) {
+        self.records = records
+        self.day = day
+        self.calendar = calendar
+    }
+
+    lazy var identities = records.map(\.inboxRowIdentity)
+    private lazy var positions = Dictionary(uniqueKeysWithValues: identities.enumerated().map { ($1.id, $0) })
+    lazy var links = Set(records.compactMap(\.link))
+    lazy var collectionLinks = records.compactMap { $0.category == .collection ? $0.link : nil }
+
+    func record(_ id: UUID) -> Capture? {
+        positions[id].map { records[$0] }
+    }
+
+    func counts(in category: CaptureCategory, model: InboxClassificationStore) -> [String: Int] {
+        if let counts = totals[category] { return counts }
+        let counts = model.counts(for: records, in: category, now: day, calendar: calendar)
+        totals[category] = counts
+        return counts
+    }
+
+    func scopedRecords(in category: CaptureCategory?, selection: String?, order: String,
+                       model: InboxClassificationStore) -> [Capture] {
+        scope(in: category, selection: selection, order: order, model: model).records
+    }
+
+    private func scope(in category: CaptureCategory?, selection: String?, order: String,
+                       model: InboxClassificationStore) -> Scope {
+        if let saved = scopes[order] {
+            if recent.last != order {
+                recent.removeAll { $0 == order }
+                recent.append(order)
+            }
+            return saved
+        }
+        var scoped: [Capture]
+        if let category {
+            scoped = model.records(records, in: category, selection: selection, now: day, calendar: calendar)
+            if category == .task && selection == InboxSmartFilter.taskAll.rawValue {
+                scoped += records.filter { $0.category == .task && $0.completed && $0.archivedTaskStatus == nil }
+            }
+            if category == .task {
+                scoped.sort { ($0.dueDate ?? day) < ($1.dueDate ?? day) }
+            }
+        } else {
+            scoped = records
+        }
+        // Back and forth between a handful of lists is common. Keep at most
+        // one live query per list and evict the least recently used list.
+        if recent.count == 6 { scopes.removeValue(forKey: recent.removeFirst()) }
+        let next = Scope(scoped)
+        scopes[order] = next
+        recent.append(order)
+        return next
+    }
+
+    func preview(_ id: UUID, memo: Bool, build: () -> (String, String?)) -> (title: String, summary: String?) {
+        if let cached = memo ? noteText[id] : rowText[id] { return cached }
+        let value = build()
+        if memo { noteText[id] = value } else { rowText[id] = value }
+        return value
+    }
+
+    func list(in category: CaptureCategory?, selection: String?, order: String,
+              model: InboxClassificationStore, terms: [String], linkRevision: UInt64, time: InboxSmartFilter?,
+              matches: (Capture, [String]) -> Bool) -> InboxListResults {
+        let bucket = scope(in: category, selection: selection, order: order, model: model)
+        let source = bucket.records
+        let query = (terms, terms.isEmpty ? 0 : linkRevision, time)
+        if let search = bucket.search, search == query, let results = bucket.results { return results }
+        let timed = time.map { filter in source.filter { filter.matches($0, hasTopic: false, now: day, calendar: calendar) } } ?? source
+        let filtered = terms.isEmpty ? timed : timed.filter { matches($0, terms) }
+        let next = InboxListResults(records: model.orderedRecords(filtered, in: order), day: day, calendar: calendar)
+        bucket.search = query
+        bucket.results = next
+        return next
+    }
+}
+
+private final class InboxListResults {
+    let records: [Capture]
+    private let day: Date
+    private let calendar: Calendar
+
+    init(records: [Capture], day: Date, calendar: Calendar) {
+        self.records = records
+        self.day = day
+        self.calendar = calendar
+    }
+
+    lazy var ids = records.map(\.id)
+    lazy var memoGroups = QuickMemoPeriod.groups(records, now: day, calendar: calendar,
+                                                separatesToday: true, separatesYesterday: true)
+    lazy var memoIDs = memoGroups.flatMap { $0.records.map(\.id) }
+    lazy var taskGroups = Dictionary(grouping: records) {
+        RecordTimeGroup.task($0, now: self.day, calendar: self.calendar)
+    }
+    lazy var taskIDs = RecordTimeGroup.allCases.flatMap { self.taskGroups[$0] ?? [] }.map(\.id)
+
+}
+
+private extension VerticalAlignment {
+    private enum TitleCenter: AlignmentID {
+        static func defaultValue(in dimensions: ViewDimensions) -> CGFloat { dimensions[VerticalAlignment.center] }
+    }
+    static let recordTitle = VerticalAlignment(TitleCenter.self)
+}
+
+struct MacInsightLauncher: View {
+    let hint: String
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "sparkles")
+                .font(.system(size: 19, weight: .medium))
+                .foregroundStyle(SuishouTheme.workspaceUpcoming)
+                .frame(width: 42, height: 42)
+                .background(SuishouTheme.panel, in: Circle())
+                .overlay { Circle().strokeBorder(SuishouTheme.line, lineWidth: 0.6) }
+                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
+                .contentShape(Circle())
+        }
+        .buttonStyle(.plain)
+        .accessibilityIdentifier("workspaceAILauncher")
+        .accessibilityLabel("Neven AI")
+        .accessibilityHint(hint)
+        .help(hint)
+    }
+}
+
+struct InboxView: View {
+    @Environment(\.accessibilityReduceMotion) private var reduceWorkspaceMotion
+    @Namespace private var moduleSelection
+    @State private var showingContextFlow = false
+    private static let railWidth: CGFloat = 72
+    private static let railDividerWidth: CGFloat = 1
+
+    @ObservedObject var store: CaptureStore
+    @ObservedObject var quickCapture: QuickCaptureController
+    @ObservedObject var classifications: InboxClassificationStore
+    @ObservedObject var audioTranscription: AutomaticAudioTranscription
+    let detailSession: InboxDetailSession
+    let clipboardStore: ClipboardStore
+    let openClipboardHistory: () -> Void
+    @Binding var weekRequest: UUID?
+    @Binding var inboxRequest: InboxNavigationRequest?
+    var folderSync: CaptureFolderSync? = nil
+    @State private var insightRequest: ContextInsightRequest?
+    @SceneStorage("inbox.workspace.module") private var module = CaptureCategory.task.rawValue
+    @AppStorage("inbox.workspace.moduleOrder") private var moduleOrder = ""
+    @AppStorage("inbox.workspace.categoryWidth") private var preferredCategoryWidth = 0.0
+    @AppStorage("inbox.workspace.listWidth") private var preferredListWidth = 365.0
+    @StateObject private var scrollMemory = InboxScrollMemory()
+    @StateObject private var rowHighlights = InboxRowHighlights()
+    @StateObject private var listCache = InboxListCache()
+    @StateObject private var completionMotion = TaskCompletionMotion()
+    @StateObject private var journalStore = WeChatJournalStore.shared
+    @StateObject private var journalDocuments = JournalDocumentStore.shared
+    @SceneStorage("journal.selectedDay") private var journalDay = ""
+    @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
+    @SceneStorage("journal.categoryFilter") private var journalCategoryFilter = ""
+    @State private var selections: [CaptureCategory: String] = [:]
+    @State private var selectedID: UUID?
+    @State private var noteSelection: Set<UUID> = []
+    @State private var noteSelectionAnchor: UUID?
+    @State private var noteBatchHistory: [NoteBatchUndo] = []
+    @State private var noteBatchToastID: UUID?
+    @State private var postponed: TaskPostponement?
+    @State private var revealRecordID: UUID?
+    @State private var hostedWidth: CGFloat = 0
+    @AppStorage("inbox.workspace.categoriesVisible") private var categoriesVisible = true
+    @State private var categoriesOpen = false
+    @State private var taskView: TaskView = .list
+    @State private var taskListSelection: UUID?
+    @State private var showingAI = false
+    @State private var aiScope: WorkspaceAIScope = .all
+    @State private var followsDefaultAIScope = true
+    @State private var aiChats: [WorkspaceAIScope: WorkspaceAIChat] = [:]
+    @State private var calendarPeriod: TaskCalendarPeriod = .month
+    @State private var calendarDay = Date()
+    @State private var recordListRevision = 0
+    @State private var recordDrag: RecordDrag?
+    @State private var recordDropAreas: [String: InboxRecordDropArea] = [:]
+    @State private var recordReorderAreas: [UUID: InboxRecordReorderArea] = [:]
+    @State private var deletionError: String?
+    @State private var showingSearch = false
+    @State private var searchReturn: (module: String, record: UUID?)?
+    @State private var foldedPeriods = Set<String>()
+    @State private var search = ""
+    @State private var cachedLinkTitles: [URL: String] = [:]
+    @State private var cachedLinkText: [URL: [String]] = [:]
+    @State private var linkRevision: UInt64 = 0
+    @State private var searchFocusRequest = 0
+    @State private var searchAll = false
+    @State private var selectedResult: UUID?
+    @State private var trashDetail: DeletedCapture?
+    @State private var selectedTrash: Set<UUID> = []
+    @State private var trashPurgeRequest: TrashPurgeRequest?
+    @State private var detailPurgeRequest: TrashPurgeRequest?
+    @State private var trashPurgeError: String?
+
+    @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
+    @State private var memoAttachmentRequest: UUID?
+    @State private var memoFormatRequest: TaskMarkdownEditingSession.FormatRequest?
+
+    private enum TaskView { case list, calendar }
+    private struct NoteBatchUndo {
+        enum Change {
+            case conversion(NoteConversionUndo)
+            case move(NoteTopicMoveUndo)
+        }
+
+        let id = UUID()
+        let offeredAt = Date()
+        let change: Change
+
+        var ids: Set<UUID> {
+            switch change {
+            case .conversion(let undo): undo.ids
+            case .move(let undo): undo.ids
+            }
+        }
+
+        var title: String {
+            switch change {
+            case .conversion: "\(ids.count) 条笔记已转为任务"
+            case .move: "\(ids.count) 条笔记已归入主题"
+            }
+        }
+    }
+
+    private struct RecordSelectionSnapshot: Equatable {
+        let record: Capture?
+        let visibleNoteIDs: [UUID]
+    }
+
+    private struct RecordDrag {
+        let id: UUID
+        let category: CaptureCategory
+        let title: String
+        let group: Int
+        let point: CGPoint
+    }
+    private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
+    private var showingTrash: Bool { module == "trash" }
+    private var showingJournal: Bool { module == "journal" }
+    private var selection: String? {
+        selectedCategory.map { classifications.effectiveSelection(in: $0, selection: selections[$0]) }
+    }
+    private var listIndex: InboxListIndex { listCache.index(store, classifications) }
+    private var selectedRecord: Capture? { selectedID.flatMap { listIndex.record($0) } }
+    private var visibleNoteIDs: [UUID] {
+        guard selectedCategory == .idea, !searchAll else { return [] }
+        return listResults.memoIDs
+    }
+
+    private var activeNoteSelection: Set<UUID> {
+        noteSelection.isEmpty ? [] : noteSelection.intersection(visibleNoteIDs)
+    }
+
+    private var highlightedRecordIDs: Set<UUID> {
+        if searching, let selectedResult { return [selectedResult] }
+        var ids = activeNoteSelection
+        if ids.isEmpty, let selectedID { ids.insert(selectedID) }
+        return ids
+    }
+
+    private var recordSelectionSnapshot: RecordSelectionSnapshot {
+        .init(record: selectedRecord, visibleNoteIDs: visibleNoteIDs)
+    }
+    private var showingCalendar: Bool { selectedCategory == .task && taskView == .calendar }
+    private var todaySelection: Bool { selectedCategory == .task && selection == InboxSmartFilter.taskToday.rawValue && !searchAll }
+    private var compact: Bool { hostedWidth > 0 && hostedWidth < 674 }
+    @State private var timeByScope: [String: InboxSmartFilter] = [:]
+    @State private var savedRows: [String: UUID] = [:]
+    private var timeOptions: [InboxSmartFilter] {
+        guard !searchAll, let selectedCategory else { return [] }
+        return InboxSmartFilter.timeOptions(for: selectedCategory, selection: selection)
+    }
+    private var activeTime: InboxSmartFilter? { searchAll ? nil : timeByScope[recordOrderScope] }
+    private var timeMenu: some View {
+        Group {
+            if !timeOptions.isEmpty {
+                Menu {
+                    Button(activeTime == nil ? "✓ 全部时间" : "全部时间") { changeTime(nil) }
+                    Divider()
+                    ForEach(timeOptions, id: \.rawValue) { option in
+                        Button((activeTime == option ? "✓ " : "") + option.title) { changeTime(option) }
+                    }
+                } label: {
+                    Image(systemName: activeTime == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                        .foregroundStyle(activeTime == nil ? SuishouTheme.muted : SuishouTheme.workspaceUpcoming)
+                        .frame(width: 28, height: 28)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    .help(activeTime.map { "按时间筛选 · " + $0.title } ?? "按时间筛选")
+                    .accessibilityLabel("按时间筛选").accessibilityValue(activeTime?.title ?? "全部时间")
+            }
+        }
+    }
+    private func changeTime(_ filter: InboxSmartFilter?) {
+        detailSession.leave {
+            savedRows[scrollSection] = selectedID
+            timeByScope[recordOrderScope] = filter
+            chooseFirst()
+        }
+    }
+    private var scrollSection: String {
+        [module, selection ?? "default", activeTime?.rawValue ?? "", searchAll ? "global-search" : searching ? "search" : "list"].joined(separator: "/")
+    }
+    private var nextTrashExpiration: Date? {
+        [store.nextTrashExpiration, classifications.nextTrashExpiration].compactMap { $0 }.min()
+    }
+
+    private func expireTrash() {
+        store.removeExpiredSnapshotsIfNeeded()
+        classifications.removeExpiredSnapshotsIfNeeded()
+    }
+
+    private var deletedResults: [DeletedCapture] {
+        store.recentlyDeleted.filter { matchesSearch($0.record, terms: searchTerms) }
+    }
+    private var deletedClassificationResults: [DeletedInboxClassification] {
+        classifications.recentlyDeleted.filter { entry in
+            searchTerms.allSatisfy { (entry.name + " " + entry.section.name + " " + entry.category.label).localizedStandardContains($0) }
+        }
+    }
+    private var resultIDs: [UUID] {
+        if showingTrash { return deletedResults.map(\.id) + deletedClassificationResults.map(\.id) }
+        if selectedCategory == .task && !searching && !searchAll { return listResults.taskIDs }
+        if selectedCategory == .idea || (selectedCategory == .collection && !searching) { return listResults.memoIDs }
+        return listResults.ids
+    }
+    private var allTitle: String {
+        searchAll ? "全部记录" : selectedCategory.map { classifications.title(in: $0, selection: selection) } ?? (showingTrash ? "最近删除" : "全部记录")
+    }
+    private var searchTerms: [String] { search.split(whereSeparator: \.isWhitespace).map(String.init) }
+    private var searching: Bool { !searchTerms.isEmpty }
+    private var recordOrderScope: String {
+        guard !searchAll, let selectedCategory, let selection else { return "all" }
+        return selectedCategory.rawValue + "/" + selection
+    }
+    private var scopedRecords: [Capture] {
+        listIndex.scopedRecords(in: searchAll ? nil : selectedCategory, selection: selection,
+                                order: recordOrderScope, model: classifications)
+    }
+    private var listResults: InboxListResults { results(from: listIndex) }
+    private func results(from index: InboxListIndex) -> InboxListResults {
+        index.list(in: searchAll ? nil : selectedCategory, selection: selection, order: recordOrderScope,
+                   model: classifications, terms: searchTerms, linkRevision: linkRevision, time: activeTime, matches: matchesSearch)
+    }
+    private var filtered: [Capture] { listResults.records }
+    private func matchesSearch(_ record: Capture, terms: [String]) -> Bool {
+        guard !terms.isEmpty else { return true }
+        var fields = record.link.flatMap { cachedLinkText[$0] } ?? []
+        if let topic = classifications.topicID(for: record) {
+            fields.append(classifications.title(in: record.category, selection: topic))
+        }
+        if let audio = IdeaAudio(record: record) {
+            fields.append(audio.title)
+            fields.append(audio.recordedAt)
+        }
+        return record.matchesSearch(terms, extraFields: fields)
+    }
+    private var linksToSearch: Set<URL> {
+        guard showingSearch else { return [] }
+        if showingTrash { return Set(store.recentlyDeleted.compactMap { $0.record.link }) }
+        return listIndex.links
+    }
+    private var collectionLinks: [URL] {
+        guard selectedCategory == .collection || module == "all" || searchAll else { return [] }
+        return listIndex.collectionLinks
+    }
+    private var selectedCollectionLink: URL? {
+        guard let record = selectedRecord, record.category == .collection else { return nil }
+        return record.link
+    }
+
+    private func loadLinkPreview(_ url: URL) async {
+        guard cachedLinkTitles[url] == nil,
+              let preview = await CollectionPreviewCache.shared.preview(for: url), !Task.isCancelled else { return }
+        cachedLinkText[url] = preview.searchableFields
+        cachedLinkTitles[url] = preview.title
+        linkRevision &+= 1
+    }
+
+    private var workspaceContent: some View {
+        GeometryReader { geometry in
+            workspace(width: geometry.size.width)
+                .overlay(alignment: .bottomTrailing) {
+                    if !showingJournal { aiControl(size: geometry.size) }
+                }
+                .overlay(alignment: .topLeading) {
+                    if let recordDrag { recordDragPreview(recordDrag, in: geometry.frame(in: .global)) }
+                }
+                .onPreferenceChange(InboxRecordDropAreas.self) { recordDropAreas = $0 }
+                .onPreferenceChange(InboxRecordReorderAreas.self) { recordReorderAreas = $0 }
+                .onChange(of: geometry.size.width, initial: true) { _, width in
+                    let initial = hostedWidth == 0
+                    hostedWidth = width
+                    if initial && (module == "memo" || module == "all") {
+                        if module == "memo", let old = selections[.memo], old != "memo.all" { selections[.idea] = old }
+                        module = CaptureCategory.idea.rawValue
+                    }
+                    if initial && (width >= 674 || selectedCategory == .idea) && selectedID == nil && !showingTrash && !showingCalendar && !showingJournal {
+                        chooseFirst()
+                    }
+                }
+        }
+        .ignoresSafeArea(.container, edges: .top)
+        .background {
+            if !showingJournal { InboxDeletionShortcut(undo: undoLastChange).frame(width: 0, height: 0) }
+        }
+        .task(id: classifications.undoDeletion?.id) {
+            guard let notice = classifications.undoDeletion else { return }
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            classifications.dismissUndoNotice(notice)
+        }
+        .onChange(of: showingTrash) { _, active in
+            selectedTrash.removeAll()
+            if active { expireTrash() }
+        }
+        .onChange(of: module) { _, _ in
+            followsDefaultAIScope = true
+            if showingAI { selectAIScope(defaultAIScope) }
+        }
+        .onChange(of: defaultAIScope) { _, scope in
+            if showingAI && followsDefaultAIScope { selectAIScope(scope, carryDraft: true) }
+        }
+        .onChange(of: currentAIListScope) { _, scope in
+            if showingAI, !followsDefaultAIScope, case .list = aiScope {
+                selectAIScope(scope, carryDraft: true)
+            }
+        }
+        .onChange(of: scrollSection) { _, _ in
+            recordDrag = nil
+            clearNoteSelection()
+        }
+    }
+
+    private var workspaceWithUndo: some View {
+        workspaceContent
+            .task(id: postponed?.id) {
+                guard let id = postponed?.id else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                if postponed?.id == id { postponed = nil }
+            }
+            .task(id: noteBatchToastID) {
+                guard let id = noteBatchToastID else { return }
+                do { try await Task.sleep(for: .seconds(8)) } catch { return }
+                if noteBatchToastID == id { noteBatchToastID = nil }
+            }
+    }
+
+    private var workspaceWithTrash: some View {
+        workspaceWithUndo
+            .task(id: nextTrashExpiration) {
+                guard let deadline = nextTrashExpiration else { return }
+                while deadline > Date() {
+                    do { try await Task.sleep(for: .seconds(max(0, deadline.timeIntervalSinceNow))) } catch { return }
+                }
+                if !Task.isCancelled { expireTrash() }
+            }
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in expireTrash() }
+            .modifier(TrashPurgeConfirmation(request: $trashPurgeRequest, confirm: purgeTrash))
+    }
+
+    private var workspaceWithSelection: some View {
+        workspaceWithTrash
+        .onChange(of: recordOrderScope) { _, _ in recordDrag = nil }
+        .onChange(of: search) { _, _ in
+            clearNoteSelection()
+            if showingTrash { selectedTrash.removeAll() }
+        }
+        .onChange(of: showingTrash ? resultIDs : []) { _, ids in selectedTrash.formIntersection(ids) }
+        .onChange(of: listIndex.identities) { old, new in
+            let previous = Dictionary(uniqueKeysWithValues: old.map { ($0.id, $0) })
+            if new.contains(where: { row in previous[row.id].map { $0 != row } ?? false }) {
+                // The lazy stack can retain a realized row's old controls in long lists.
+                // Rebuild the list on type changes and let the scroll anchor restore its position.
+                recordListRevision += 1
+            }
+        }
+        .foregroundStyle(SuishouTheme.ink)
+        .tint(SuishouTheme.accent)
+        .focusedSceneValue(\.newInboxRecord, createRecord)
+        .task(id: collectionLinks) {
+            for url in collectionLinks {
+                guard !Task.isCancelled else { return }
+                await loadLinkPreview(url)
+            }
+        }
+        .task(id: selectedCollectionLink) {
+            if let url = selectedCollectionLink { await loadLinkPreview(url) }
+        }
+        .task(id: linksToSearch) {
+            let urls = linksToSearch
+            guard !urls.isEmpty else { return }
+            let cached = await CollectionPreviewCache.shared.searchFields(for: urls)
+            if !Task.isCancelled, !cached.isEmpty {
+                cachedLinkText.merge(cached) { _, latest in latest }
+                linkRevision &+= 1
+            }
+        }
+        .onChange(of: recordSelectionSnapshot) { before, after in
+            if !noteSelection.isEmpty { noteSelection.formIntersection(after.visibleNoteIDs) }
+            guard let current = after.record else {
+                selectedID = nil
+                return
+            }
+            guard let previous = before.record, previous.id == current.id, previous.category != current.category,
+                  selectedCategory == previous.category, !searchAll else { return }
+            if insightRequest != nil {
+                selectedID = nil
+                return
+            }
+            if previous.category == .idea, current.category == .task {
+                selectNextNote(after: current.id, previous: before.visibleNoteIDs, remaining: after.visibleNoteIDs)
+            } else {
+                module = current.category.rawValue
+                selections[current.category] = classifications.selection(for: current)
+            }
+        }
+        .onChange(of: weekRequest, initial: true) { _, request in
+            guard request != nil else { return }
+            weekRequest = nil
+            detailSession.leave {
+                if selectedCategory == .task && !showingCalendar { taskListSelection = selectedID }
+                endSearch()
+                categoriesOpen = false
+                module = CaptureCategory.task.rawValue
+                selections[.task] = classifications.effectiveSelection(in: .task, selection: nil)
+                taskView = .calendar
+                calendarPeriod = .week
+                calendarDay = Date()
+                selectedID = nil
+            }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: .openJournalDay)) { notification in
+            guard let day = notification.object as? String, JournalInput.validDay(day),
+                  day <= WeChatJournalStore.dayKey(for: .now) else { return }
+            detailSession.leave {
+                endSearch()
+                clearNoteSelection()
+                categoriesOpen = false
+                journalDay = day
+                journalSourceFilter = ""
+                journalCategoryFilter = ""
+                module = "journal"
+            }
+        }
+        .onChange(of: inboxRequest, initial: true) { _, request in
+            if let request { handleNavigation(request) }
+        }
+    }
+
+    var body: some View {
+        workspaceWithSelection
+        .disabled(showingContextFlow)
+        .accessibilityHidden(showingContextFlow)
+        .overlay {
+            if showingContextFlow {
+                InlineContextFlow(store: store, clipboard: clipboardStore, documents: journalDocuments, open: { link in
+                    switch link {
+                    case .record(let id):
+                        handleNavigation(InboxNavigationRequest(target: .record(id)))
+                    case .journal(let day):
+                        showingContextFlow = false
+                        NotificationCenter.default.post(name: .openJournalDay, object: day)
+                    }
+                }) {
+                    showingContextFlow = false
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
+            }
+        }
+        .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
+            if let folderSync {
+                ContextInsightView(request: request, sync: folderSync, store: store,
+                                   onOpenChat: showingJournal ? nil : openInsightChat)
+            }
+        }
+        .sheet(item: $trashDetail) { entry in
+            VStack(alignment: .leading, spacing: 12) {
+                Text("最近删除").font(.headline)
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 10) {
+                        Text(previewText(entry.record)).font(.headline)
+                        let body = entry.record.kind == .task ? (entry.record.taskMarkdown ?? "") : entry.record.noteBody
+                        if !body.isEmpty { Text(body).textSelection(.enabled) }
+                        if let attachment = entry.record.attachment { AttachmentPreview(attachment: attachment) }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                }
+                HStack {
+                    Button("彻底删除", role: .destructive) { detailPurgeRequest = makeTrashPurgeRequest([entry.id]) }
+                    Spacer()
+                    Button("关闭") { trashDetail = nil }.keyboardShortcut(.cancelAction)
+                    Button("恢复") { if store.restoreDeleted(entry.id) { trashDetail = nil } }
+                }
+            }.padding(18).frame(width: 440, height: 270)
+                .modifier(TrashPurgeConfirmation(request: $detailPurgeRequest, confirm: purgeTrash))
+        }
+        .alert("收件箱", isPresented: Binding(
+            get: { trashPurgeError != nil || store.errorMessage != nil || classifications.errorMessage != nil },
+            set: { if !$0 { clearWorkspaceError() } }
+        )) {
+            Button("好", role: .cancel, action: clearWorkspaceError)
+        } message: {
+            Text(trashPurgeError ?? store.errorMessage ?? classifications.errorMessage ?? "")
+        }
+    }
+
+    private func clearWorkspaceError() {
+        trashPurgeError = nil
+        store.clearError()
+        classifications.clearError()
+    }
+
+    private func handleNavigation(_ request: InboxNavigationRequest) {
+        inboxRequest = nil
+        showingContextFlow = false
+        detailSession.leave {
+            endSearch()
+            clearNoteSelection()
+            switch request.target {
+            case .all:
+                if showingCalendar || showingJournal || showingTrash || (compact && selectedID != nil) {
+                    searchReturn = (module, selectedID)
+                    module = "all"
+                    selectedID = nil
+                }
+                searchAll = true
+                showingSearch = true
+                searchFocusRequest += 1
+            case .task(let id):
+                guard let task = store.records.first(where: { $0.id == id && $0.category == .task }) else { return }
+                module = CaptureCategory.task.rawValue
+                let preferred = (task.completed ? InboxSmartFilter.taskCompleted : .taskAll).rawValue
+                selections[.task] = classifications.hasItem(preferred, in: .task) ? preferred : classifications.selection(for: task)
+                taskView = .list
+                selectedID = id
+            case .record(let id):
+                guard let record = store.records.first(where: { $0.id == id }) else { return }
+                module = record.category.rawValue
+                selections[record.category] = classifications.selection(for: record)
+                taskView = .list
+                categoriesOpen = false
+                selectedID = id
+                revealRecordID = id
+            }
+        }
+    }
+
+    private func deletionNotice(_ message: String) -> some View {
+        HStack {
+            Label(message, systemImage: "exclamationmark.circle")
+                .foregroundStyle(SuishouTheme.overdue)
+            Spacer()
+            Button {
+                deletionError = nil
+            } label: {
+                Image(systemName: "xmark")
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("关闭删除失败提示")
+        }
+        .font(.caption)
+        .padding(.horizontal, 36)
+        .padding(.bottom, 8)
+    }
+
+    @ViewBuilder
+    private var recordContent: some View {
+        if showingTrash {
+            deletedRecordsList
+        } else {
+            let visible = results(from: listIndex.presenting(completionMotion.placement))
+            if visible.records.isEmpty { emptyState }
+            else { recordsList(visible) }
+        }
+    }
+
+    private func workspace(width: CGFloat) -> some View {
+        let inlineCategories = !showingCalendar && selectedCategory != nil && width >= 830 && categoriesVisible
+        return HStack(spacing: 0) {
+            moduleRail
+                .padding(.top, 32)
+                .frame(width: Self.railWidth)
+                .background(SuishouTheme.rail, ignoresSafeAreaEdges: .vertical)
+            Color.clear
+                .frame(width: Self.railDividerWidth)
+                .background(SuishouTheme.line, ignoresSafeAreaEdges: .vertical)
+            if showingJournal {
+                WeChatJournalView(store: journalStore, documents: journalDocuments,
+                                  taskTopics: classifications.topics(in: .task),
+                                  createTask: { draft, title, topic, date in
+                    let category = topic.flatMap { requested in
+                        classifications.topics(in: .task).first { $0.id == requested }?.id
+                    }
+                    return store.add(title, kindOverride: .task, inferDueDate: false, fallbackDueDate: date,
+                                     formattedBody: (title, draft.markdown), topicID: category, origin: .journalTask)?.id
+                }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
+                   categoryFilter: $journalCategoryFilter, scrollMemory: scrollMemory,
+                   presentInsight: { insightRequest = $0 })
+                    .padding(.top, 12).background(SuishouTheme.paper)
+            } else if selectedCategory == .idea {
+                let room = width - Self.railWidth - Self.railDividerWidth
+                let maximum = max(146, room - 2 * InboxColumnDivider.hitWidth - 234 - 302)
+                let requested = preferredCategoryWidth > 0 ? preferredCategoryWidth : (width >= 980 ? 198 : 178)
+                let column = min(max(146, requested), maximum)
+                if inlineCategories {
+                    classificationColumn(.idea)
+                        .padding(.top, 12).background(SuishouTheme.sidebar)
+                        .frame(width: column)
+                    InboxColumnDivider(label: "调整分类栏宽度", width: column,
+                                       minimum: 146, maximum: maximum, leadingBackground: SuishouTheme.sidebar) {
+                        preferredCategoryWidth = $0
+                    }
+                }
+                memoWorkspace(width: room - (inlineCategories ? column + InboxColumnDivider.hitWidth : 0),
+                              canDockCategories: width >= 830)
+                    .padding(.top, 12).background(SuishouTheme.paper)
+            } else if showingCalendar {
+                calendarWorkspace(width: width - Self.railWidth - Self.railDividerWidth)
+                    .padding(.top, 12).background(SuishouTheme.paper)
+            } else {
+                listWorkspace(width: width, inlineCategories: inlineCategories)
+            }
+        }
+        .overlay(alignment: .bottom) {
+            if !showingJournal, let deletionError { deletionNotice(deletionError) }
+            else if !showingJournal && visibleCompletionUndo == nil && visibleNoteBatchUndo == nil && visiblePostponement == nil {
+                if let notice = classifications.undoDeletion,
+                   store.undoDeletion.map({ notice.deletedAt >= $0.deadline.addingTimeInterval(-10) }) ?? true {
+                    DeletedRecordNotice(title: notice.mergeBatchID == nil ? "已删除" + notice.kind + " · " + notice.name : "已合并分类",
+                                        deadline: notice.deletedAt.addingTimeInterval(10),
+                                        undo: { classifications.undoClassificationDeletion(notice, store: store) },
+                                        dismiss: { classifications.dismissUndoNotice(notice) })
+                        .frame(maxWidth: 420).padding(12)
+                } else if let notice = store.undoDeletion {
+                    DeletedRecordNotice(notice: notice) { store.restoreDeleted(notice.ids) } dismiss: {
+                        store.dismissUndoNotice(notice)
+                    }
+                    .frame(maxWidth: 420).padding(12)
+                }
+            }
+        }
+    }
+
+    private var latestUndoDate: Date? {
+        [noteBatchHistory.last?.offeredAt, store.latestUndoDate, classifications.latestUndoDate, postponed?.offeredAt].compactMap { $0 }.max()
+    }
+
+    private var visiblePostponement: TaskPostponement? {
+        guard deletionError == nil, selectedCategory == .task, !showingTrash,
+              let postponed, postponed.offeredAt == latestUndoDate else { return nil }
+        return postponed
+    }
+
+    private var visibleCompletionUndo: TaskCompletionUndo? {
+        guard deletionError == nil, !showingTrash, selectedCategory == .task || module == "all" || searchAll,
+              let notice = store.undoCompletion, notice.offeredAt == latestUndoDate else { return nil }
+        return notice
+    }
+
+    private var visibleNoteBatchUndo: NoteBatchUndo? {
+        guard deletionError == nil, selectedCategory == .idea,
+              let notice = noteBatchHistory.last,
+              notice.id == noteBatchToastID, notice.offeredAt == latestUndoDate else { return nil }
+        return notice
+    }
+
+    @ViewBuilder
+    private var listUndoToast: some View {
+        if let notice = visibleNoteBatchUndo {
+            ListUndoNotice(title: notice.title, undoLabel: "撤销批量整理", undoIdentifier: "undoNoteBatch",
+                           undo: { undoNoteBatch(notice) })
+                .padding(.bottom, 12)
+        } else if let notice = visiblePostponement {
+            ListUndoNotice(title: "已顺延 \(notice.count) 项任务", undoLabel: "撤销顺延", undoIdentifier: "undoPostponement") {
+                undoPostponement(notice)
+            }.padding(.bottom, 12)
+        } else if let notice = visibleCompletionUndo {
+            ListUndoNotice(title: "任务已完成", undoLabel: "撤销完成", undoIdentifier: "undoTaskCompletion") {
+                detailSession.leave { completionMotion.undo(notice, store: store, reduceMotion: reduceWorkspaceMotion) }
+            }
+            .padding(.bottom, 12)
+        }
+    }
+
+    private func undoLastChange() -> Bool {
+        let latest = latestUndoDate
+        if let notice = postponed, notice.offeredAt == latest {
+            undoPostponement(notice)
+            return true
+        }
+        if let notice = noteBatchHistory.last, notice.offeredAt == latest {
+            undoNoteBatch(notice)
+            return true
+        }
+        if let classification = classifications.latestUndoDate, classification == latest {
+            return classifications.undoLastDeletion(store: store)
+        }
+        if let notice = store.undoCompletion, notice.offeredAt == latest {
+            detailSession.leave { completionMotion.undo(notice, store: store, reduceMotion: reduceWorkspaceMotion) }
+            return true
+        }
+        return store.undoLastChange()
+    }
+
+    private func undoNoteBatch(_ notice: NoteBatchUndo) {
+        detailSession.leave {
+            guard noteBatchHistory.last?.id == notice.id else { return }
+            let restored: Bool
+            switch notice.change {
+            case .conversion(let undo):
+                restored = store.undoNoteConversion(undo)
+            case .move(let undo):
+                restored = classifications.undoNoteTopicMove(undo, records: store.records)
+            }
+            guard restored else { return }
+            noteBatchHistory.removeLast()
+            if noteBatchToastID == notice.id { noteBatchToastID = nil }
+            let records = filtered
+            if let selectedID, notice.ids.contains(selectedID), !records.contains(where: { $0.id == selectedID }) {
+                self.selectedID = compact ? nil : records.first?.id
+                if selectedResult == selectedID { selectedResult = self.selectedID }
+            }
+        }
+    }
+
+    private func listWorkspace(width: CGFloat, inlineCategories: Bool) -> some View {
+        let narrow = width < 674
+        let minimumCategoryWidth: CGFloat = 146
+        let minimumListWidth: CGFloat = 234
+        let minimumDetailWidth: CGFloat = 302
+        let dividerCount: CGFloat = inlineCategories ? 2 : 1
+        let available = width - Self.railWidth - Self.railDividerWidth
+            - dividerCount * InboxColumnDivider.hitWidth - minimumDetailWidth
+        let defaultCategoryWidth: CGFloat = width >= 980 ? 198 : 178
+        let requestedCategoryWidth = preferredCategoryWidth > 0 ? CGFloat(preferredCategoryWidth) : defaultCategoryWidth
+        let categoryWidth = inlineCategories
+            ? max(minimumCategoryWidth, min(requestedCategoryWidth, available - minimumListWidth))
+            : 0
+        let listWidth = max(minimumListWidth, min(CGFloat(preferredListWidth), available - categoryWidth))
+        let combinedWidth = categoryWidth + listWidth
+        let showsList = showingTrash || !narrow || selectedRecord == nil
+        return HStack(spacing: 0) {
+            if inlineCategories, let category = selectedCategory {
+                classificationColumn(category)
+                    .padding(.top, 12).background(SuishouTheme.sidebar)
+                    .frame(width: categoryWidth)
+                InboxColumnDivider(label: "调整分类栏宽度", width: categoryWidth,
+                                   minimum: minimumCategoryWidth, maximum: combinedWidth - minimumListWidth,
+                                   leadingBackground: SuishouTheme.sidebar) {
+                    preferredCategoryWidth = $0
+                    preferredListWidth = combinedWidth - $0
+                }
+            }
+            if showsList {
+                VStack(alignment: .leading, spacing: 0) {
+                    pageHeader(canDockCategories: width >= 830)
+                    if showingSearch { searchField }
+                    if !showingTrash && !showingSearch {
+                        addRecordStrip
+                    }
+                    if activeNoteSelection.count > 1 { noteBatchBar }
+                    recordContent.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .overlay(alignment: .bottom) { listUndoToast }
+                }
+                .padding(.top, 12)
+                .frame(width: showingTrash || narrow ? nil : listWidth)
+                .frame(maxWidth: showingTrash || narrow ? .infinity : nil, maxHeight: .infinity)
+                .background(SuishouTheme.paper)
+            }
+            if !narrow && !showingTrash {
+                InboxColumnDivider(label: "调整明细栏宽度", width: listWidth,
+                                   minimum: minimumListWidth, maximum: available - categoryWidth) {
+                    preferredListWidth = $0
+                }
+            }
+            if !showingTrash {
+                if let record = selectedRecord {
+                    recordDetail(record, compact: narrow)
+                        .padding(.top, 12).background(SuishouTheme.paper)
+                        .overlay(alignment: .bottom) { if narrow { listUndoToast } }
+                } else if !narrow {
+                    emptyDetail
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .background(SuishouTheme.paper)
+                }
+            }
+        }
+    }
+
+    private func memoWorkspace(width: CGFloat, canDockCategories: Bool) -> some View {
+        let maximum = max(150, width - InboxColumnDivider.hitWidth - (canDockCategories ? 302 : 236))
+        let listWidth = min(max(150, memoListWidth), maximum)
+        return VStack(spacing: 0) {
+            memoToolbar(listWidth: listWidth, compact: width - listWidth < 310, canDockCategories: canDockCategories)
+            if activeNoteSelection.count > 1 { noteBatchBar }
+            if showingSearch { searchField.padding(.top, 4) }
+            Divider()
+            HStack(spacing: 0) {
+                memoList
+                .overlay(alignment: .bottom) { listUndoToast }
+                .frame(width: listWidth)
+                .frame(maxHeight: .infinity)
+                .background(SuishouTheme.sidebar)
+                InboxColumnDivider(label: "调整笔记列表宽度", width: listWidth,
+                                   minimum: 150, maximum: maximum, leadingBackground: SuishouTheme.sidebar) {
+                    memoListWidth = $0
+                }
+                VStack(spacing: 0) {
+                    if let record = selectedRecord, record.category != .idea {
+                        // Global search can return tasks, notes or bookmarks.
+                        recordDetail(record, compact: width - listWidth < 320)
+                    } else if let id = selectedID,
+                       let date = selectedRecord?.createdAt {
+                        MacMemoEditor(id: id, initialDate: date, store: store, attachmentRequest: memoAttachmentRequest,
+                                      formatRequest: memoFormatRequest)
+                        .environmentObject(detailSession)
+                        .id(id)
+                    } else {
+                        emptyDetail
+                            .frame(maxWidth: .infinity, maxHeight: .infinity)
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SuishouTheme.paper)
+            }
+        }
+        .accessibilityIdentifier("macMemoWorkspace")
+    }
+
+    private func memoToolbar(listWidth: CGFloat, compact: Bool, canDockCategories: Bool) -> some View {
+        let canEdit = selectedID != nil && selectedRecord?.category == .idea
+        return HStack(spacing: compact ? 4 : 8) {
+            HStack(spacing: 4) {
+                let docked = canDockCategories && categoriesVisible
+                Button {
+                    if canDockCategories { categoriesVisible.toggle() }
+                    else { categoriesOpen.toggle() }
+                } label: {
+                    Image(systemName: docked ? "sidebar.leading" : "sidebar.left").frame(width: 28, height: 28)
+                }
+                .keyboardShortcut("s", modifiers: [.command, .control])
+                .help(docked ? "收起分类栏" : "显示分类栏")
+                .accessibilityLabel(docked ? "收起分类栏" : "显示分类栏")
+                .accessibilityIdentifier("macMemoShowCategories")
+                .popover(isPresented: $categoriesOpen) {
+                    classificationColumn(.idea).frame(width: 205, height: 400)
+                }
+                VStack(alignment: .leading, spacing: 1) {
+                    Text(listHeading)
+                        .font(.system(size: 16, weight: .semibold))
+                        .foregroundStyle(SuishouTheme.ink)
+                        .lineLimit(1)
+                        .accessibilityAddTraits(.isHeader)
+                    Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
+                        .font(.system(size: 11))
+                        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                        .monospacedDigit()
+                        .lineLimit(1)
+                }
+                .frame(minWidth: 64, alignment: .leading)
+                .help(listHeading)
+
+                Spacer(minLength: 0)
+                Button(action: createRecord) {
+                    Image(systemName: "square.and.pencil").frame(width: 28, height: 28)
+                }
+                .help("新建笔记（⌘N）")
+                .accessibilityLabel("新建笔记")
+                .accessibilityIdentifier("macMemoNew")
+            }
+            .frame(width: listWidth - 12)
+
+            HStack(spacing: 4) {
+                Menu {
+                    memoFormatButton("标题", .title)
+                    memoFormatButton("小标题", .heading)
+                    memoFormatButton("正文", .body)
+                    Divider()
+                    memoFormatButton("加粗", .bold)
+                    memoFormatButton("项目符号", .bullets)
+                    memoFormatButton("插入表格", .table)
+                    Divider()
+                    memoFormatButton("切换 Markdown 源码与排版", .source)
+                } label: {
+                    Image(systemName: "textformat").frame(width: 28, height: 28)
+                }
+                .menuStyle(.borderlessButton)
+                .menuIndicator(.hidden)
+                .fixedSize()
+                .tint(SuishouTheme.ink)
+                .help("文本格式").accessibilityLabel("文本格式")
+                .accessibilityIdentifier("macMemoFormat")
+                Button { memoFormatRequest = .init(format: .checklist) } label: {
+                    Image(systemName: "checklist").frame(width: 28, height: 28)
+                }
+                .help("插入待办清单")
+                .accessibilityLabel("插入待办清单")
+                .accessibilityIdentifier("macMemoChecklist")
+                if !compact {
+                    Button { memoFormatRequest = .init(format: .table) } label: {
+                        Image(systemName: "tablecells").frame(width: 28, height: 28)
+                    }
+                    .help("插入表格")
+                    .accessibilityLabel("插入表格")
+                }
+                Button { memoAttachmentRequest = UUID() } label: {
+                    Image(systemName: "paperclip").frame(width: 28, height: 28)
+                }
+                .help("添加附件")
+                .accessibilityLabel("添加附件")
+            }
+            .padding(.horizontal, compact ? 4 : 8)
+            .padding(.vertical, 2)
+            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 9))
+            .disabled(!canEdit)
+            .opacity(canEdit ? 1 : 0.5)
+
+            Spacer(minLength: 0)
+            timeMenu
+            if let record = selectedRecord, record.category == .idea { memoActions(record) }
+            listSearchButton
+        }
+        .buttonStyle(WorkspaceControlStyle())
+        .font(.system(size: 14))
+        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        .padding(.horizontal, 12)
+        .frame(height: 44)
+        .background(SuishouTheme.paper)
+        .accessibilityIdentifier("macMemoToolbar")
+    }
+
+    private func memoFormatButton(_ title: String, _ format: TaskMarkdownEditingSession.Format) -> some View {
+        Button(title) { memoFormatRequest = .init(format: format) }
+    }
+
+    private func memoActions(_ record: Capture) -> some View {
+        Menu {
+            Section("笔记分类") {
+                let topics = classifications.topics(in: .idea)
+                if let topic = classifications.topicID(for: record), !topic.isEmpty {
+                    Button("移出分类") { fileMemo(record.id, topic: nil) }
+                }
+                ForEach(topics) { topic in Button(topic.name) { fileMemo(record.id, topic: topic.id) } }
+                if topics.isEmpty { Button("管理分类") { categoriesOpen = true } }
+            }
+            Section("转为") {
+                ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { destination in
+                    Button {
+                        detailSession.leave { _ = store.setCategory(destination, for: record.id) }
+                    } label: { destination.moduleGlyph.label(destination.label, size: 16) }
+                }
+            }
+        } label: {
+            Image(systemName: "ellipsis").frame(width: 28, height: 28)
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .tint(SuishouTheme.ink)
+        .help("笔记操作")
+        .accessibilityLabel("笔记操作")
+    }
+
+    private var memoGroups: [QuickMemoPeriod.Group] {
+        listResults.memoGroups
+    }
+
+    private var memoList: some View {
+        let groups = memoGroups
+        let selectionID = searching ? selectedResult ?? selectedID : selectedID
+        let showsFolder = searchAll || selection == InboxSmartFilter.ideaAll.rawValue ||
+            selection == InboxClassificationStore.allRecordsID
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(groups) { group in
+                        periodHeader(group.period.title, count: group.records.count)
+                        if !periodFolded(group.period.title) || searching {
+                        ForEach(Array(group.records.enumerated()), id: \.element.id) { index, record in
+                            let next = group.records.indices.contains(index + 1) ? group.records[index + 1].id : nil
+                            memoListButton(record, selected: (activeNoteSelection.isEmpty ? selectionID == record.id : activeNoteSelection.contains(record.id)), showsFolder: showsFolder,
+                                           separator: next != nil && next != selectionID && record.id != selectionID)
+                                .id(record.id)
+                        }
+                        }
+                    }
+                }
+                .padding(.horizontal, 9)
+                .padding(.bottom, 20)
+                .background(InboxScrollAnchor(memory: scrollMemory, section: scrollSection))
+            }
+            .overlay { if groups.isEmpty { emptyState } }
+            .onChange(of: revealRecordID) { _, id in
+                if let id { reader.scrollTo(id); revealRecordID = nil }
+            }
+            .onChange(of: selectedResult) { _, id in
+                if let id { reader.scrollTo(id) }
+            }
+            .onChange(of: selectedID, initial: true) { _, id in
+                if let id, scrollMemory.offsets[scrollSection] == nil { reader.scrollTo(id) }
+            }
+        }
+    }
+
+    private func memoListButton(_ record: Capture, selected: Bool, showsFolder: Bool, separator: Bool) -> some View {
+        let preview = listIndex.preview(record.id, memo: true) {
+            (record.noteTitle ?? record.displayTitle(), memoSummary(record))
+        }
+        let folder: String?
+        if !showsFolder { folder = nil }
+        else if record.category != .idea { folder = record.category.label }
+        else {
+            folder = classifications.topicID(for: record).flatMap { id in
+                classifications.hasItem(id, in: .idea) ? classifications.title(in: .idea, selection: id) : nil
+            }
+        }
+        let summary = searching ? searchExcerpt(record, primary: preview.title) ?? preview.summary : preview.summary
+        return Button { activateRecord(record, modifiers: NSEvent.modifierFlags) } label: {
+            InboxHoverRow { hovered in
+                memoRow(title: preview.title, date: record.createdAt, summary: summary, folder: folder,
+                        selected: selected, hovered: hovered)
+            }
+        }
+        .buttonStyle(.plain)
+        .overlay(alignment: .bottom) {
+            if separator {
+                Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
+                    .padding(.horizontal, 10).allowsHitTesting(false)
+            }
+        }
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
+    }
+
+    private func periodFolded(_ title: String) -> Bool {
+        let initiallyClosed = title == "已完成" && selection != InboxSmartFilter.taskCompleted.rawValue && activeTime != .taskCompleted
+        return initiallyClosed != foldedPeriods.contains(scrollSection + "/" + title)
+    }
+
+    @ViewBuilder
+    private func periodHeader(_ title: String, count: Int) -> some View {
+        let folded = periodFolded(title)
+        let heading = HStack(spacing: 6) {
+            if !searching {
+                Image(systemName: "chevron.right")
+                    .font(.system(size: 10, weight: .semibold)).frame(width: 12)
+                    .rotationEffect(.degrees(folded ? 0 : 90))
+                    .accessibilityHidden(true)
+            }
+            Text(title).font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(title == RecordTimeGroup.overdue.title ? SuishouTheme.workspaceOverdue : SuishouTheme.ink)
+            Spacer(minLength: 2)
+            Text(String(count)).font(.system(size: 11)).monospacedDigit()
+        }
+        .foregroundStyle(SuishouTheme.muted)
+        .padding(.horizontal, 12)
+        .frame(height: 32)
+        .contentShape(Rectangle())
+        .accessibilityAddTraits(.isHeader)
+
+        // Search keeps every matching note visible, so the heading has no disclosure control.
+        if searching {
+            heading
+        } else {
+            Button {
+                let key = scrollSection + "/" + title
+                withAnimation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.18)) {
+                    if !foldedPeriods.insert(key).inserted { foldedPeriods.remove(key) }
+                }
+            } label: { heading }
+            .buttonStyle(WorkspaceControlStyle(cornerRadius: 8))
+            .accessibilityValue(folded ? "已收起" : "已展开")
+            .help((folded ? "展开" : "收起") + title)
+        }
+    }
+
+    private func postponeMenu(_ rows: [Capture]) -> some View {
+        Menu {
+            Button("移到今天") { postpone(rows, offset: 0) }
+            Button("移到明天") { postpone(rows, offset: 1) }
+        } label: {
+            Text("顺延").font(.system(size: 12, weight: .medium))
+                .foregroundStyle(SuishouTheme.workspaceUpcoming)
+        }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+            .padding(.trailing, 12)
+            .accessibilityIdentifier("macPostponeOverdue")
+            .help("顺延当前列表的 \(rows.count) 条逾期任务，保留时间与重复规则")
+    }
+
+    private func postpone(_ rows: [Capture], offset: Int) {
+        let revisions = Dictionary(uniqueKeysWithValues: rows.map { ($0.id, $0.updatedAt) })
+        detailSession.leave {
+            let now = Date()
+            guard let date = Calendar.current.date(byAdding: .day, value: offset, to: now),
+                  let receipt = store.postponeOverdue(revisions, to: date, now: now) else { return }
+            postponed = receipt
+            let key = scrollSection + "/" + (offset == 0 ? RecordTimeGroup.today : .tomorrow).title
+            foldedPeriods.remove(key)
+            if let selectedID, !resultIDs.contains(selectedID) { chooseFirst() }
+        }
+    }
+
+    private func undoPostponement(_ receipt: TaskPostponement) {
+        detailSession.leave {
+            guard postponed?.id == receipt.id else { return }
+            if store.undoPostponement(receipt) {
+                foldedPeriods.remove(scrollSection + "/" + RecordTimeGroup.overdue.title)
+            }
+            postponed = nil
+        }
+    }
+
+    private func memoGroupHeading(_ text: String) -> some View {
+        Text(text)
+            .font(.system(size: 14, weight: .semibold))
+            .padding(.top, 16).padding(.bottom, 6).padding(.leading, 10)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func memoRow(title: String, date: Date, summary: String?, folder: String?, selected: Bool, hovered: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 3) {
+            Text(InboxSearchMatch.highlight(title, terms: searchTerms))
+                .font(.system(size: 14, weight: selected ? .semibold : .medium)).lineLimit(1)
+                .foregroundStyle(SuishouTheme.ink)
+            HStack(spacing: 6) {
+                Text(date, format: memoRowDateFormat(date)).monospacedDigit().fixedSize()
+                if let summary { Text(InboxSearchMatch.highlight(summary, terms: searchTerms)).lineLimit(1) }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            if let folder {
+                Label(folder, systemImage: "folder")
+                    .font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText).lineLimit(1)
+            }
+        }
+        .padding(.leading, 12).padding(.trailing, 26).padding(.vertical, 11)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
+        .overlay(alignment: .trailing) {
+            if selected { Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
+                .padding(.trailing, 11).allowsHitTesting(false).accessibilityHidden(true) }
+        }
+        .contentShape(Rectangle())
+    }
+
+    private func memoSummary(_ record: Capture) -> String? {
+        guard let source = record.quickMemoText else {
+            return rowSummary(record, title: record.noteTitle ?? record.displayTitle(), audio: nil)
+        }
+        var foundTitle = false
+        var line = ""
+        source.enumerateLines { raw, stop in
+            let trimmed = raw.trimmingCharacters(in: .whitespaces)
+            guard !trimmed.isEmpty else { return }
+            if foundTitle { line = trimmed; stop = true }
+            foundTitle = true
+        }
+        guard !line.isEmpty else { return record.attachment?.title }
+        let text = line.replacingOccurrences(of: #"^(?:#{1,6}|>|[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?"#,
+                                             with: "", options: .regularExpression)
+        let plain = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
+        return plain.map { String($0.characters) } ?? text
+    }
+
+    private func memoRowDateFormat(_ date: Date) -> Date.FormatStyle {
+        let calendar = Calendar.current
+        if calendar.isDateInToday(date) || calendar.isDateInYesterday(date) { return .dateTime.hour().minute() }
+        return calendar.isDate(date, equalTo: .now, toGranularity: .year)
+            ? .dateTime.month().day() : .dateTime.year().month().day()
+    }
+
+    private func fileMemo(_ id: UUID, topic: String?) {
+        detailSession.leave {
+            guard let record = store.records.first(where: { $0.id == id && $0.category == .idea }) else { return }
+            if classifications.move(record, to: topic), !filtered.contains(where: { $0.id == id }) { chooseFirst() }
+        }
+    }
+
+    private func createMemo() {
+        detailSession.leave {
+            endSearch()
+            if activeTime == .ideaYesterday { timeByScope[recordOrderScope] = nil }
+            if selection == InboxSmartFilter.ideaYesterday.rawValue { selections[.idea] = InboxSmartFilter.ideaAll.rawValue }
+            quickCapture.show(category: .idea, date: nil, topicID: classifications.selectedTopic(in: .idea, selection: selection))
+        }
+    }
+
+    private func calendarWorkspace(width: CGFloat) -> some View {
+        let records = filtered
+        let record = selectedRecord
+        let detailWidth = min(380, max(310, width / 3))
+        let dockDetail = width - detailWidth >= 640
+        let overlayOpen = record != nil && !dockDetail
+        return ZStack(alignment: .trailing) {
+            VStack(spacing: 0) {
+                TaskCalendarToolbar(
+                    categoryTitle: allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
+                    selectedDay: $calendarDay, period: $calendarPeriod, undated: records.filter { $0.dueDate == nil },
+                    overdue: todaySelection ? records.filter { InboxSmartFilter.isOverdue($0) } : [],
+                    onCreate: createRecord, onOpen: openRecord, onList: { showTaskList() },
+                    onSearch: { showTaskList(search: true) }
+                ) {
+                    classificationColumn(.task).frame(width: 205, height: 400)
+                }
+                TaskCalendarView(
+                    records: records, selectedDay: $calendarDay, period: calendarPeriod,
+                    topicID: classifications.topicID(for:), openTask: openRecord,
+                    createTask: createCalendarTask, menuActions: recordMenuActions, requestDeletion: requestDeletion
+                )
+            }
+            .padding(.trailing, dockDetail && record != nil ? detailWidth + 1 : 0)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .background(SuishouTheme.paper)
+            .disabled(overlayOpen)
+            .accessibilityHidden(overlayOpen)
+            if let record {
+                if overlayOpen {
+                    Color.black.opacity(0.16).contentShape(Rectangle())
+                        .onTapGesture { detailSession.leave { selectedID = nil } }
+                        .accessibilityHidden(true)
+                }
+                HStack(spacing: 0) {
+                    Rectangle().fill(SuishouTheme.line).frame(width: 1)
+                    recordDetail(record, compact: false).frame(width: detailWidth)
+                }
+                .shadow(color: .black.opacity(overlayOpen ? 0.14 : 0), radius: 9, x: -2)
+            }
+        }
+        .overlay(alignment: .bottom) { listUndoToast }
+    }
+
+    private func recordDetail(_ record: Capture, compact: Bool) -> some View {
+        VStack(spacing: 0) {
+            InboxDetailPane(record: record, store: store, toggleCompletion: toggleCompletion, isCompact: compact,
+                            webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
+                            audioTranscriptionStatus: audioTranscription.status(for: record),
+                            retryAudioTranscription: { audioTranscription.retry(record.id) }) {
+                detailSession.leave { selectedID = nil }
+            }
+            .environmentObject(detailSession)
+            .id(record.id)
+            Divider()
+            topicMenu(record)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(SuishouTheme.paper)
+    }
+
+    private func topicMenu(_ record: Capture) -> some View {
+        let topics = classifications.topics(in: record.category)
+        let currentID = classifications.topicID(for: record)
+        let current = topics.first { $0.id == currentID }
+        let label = record.category.topicLabel
+        let title = current?.name ?? (record.category == .idea ? "归入主题…" : "移入分类…")
+        let action = record.category == .idea ? "归入主题" : "移动到分类"
+        return HStack {
+            Menu {
+                if currentID != nil { Button("移出" + label) { _ = classifications.move(record, to: nil) } }
+                ForEach(classifications.sections(in: record.category)) { section in
+                    let custom = section.items.filter { $0.smart == nil }
+                    if !custom.isEmpty {
+                        Section(section.name) {
+                            ForEach(custom) { topic in
+                                Button {
+                                    _ = classifications.move(record, to: topic.id)
+                                } label: {
+                                    if currentID == topic.id { Label(topic.name, systemImage: "checkmark") }
+                                    else { Text(topic.name) }
+                                }
+                            }
+                        }
+                    }
+                }
+                if !topics.isEmpty { Divider() }
+                Button("新建" + label + "并移入…") { classifications.promptForTopic(for: record) }
+            } label: {
+                Label(title, systemImage: "folder")
+                    .lineLimit(1).truncationMode(.tail)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+            .menuStyle(.borderlessButton).menuIndicator(.hidden)
+            .tint(SuishouTheme.muted)
+            .frame(maxWidth: 185, alignment: .leading)
+            .accessibilityLabel(action)
+            .accessibilityValue(current?.name ?? "")
+            .help(action)
+            Spacer(minLength: 48)
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 18).frame(height: 40)
+    }
+
+    private func showContextFlow() {
+        detailSession.leave { showingContextFlow = true }
+    }
+
+    private var moduleRail: some View {
+        let entries: [(id: String, label: String, module: NevenModule)] = [
+            (id: "task", label: "任务", module: NevenModule.task),
+            (id: "idea", label: "笔记", module: .note),
+            (id: "collection", label: "收藏", module: .bookmark),
+            (id: "journal", label: "日记", module: .diary)
+        ]
+        let defaults = entries.map(\.id)
+        return VStack(spacing: 5) {
+            Button {
+                showContextFlow()
+            } label: {
+                Image(nsImage: SuishouBrand.mark).resizable().scaledToFit().frame(width: 34, height: 34)
+                    .frame(width: 40, height: 40)
+            }
+            .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius))
+            .help("打开" + flowTitle + " · 右键查看更多")
+            .accessibilityLabel("打开" + flowTitle)
+            .accessibilityIdentifier("contextFlow")
+            .contextMenu {
+                Button("快速记录") { quickCapture.show() }
+                Button("剪贴板历史", action: openClipboardHistory)
+                    .accessibilityIdentifier("openClipboardHistory")
+                Button(flowTitle) {
+                    showContextFlow()
+                }
+            }
+            WorkspaceModuleList(axis: .vertical, spacing: 9, order: $moduleOrder, defaults: defaults) { id in
+                if let entry = entries.first(where: { $0.id == id }) {
+                    railButton(entry.label, module: entry.module, active: module == id && !searchAll,
+                               movesSelection: true) { navigate(to: id) }
+                        .accessibilityIdentifier(id == "journal" ? "openWeChatJournal" : "macModule-" + id)
+                }
+            }
+            .animation(reduceWorkspaceMotion ? nil : .spring(duration: 0.27, bounce: 0.04), value: module)
+            Rectangle().fill(SuishouTheme.line).frame(width: 26, height: 1).padding(.vertical, 2)
+            railButton("全局搜索", symbol: "magnifyingglass", active: searchAll, action: toggleGlobalSearch)
+                .keyboardShortcut("f", modifiers: [.command, .shift])
+                .accessibilityIdentifier("workspaceGlobalSearch")
+            Spacer(minLength: 4)
+            railButton("最近删除", symbol: "trash", active: showingTrash && !searchAll) { navigate(to: "trash") }
+        }
+        .padding(.top, 4).padding(.bottom, 8)
+        .frame(maxHeight: .infinity)
+    }
+
+    private func railButton(_ name: String, symbol: String = "", module: NevenModule? = nil, active: Bool,
+                            movesSelection: Bool = false, action: @escaping () -> Void) -> some View {
+        Button(action: action) {
+            WorkspaceRailIcon(symbol: symbol, module: module, active: active)
+                .background {
+                    if active {
+                        let highlight = RoundedRectangle(cornerRadius: WorkspaceRailIcon.radius, style: .continuous)
+                            .fill(SuishouTheme.railActive.opacity(0.065))
+                            .allowsHitTesting(false)
+                        if movesSelection && !reduceWorkspaceMotion {
+                            highlight.matchedGeometryEffect(id: "module", in: moduleSelection, properties: .position)
+                        } else {
+                            highlight
+                        }
+                    }
+                }
+        }
+        .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius)).help(name)
+        .accessibilityLabel(name).accessibilityAddTraits(active ? .isSelected : [])
+    }
+
+    private func navigate(to target: String) {
+        guard target != module || showingSearch || detailSession.feedback.target != nil else { return }
+        detailSession.navigate(module: target) {
+            guard target != module || showingSearch else { return }
+            if !searching { savedRows[scrollSection] = selectedID }
+            endSearch()
+            module = target
+            categoriesOpen = false
+            if showingTrash { store.sync() }
+            chooseFirst()
+        }
+    }
+
+    private func chooseFirst() {
+        if !showingCalendar && !showingTrash && !showingJournal, let saved = savedRows[scrollSection], resultIDs.contains(saved) {
+            selectedID = saved
+            return
+        }
+        if selectedCategory == .idea {
+            selectedID = resultIDs.first
+        } else {
+            selectedID = showingCalendar || showingTrash || showingJournal || compact ? nil : resultIDs.first
+        }
+    }
+
+    private func selectNextNote(after id: UUID, previous: [UUID], remaining: [UUID]) {
+        let visible = Set(remaining)
+        let neighbor = previous.firstIndex(of: id).flatMap { index in
+            previous.dropFirst(index + 1).first(where: visible.contains)
+                ?? previous.prefix(index).last(where: visible.contains)
+        }
+        let next = neighbor ?? remaining.first
+        selectedID = compact ? nil : next
+        if searching { selectedResult = next }
+    }
+
+    private func clearNoteSelection() {
+        noteSelection.removeAll()
+        noteSelectionAnchor = nil
+    }
+
+    private func activateRecord(_ record: Capture, modifiers: NSEvent.ModifierFlags = []) {
+        if record.category == .idea, selectedCategory == .idea, !searchAll,
+           modifiers.contains(.command) || modifiers.contains(.shift) {
+            let visible = visibleNoteIDs
+            guard let clickedIndex = visible.firstIndex(of: record.id) else { return }
+            let anchor = noteSelectionAnchor ?? selectedID
+            if modifiers.contains(.shift) {
+                let index = anchor.flatMap(visible.firstIndex(of:)) ?? clickedIndex
+                noteSelectionAnchor = visible[index]
+                noteSelection = Set(visible[min(index, clickedIndex)...max(index, clickedIndex)])
+            } else {
+                var ids = activeNoteSelection
+                if noteSelection.isEmpty, let selectedID, visible.contains(selectedID) { ids.insert(selectedID) }
+                if ids.remove(record.id) == nil { ids.insert(record.id) }
+                noteSelectionAnchor = record.id
+                noteSelection = ids
+            }
+            if !compact, !noteSelection.contains(selectedID ?? record.id) {
+                let next = noteSelection.contains(record.id) ? record.id : visible.first(where: noteSelection.contains)
+                detailSession.leave { selectedID = next }
+            }
+            selectedResult = nil
+            return
+        }
+        clearNoteSelection()
+        if searching { selectedResult = record.id }
+        openRecord(record)
+    }
+
+    private var noteBatchBar: some View {
+        let count = activeNoteSelection.count
+        return HStack(spacing: 9) {
+            Text("已选 \(count) 条").monospacedDigit().foregroundStyle(SuishouTheme.muted)
+                .accessibilityIdentifier("noteBatchCount")
+            Spacer(minLength: 0)
+            Button("转为任务") { organizeNotes(moveTo: nil) }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("noteBatchConvert")
+            Menu("归入主题") {
+                let topics = classifications.topics(in: .idea)
+                if topics.isEmpty { Text("还没有主题") }
+                ForEach(topics) { topic in
+                    Button(topic.name) { organizeNotes(moveTo: topic.id) }
+                }
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+            .accessibilityIdentifier("noteBatchMove")
+            Button(action: clearNoteSelection) {
+                Image(systemName: "xmark").frame(width: 18, height: 19)
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("取消多选")
+        }
+        .font(.system(size: 12))
+        .padding(.horizontal, 8).padding(.vertical, 4)
+        .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 6))
+        .padding(.horizontal, RecordListInset.content)
+        .padding(.bottom, 7)
+    }
+
+    private func organizeNotes(moveTo topicID: String?) {
+        let ids = activeNoteSelection
+        guard ids.count > 1 else { return }
+        detailSession.leave {
+            let previous = visibleNoteIDs
+            guard ids.isSubset(of: Set(previous)) else { return }
+            let change: NoteBatchUndo.Change
+            if let topicID {
+                guard let undo = classifications.moveNotes(ids, to: topicID) else { return }
+                change = .move(undo)
+            } else {
+                guard let undo = store.convertNotesToTasks(ids) else { return }
+                change = .conversion(undo)
+            }
+            let notice = NoteBatchUndo(change: change)
+            noteBatchHistory.append(notice)
+            noteBatchToastID = notice.id
+            NSApp.keyWindow?.makeFirstResponder(nil)
+            clearNoteSelection()
+            let remaining = visibleNoteIDs
+            if selectedID.map(remaining.contains) != true, let last = previous.last(where: ids.contains) {
+                selectNextNote(after: last, previous: previous, remaining: remaining)
+            }
+        }
+    }
+
+    private func showTaskCalendar() {
+        detailSession.leave {
+            taskListSelection = selectedID
+            endSearch()
+            categoriesOpen = false
+            selectedID = nil
+            taskView = .calendar
+        }
+    }
+
+    private func showTaskList(search: Bool = false) {
+        detailSession.leave {
+            categoriesOpen = false
+            taskView = .list
+            if !compact, let id = taskListSelection {
+                let records = filtered
+                selectedID = records.contains(where: { $0.id == id }) ? id : records.first?.id
+            } else {
+                selectedID = nil
+            }
+            if search {
+                showingSearch = true
+                searchFocusRequest += 1
+            }
+        }
+    }
+
+    private func classificationColumn(_ category: CaptureCategory) -> some View {
+        InboxClassificationSidebar(model: classifications, feedback: detailSession.feedback, category: category, records: store.records,
+                                  counts: listIndex.counts(in: category, model: classifications),
+                                  selection: Binding(get: { selections[category] }, set: { target in
+            let previous = selections[category] ?? InboxSmartFilter.initial(for: category).rawValue
+            let removedFilter = previous != InboxClassificationStore.allRecordsID && !classifications.hasItem(previous, in: category)
+            categoriesOpen = false
+            detailSession.navigate(module: category.rawValue, selection: target) {
+                selectClassification(target, in: category, replacingRemovedFilter: removedFilter)
+            }
+        }), deleteItem: { item, contents in
+            detailSession.leave {
+                let wasActive = classifications.effectiveSelection(in: category, selection: selections[category]) == item.id
+                let deleted: Bool
+                if let contents {
+                    deleted = classifications.deleteItemAndRecords(item.id, in: category, confirmedIDs: contents, store: store)
+                } else {
+                    deleted = classifications.deleteItem(item.id, in: category)
+                }
+                if deleted && wasActive {
+                    categoriesOpen = false
+                    selectClassification(classifications.effectiveSelection(in: category, selection: nil),
+                                         in: category, replacingRemovedFilter: true)
+                }
+            }
+        }, recordDropTarget: recordDrag.flatMap { drag in
+            InboxRecordDropAreas.target(at: drag.point, category: drag.category, in: recordDropAreas)
+        })
+        .background(SuishouTheme.sidebar)
+    }
+
+    private func selectClassification(_ target: String?, in category: CaptureCategory, replacingRemovedFilter: Bool) {
+        if !searching { savedRows[scrollSection] = selectedID }
+        endSearch()
+        selections[category] = target
+        if showingCalendar {
+            if target == InboxSmartFilter.taskTomorrow.rawValue { calendarDay = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date() }
+            if target == InboxSmartFilter.taskToday.rawValue || target == InboxSmartFilter.taskNextSeven.rawValue {
+                calendarDay = Date()
+            }
+            selectedID = nil
+        } else if !replacingRemovedFilter || selectedRecord.map({ classifications.includes($0, in: category, selection: target) }) != true {
+            chooseFirst()
+        }
+    }
+
+    private func moveDraggedRecord(_ id: UUID, to topic: String, in category: CaptureCategory) {
+        detailSession.leave {
+            guard selectedCategory == category,
+                  let record = store.records.first(where: { $0.id == id && $0.category == category }),
+                  classifications.topicID(for: record) != topic,
+                  classifications.move(record, to: topic) else { return }
+            // Keep the source list open so several records can be filed in succession.
+            if (selectedID == id || selectedResult == id), !filtered.contains(where: { $0.id == id }) {
+                if selectedResult == id { selectedResult = nil }
+                if selectedID == id { chooseFirst() }
+            }
+        }
+    }
+
+    private func finishRecordDrag(_ id: UUID, at point: CGPoint?) {
+        guard let drag = recordDrag, drag.id == id else { return }
+        recordDrag = nil
+        guard let point else { return }
+        if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
+            moveDraggedRecord(id, to: topic, in: drag.category)
+        } else if let insertion = recordInsertion(for: drag, at: point) {
+            classifications.reorderRecord(id, at: insertion, in: recordOrderScope, records: scopedRecords)
+        }
+    }
+
+    private func recordInsertion(for drag: RecordDrag, at point: CGPoint) -> InboxRecordInsertion? {
+        InboxRecordReorderAreas.insertion(at: point, excluding: drag.id, group: drag.group, in: recordReorderAreas)
+    }
+
+    private func recordDragPreview(_ drag: RecordDrag, in frame: CGRect) -> some View {
+        let width = min(220, frame.width - 16)
+        let x = min(max(8, drag.point.x - frame.minX + 12), frame.width - width - 8)
+        let y = min(max(8, drag.point.y - frame.minY + 10), frame.height - 36)
+        return drag.category.moduleGlyph.label(drag.title, size: 15)
+            .font(.system(size: 12, weight: .medium))
+            .lineLimit(1)
+            .padding(.horizontal, 9)
+            .frame(width: width, height: 28, alignment: .leading)
+            .background(SuishouTheme.panel, in: RoundedRectangle(cornerRadius: 6))
+            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(SuishouTheme.line) }
+            .shadow(color: .black.opacity(0.17), radius: 5, y: 2)
+            .offset(x: x, y: y)
+            .allowsHitTesting(false)
+            .accessibilityHidden(true)
+    }
+
+    private var aiModuleScope: WorkspaceAIScope {
+        if let selectedCategory { return .module(selectedCategory) }
+        return showingTrash ? .trash : .all
+    }
+
+    private var currentAIListScope: WorkspaceAIScope {
+        if showingTrash { return .trash }
+        return .list(searchAll ? nil : selectedCategory, classificationID: searchAll ? nil : selection,
+                     query: searchTerms.joined(separator: " "))
+    }
+
+    private var aiNoteSelection: WorkspaceAIScope? {
+        let ids = activeNoteSelection
+        return ids.count > 1 ? .noteSelection(ids) : nil
+    }
+
+    private var defaultAIScope: WorkspaceAIScope { aiNoteSelection ?? currentAIListScope }
+
+    private func aiList(for scope: WorkspaceAIScope) -> [Capture]? {
+        if case .list = scope { return scope == currentAIListScope ? filtered : nil }
+        return []
+    }
+
+    private func selectAIScope(_ scope: WorkspaceAIScope, carryDraft: Bool = false) {
+        guard scope != aiScope || aiChats[scope] == nil else { return }
+        let next = aiChats[scope] ?? WorkspaceAIChat(scope: scope)
+        if carryDraft, next.input.isEmpty, let previous = aiChats[aiScope], previous.progress == nil {
+            next.input = previous.input
+            previous.input = ""
+        }
+        aiChats[scope] = next
+        aiScope = scope
+    }
+
+    private func aiScopeTitle(for scope: WorkspaceAIScope) -> String? {
+        if case let .selected(category, id) = scope {
+            guard let record = store.records.first(where: { $0.id == id && $0.category == category }) else { return nil }
+            return category.label + " / " + previewText(record)
+        }
+        guard let title = scope.title(in: classifications) else { return nil }
+        switch scope {
+        case .list, .noteSelection:
+            guard let list = aiList(for: scope),
+                  let records = scope.records(from: store.records, list: list, in: classifications) else { return nil }
+            return title + " · \(records.count) 条"
+        default:
+            return title
+        }
+    }
+
+    private var insightFilter: InboxSmartFilter? {
+        let base = selection.flatMap(InboxSmartFilter.init(rawValue:))
+        if base == .ideaUnsorted || base == .collectionUnsorted { return base }
+        return activeTime ?? base
+    }
+
+    private var usesListInsight: Bool {
+        folderSync != nil && selectedCategory != nil && !searchAll && !showingCalendar
+    }
+
+    private var insightHint: String {
+        guard usesListInsight else { return "Neven AI" }
+        switch insightFilter {
+        case .ideaUnsorted, .collectionUnsorted: return "预览整理建议"
+        case .taskToday: return "今日优先级建议"
+        case .ideaToday, .ideaYesterday, .memoWeek, .memoMonth,
+             .collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth,
+             .taskTomorrow, .taskNextSeven, .taskCompleted: return "阶段总结"
+        default: return "梳理当前列表"
+        }
+    }
+
+    private func launchInsight() {
+        guard usesListInsight, let category = selectedCategory else { toggleAI(); return }
+        detailSession.leave {
+            let selected = activeNoteSelection
+            let filter = insightFilter
+            let records = filtered.filter {
+                $0.archivedTaskStatus == nil && (filter != .taskAll || !$0.completed)
+                    && (selected.count <= 1 || selected.contains($0.id))
+            }
+            var title = allTitle
+            if let activeTime { title += " · " + activeTime.title }
+            if searching { title += " · 搜索结果" }
+            if selected.count > 1 { title += " · 已选笔记" }
+            insightRequest = ContextInsightRequest(title: title, category: category, filter: filter, records: records)
+        }
+    }
+
+    private func reconcileInsightSelection() {
+        guard !showingJournal, !showingTrash, let selectedID,
+              !resultIDs.contains(selectedID) else { return }
+        chooseFirst()
+    }
+
+    private func openInsightChat() {
+        insightRequest = nil
+        if !showingAI { toggleAI() }
+    }
+
+    private func toggleAI() {
+        if !showingAI {
+            followsDefaultAIScope = true
+            selectAIScope(defaultAIScope)
+        }
+        showingAI.toggle()
+    }
+
+    private func aiControl(size: CGSize) -> some View {
+        VStack(alignment: .trailing, spacing: 10) {
+            if showingAI, let chat = aiChats[aiScope] {
+                let activeScope = aiScope
+                let activeModule = aiModuleScope
+                let sections = activeModule.category.map { classifications.sections(in: $0) } ?? []
+                let currentRecord = selectedRecord.flatMap { record -> WorkspaceAIScope? in
+                    guard !showingTrash, activeModule.category.map({ $0 == record.category }) != false else { return nil }
+                    return .selected(record.category, record.id)
+                }
+                WorkspaceAIPanel(chat: chat, scope: activeScope, scopeTitle: aiScopeTitle(for: activeScope),
+                                 module: activeModule, sections: sections, currentRecord: currentRecord,
+                                 currentList: currentAIListScope, noteSelection: aiNoteSelection,
+                                 selectScope: { scope in
+                    followsDefaultAIScope = scope == defaultAIScope
+                    selectAIScope(scope, carryDraft: true)
+                },
+                                 close: { showingAI = false }, send: {
+                    detailSession.leave {
+                        guard let list = aiList(for: activeScope) else { return }
+                        chat.send(store: store, classifications: classifications, clipboard: clipboardStore, list: list)
+                    }
+                }, apply: {
+                    detailSession.leave {
+                        chat.apply(store: store, classifications: classifications, clipboard: clipboardStore)
+                    }
+                }, previewCleanup: {
+                    detailSession.leave { chat.previewCleanup(store: store, classifications: classifications) }
+                }, applyCleanup: {
+                    detailSession.leave { chat.applyCleanup(store: store, classifications: classifications) }
+                }, undoCleanup: {
+                    detailSession.leave { chat.undoCleanup(store: store, classifications: classifications) }
+                }, openReference: openAIReference)
+                .frame(width: min(424, max(280, size.width - Self.railWidth - 28)), height: min(535, max(240, size.height - 52)))
+                .id(activeScope)
+            } else {
+                MacInsightLauncher(hint: insightHint, action: launchInsight)
+                    .contextMenu {
+                        if usesListInsight { Button(insightHint, action: launchInsight) }
+                        Button("打开 Neven AI 对话", action: toggleAI)
+                    }
+                    .padding(.bottom, selectedRecord != nil && selectedCategory != .idea ? 44 : 4)
+            }
+        }
+        .padding(.trailing, 14)
+        .padding(.bottom, 12)
+    }
+
+    private func openAIReference(_ item: WorkspaceAIItem) {
+        detailSession.leave {
+            showingAI = false
+            if item.category == "clipboard" {
+                openClipboardHistory()
+            } else if let record = store.records.first(where: { $0.id == item.id }) {
+                endSearch()
+                module = record.category.rawValue
+                selections[record.category] = InboxClassificationStore.allRecordsID
+                if record.category == .task { taskView = .list }
+                selectedID = record.id
+            } else if let deletion = store.recentlyDeleted.first(where: { $0.id == item.id }) {
+                trashDetail = deletion
+            }
+        }
+    }
+
+    private var listHeading: String {
+        searching ? "搜索结果" : allTitle + (activeTime.map { " · " + $0.title } ?? "")
+    }
+
+    private var listSearchButton: some View {
+        let scope = searchAll ? "全部记录" : showingTrash ? "最近删除" : selectedCategory?.label ?? "当前列表"
+        return WorkspaceSearchButton(label: "搜索" + scope, active: showingSearch) {
+            showingSearch = true
+            searchFocusRequest += 1
+        }
+    }
+
+    private func pageHeader(canDockCategories: Bool) -> some View {
+        HStack(spacing: 4) {
+            if let category = selectedCategory {
+                let toggleTitle = canDockCategories && categoriesVisible ? "收起分类栏" : "显示分类栏"
+                Button {
+                    if canDockCategories { categoriesVisible.toggle() }
+                    else { categoriesOpen.toggle() }
+                } label: {
+                    Image(systemName: canDockCategories && categoriesVisible ? "sidebar.leading" : "sidebar.left")
+                        .frame(width: 28, height: 28)
+                }
+                    .keyboardShortcut("s", modifiers: [.command, .control])
+                    .help(toggleTitle).accessibilityLabel(toggleTitle)
+                    .popover(isPresented: $categoriesOpen) {
+                        classificationColumn(category).frame(width: 205, height: 400)
+                    }
+            }
+            Text(listHeading).font(.system(size: 16, weight: .semibold))
+                .foregroundStyle(SuishouTheme.ink)
+                .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("inboxPageHeading")
+            if showingTrash && !searching {
+                Text("保留 \(TrashRetention.days) 天，到期自动清理")
+                    .font(.system(size: 12)).foregroundStyle(SuishouTheme.muted)
+                    .lineLimit(1).padding(.leading, 4)
+            }
+            Spacer(minLength: 2)
+            timeMenu
+            if selectedCategory == .task {
+                Button(action: showTaskCalendar) {
+                    Image(systemName: "calendar").frame(width: 28, height: 28)
+                }
+                .help("日历视图").accessibilityLabel("日历视图").accessibilityIdentifier("macTaskCalendar")
+            }
+            listSearchButton
+        }
+        .buttonStyle(WorkspaceControlStyle())
+        .font(.system(size: 14))
+        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        .padding(.horizontal, 12).frame(height: 44)
+    }
+
+    private var addRecordStrip: some View {
+        let label = switch selectedCategory {
+        case .task: "添加任务"
+        case .idea: "新建笔记"
+        case .memo: "新建笔记"
+        case .collection: "添加收藏"
+        case nil: "新建记录"
+        }
+        let topic = selectedCategory.flatMap { classifications.selectedTopic(in: $0, selection: selection) }
+        return Button(action: createRecord) {
+            HStack(spacing: 7) {
+                Image(systemName: "plus").font(.system(size: 13, weight: .medium))
+                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
+                Text(topic == nil ? label : label + "至「" + allTitle + "」")
+                    .font(.system(size: 13.5)).lineLimit(1)
+                Spacer(minLength: 0)
+            }
+            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            .padding(.horizontal, 12).frame(height: 37)
+            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(WorkspaceControlStyle(cornerRadius: 8))
+        .help(label + "（⌘N）")
+        .padding(.horizontal, RecordListInset.content).padding(.top, 2).padding(.bottom, 12)
+        .help(label + "（⌘N）")
+    }
+
+    private func createRecord() {
+        if selectedCategory == .idea {
+            createMemo()
+            return
+        }
+        if showingCalendar {
+            createCalendarTask(calendarDay)
+            return
+        }
+        var date: Date?
+        let defaultFilter = activeTime?.rawValue ?? selection
+        if selectedCategory == .task && defaultFilter == InboxSmartFilter.taskToday.rawValue { date = Date() }
+        if selectedCategory == .task && (defaultFilter == InboxSmartFilter.taskTomorrow.rawValue || defaultFilter == InboxSmartFilter.taskNextSeven.rawValue) {
+            date = Calendar.current.date(byAdding: .day, value: 1, to: Date())
+        }
+        let topic = selectedCategory.flatMap { classifications.selectedTopic(in: $0, selection: selection) }
+        quickCapture.show(category: selectedCategory, date: date, topicID: topic)
+    }
+
+    private func createCalendarTask(_ date: Date) {
+        quickCapture.show(category: .task, date: date, topicID: classifications.selectedTopic(in: .task, selection: selection))
+    }
+    private func toggleGlobalSearch() {
+        detailSession.leave {
+            if showingSearch && searchAll { endSearch(); return }
+            clearNoteSelection()
+            categoriesOpen = false
+            if showingJournal || showingCalendar || showingTrash || (compact && selectedID != nil) {
+                searchReturn = (module, selectedID)
+                module = "all"
+                selectedID = nil
+            }
+            showingSearch = true
+            searchAll = true
+            searchFocusRequest += 1
+        }
+    }
+
+    private func endSearch() {
+        search = ""
+        showingSearch = false
+        let wasGlobal = searchAll
+        searchAll = false
+        selectedResult = nil
+        if let prior = searchReturn {
+            searchReturn = nil
+            module = prior.module
+            selectedID = prior.record
+            return
+        }
+        if wasGlobal, let selectedID, !filtered.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+    }
+
+    private func stepSearch(_ direction: Int) -> Bool {
+        let ids = resultIDs
+        guard searching, !ids.isEmpty else { return false }
+        let next: Int
+        if let id = selectedResult, let index = ids.firstIndex(of: id) {
+            next = min(max(0, index + direction), ids.count - 1)
+        } else { next = direction > 0 ? 0 : ids.count - 1 }
+        selectedResult = ids[next]
+        return true
+    }
+
+    private func openSearchResult() -> Bool {
+        guard searching else { return false }
+        let ids = resultIDs
+        guard let id = selectedResult.flatMap({ ids.contains($0) ? $0 : nil }) ?? ids.first else { return false }
+        selectedResult = id
+        if showingTrash {
+            if let item = deletedResults.first(where: { $0.id == id }) {
+                trashDetail = item
+            } else if deletedClassificationResults.contains(where: { $0.id == id }) {
+                toggleTrashSelection(id)
+            }
+        } else if let record = filtered.first(where: { $0.id == id }) { activateRecord(record) }
+        return true
+    }
+
+    private func openRecord(_ record: Capture) {
+        guard selectedID != record.id || detailSession.feedback.target != nil else { return }
+        detailSession.leave { selectedID = record.id }
+    }
+
+    private func setSearchScope(all: Bool) {
+        guard searchAll != all else { return }
+        detailSession.leave {
+            clearNoteSelection()
+            searchAll = all
+            selectedResult = nil
+            if let selectedID, !filtered.contains(where: { $0.id == selectedID }) { self.selectedID = nil }
+            searchFocusRequest += 1
+        }
+    }
+
+    private var searchField: some View {
+        HStack(spacing: 7) {
+            InboxSearchField(text: $search, placeholder: showingTrash ? "搜索最近删除" : "搜索" + (searchAll ? "全部记录" : selectedCategory?.label ?? "全部记录"),
+                             focusRequest: searchFocusRequest, move: stepSearch, open: openSearchResult, close: endSearch)
+                .frame(maxWidth: 430)
+                .onChange(of: search) { selectedResult = nil }
+            if selectedCategory != nil {
+                Menu(searchAll ? "全部记录" : "当前列表") {
+                    searchScopeOption("当前列表", all: false)
+                    searchScopeOption("全部记录", all: true)
+                }
+                .menuStyle(.borderlessButton)
+                .fixedSize()
+                .accessibilityLabel("搜索范围")
+                .accessibilityValue(searchAll ? "全部记录" : "当前列表")
+                .accessibilityIdentifier("recordSearchScope")
+            }
+            Button("完成", action: endSearch).buttonStyle(.borderless)
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, RecordListInset.content)
+        .padding(.bottom, 10)
+    }
+
+    private func searchScopeOption(_ title: String, all: Bool) -> some View {
+        Button { setSearchScope(all: all) } label: {
+            if searchAll == all { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+    }
+
+    private func searchExcerpt(_ record: Capture, primary: String) -> String? {
+        let content = record.kind == .task ? [record.taskMarkdown ?? "", record.text] : record.noteContentForSearch
+        let fields = content + [record.attachment?.title, record.link?.absoluteString].compactMap { $0 }
+            + (record.link.flatMap { cachedLinkText[$0] } ?? [])
+        let excerpt = InboxSearchMatch.excerpt(in: fields.filter { $0 != primary } + [primary], terms: searchTerms)
+        return excerpt == primary ? nil : excerpt
+    }
+
+    @ViewBuilder
+    private var deletedRecordsList: some View {
+        let entries = deletedResults
+        let removedClassifications = deletedClassificationResults
+        let visibleIDs = Set(entries.map(\.id) + removedClassifications.map(\.id))
+        let selection = selectedTrash.intersection(visibleIDs)
+        let batches = Dictionary(grouping: store.recentlyDeleted.compactMap { item in item.batchID.map { ($0, item.id) } },
+                                  by: \.0).mapValues { Set($0.map(\.1)) }
+        if visibleIDs.isEmpty {
+            emptyState
+        } else {
+            VStack(spacing: 0) {
+                HStack(spacing: 10) {
+                    Button(selection.count == visibleIDs.count ? "取消全选" : "全选") {
+                        selectedTrash = selection.count == visibleIDs.count ? [] : visibleIDs
+                    }
+                    .buttonStyle(.borderless)
+                    if !selection.isEmpty {
+                        Text("已选 \(selection.count) 项").font(.caption).foregroundStyle(SuishouTheme.muted)
+                    }
+                    Spacer()
+                    Button("彻底删除所选", role: .destructive) {
+                        trashPurgeRequest = makeTrashPurgeRequest(selection)
+                    }
+                    .buttonStyle(.bordered)
+                    .disabled(selection.isEmpty)
+                    .accessibilityIdentifier("purgeTrashSelection")
+                    Button("恢复所选") { restoreTrash(selection) }
+                        .buttonStyle(.borderedProminent)
+                        .disabled(selection.isEmpty)
+                        .accessibilityIdentifier("restoreTrashSelection")
+                }
+                .padding(.horizontal, 20).padding(.vertical, 8)
+                Divider()
+                ScrollViewReader { reader in
+                    ScrollView {
+                        LazyVStack(spacing: 0) {
+                            ForEach(entries) { item in
+                                let title = previewText(item.record)
+                                let batch = item.batchID.flatMap { batches[$0] } ?? []
+                                HStack(spacing: 12) {
+                                    trashCheckbox(item.id, title: title)
+                                    DeletedRecordThumbnail(record: item.record)
+                                    Button { trashDetail = item } label: {
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(InboxSearchMatch.highlight(title, terms: searchTerms)).lineLimit(2)
+                                            if searching, let excerpt = searchExcerpt(item.record, primary: title) {
+                                                Text(InboxSearchMatch.highlight(excerpt, terms: searchTerms))
+                                                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                                            }
+                                            Text(item.deletedAt.formatted(date: .abbreviated, time: .shortened) + " 删除" +
+                                                 (batch.count > 1 ? " · 同批 \(batch.count) 条待恢复" : ""))
+                                                .font(.caption).foregroundStyle(.secondary)
+                                        }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                                    }.buttonStyle(.plain)
+                                    if batch.count > 1 {
+                                        Menu("恢复") {
+                                            Button("恢复此条") { restoreTrash([item.id]) }
+                                            Button("恢复同批 \(batch.count) 条") { restoreTrash(batch) }
+                                        }
+                                        .fixedSize()
+                                        .accessibilityLabel("恢复 " + title)
+                                    } else {
+                                        Button("恢复") { restoreTrash([item.id]) }
+                                            .accessibilityLabel("恢复 " + title)
+                                    }
+                                    trashActions(for: item.id, title: title)
+                                }
+                                .padding(.vertical, 8)
+                                .background(selection.contains(item.id) || selectedResult == item.id ? SuishouTheme.accentWash : .clear)
+                                .contextMenu {
+                                    if batch.count > 1 { Button("恢复同批 \(batch.count) 条") { restoreTrash(batch) } }
+                                    purgeTrashButton(item.id)
+                                }
+                                .id(item.id)
+                                Divider()
+                            }
+                            if !removedClassifications.isEmpty {
+                                Text("分区与分类")
+                                    .font(.caption.weight(.semibold)).foregroundStyle(SuishouTheme.muted)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    .padding(.top, 14).padding(.bottom, 5)
+                                    .accessibilityAddTraits(.isHeader)
+                            }
+                            ForEach(removedClassifications) { item in
+                                let related = classifications.deletedRecords(for: item, store: store)
+                                HStack(spacing: 12) {
+                                    trashCheckbox(item.id, title: item.name)
+                                    Image(systemName: item.itemID == nil ? "folder" : "tag")
+                                        .foregroundStyle(SuishouTheme.muted).frame(width: 24)
+                                    VStack(alignment: .leading, spacing: 4) {
+                                        Text(item.name).lineLimit(2)
+                                        Text(item.category.label + " · " + item.kind + " · " +
+                                             item.deletedAt.formatted(date: .abbreviated, time: .shortened))
+                                            .font(.caption).foregroundStyle(SuishouTheme.muted)
+                                    }
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                    Button(related.isEmpty ? "恢复" : "恢复分类和内容") {
+                                        restoreTrash(related.union([item.id]))
+                                    }
+                                    .accessibilityLabel("恢复" + item.kind + " " + item.name + (related.isEmpty ? "" : "和其中的记录"))
+                                    trashActions(for: item.id, title: item.name)
+                                }
+                                .padding(.vertical, 8)
+                                .background(selection.contains(item.id) || selectedResult == item.id ? SuishouTheme.accentWash : .clear)
+                                .contextMenu {
+                                    if !related.isEmpty { Button("仅恢复分类") { restoreTrash([item.id]) } }
+                                    purgeTrashButton(item.id)
+                                }
+                                .id(item.id)
+                                Divider()
+                            }
+                        }
+                        .padding(.horizontal, 20)
+                        .background(InboxScrollAnchor(memory: scrollMemory, section: scrollSection))
+                    }
+                    .onChange(of: selectedResult) { _, id in if let id { reader.scrollTo(id) } }
+                }
+            }
+        }
+    }
+
+    private func trashActions(for id: UUID, title: String) -> some View {
+        Menu {
+            purgeTrashButton(id)
+        } label: {
+            Image(systemName: "ellipsis")
+        }
+        .menuStyle(.borderlessButton)
+        .menuIndicator(.hidden)
+        .fixedSize()
+        .accessibilityLabel("更多操作 · " + title)
+    }
+
+    private func purgeTrashButton(_ id: UUID) -> some View {
+        Button("彻底删除", role: .destructive) { trashPurgeRequest = makeTrashPurgeRequest([id]) }
+    }
+
+    private func makeTrashPurgeRequest(_ ids: Set<UUID>) -> TrashPurgeRequest? {
+        let records = Set(store.recentlyDeleted.filter { ids.contains($0.id) }.map {
+            CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt)
+        })
+        let groups = Set(classifications.recentlyDeleted.map(\.id)).intersection(ids)
+        let request = TrashPurgeRequest(records: records, classifications: groups)
+        guard request.count > 0, request.count == ids.count else {
+            trashPurgeError = "最近删除中的内容已变化，请重新选择。"
+            return nil
+        }
+        return request
+    }
+
+    private func purgeTrash(_ request: TrashPurgeRequest) {
+        classifications.sync()
+        guard classifications.errorMessage == nil else { return }
+        let groups = Set(classifications.recentlyDeleted.map(\.id))
+        guard request.classifications.isSubset(of: groups) else {
+            trashPurgeError = "最近删除中的分区或分类已变化，请重新选择。"
+            return
+        }
+        if !request.records.isEmpty {
+            guard store.purgeDeleted(request.records) else { return }
+            let removed = Set(request.records.map(\.id))
+            selectedTrash.subtract(removed)
+            if let id = trashDetail?.id, removed.contains(id) { trashDetail = nil }
+        }
+        if !request.classifications.isEmpty {
+            if classifications.purgeDeleted(request.classifications) {
+                selectedTrash.subtract(request.classifications)
+            } else if !request.records.isEmpty {
+                trashPurgeError = "已彻底删除 \(request.records.count) 条记录。其余分区或分类未删除，请重试。"
+            }
+        }
+    }
+
+    private func trashCheckbox(_ id: UUID, title: String) -> some View {
+        Toggle(isOn: Binding(get: { selectedTrash.contains(id) }, set: { selected in
+            if selected { selectedTrash.insert(id) } else { selectedTrash.remove(id) }
+        })) { Text("选择 " + title) }
+            .toggleStyle(.checkbox).labelsHidden()
+    }
+
+    private func toggleTrashSelection(_ id: UUID) {
+        if selectedTrash.remove(id) == nil { selectedTrash.insert(id) }
+    }
+
+    private func restoreTrash(_ ids: Set<UUID>) {
+        let classificationsToRestore = Set(classifications.recentlyDeleted.map(\.id)).intersection(ids)
+        if !classificationsToRestore.isEmpty {
+            guard classifications.restoreDeleted(classificationsToRestore) else { return }
+            selectedTrash.subtract(classificationsToRestore)
+        }
+        let recordsToRestore = ids.subtracting(classificationsToRestore)
+        if !recordsToRestore.isEmpty, store.restoreDeleted(recordsToRestore) { selectedTrash.subtract(recordsToRestore) }
+    }
+
+    private var emptyModule: NevenModule? { searchAll ? nil : selectedCategory?.moduleGlyph }
+
+    private var emptyDetail: some View {
+        VStack(spacing: 10) {
+            // Only one empty message when there are no results in the adjacent column.
+            if !filtered.isEmpty {
+                let name = searchAll ? "记录" : selectedCategory?.label ?? "记录"
+                WorkspaceEmptyMessage(symbol: "tray", title: "在左侧选择一条" + name + "查看详情", module: emptyModule)
+                if selectedCategory == .idea && !showingSearch { newRecordLink }
+            }
+        }
+    }
+
+    private var newRecordLink: some View {
+        let label = "新建" + (selectedCategory?.label ?? "记录")
+        return Button(action: createRecord) {
+            HStack(spacing: 6) {
+                Text(label)
+                Text("⌘N").foregroundStyle(SuishouTheme.workspaceSecondaryText).accessibilityHidden(true)
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(SuishouTheme.workspaceUpcoming)
+            .padding(.horizontal, 6).frame(height: 26)
+        }
+        .buttonStyle(WorkspaceControlStyle())
+        .help(label + "（⌘N）")
+    }
+
+    private var emptyState: some View {
+        VStack(spacing: 8) {
+            if searching {
+                WorkspaceEmptyMessage(symbol: "magnifyingglass", title: "没有匹配的记录")
+                if !searchAll && selectedCategory != nil {
+                    Button("搜索全部记录") { setSearchScope(all: true) }
+                } else {
+                    Button("清除搜索", action: endSearch)
+                }
+            } else if showingTrash {
+                WorkspaceEmptyMessage(symbol: "trash", title: "最近没有删除的记录")
+            } else if activeTime != nil {
+                WorkspaceEmptyMessage(symbol: "calendar", title: "这段时间没有记录")
+                Button("查看全部时间") { changeTime(nil) }
+            } else if let category = selectedCategory, !searchAll {
+                let filter = selection.flatMap(InboxSmartFilter.init(rawValue:))
+                let initial = InboxSmartFilter.initial(for: category)
+                WorkspaceEmptyMessage(symbol: "tray", title: "暂无" + category.label, module: emptyModule)
+                if let filter, filter != initial {
+                    Button("查看" + initial.title) {
+                        detailSession.leave {
+                            selectClassification(initial.rawValue, in: category, replacingRemovedFilter: false)
+                        }
+                    }
+                } else {
+                    newRecordLink
+                }
+            } else {
+                WorkspaceEmptyMessage(symbol: "tray", title: "暂无记录")
+            }
+        }
+        .font(.system(size: 12))
+        .buttonStyle(.link)
+        .padding(.horizontal, 8)
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+    }
+
+    private func toggleCompletion(_ id: UUID) {
+        completionMotion.toggle(id, store: store, reduceMotion: reduceWorkspaceMotion)
+    }
+
+    private func recordsList(_ results: InboxListResults) -> some View {
+        let records = results.records
+        let insertion = recordDrag.flatMap { recordInsertion(for: $0, at: $0.point) }
+
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    if selectedCategory == .task && !searching && !searchAll {
+                        ForEach(Array(RecordTimeGroup.allCases.enumerated()), id: \.element.id) { index, period in
+                            if let rows = results.taskGroups[period] {
+                                HStack(spacing: 0) {
+                                    periodHeader(period.title, count: rows.count)
+                                    if period == .overdue && !periodFolded(period.title) {
+                                        let placement = completionMotion.placement
+                                        let pending = placement.isEmpty ? rows : rows.filter { !placement.holds($0) }
+                                        if !pending.isEmpty { postponeMenu(pending) }
+                                    }
+                                }
+                                if !periodFolded(period.title) {
+                                    recordRows(rows, group: index + 1, insertion: insertion)
+                                }
+                            }
+                        }
+                    } else if selectedCategory == .collection && !searching {
+                        ForEach(Array(results.memoGroups.enumerated()), id: \.element.id) { index, group in
+                            periodHeader(group.period.title, count: group.records.count)
+                            if !periodFolded(group.period.title) {
+                                recordRows(group.records, group: index + 1, insertion: insertion)
+                            }
+                        }
+                    } else {
+                        recordRows(records, group: 0, insertion: insertion)
+                    }
+                }
+                .padding(.horizontal, RecordListInset.highlight).padding(.bottom, 28)
+                .background(InboxScrollAnchor(memory: scrollMemory, section: scrollSection))
+            }
+            .onChange(of: selectedResult) { _, id in if let id { reader.scrollTo(id) } }
+            .onChange(of: highlightedRecordIDs, initial: true) { _, ids in
+                if rowHighlights.ids != ids { rowHighlights.ids = ids }
+            }
+            .onChange(of: revealRecordID, initial: true) { _, id in
+                if let id, records.contains(where: { $0.id == id }) {
+                    reader.scrollTo(id)
+                    revealRecordID = nil
+                }
+            }
+        }
+        .id(recordListRevision)
+    }
+
+    private func recordRows(_ records: [Capture], group: Int,
+                            insertion: InboxRecordInsertion?) -> some View {
+        ForEach(records) { grouped in
+            let record = completionMotion.placement.displayed(grouped)
+            InboxHoverRow { hovered in
+                captureRow(record, group: group, hovered: hovered)
+                    .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered))
+            }
+                .background {
+                    GeometryReader { geometry in
+                        let frame = geometry.frame(in: .global)
+                        let viewport = geometry.bounds(of: .scrollView(axis: .vertical))
+                            .map { $0.offsetBy(dx: frame.minX, dy: frame.minY) } ?? frame
+                        Color.clear.preference(key: InboxRecordReorderAreas.self, value: [
+                            record.id: .init(group: group, frame: frame, visibleFrame: frame.intersection(viewport))
+                        ])
+                    }
+                }
+                .overlay(alignment: insertion?.before == true ? .top : .bottom) {
+                    if insertion?.id == record.id {
+                        Capsule().fill(SuishouTheme.accent).frame(height: 2)
+                            .padding(.horizontal, RecordListInset.insideRow)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .id(record.id)
+        }
+    }
+
+    private func recordGroupHeading(_ title: String, tint: Color, topPadding: CGFloat) -> some View {
+        Text(title)
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(tint)
+            .padding(.leading, RecordListInset.insideRow)
+            .padding(.top, topPadding).padding(.bottom, 4)
+            .accessibilityAddTraits(.isHeader)
+    }
+
+    private func captureRow(_ record: Capture, group: Int, hovered: Bool) -> some View {
+        let audio = IdeaAudio(record: record)
+        let title: String
+        let summary: String?
+        if searching || record.link != nil || audio != nil {
+            title = audio?.title ?? previewText(record)
+            summary = searching ? searchExcerpt(record, primary: title) ?? audio?.subtitle
+                                : rowSummary(record, title: title, audio: audio)
+        } else {
+            (title, summary) = listIndex.preview(record.id, memo: false) {
+                let label = previewText(record)
+                return (label, rowSummary(record, title: label, audio: nil))
+            }
+        }
+        let rowHeight: CGFloat = summary == nil ? 40 : 60
+        let metadataColor = SuishouTheme.workspaceSecondaryText
+        let activate = { activateRecord(record) }
+
+        return HStack(alignment: .recordTitle, spacing: RecordListInset.glyphSpacing) {
+            if let archive = record.archivedTaskStatus, record.category == .task {
+                Image(systemName: "archivebox")
+                    .font(.system(size: 14))
+                    .foregroundStyle(SuishouTheme.muted)
+                    .frame(width: RecordListInset.glyph, height: 18)
+                    .accessibilityLabel(Text(archive.label))
+                    .help(archive.label)
+            } else if record.category == .task {
+                Button {
+                    if selectedID == record.id {
+                        detailSession.leave { toggleCompletion(record.id) }
+                    } else {
+                        toggleCompletion(record.id)
+                    }
+                } label: {
+                    WorkspaceTaskMark(completed: record.completed)
+                        .frame(width: RecordListInset.glyph, height: 28)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(record.completed ? "标为未完成" : "标为完成")
+            }
+            Button(action: activate) {
+                HStack(alignment: .recordTitle, spacing: RecordListInset.glyphSpacing) {
+                    if record.category != .task {
+                        Group {
+                            if let symbol = record.workspaceListSymbol {
+                                Image(systemName: symbol).font(.system(size: 14))
+                            } else {
+                                record.category.moduleGlyph.glyph(17)
+                            }
+                        }
+                            .foregroundStyle(SuishouTheme.muted)
+                            .frame(width: RecordListInset.glyph, height: 18)
+                            .accessibilityHidden(true)
+                    }
+                    VStack(alignment: .leading, spacing: 4) {
+                        rowHeadline(record, title: title)
+                            .alignmentGuide(.recordTitle) { $0[VerticalAlignment.center] }
+                        if let summary {
+                            let text = searching ? Text(InboxSearchMatch.highlight(summary, terms: searchTerms)) : Text(summary)
+                            text.font(searching ? .caption : .system(size: 12))
+                                .foregroundStyle(metadataColor).lineLimit(1)
+                        }
+                    }
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    if let audio {
+                        IdeaAudioBadge(audio: audio)
+                        if audio.containsImage { InboxAttachmentThumbnail(record: record, size: 32) }
+                    } else {
+                        InboxAttachmentThumbnail(record: record, size: 32)
+                    }
+                }
+                .frame(maxWidth: .infinity, minHeight: rowHeight, alignment: .leading)
+                .contentShape(Rectangle()).multilineTextAlignment(.leading)
+            }
+            .buttonStyle(.plain)
+            .overlay {
+                GeometryReader { geometry in
+                    InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
+                                           activate: { activateRecord(record, modifiers: $0) }, drag: { point in
+                        recordDrag = .init(id: record.id, category: record.category, title: title, group: group, point: point)
+                    }, finish: { finishRecordDrag(record.id, at: $0) })
+                    .accessibilityHidden(true)
+                }
+            }
+            if record.kind == .task && record.archivedTaskStatus == nil {
+                if record.dueDate != nil || !record.completed {
+                    WorkspaceDeadlineButton(record: record, hovered: hovered) { schedule in
+                        detailSession.flushRecord(record.id) { saved in
+                            guard saved, store.applySchedule(schedule, for: record.id, replacing: TaskSchedule(record)) else { return }
+                            if selectedID == record.id && !filtered.contains(where: { $0.id == record.id }) {
+                                selectedID = nil
+                                if selectedResult == record.id { selectedResult = nil }
+                            }
+                        }
+                    }
+                    .alignmentGuide(.recordTitle) { $0[VerticalAlignment.center] }
+                }
+            }
+        }
+        .padding(.horizontal, RecordListInset.insideRow)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
+    }
+
+    @ViewBuilder
+    private func rowHeadline(_ record: Capture, title: String) -> some View {
+        let headline = Text(InboxSearchMatch.highlight(title, terms: searchTerms))
+            .font(.system(size: 14))
+            .lineLimit(1).strikethrough(record.completed)
+            .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText : SuishouTheme.ink)
+            .animation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
+        if record.category == .task, let topic = classifications.topicID(for: record),
+           topic != selection || searchAll, classifications.hasItem(topic, in: .task) {
+            let name = classifications.title(in: .task, selection: topic)
+            // Drop the secondary label before truncating the title on narrow lists.
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) {
+                    headline.fixedSize()
+                    Spacer(minLength: 0)
+                    Text(name).font(.system(size: 11)).lineLimit(1).fixedSize()
+                        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                }
+                headline
+            }
+        } else {
+            headline
+        }
+    }
+
+    private func rowSummary(_ record: Capture, title: String, audio: IdeaAudio?) -> String? {
+        let candidate: String?
+        switch record.category {
+        case .task: candidate = record.taskMarkdown ?? record.attachment?.title
+        case .collection, .idea, .memo:
+            let snippet = record.noteBody.split(whereSeparator: \.isNewline).first.map(String.init)
+            candidate = snippet ?? audio?.recordedAt ?? record.link?.host ?? record.attachment?.title
+        }
+        guard let first = candidate?.split(whereSeparator: \.isNewline).first else { return nil }
+        let value = String(first)
+            .replacingOccurrences(of: #"^\s*(?:#{1,6}|>|[-*]|\d+\.)\s+"#, with: "", options: .regularExpression)
+            .replacingOccurrences(of: #"^\[[ xX]\]\s+"#, with: "", options: .regularExpression)
+            .trimmingCharacters(in: .whitespacesAndNewlines)
+        return value.isEmpty || value == title ? nil : value
+    }
+
+    private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
+        [classifications.recordMenu(for: record),
+         RecordMenuAction("更改类型", children: CaptureCategory.filingDestinations.map { category in
+             RecordMenuAction(category.label, image: category.moduleGlyph.menuImage()) {
+                 let change = { _ = store.setCategory(category, for: record.id) }
+                 if selectedID == record.id { detailSession.leave(change) } else { change() }
+             }
+         })]
+    }
+
+    private func requestDeletion(_ id: UUID) {
+        let remove = {
+            guard store.delete(id) else {
+                deletionError = "删除失败。" + (store.errorMessage ?? "请再试一次。")
+                store.clearError()
+                return
+            }
+            deletionError = nil
+            if selectedID == id { chooseFirst() }
+        }
+        if selectedID == id { detailSession.leave(remove) } else { remove() }
+    }
+
+    private func previewText(_ record: Capture) -> String {
+        record.displayTitle(webpageTitle: record.link.flatMap { cachedLinkTitles[$0] })
+    }
+}
+
+private struct InboxColumnDivider: View {
+    static let hitWidth: CGFloat = 9
+
+    let label: String
+    let width: CGFloat
+    let minimum: CGFloat
+    let maximum: CGFloat
+    var leadingBackground = SuishouTheme.paper
+    let resize: (CGFloat) -> Void
+    @State private var start: CGFloat?
+    @State private var hovered = false
+
+    var body: some View {
+        HStack(spacing: 0) {
+            Color.clear.background(leadingBackground, ignoresSafeAreaEdges: .vertical)
+            Color.clear.frame(width: 1).background(SuishouTheme.line, ignoresSafeAreaEdges: .vertical)
+            Color.clear.background(SuishouTheme.paper, ignoresSafeAreaEdges: .vertical)
+        }
+        .frame(width: Self.hitWidth)
+        .frame(maxHeight: .infinity)
+        .contentShape(Rectangle())
+        .onHover { inside in
+            guard hovered != inside else { return }
+            hovered = inside
+            if inside { NSCursor.resizeLeftRight.push() } else { NSCursor.pop() }
+        }
+        .gesture(DragGesture(minimumDistance: 1, coordinateSpace: .global)
+            .onChanged { gesture in
+                if start == nil { start = width }
+                setWidth((start ?? width) + gesture.translation.width)
+            }
+            .onEnded { _ in start = nil })
+        .onDisappear { if hovered { NSCursor.pop(); hovered = false } }
+        .accessibilityElement(children: .ignore).accessibilityLabel(label)
+        .accessibilityValue("\(Int(width.rounded())) 点")
+        .accessibilityAdjustableAction { direction in
+            setWidth(width + (direction == .increment ? 20 : -20))
+        }
+    }
+
+    private func setWidth(_ requested: CGFloat) {
+        resize(max(minimum, min(maximum, requested)))
+    }
+}
+
+struct DeletedRecordNotice: View {
+    let title: String
+    let deadline: Date
+    let undo: () -> Void
+    let dismiss: () -> Void
+
+    init(title: String, deadline: Date, undo: @escaping () -> Void, dismiss: @escaping () -> Void) {
+        self.title = title
+        self.deadline = deadline
+        self.undo = undo
+        self.dismiss = dismiss
+    }
+
+    init(notice: DeleteUndoNotice, undo: @escaping () -> Void, dismiss: @escaping () -> Void) {
+        self.init(title: notice.ids.count == 1 ? "已删除 · " + notice.deleted.record.displayTitle()
+                                              : "已删除 \(notice.ids.count) 条记录",
+                  deadline: notice.deadline, undo: undo, dismiss: dismiss)
+    }
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "trash")
+            Text(title).lineLimit(1)
+            Spacer(minLength: 4)
+            TimelineView(.periodic(from: deadline.addingTimeInterval(-10), by: 1)) { tick in
+                let remaining = min(10, max(0, Int(ceil(deadline.timeIntervalSince(tick.date)))))
+                Text("\(remaining) 秒")
+                    .monospacedDigit()
+                    .foregroundStyle(.secondary)
+                    .accessibilityLabel("剩余 \(remaining) 秒可撤销")
+            }
+            Button("撤销", action: undo).buttonStyle(.borderless).fontWeight(.semibold)
+            Button(action: dismiss) {
+                Image(systemName: "xmark").frame(width: 20, height: 20)
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("关闭删除提示")
+        }
+        .font(.caption)
+        .padding(.horizontal, 10)
+        .padding(.vertical, 7)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 8))
+        .shadow(color: .black.opacity(0.12), radius: 4, y: 1)
+    }
+}
+
+private struct ListUndoNotice: View {
+    let title: String
+    let undoLabel: String
+    let undoIdentifier: String
+    let undo: () -> Void
+
+    var body: some View {
+        HStack(spacing: 8) {
+            Text(title).font(.system(size: 13, weight: .medium))
+            Button(action: undo) {
+                Image(systemName: "arrow.uturn.backward")
+                    .font(.system(size: 13, weight: .semibold))
+                    .foregroundStyle(SuishouTheme.completionUndo)
+                    .frame(width: 25, height: 26)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel(undoLabel)
+            .help(undoLabel + "（⌘Z）")
+            .accessibilityIdentifier(undoIdentifier)
+        }
+        .padding(.leading, 12)
+        .padding(.trailing, 6)
+        .padding(.vertical, 4)
+        .background(SuishouTheme.panel, in: RoundedRectangle(cornerRadius: 8))
+        .overlay { RoundedRectangle(cornerRadius: 8).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.16), radius: 6, y: 2)
+    }
+}
+

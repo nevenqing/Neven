@@ -1,0 +1,399 @@
+import Foundation
+
+@main @MainActor
+struct Cases {
+    static let session = WCSession.default
+    static let spool = WatchVoiceSpool.local
+    static let recorder = WatchVoiceRecorder()
+    static var ids: Set<UUID> { Set(spool.pending().map(\.id)) }
+    static func start() async throws -> WatchVoiceRecording {
+        let prior = ids
+        recorder.begin()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        let new = spool.pending().filter { !prior.contains($0.id) }
+        precondition(recorder.startedAt != nil && Fixture.lastAudio?.isRecording == true)
+        precondition(new.count == 1 && Fixture.sessionActive)
+        return new[0]
+    }
+    static func ack(_ record: WatchVoiceRecording) async throws {
+        recorder.session(session, didReceiveUserInfo: record.receipt)
+        try await Task.sleep(for: .milliseconds(15))
+    }
+    static func noQueueWork(_ operation: () async throws -> Void) async throws {
+        let scans = Fixture.queueScans
+        let sends = session.sends
+        try await operation()
+        precondition(Fixture.queueScans == scans, "unrelated feedback walked the queue")
+        precondition(session.sends == sends, "unrelated feedback triggered new traffic")
+    }
+
+    static func verifyProtocol() throws {
+        let sample = (0..<300).map { _ in UUID() }
+        let query = WatchVoiceQuery(ids: sample)
+        let parsed = WatchVoiceQuery(metadata: query.metadata)!
+        precondition(parsed.ids == Array(sample.prefix(128)))
+        precondition(WatchVoiceQuery(metadata: ["suishou.voice.query.v1": sample.map(\.uuidString)]) == nil)
+        let progress = WatchVoiceFeedback(
+            saved: sample, pending: sample, needsAttention: sample, transcribing: sample[0])
+        let decoded = WatchVoiceFeedback(metadata: progress.metadata)!
+        precondition(decoded.saved == Array(sample.prefix(256)))
+        precondition(decoded.pending == parsed.ids && decoded.needsAttention == parsed.ids)
+        precondition(decoded.transcribing == sample[0])
+        precondition(WatchVoiceFeedback(metadata: ["suishou.voice.feedback.v1": Data([0x7f])]) == nil)
+        let original = WatchVoiceRecording()
+        precondition(WatchVoiceRecording.savedID(original.receipt) == original.id)
+        precondition(WatchVoiceRecording.savedID(progress.metadata) == nil)
+        print("bounded queries and progress / corrupt payload / v1 receipt compatibility OK")
+    }
+
+    static func verifyLaunch() async throws {
+        let stale = WatchVoiceRecording(startedAt: Date(timeIntervalSinceNow: -7200))
+        try Data(repeating: 1, count: 512).write(to: spool.makeRecording(stale))
+        recorder.deliverPending()
+        precondition(recorder.status == .ready && ids == [stale.id])
+        try await ack(stale)
+        precondition(recorder.status == .ready && ids.isEmpty)
+        print("historical backlog and receipt invisible on new session OK")
+    }
+
+    static func verifyPauseResume() async throws {
+        let entry = try await start()
+        let start = recorder.startedAt
+        let source = Fixture.lastAudio!
+        let file = spool.audio(for: entry.id)
+        let prefix = try Data(contentsOf: file)
+        Fixture.db = -23
+        precondition(source.isMeteringEnabled)
+        for value: Float in [.nan, .infinity, -.infinity, -100] {
+            Fixture.db = value
+            precondition(recorder.level() == 0)
+        }
+        Fixture.db = -23
+        let level: Double = recorder.level()
+        precondition(level.isFinite && level > 0 && level <= 1)
+        recorder.pause()
+        precondition(recorder.startedAt == start && recorder.isPaused && !source.isRecording)
+        let before: TimeInterval = recorder.elapsed
+        precondition(before == 1 && recorder.level() == 0)
+        try await Task.sleep(for: .milliseconds(45))
+        precondition(abs(before - recorder.elapsed) < 0.01)
+        recorder.deliverPending()
+        await recorder.handleConnectivityWake()
+        try await ack(entry)
+        precondition(ids == [entry.id] && !session.transferred.contains(entry.id))
+        precondition(recorder.resume())
+        precondition(!recorder.isPaused && recorder.startedAt == start && source.isRecording)
+        precondition(ids == [entry.id] && Fixture.lastAudio === source)
+        let combined = try Data(contentsOf: file)
+        precondition(combined.starts(with: prefix) && combined.count > prefix.count)
+        recorder.pause()
+        recorder.stop()
+        precondition(recorder.startedAt == nil && !recorder.isPaused && !Fixture.sessionActive)
+        precondition(ids == [entry.id] && session.transferred.contains(entry.id))
+        let pendingData = try Data(contentsOf: file)
+        precondition(pendingData == combined)
+        try await ack(entry)
+        precondition(ids.isEmpty)
+        print("pause / stable clock / no early transfers / same-ID resume / paused stop OK")
+    }
+
+    static func verifyIsolation() async throws {
+        session.isReachable = false
+        let old = try await start()
+        recorder.stop()
+        let second = try await start()
+        recorder.pause()
+        try await ack(second)
+        precondition(ids == [old.id, second.id] && recorder.isPaused)
+        Fixture.refuseDelete = second.id
+        precondition(!recorder.discard())
+        recorder.deliverPending()
+        precondition(ids == [old.id, second.id] && recorder.isPaused && !session.transferred.contains(second.id))
+        Fixture.refuseDelete = nil
+        precondition(recorder.discard())
+        precondition(ids == [old.id] && recorder.startedAt == nil && !recorder.isPaused)
+        precondition(!session.transferred.contains(second.id))
+        let active = try await start()
+        session.isReachable = true
+        try await ack(active)
+        try await ack(old)
+        precondition(ids == [active.id] && recorder.startedAt != nil && Fixture.lastAudio?.isRecording == true)
+        precondition(recorder.discard())
+        recorder.deliverPending()
+        precondition(ids.isEmpty && !session.transferred.contains(active.id))
+        print("failed and successful discard / delayed and active receipt isolation OK")
+    }
+
+    static func verifyOrdering() async throws {
+        let first = try await start()
+        recorder.stop()
+        let second = try await start()
+        recorder.stop()
+        let current = try await start()
+        recorder.pause()
+        recorder.stop()
+        precondition(recorder.status == .waiting)
+        try await noQueueWork {
+            try await ack(WatchVoiceRecording())
+        }
+        Fixture.refuseDelete = first.id
+        try await ack(first)
+        precondition(recorder.status == .waiting && ids.contains(first.id))
+        Fixture.refuseDelete = nil
+        try await ack(first)
+        precondition(recorder.status == .waiting)
+        try await noQueueWork {
+            try await ack(first)
+            try await ack(WatchVoiceRecording())
+        }
+        try await ack(current)
+        precondition(recorder.status == .saved && ids == [second.id])
+        try await ack(first)
+        precondition(recorder.status == .saved && ids == [second.id])
+        try await ack(second)
+        precondition(recorder.status == .saved && ids.isEmpty)
+        print("old receipt cannot claim new success / latest saved with older pending / late duplicates OK")
+        let stale = try await start()
+        recorder.stop()
+        let discarded = try await start()
+        recorder.pause()
+        precondition(recorder.discard())
+        precondition(recorder.status == .discarded && ids == [stale.id])
+        Fixture.refuseDelete = stale.id
+        try await ack(stale)
+        precondition(recorder.status == .discarded && ids == [stale.id])
+        Fixture.refuseDelete = nil
+        try await ack(stale)
+        precondition(recorder.status == .discarded)
+        precondition(ids.isEmpty && !session.transferred.contains(discarded.id))
+        print("late old receipt after paused discard:", recorder.status)
+    }
+
+    enum Route { case context, userInfo, message }
+    static func deliver(_ payload: [String: Any], via route: Route = .context) async throws {
+        switch route {
+        case .context:
+            session.receivedApplicationContext = payload
+            recorder.session(session, didReceiveApplicationContext: payload)
+        case .message:
+            recorder.session(session, didReceiveMessage: payload)
+        case .userInfo:
+            recorder.session(session, didReceiveUserInfo: payload)
+        }
+        try await Task.sleep(for: .milliseconds(15))
+    }
+
+    static func verifyFeedback() async throws {
+        let first = try await start()
+        recorder.stop()
+        let second = try await start()
+        recorder.stop()
+        let current = try await start()
+        recorder.stop()
+        let query = WatchVoiceQuery(metadata: session.applicationContext)
+        precondition(query?.ids.contains(current.id) == true)
+        precondition(recorder.status == .waiting)
+        let unrelated = WatchVoiceFeedback(
+            saved: [UUID()], pending: [UUID()], needsAttention: [UUID()], transcribing: UUID())
+        try await noQueueWork {
+            try await deliver(unrelated.metadata)
+            try await deliver(["kind": "unknown", "id": current.id.uuidString], via: .userInfo)
+        }
+        precondition(recorder.status == .waiting)
+        let previous = WatchVoiceFeedback(
+            saved: [], pending: [first.id, second.id], needsAttention: [first.id], transcribing: second.id)
+        try await deliver(previous.metadata, via: .message)
+        precondition(recorder.status == .waiting)
+        let transcribing = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [], transcribing: current.id)
+        try await deliver(transcribing.metadata)
+        precondition(recorder.status == .transcribing && ids.contains(current.id))
+        Fixture.refuseDelete = first.id
+        try await ack(first)
+        precondition(recorder.status == .transcribing && ids.contains(first.id))
+        Fixture.refuseDelete = nil
+        let failed = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [current.id], transcribing: nil)
+        try await deliver(failed.metadata, via: .userInfo)
+        precondition(recorder.status == .needsAttention && ids.contains(current.id))
+        let saved = WatchVoiceFeedback(
+            saved: [first.id, current.id], pending: [second.id], needsAttention: [second.id], transcribing: nil)
+        try await deliver(saved.metadata)
+        precondition(recorder.status == .saved && ids == [second.id])
+        try await noQueueWork {
+            try await deliver(saved.metadata)
+            try await deliver(saved.metadata, via: .message)
+            try await ack(current)
+        }
+        try await deliver(transcribing.metadata, via: .message)
+        precondition(recorder.status == .saved && ids == [second.id])
+        try await ack(second)
+        precondition(recorder.status == .saved && ids.isEmpty)
+        session.receivedApplicationContext = [:]
+        print("current-only progress / attention / batched receipt / duplicate and stale feedback OK")
+    }
+
+    static func verifyActiveAndDiscarded() async throws {
+        let older = try await start()
+        recorder.stop()
+        let paused = try await start()
+        recorder.pause()
+        let mixed = WatchVoiceFeedback(
+            saved: [older.id, paused.id], pending: [], needsAttention: [], transcribing: nil)
+        try await deliver(mixed.metadata)
+        precondition(recorder.isPaused && ids == [paused.id] && !session.transferred.contains(paused.id))
+        precondition(recorder.discard() && ids.isEmpty)
+        let delayed = WatchVoiceFeedback(
+            saved: [older.id], pending: [paused.id], needsAttention: [paused.id], transcribing: nil)
+        try await deliver(delayed.metadata)
+        precondition(recorder.status == .discarded && ids.isEmpty)
+        session.receivedApplicationContext = [:]
+        print("mixed receipt ignores active recording / discarded feedback stays dismissed OK")
+    }
+
+    static func verifyReconciliation() async throws {
+        // Recreate outstanding offline work from a prior launch. Only the still-
+        // missing item should be transferred, and no old status should appear.
+        let previous = WatchVoiceRecording(startedAt: Date(timeIntervalSinceNow: -7200))
+        let held = WatchVoiceRecording(startedAt: Date(timeIntervalSinceNow: -3600))
+        let missing = WatchVoiceRecording(startedAt: Date(timeIntervalSinceNow: -10))
+        for item in [previous, held, missing] {
+            try Data(repeating: 9, count: 16).write(to: spool.makeRecording(item))
+        }
+        session.receivedApplicationContext =
+            WatchVoiceFeedback(
+                saved: [previous.id], pending: [held.id],
+                needsAttention: [held.id], transcribing: nil
+            ).metadata
+        let relaunched = WatchVoiceRecorder()
+        relaunched.deliverPending()
+        precondition(relaunched.status == .ready && ids == [held.id, missing.id])
+        precondition(!session.transferred.contains(held.id) && !session.transferred.contains(previous.id))
+        precondition(session.transferred.contains(missing.id))
+        let query = WatchVoiceQuery(metadata: session.applicationContext)!
+        precondition(query.ids == [missing.id, held.id])
+        let sends = session.sends
+        relaunched.deliverPending()
+        precondition(session.sends == sends)
+        let done = WatchVoiceFeedback(
+            saved: [held.id, missing.id], pending: [], needsAttention: [], transcribing: nil)
+        session.receivedApplicationContext = done.metadata
+        relaunched.deliverPending()
+        precondition(relaunched.status == .ready && ids.isEmpty)
+        session.receivedApplicationContext = [:]
+        print("cached feedback before upload / newest-first query / no redundant transfer OK")
+    }
+
+    static func verifyTimeoutAndCleanup() async throws {
+        let current = try await start()
+        recorder.stop()
+        let update = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [], transcribing: current.id)
+        try await deliver(update.metadata)
+        precondition(recorder.status == .transcribing)
+        try await Task.sleep(for: .milliseconds(330))
+        precondition(recorder.status == .waiting && ids.contains(current.id))
+        let retry = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [], transcribing: current.id)
+        try await deliver(retry.metadata)
+        Fixture.refuseDelete = current.id
+        let done = WatchVoiceFeedback(saved: [current.id], pending: [], needsAttention: [], transcribing: nil)
+        try await deliver(done.metadata)
+        precondition(recorder.status == .cleanupPending && ids.contains(current.id))
+        Fixture.refuseDelete = nil
+        let messages = session.messages.count
+        recorder.deliverPending()
+        precondition(session.messages.count == messages && ids.isEmpty)
+        try await Task.sleep(for: .milliseconds(320))
+        precondition(recorder.status == .saved)
+        session.receivedApplicationContext = [:]
+        print("simulated progress timeout / cleanup retry without duplicate audio / saved state persists OK")
+    }
+
+    static func verifyInterruption() async throws {
+        let active = try await start()
+        recorder.pause()
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification, object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(recorder.isPaused && recorder.startedAt != nil)
+        precondition(ids == [active.id] && !session.transferred.contains(active.id))
+        print(
+            "paused audio interruption; paused:", recorder.isPaused, "sent:",
+            session.transferred.contains(active.id))
+        precondition(recorder.resume())
+        NotificationCenter.default.post(
+            name: AVAudioSession.interruptionNotification, object: nil,
+            userInfo: [AVAudioSessionInterruptionTypeKey: AVAudioSession.InterruptionType.began.rawValue])
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(recorder.startedAt == nil && ids == [active.id] && session.transferred.contains(active.id))
+        print("unpaused audio interruption still saves OK")
+        Fixture.refuseDelete = active.id
+        try await ack(active)
+        precondition(ids == [active.id] && recorder.status == .cleanupPending)
+        Fixture.refuseDelete = nil
+        try await ack(active)
+        precondition(ids.isEmpty && recorder.status == .saved)
+        print("ack cleanup failure and retry OK")
+    }
+
+    static func verifyFailures() async throws {
+        session.failInteractive = true
+        let old = try await start()
+        recorder.stop()
+        precondition(ids == [old.id] && session.sent.contains(old.id))
+        precondition(
+            session.outstandingFileTransfers.contains {
+                WatchVoiceRecording(metadata: $0.file.metadata)?.id == old.id
+            })
+        session.failInteractive = false
+        Fixture.microphone = false
+        recorder.begin()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        precondition(recorder.startedAt == nil && ids == [old.id])
+        Fixture.microphone = true
+        let entry = try await start()
+        recorder.pause()
+        let file = spool.audio(for: entry.id)
+        let before = try Data(contentsOf: file)
+        Fixture.mayRecord = false
+        precondition(!recorder.resume())
+        Fixture.mayRecord = true
+        let after = try Data(contentsOf: file)
+        precondition(before == after && ids == [old.id, entry.id])
+        if recorder.startedAt != nil {
+            precondition(recorder.isPaused && !session.transferred.contains(entry.id))
+            recorder.stop()
+        }
+        precondition(session.transferred.contains(entry.id) && ids == [old.id, entry.id])
+        try await ack(old)
+        try await ack(entry)
+        precondition(ids.isEmpty)
+        print("send failure / permission denied / failed resume retain recoverable audio OK")
+    }
+
+    static func main() async throws {
+        try FileManager.default.createDirectory(at: Fixture.root, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: Fixture.root) }
+        try verifyProtocol()
+        try await verifyLaunch()
+        let entry = try await start()
+        recorder.deliverPending()
+        precondition(!session.transferred.contains(entry.id))
+        recorder.stop()
+        precondition(session.transferred.contains(entry.id) && ids == [entry.id])
+        try await ack(entry)
+        precondition(ids.isEmpty)
+        print("begin → stop → saved OK")
+        try await verifyPauseResume()
+        try await verifyIsolation()
+        try await verifyOrdering()
+        try await verifyFailures()
+        try await verifyInterruption()
+        try await verifyFeedback()
+        try await verifyActiveAndDiscarded()
+        try await verifyTimeoutAndCleanup()
+        try await verifyReconciliation()
+    }
+}

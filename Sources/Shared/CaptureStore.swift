@@ -1,0 +1,1659 @@
+import Combine
+import CryptoKit
+import ImageIO
+import UniformTypeIdentifiers
+import Foundation
+
+enum CaptureAttachment: Codable, Hashable, Sendable {
+    case image(Data)
+    case files([URL])
+
+    var title: String {
+        switch self {
+        case .image: "图片"
+        case .files(let urls): urls.map(\.lastPathComponent).joined(separator: "、")
+        }
+    }
+
+    var count: Int {
+        switch self {
+        case .image: 1
+        case .files(let urls): urls.count
+        }
+    }
+}
+
+struct FeishuMediaReceipt: Codable, Hashable, Sendable {
+    struct Item: Codable, Hashable, Identifiable, Sendable {
+        enum Kind: String, Codable, Sendable {
+            case image, audio, video, file
+
+            var label: String {
+                switch self {
+                case .image: "图片"
+                case .audio: "语音"
+                case .video: "视频"
+                case .file: "文件"
+                }
+            }
+        }
+        let key: String
+        let kind: Kind
+        let filename: String?
+        var localURL: URL?
+        var lastError: String?
+        var transcribed: Bool? = nil
+        var id: String { key }
+        var title: String { filename ?? kind.label }
+        var needsDownload: Bool { localURL == nil && transcribed != true }
+    }
+    let messageID: String
+    let chatID: String
+    var items: [Item]
+}
+
+/// Immutable at the point of entry. Use stable wire values, including for sources a
+/// previous client doesn't yet understand. Never store a device ID or a user's name.
+struct CaptureOrigin: Codable, Hashable, Sendable {
+    let source: String
+    let method: String
+
+    static let macQuick = Self(source: "mac", method: "quick")
+    static let macClipboard = Self(source: "mac", method: "clipboard")
+    static let macSelection = Self(source: "mac", method: "selection")
+    static let macDrop = Self(source: "mac", method: "drop")
+    static let macMemo = Self(source: "mac", method: "memo")
+    static let phoneInput = Self(source: "iphone", method: "input")
+    static let phoneVoice = Self(source: "iphone", method: "voice")
+    static let phoneScreenshot = Self(source: "iphone", method: "screenshot")
+    static let phoneShare = Self(source: "iphone", method: "share")
+    static let phoneClipboard = Self(source: "iphone", method: "clipboard")
+    static let watchVoice = Self(source: "watch", method: "voice")
+    static let wechatDirect = Self(source: "wechat", method: "direct")
+    static let wechatGroup = Self(source: "wechat", method: "group")
+    static let wechatChat = Self(source: "wechat", method: "chat")
+    static let feishuMessage = Self(source: "feishu", method: "message")
+    static let feishuMeeting = Self(source: "feishu", method: "meeting")
+    static let feishuCalendar = Self(source: "feishu", method: "calendar")
+    static let feishuJournal = Self(source: "feishu", method: "journal")
+    static let recurrence = Self(source: "internal", method: "recurrence")
+    static let journalTask = Self(source: "internal", method: "journalTask")
+    static let assistant = Self(source: "internal", method: "assistant")
+    static let migration = Self(source: "import", method: "migration")
+    static let flomo = Self(source: "import", method: "flomo")
+}
+
+struct Capture: Codable, Identifiable, Hashable, Sendable {
+    enum ArchivedTaskStatus: String, Codable, Hashable, Sendable {
+        case abandoned, oldBackup, sourceTrash
+
+        var label: String {
+            switch self {
+            case .abandoned: "已放弃"
+            case .oldBackup: "历史快照"
+            case .sourceTrash: "原回收站"
+            }
+        }
+    }
+
+    let id: UUID
+    var text: String
+    var kind: CaptureKind
+    var link: URL?
+    let createdAt: Date
+    var dueDate: Date?
+    var completed: Bool
+    var updatedAt: Date
+    var attachment: CaptureAttachment? = nil
+    var dueDateIsManual: Bool? = nil
+    var manualPrecision: CaptureDeadlinePrecision? = nil
+    var taskMarkdown: String? = nil
+    var collectionNote: String? = nil
+    var noteTitle: String? = nil
+    var noteMarkdown: String? = nil
+    var feishuMedia: FeishuMediaReceipt? = nil
+    var archivedTaskStatus: ArchivedTaskStatus? = nil
+    var taskRecurrence: TaskRecurrence? = nil
+    var taskRecurrenceAnchor: Date? = nil
+    var taskCompletedAt: Date? = nil
+    var recurringTaskSuccessorID: UUID? = nil
+    var inheritedTaskTopicID: String? = nil
+    var topicAssignment: CaptureTopicAssignment? = nil
+
+    var originalTaskInput: String? = nil
+    var quickMemoText: String? = nil
+    var origin: CaptureOrigin? = nil
+
+    var category: CaptureCategory {
+        quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea
+    }
+
+    var unifiedNoteText: String {
+        if let quickMemoText { return quickMemoText }
+        let body = noteBody
+        let title = noteTitle ?? capturedNoteTitle
+        var content = Self.memoEditorText(title: noteTitle == nil && body.hasPrefix(legacyNoteText) && !body.isEmpty ? nil : title, body: body)
+        if let url = link?.absoluteString, !content.contains(url) {
+            content = Self.memoEditorText(title: content, body: url)
+        }
+        return content
+    }
+
+    static func memoEditorText(title: String?, body: String) -> String {
+        [title ?? "", body].filter { !$0.isEmpty }.joined(separator: "\n")
+    }
+
+    mutating func changeCategory(to category: CaptureCategory) {
+        guard self.category != category else { return }
+        // Older phone memos stored the first table row separately as their title.
+        // Derive the converted body from the intact memo only when filing it.
+        if let source = quickMemoText, let split = CaptureMarkdown.titleAndBody(source) {
+            text = split.title
+            noteTitle = split.title
+            noteMarkdown = split.markdown
+        }
+        let target = category.kind(for: text, link: link, hasAttachment: attachment != nil)
+        carryContent(to: target)
+        if category == .memo {
+            quickMemoText = Self.memoEditorText(title: noteTitle ?? capturedNoteTitle, body: noteBody)
+        } else {
+            quickMemoText = nil
+        }
+        kind = target
+        completed = false
+        taskCompletedAt = nil
+        taskRecurrence = nil
+        taskRecurrenceAnchor = nil
+        inheritedTaskTopicID = nil
+        dueDate = nil
+        dueDateIsManual = nil
+        manualPrecision = nil
+    }
+
+    private var legacyNoteText: String {
+        let caption = link.map { text.replacingOccurrences(of: $0.absoluteString, with: "") } ?? text
+        let trimmed = caption.trimmingCharacters(in: .whitespacesAndNewlines)
+        if trimmed == attachment?.title || trimmed == feishuMedia?.items.map(\.title).joined(separator: "、") {
+            return ""
+        }
+        if case .files(let files) = attachment, files.contains(where: { $0.lastPathComponent == trimmed }) {
+            return ""
+        }
+        return trimmed
+    }
+
+    private var legacyNoteParts: (title: String?, body: String?) {
+        let content = legacyNoteText
+        let lines = content.split(maxSplits: 1, whereSeparator: \.isNewline)
+        guard let first = lines.first else { return (nil, nil) }
+        if first.count > 80 {
+            return (String(first.prefix(60)) + "…", content)
+        }
+        return (String(first), lines.dropFirst().first.map(String.init))
+    }
+
+    var capturedNoteTitle: String? { legacyNoteParts.title }
+
+    var noteBody: String { noteMarkdown ?? assembledBody(legacyNoteParts.body) }
+
+    private func assembledBody(_ legacyBody: String?) -> String {
+        let parts = [legacyBody, collectionNote, taskMarkdown].compactMap { value -> String? in
+            let trimmed = value?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
+            return trimmed.isEmpty ? nil : trimmed
+        }
+        return parts.reduce(into: [String]()) { result, value in
+            if !result.contains(value) { result.append(value) }
+        }.joined(separator: "\n\n")
+    }
+
+    var noteContentForSearch: [String] {
+        if let noteTitle, let noteMarkdown { return [noteTitle, noteMarkdown] }
+        let parts = legacyNoteParts
+        return [noteTitle ?? parts.title, noteMarkdown ?? assembledBody(parts.body)].compactMap { $0 }
+    }
+
+    mutating func carryContent(to newKind: CaptureKind) {
+        if kind == .task, newKind != .task {
+            let lines = taskDisplayTitle.split(maxSplits: 1, whereSeparator: \.isNewline)
+            noteTitle = lines.first.map(String.init)
+            noteMarkdown = [lines.dropFirst().first.map(String.init), taskMarkdown]
+                .compactMap { $0 }.filter { !$0.isEmpty }.joined(separator: "\n\n")
+        } else if kind != .task, newKind == .task {
+            let body = noteBody
+            let title = noteTitle ?? capturedNoteTitle ?? link?.absoluteString ?? attachment?.title
+            if let title { text = title }
+            taskMarkdown = body.isEmpty ? nil : body
+        }
+    }
+
+    private var searchSource: String {
+        switch origin {
+        case .watchVoice: return "Apple Watch 手表录音 语音"
+        case .phoneVoice: return "iPhone 手机录音 语音"
+        case .phoneShare: return "iPhone 手机分享"
+        case .phoneInput: return "iPhone 手机输入"
+        case .phoneScreenshot: return "iPhone 手机截图"
+        case .macClipboard: return "Mac 剪贴板 剪切板"
+        case .phoneClipboard: return "iPhone 剪贴板 剪切板"
+        case .macQuick, .macMemo: return "Mac Neven"
+        case .macDrop: return "Mac 拖入"
+        case .macSelection: return "Mac 选中文字"
+        case .journalTask: return "日记"
+        case .feishuMessage, .feishuCalendar, .feishuMeeting, .feishuJournal: return "飞书"
+        case .wechatChat, .wechatGroup, .wechatDirect: return "微信"
+        default: return ""
+        }
+    }
+
+    func matchesSearch(_ terms: [String], extraFields: [String] = []) -> Bool {
+        guard !terms.isEmpty else { return true }
+        let fields = kind == .task ? [text, taskMarkdown ?? ""] : noteContentForSearch
+        // A manually dated task's displayed title is already in its original text.
+        var parsedTitle: String?
+        return terms.allSatisfy { term in
+            if fields.contains(where: { $0.localizedStandardContains(term) }) ||
+                link?.absoluteString.localizedStandardContains(term) == true ||
+                extraFields.contains(where: { $0.localizedStandardContains(term) }) ||
+                searchSource.localizedStandardContains(term) ||
+                attachment?.title.localizedStandardContains(term) == true { return true }
+            guard kind == .task, dueDate != nil, dueDateIsManual != true else { return false }
+            if parsedTitle == nil { parsedTitle = taskDisplayTitle }
+            return parsedTitle?.localizedStandardContains(term) == true
+        }
+    }
+
+    var taskDisplayTitle: String {
+        let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard kind == .task, let dueDate, dueDateIsManual != true,
+              let match = CaptureClassifier.detectedDeadline(in: text, capturedAt: createdAt, defaultDay: dueDate),
+              match.date == dueDate || Calendar.current.startOfDay(for: match.date) == dueDate else {
+            return original
+        }
+        var before = String(text[..<match.range.lowerBound])
+            .replacingOccurrences(of: #"\s+$"#, with: "", options: .regularExpression)
+        var after = String(text[match.range.upperBound...])
+            .replacingOccurrences(of: #"^\s+"#, with: "", options: .regularExpression)
+        if (before.hasSuffix("（") && after.hasPrefix("）")) || (before.hasSuffix("(") && after.hasPrefix(")")) {
+            before.removeLast()
+            after.removeFirst()
+        }
+        before = before.replacingOccurrences(of: #"[\s，,、；;：:]+$"#, with: "", options: .regularExpression)
+        after = after.replacingOccurrences(of: #"^\s*(?:之前|以前|截止|前(?!往|去|后|面|方|进))?[\s，,、；;：:]*"#,
+                                           with: "", options: .regularExpression)
+        let prefix = ["在", "于", "於", "by", "on", "任务", "待办"].contains(before) ? "" : before
+        let needsSpace = prefix.range(of: #"[a-z0-9]$"#, options: .regularExpression) != nil
+            && after.range(of: #"^[a-z0-9]"#, options: .regularExpression) != nil
+        let title = (prefix + (needsSpace ? " " : "") + after).trimmingCharacters(in: .whitespacesAndNewlines)
+        return title.isEmpty ? original : title
+    }
+}
+
+struct CaptureDeletion: Codable, Hashable, Sendable {
+    // Keep attribution only, never deleted text, links or attachments.
+    struct Collection: Codable, Hashable, Sendable {
+        let date: Date
+        let origin: CaptureOrigin
+    }
+    var identity: Self { Self(id: id, updatedAt: updatedAt) }
+    var collection: Collection? = nil
+    let id: UUID
+    let updatedAt: Date
+}
+
+enum TrashRetention {
+    static let days = 30
+
+    static func expires(_ deletedAt: Date) -> Date {
+        deletedAt.addingTimeInterval(TimeInterval(days) * 86_400)
+    }
+}
+
+struct DeletedCapture: Codable, Equatable, Identifiable, Sendable {
+    let record: Capture
+    let deletedAt: Date
+    var batchID: UUID? = nil
+    var id: UUID { record.id }
+
+    var expiresAt: Date { TrashRetention.expires(deletedAt) }
+    var isRecoverable: Bool { expiresAt > Date() }
+}
+
+struct DeleteUndoNotice: Equatable {
+    let deleted: DeletedCapture
+    let ids: Set<UUID>
+    let deadline: Date
+}
+
+struct TaskCompletionUndo: Equatable {
+    let taskID: UUID
+    let completedAt: Date
+    let offeredAt: Date
+    let successorID: UUID?
+}
+
+struct TaskPostponement: Identifiable {
+    let id = UUID()
+    let offeredAt = Date()
+    fileprivate let originals: [UUID: Capture]
+    fileprivate let revisions: [UUID: Date]
+    var count: Int { revisions.count }
+}
+
+struct NoteConversionUndo {
+    fileprivate let originals: [Capture]
+    fileprivate let converted: [UUID: Capture]
+
+    var ids: Set<UUID> { Set(converted.keys) }
+}
+
+struct AttachmentRemovalUndo {
+    let recordID: UUID
+    let previousAttachment: CaptureAttachment
+    let remainingAttachment: CaptureAttachment?
+    let removedAt = Date()
+}
+
+struct CaptureDocument: Codable, Equatable, Sendable {
+    var records: [Capture] = []
+    var deletions: [CaptureDeletion] = []
+    // These snapshots stay on this device. CloudKit exchanges only records and tombstones.
+    var recentDeletions: [DeletedCapture]?
+
+    mutating func retainCollectionHistory() {
+        guard let trash = recentDeletions, !trash.isEmpty else { return }
+        let byID = Dictionary(trash.map { ($0.id, $0.record) }, uniquingKeysWith: { first, _ in first })
+        for i in deletions.indices where deletions[i].collection == nil {
+            if let r = byID[deletions[i].id], let origin = r.origin {
+                deletions[i].collection = .init(date: r.createdAt, origin: origin)
+            }
+        }
+    }
+}
+
+@MainActor
+final class CaptureStore: ObservableObject {
+    @Published private(set) var records: [Capture] = [] {
+        didSet { recordsRevision &+= 1 }
+    }
+    private(set) var recordsRevision: UInt64 = 0
+    @Published private(set) var errorMessage: String?
+    @Published private(set) var recentlyDeleted: [DeletedCapture] = []
+    @Published private(set) var undoDeletion: DeleteUndoNotice?
+    @Published private(set) var attachmentRemovalUndo: AttachmentRemovalUndo?
+    @Published private(set) var filingReceipts: [CaptureCategory: FilingReceipt] = [:]
+    @Published private(set) var undoCompletion: TaskCompletionUndo?
+    private struct DeletionBatch {
+        var tombstones: [CaptureDeletion]
+        let removedAt: Date
+    }
+    private var deletionHistory: [DeletionBatch] = []
+    private var undoTimeout: Task<Void, Never>?
+    private var completionUndoTimeout: Task<Void, Never>?
+    var onLocalSyncChange: (() -> Void)?
+    var recurringTaskTopic: ((Capture) -> String?)?
+    var localDirectory: URL { fileURL.deletingLastPathComponent() }
+
+    private var document = CaptureDocument()
+    private let fileURL: URL
+    private var canWrite = false
+    #if CAPTURE_CLOUDKIT
+    private var cloud: CaptureCloud?
+    private var syncTask: Task<Void, Never>?
+    private var changesWhileSyncing = false
+    #endif
+
+    init(fileURL: URL? = nil) {
+        let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        self.fileURL = fileURL ?? supportDirectory
+            .appendingPathComponent("SuishouInbox", isDirectory: true)
+            .appendingPathComponent("captures.json", isDirectory: false)
+        load()
+        #if CAPTURE_CLOUDKIT
+        if fileURL == nil,
+           let identifier = Bundle.main.object(forInfoDictionaryKey: "CaptureCloudKitContainer") as? String,
+           !identifier.isEmpty, !identifier.hasPrefix("$(") {
+            cloud = CaptureCloud(containerIdentifier: identifier)
+        }
+        #endif
+    }
+
+    @discardableResult
+    func add(
+        _ text: String,
+        link: URL? = nil,
+        id: UUID = UUID(),
+        capturedAt: Date = Date(),
+        kindOverride: CaptureKind? = nil,
+        attachment: CaptureAttachment? = nil,
+        inferDueDate: Bool = true,
+        fallbackDueDate: Date? = nil,
+        fallbackPrecision: CaptureDeadlinePrecision? = nil,
+        feishuMedia: FeishuMediaReceipt? = nil,
+        taskRecurrence: TaskRecurrence? = nil,
+        formattedBody: (title: String, markdown: String)? = nil,
+        topicID: String? = nil,
+        quickMemoText: String? = nil,
+        origin: CaptureOrigin? = nil
+    ) -> Capture? {
+        if let existing = records.first(where: { $0.id == id }) {
+            return existing
+        }
+        let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let validLink = webLink(link)
+        let content = trimmed.isEmpty ? (validLink?.absoluteString ?? attachment?.title ?? "") : text
+        guard !content.isEmpty else { return nil }
+        guard !document.deletions.contains(where: { $0.id == id }) else { return nil }
+        let result = CaptureClassifier.classify(content, link: validLink, capturedAt: capturedAt)
+        let kind = kindOverride ?? (attachment == nil ? result.kind : .article)
+        let match = kind == .task && inferDueDate
+            ? CaptureClassifier.detectedDeadline(in: content, capturedAt: capturedAt, defaultDay: fallbackDueDate) : nil
+        let detected = match?.date
+        let dueDate = kind == .task ? detected ?? fallbackDueDate.map {
+            (fallbackPrecision ?? .allDay).date(on: $0, clock: $0)
+        } : nil
+        let recurrence = dueDate == nil ? nil : (taskRecurrence ?? match?.recurrence(in: content))
+        let capture = Capture(
+            id: id, text: formattedBody?.title ?? content, kind: kind, link: webLink(result.link),
+            createdAt: capturedAt, dueDate: dueDate, completed: false, updatedAt: Date(), attachment: attachment,
+            dueDateIsManual: kind == .task && (!inferDueDate || (detected == nil && fallbackDueDate != nil)) ? true : nil,
+            manualPrecision: dueDate != nil && detected == nil ? fallbackPrecision : nil,
+            taskMarkdown: kind == .task ? formattedBody?.markdown : nil,
+            noteTitle: kind == .task ? nil : formattedBody?.title,
+            noteMarkdown: kind == .task ? nil : formattedBody?.markdown,
+            feishuMedia: feishuMedia, taskRecurrence: recurrence,
+            taskRecurrenceAnchor: recurrence == nil ? nil : dueDate,
+            topicAssignment: topicID.map { .init(category: quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea,
+                                                 topicID: $0, changedAt: Date()) },
+            originalTaskInput: match == nil ? nil : content,
+            quickMemoText: quickMemoText, origin: origin
+        )
+        var next = document
+        next.records.append(capture)
+        return commit(next) ? capture : nil
+    }
+
+    @discardableResult
+    func moveToTopic(_ id: UUID, category: CaptureCategory, topicID: String?, catalog: CaptureBrowseCatalog?) -> Bool {
+        guard let index = document.records.firstIndex(where: { $0.id == id }), document.records[index].category == category else {
+            errorMessage = "记录的类型或状态已变化，请重新选择。"
+            return false
+        }
+        if let topicID, catalog?.containsTopic(topicID, in: category) != true {
+            errorMessage = "这个分类已移除，请重新选择。"
+            return false
+        }
+        let record = document.records[index]
+        let prior = max(record.topicAssignment?.changedAt ?? .distantPast,
+                        catalog?.membershipDates?[category.rawValue]?[id.uuidString] ?? .distantPast)
+        var next = document
+        next.records[index].topicAssignment = .init(category: category, topicID: topicID, changedAt: timestamp(after: prior))
+        // Filing and editing text have independent clocks. A concurrent move must not replace a newer title.
+        return commit(next)
+    }
+
+    /// An outbox item may have been committed before the app could remove its file.
+    var collectionDeletions: [CaptureDeletion] { document.deletions }
+    func wasDeleted(_ id: UUID) -> Bool { document.deletions.contains { $0.id == id } }
+
+    func hasProcessed(_ id: UUID) -> Bool {
+        records.contains(where: { $0.id == id }) || document.deletions.contains(where: { $0.id == id })
+    }
+
+    var processedIDs: Set<UUID> {
+        Set(document.records.map(\.id)).union(document.deletions.map(\.id))
+    }
+
+    func importRecords(_ incoming: [Capture]) -> Int? {
+        var knownIDs = processedIDs
+        let newRecords = incoming.filter { knownIDs.insert($0.id).inserted }
+        guard !newRecords.isEmpty else { return 0 }
+
+        var next = document
+        next.records.append(contentsOf: newRecords)
+        return commit(next) ? newRecords.count : nil
+    }
+
+    func setKind(_ kind: CaptureKind, for id: UUID) {
+        mutate(id) { Self.changeKind(of: &$0, to: kind) }
+    }
+
+    @discardableResult
+    func setCategory(_ category: CaptureCategory, for id: UUID) -> Bool {
+        mutate(id) { capture in
+            guard capture.category != category else { return }
+            let wasMemo = capture.quickMemoText != nil
+            if category == .memo || wasMemo {
+                capture.changeCategory(to: category)
+                if category == .task { capture.dueDateIsManual = true }
+            } else {
+                Self.changeKind(of: &capture, to: category.kind(for: capture.text, link: capture.link, hasAttachment: capture.attachment != nil))
+            }
+        }
+    }
+
+    func convertNotesToTasks(_ ids: Set<UUID>) -> NoteConversionUndo? {
+        var next = document
+        let indices = next.records.indices.filter { ids.contains(next.records[$0].id) && next.records[$0].category == .idea }
+        guard !indices.isEmpty, indices.count == ids.count else { return nil }
+        let originals = indices.map { next.records[$0] }
+        var converted: [UUID: Capture] = [:]
+        for index in indices {
+            let stamp = timestamp(after: next.records[index].updatedAt)
+            Self.changeKind(of: &next.records[index], to: .task)
+            next.records[index].updatedAt = stamp
+            converted[next.records[index].id] = next.records[index]
+        }
+        return commit(next) ? NoteConversionUndo(originals: originals, converted: converted) : nil
+    }
+
+    func undoNoteConversion(_ undo: NoteConversionUndo) -> Bool {
+        let originals = Dictionary(uniqueKeysWithValues: undo.originals.map { ($0.id, $0) })
+        var next = document
+        let indices = next.records.indices.filter { originals[next.records[$0].id] != nil }
+        guard indices.count == originals.count, indices.allSatisfy({ index in
+            var task = next.records[index]
+            guard let expected = undo.converted[task.id] else { return false }
+            task.updatedAt = expected.updatedAt
+            return task == expected
+        }) else {
+            errorMessage = "这批任务中有记录在转换后被修改或删除，无法整批撤销。"
+            return false
+        }
+        for index in indices {
+            let current = next.records[index]
+            guard var original = originals[current.id] else { return false }
+            original.updatedAt = timestamp(after: current.updatedAt)
+            next.records[index] = original
+        }
+        return commit(next)
+    }
+
+    private static func changeKind(of capture: inout Capture, to kind: CaptureKind) {
+        guard capture.kind != kind else { return }
+        capture.carryContent(to: kind)
+        capture.quickMemoText = nil
+        capture.kind = kind
+        capture.completed = false
+        capture.taskCompletedAt = nil
+        capture.taskRecurrence = nil
+        capture.taskRecurrenceAnchor = nil
+        capture.inheritedTaskTopicID = nil
+        capture.dueDateIsManual = nil
+        capture.manualPrecision = nil
+        capture.dueDate = kind == .task
+            ? CaptureClassifier.dueDate(in: capture.text, capturedAt: capture.createdAt)
+            : nil
+    }
+
+    @discardableResult
+    func update(_ revised: Capture, preserveDueDate: Bool? = nil, recordAttachmentRemoval: Bool = false,
+                preserveLink: Bool = false) -> Bool {
+        guard let previous = records.first(where: { $0.id == revised.id }) else { return false }
+        let trimmed = revised.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let link = preserveLink || (revised.kind != previous.kind && revised.link == previous.link)
+            ? webLink(revised.link) : editedLink(revised, previous: previous)
+        guard revised.category == .idea || !trimmed.isEmpty || link != nil || revised.attachment != nil
+                || revised.noteTitle?.isEmpty == false || revised.noteMarkdown?.isEmpty == false else { return false }
+        let deadline = editedDeadline(revised, previous: previous, preserveDueDate: preserveDueDate)
+        // A Feishu attachment may finish while an editor holds its original draft.
+        let originalDownloads = Set(revised.feishuMedia?.items.compactMap(\.localURL) ?? [])
+        let concurrentDownloads = previous.feishuMedia?.items.compactMap(\.localURL).filter { !originalDownloads.contains($0) } ?? []
+        let mergedAttachment: CaptureAttachment?
+        do {
+            mergedAttachment = try appendingFiles(concurrentDownloads, to: revised.attachment, recordID: revised.id)
+        } catch {
+            errorMessage = "无法同时保存编辑内容和飞书附件，请重试。"
+            return false
+        }
+        let saved = mutate(revised.id) { capture in
+            capture.text = trimmed.isEmpty && revised.category != .idea ? (link?.absoluteString ?? revised.attachment?.title ?? "") : revised.text
+            capture.kind = revised.kind
+            capture.link = link
+            capture.attachment = mergedAttachment
+            capture.taskMarkdown = revised.taskMarkdown
+            capture.collectionNote = revised.collectionNote
+            capture.noteTitle = revised.noteTitle
+            capture.noteMarkdown = revised.noteMarkdown
+            capture.quickMemoText = revised.quickMemoText
+            if revised.category == .idea, previous.quickMemoText != nil,
+               previous.noteTitle != revised.noteTitle || previous.noteBody != revised.noteBody {
+                capture.quickMemoText = Capture.memoEditorText(title: revised.noteTitle, body: revised.noteBody)
+            }
+            capture.dueDate = deadline.date
+            capture.manualPrecision = deadline.isManual == true && deadline.date != nil ? revised.manualPrecision : nil
+            capture.dueDateIsManual = deadline.isManual
+            capture.taskRecurrence = deadline.date == nil ? nil : revised.taskRecurrence
+            capture.taskRecurrenceAnchor = capture.taskRecurrence == nil ? nil : revised.taskRecurrenceAnchor ?? deadline.date
+            if revised.kind != .task {
+                capture.taskCompletedAt = nil
+                capture.inheritedTaskTopicID = nil
+            }
+            // Completion can change from the menu bar while this editor holds an older snapshot.
+            capture.completed = revised.kind == .task && (previous.kind == .task ? previous.completed : revised.completed)
+        }
+        if saved, recordAttachmentRemoval, let original = previous.attachment, original != mergedAttachment {
+            attachmentRemovalUndo = AttachmentRemovalUndo(recordID: revised.id, previousAttachment: original,
+                                                          remainingAttachment: mergedAttachment)
+        }
+        return saved
+    }
+
+    func repairFeishuFormatting(for id: UUID, original: String, title: String, markdown: String) -> Bool {
+        mutate(id) { capture in
+            let hasOriginalText = capture.text == original
+            if capture.kind == .task {
+                let hasOriginalBody = capture.taskMarkdown == original
+                // A record converted from a note can carry the old auto-shortened note title.
+                let hasGeneratedTitle = hasOriginalBody && original.count > 80 &&
+                    capture.text == String(original.prefix(60)) + "…"
+                if hasOriginalText || hasGeneratedTitle { capture.text = title }
+                if hasOriginalBody || (hasOriginalText && capture.taskMarkdown == nil) {
+                    capture.taskMarkdown = markdown
+                }
+            } else {
+                if hasOriginalText {
+                    if capture.noteTitle == nil || capture.noteTitle == capture.capturedNoteTitle {
+                        capture.noteTitle = title
+                    }
+                    capture.text = title
+                    if capture.noteMarkdown == nil {
+                        let extra = [capture.collectionNote, capture.taskMarkdown].compactMap { $0 }
+                            .filter { !$0.isEmpty && $0 != original && $0 != markdown }
+                        capture.noteMarkdown = ([markdown] + extra).joined(separator: "\n\n")
+                    }
+                }
+                if capture.noteMarkdown == original { capture.noteMarkdown = markdown }
+            }
+        }
+    }
+
+    @discardableResult
+    func applyFeishuMedia(_ receipt: FeishuMediaReceipt, for id: UUID, adding urls: [URL] = []) -> Bool {
+        guard let record = records.first(where: { $0.id == id }) else { return false }
+        do {
+            var attachment = try appendingFiles(urls, to: record.attachment, recordID: id)
+            if !urls.isEmpty, case .files(let files) = attachment {
+                // Keep a mixed post's original attachment order when an earlier download succeeds on retry.
+                let sourceOrder = receipt.items.compactMap(\.localURL)
+                let attached = Set(files)
+                let remote = Set(sourceOrder)
+                var ordered = sourceOrder.filter(attached.contains).makeIterator()
+                attachment = .files(files.map { remote.contains($0) ? ordered.next() ?? $0 : $0 })
+            }
+            return mutate(id) { capture in
+                capture.feishuMedia = receipt
+                capture.attachment = attachment
+            }
+        } catch {
+            errorMessage = "无法把飞书附件加入这条记录，请重试。"
+            return false
+        }
+    }
+
+    private func appendingFiles(_ urls: [URL], to attachment: CaptureAttachment?, recordID: UUID) throws -> CaptureAttachment? {
+        guard !urls.isEmpty else { return attachment }
+        var files: [URL] = []
+        switch attachment {
+        case .none: break
+        case .files(let current): files = current
+        case .image(let bytes):
+            // Preserve the user's existing image when the first remote file arrives.
+            let directory = fileURL.deletingLastPathComponent().appendingPathComponent("Imports/Feishu/\(recordID)")
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                   attributes: [.posixPermissions: 0o700])
+            let digest = SHA256.hash(data: bytes).map { String(format: "%02x", $0) }.joined()
+            let typeID = CGImageSourceCreateWithData(bytes as CFData, nil).flatMap { CGImageSourceGetType($0) } as String?
+            let ext = typeID.flatMap { UTType($0)?.preferredFilenameExtension } ?? "img"
+            let file = directory.appendingPathComponent("图片-\(digest).\(ext)")
+            if !FileManager.default.fileExists(atPath: file.path) { try bytes.write(to: file, options: .atomic) }
+            files = [file]
+        }
+        var seen = Set(files)
+        return .files(files + urls.filter { seen.insert($0).inserted })
+    }
+
+    @discardableResult
+    func setTaskMarkdown(_ markdown: String?, for id: UUID) -> Bool {
+        guard records.contains(where: { $0.id == id && $0.kind == .task }) else { return false }
+        return mutate(id) { $0.taskMarkdown = markdown?.isEmpty == false ? markdown : nil }
+    }
+
+    private func editedLink(_ revised: Capture, previous: Capture) -> URL? {
+        if revised.link != previous.link { return webLink(revised.link) }
+        guard revised.text != previous.text else { return webLink(previous.link) }
+        if let detected = CaptureClassifier.foundLink(in: revised.text) { return detected }
+        return CaptureClassifier.foundLink(in: previous.text) == previous.link ? nil : webLink(previous.link)
+    }
+
+    private func editedDeadline(
+        _ revised: Capture, previous: Capture, preserveDueDate: Bool?
+    ) -> (date: Date?, isManual: Bool?) {
+        guard revised.kind == .task else { return (nil, nil) }
+        let dateWasEdited = revised.dueDate != previous.dueDate
+        if preserveDueDate ?? (dateWasEdited && previous.kind == .task) {
+            return (revised.dueDate, true)
+        }
+        guard revised.text != previous.text || previous.kind != .task else {
+            return (previous.dueDate, previous.dueDateIsManual)
+        }
+        if preserveDueDate == nil, previous.kind == .task {
+            let detectedPrevious = CaptureClassifier.dueDate(in: previous.text, capturedAt: previous.createdAt, defaultDay: previous.dueDate)
+            if previous.dueDateIsManual == true ||
+                (previous.dueDate != detectedPrevious && previous.dueDate != detectedPrevious.map(Calendar.current.startOfDay(for:))) {
+                return (previous.dueDate, true)
+            }
+        }
+        let inferred = CaptureClassifier.dueDate(in: revised.text, capturedAt: revised.createdAt, defaultDay: previous.dueDate)
+        return (inferred, nil)
+    }
+
+    @discardableResult
+    func rescheduleTask(_ id: UUID, to date: Date?, precision: CaptureDeadlinePrecision? = nil,
+                        calendar: Calendar = .current) -> Bool {
+        guard var task = records.first(where: { $0.id == id }),
+              task.kind == .task, task.archivedTaskStatus == nil, !task.completed else { return false }
+        let previous = task
+        task.applyWorkspaceSchedule(date, recurrence: task.taskRecurrence, precision: precision, calendar: calendar)
+        return task == previous || update(task, preserveDueDate: true, preserveLink: true)
+    }
+
+    // Commit the visible group once. If another device changed it while the sheet
+    // was open, leave the entire group as it is and ask for a fresh selection.
+    func postponeOverdue(_ selection: [UUID: Date], to date: Date,
+                         now: Date = Date(), calendar: Calendar = .current) -> TaskPostponement? {
+        let today = calendar.startOfDay(for: now)
+        let day = calendar.startOfDay(for: date)
+        guard !selection.isEmpty, day >= today else { return nil }
+        var next = document
+        var originals: [UUID: Capture] = [:]
+        var revisions: [UUID: Date] = [:]
+        for index in next.records.indices {
+            let task = next.records[index]
+            guard selection[task.id] == task.updatedAt,
+                  task.kind == .task, !task.completed, task.archivedTaskStatus == nil,
+                  let due = task.dueDate, due < today else { continue }
+            originals[task.id] = task
+            next.records[index].applyWorkspaceSchedule(day, recurrence: task.taskRecurrence, calendar: calendar)
+            let stamp = timestamp(after: task.updatedAt)
+            next.records[index].updatedAt = stamp
+            revisions[task.id] = stamp
+        }
+        guard revisions.count == selection.count else {
+            errorMessage = "逾期列表有变化，这次没有顺延。请重新选择。"
+            return nil
+        }
+        guard commit(next) else { return nil }
+        return TaskPostponement(originals: originals, revisions: revisions)
+    }
+
+    @discardableResult
+    func undoPostponement(_ undo: TaskPostponement) -> Bool {
+        var next = document
+        var restored = 0
+        for index in next.records.indices {
+            let task = next.records[index]
+            guard undo.revisions[task.id] == task.updatedAt,
+                  let original = undo.originals[task.id], task.kind == .task,
+                  !task.completed, task.archivedTaskStatus == nil else { continue }
+            // Keep the current attachment URLs and category assignments after cloud sync.
+            next.records[index].text = original.text
+            next.records[index].dueDate = original.dueDate
+            next.records[index].dueDateIsManual = original.dueDateIsManual
+            next.records[index].manualPrecision = original.manualPrecision
+            next.records[index].taskRecurrenceAnchor = original.taskRecurrenceAnchor
+            next.records[index].updatedAt = timestamp(after: task.updatedAt)
+            restored += 1
+        }
+        guard restored == undo.count else {
+            errorMessage = "有任务在顺延后发生变化，已保留最新内容，未撤销这批改动。"
+            return false
+        }
+        return commit(next)
+    }
+
+    func toggleCompleted(_ id: UUID, now: Date = Date(), offerUndo: Bool = false) {
+        guard let index = document.records.firstIndex(where: { $0.id == id }) else { return }
+        let task = document.records[index]
+        guard task.kind == .task, task.archivedTaskStatus == nil else { return }
+        if task.completed {
+            _ = reopenTask(at: index, removingSuccessor: task.recurringTaskSuccessorID, requireUntouched: false)
+            return
+        }
+        var next = document
+        let stamp = timestamp(after: task.updatedAt)
+        next.records[index].completed = true
+        next.records[index].taskCompletedAt = now
+        next.records[index].updatedAt = stamp
+        let successor = recurringSuccessor(of: task, completed: now, stamp: stamp)
+        if let successor {
+            next.records[index].recurringTaskSuccessorID = successor.id
+            next.records.append(successor)
+        }
+        guard commit(next), offerUndo else { return }
+        completionUndoTimeout?.cancel()
+        let notice = TaskCompletionUndo(taskID: id, completedAt: now, offeredAt: Date(), successorID: successor?.id)
+        undoCompletion = notice
+        completionUndoTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            if self?.undoCompletion == notice { self?.dismissCompletionUndo() }
+        }
+    }
+
+    @discardableResult
+    func undoTaskCompletion(_ notice: TaskCompletionUndo) -> Bool {
+        guard undoCompletion == notice,
+              let index = document.records.firstIndex(where: { isCompletion($0, matching: notice) }) else { return false }
+        return reopenTask(at: index, removingSuccessor: notice.successorID, requireUntouched: true)
+    }
+
+    private func isCompletion(_ task: Capture, matching notice: TaskCompletionUndo) -> Bool {
+        task.id == notice.taskID && task.kind == .task && task.archivedTaskStatus == nil &&
+            task.completed && task.taskCompletedAt == notice.completedAt
+    }
+
+    private func dismissCompletionUndo() {
+        completionUndoTimeout?.cancel()
+        completionUndoTimeout = nil
+        undoCompletion = nil
+    }
+
+    private func reopenTask(at index: Int, removingSuccessor successorID: UUID?, requireUntouched: Bool) -> Bool {
+        let task = document.records[index]
+        var next = document
+        next.records[index].completed = false
+        next.records[index].taskCompletedAt = nil
+        next.records[index].updatedAt = timestamp(after: task.updatedAt)
+        if let successorID, task.recurringTaskSuccessorID == successorID {
+            if let successor = next.records.first(where: { $0.id == successorID }) {
+                let untouched = successor.kind == .task && !successor.completed &&
+                    successor.updatedAt == successor.createdAt && recurringTaskTopic?(successor) == successor.inheritedTaskTopicID
+                if untouched {
+                    next.records[index].recurringTaskSuccessorID = nil
+                    next.records.removeAll { $0.id == successorID }
+                    next.deletions.append(.init(id: successorID, updatedAt: timestamp(after: successor.updatedAt)))
+                } else if requireUntouched {
+                    errorMessage = "下一次任务已修改，无法撤销本次完成。"
+                    return false
+                }
+            } else if requireUntouched {
+                next.records[index].recurringTaskSuccessorID = nil
+            }
+        }
+        return commit(next)
+    }
+
+    private func recurringSuccessor(of task: Capture, completed: Date, stamp: Date) -> Capture? {
+        guard task.recurringTaskSuccessorID == nil, let rule = task.taskRecurrence,
+              let previous = task.workspaceDeadline,
+              let next = rule.nextDate(scheduled: previous.date, completed: completed,
+                                       anchor: task.taskRecurrenceAnchor ?? previous.date) else { return nil }
+        let nextDay = previous.precision.date(on: next, clock: previous.date)
+        return Capture(
+            id: UUID(), text: task.taskDisplayTitle, kind: .task, link: task.link,
+            createdAt: stamp, dueDate: nextDay, completed: false, updatedAt: stamp,
+            attachment: task.attachment, dueDateIsManual: true, manualPrecision: previous.precision,
+            taskMarkdown: task.taskMarkdown, taskRecurrence: rule,
+            taskRecurrenceAnchor: task.taskRecurrenceAnchor ?? previous.date,
+            inheritedTaskTopicID: recurringTaskTopic?(task), origin: .recurrence
+        )
+    }
+
+    func saveQuickMemo(_ memo: Capture) -> Bool {
+        guard memo.category == .idea, memo.quickMemoText != nil else { return false }
+        if let current = records.first(where: { $0.id == memo.id }) {
+            guard current.category == .idea else { return false }
+            if current.unifiedNoteText == memo.quickMemoText, current.attachment == memo.attachment { return true }
+            guard memo.updatedAt > current.updatedAt else { return false }
+            return mutate(memo.id) { record in
+                record.quickMemoText = memo.quickMemoText
+                record.noteTitle = memo.noteTitle
+                record.noteMarkdown = memo.noteMarkdown
+                record.text = memo.text
+                record.link = memo.link
+                record.attachment = memo.attachment
+            }
+        }
+        return importRecords([memo]) == 1
+    }
+
+    #if os(iOS)
+    func undoMemoConversion(_ original: Capture, converted: Capture) -> Bool {
+        guard document.records.contains(converted) else {
+            errorMessage = "归类后的记录已经修改或移除，无法直接撤销。"
+            return false
+        }
+        return mutate(converted.id) { $0 = original }
+    }
+    #endif
+
+    @discardableResult
+    func delete(_ id: UUID) -> Bool {
+        deleteRecords([id])
+    }
+
+    @discardableResult
+    func deleteRecords(_ ids: Set<UUID>, batchID explicitBatchID: UUID? = nil) -> Bool {
+        let batchID = explicitBatchID ?? (ids.count > 1 ? UUID() : nil)
+        let removedAt = Date()
+        let removed = records.filter { ids.contains($0.id) }.map {
+            DeletedCapture(record: $0, deletedAt: timestamp(after: $0.updatedAt), batchID: batchID)
+        }
+        guard let last = removed.last else { return true }
+        var next = document
+        next.records.removeAll { ids.contains($0.id) }
+        let tombstones = removed.map { CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt) }
+        next.deletions.append(contentsOf: tombstones)
+        next.recentDeletions = (next.recentDeletions ?? []) + removed
+        guard commit(next) else { return false }
+        attachmentRemovalUndo = nil
+        deletionHistory.append(DeletionBatch(tombstones: tombstones, removedAt: removedAt))
+        undoTimeout?.cancel()
+        let notice = DeleteUndoNotice(deleted: last, ids: Set(removed.map(\.id)), deadline: removedAt.addingTimeInterval(10))
+        undoDeletion = notice
+        undoTimeout = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(10)) } catch { return }
+            self?.dismissUndoNotice(notice)
+        }
+        return true
+    }
+
+    @discardableResult
+    func undoLastDeletion() -> Bool {
+        guard let last = deletionHistory.last else { return false }
+        return restoreDeleted(Set(last.tombstones.map(\.id)))
+    }
+
+    var latestUndoDate: Date? {
+        [attachmentRemovalUndo?.removedAt, deletionHistory.last?.removedAt, undoCompletion?.offeredAt].compactMap { $0 }.max()
+    }
+
+    @discardableResult
+    func undoLastChange() -> Bool {
+        if let notice = undoCompletion, notice.offeredAt == latestUndoDate { return undoTaskCompletion(notice) }
+        if let undo = attachmentRemovalUndo { return undoAttachmentRemoval(in: undo.recordID) }
+        return undoLastDeletion()
+    }
+
+    @discardableResult
+    func undoAttachmentRemoval(in id: UUID) -> Bool {
+        guard let undo = attachmentRemovalUndo, undo.recordID == id else { return false }
+        return mutate(id) { $0.attachment = undo.previousAttachment }
+    }
+
+    func dismissUndoNotice(_ notice: DeleteUndoNotice) {
+        guard notice == undoDeletion else { return }
+        undoTimeout?.cancel()
+        undoTimeout = nil
+        undoDeletion = nil
+    }
+
+    @discardableResult
+    func restoreDeleted(_ id: UUID) -> Bool {
+        restoreDeleted([id])
+    }
+
+    @discardableResult
+    func restoreDeleted(_ ids: Set<UUID>) -> Bool {
+        guard !ids.isEmpty else { return false }
+        let available = recentlyDeleted.filter { ids.contains($0.id) && $0.isRecoverable }
+        let tombstones = Set(document.deletions.map(\.identity))
+        let active = Set(records.map(\.id))
+        guard available.count == ids.count, active.isDisjoint(with: ids), available.allSatisfy({
+            tombstones.contains(CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt))
+        }) else {
+            errorMessage = "部分记录已恢复或超出保留期，请重新选择。"
+            return false
+        }
+        var next = document
+        next.deletions.removeAll { ids.contains($0.id) }
+        next.recentDeletions?.removeAll { ids.contains($0.id) }
+        next.records.append(contentsOf: available.map { deleted in
+            var record = deleted.record
+            record.updatedAt = timestamp(after: deleted.deletedAt)
+            return record
+        })
+        return commit(next)
+    }
+
+    func purgeDeleted(_ expected: Set<CaptureDeletion>) -> Bool {
+        guard !expected.isEmpty else { return false }
+        let snapshots = (document.recentDeletions ?? []).filter {
+            expected.contains(.init(id: $0.id, updatedAt: $0.deletedAt))
+        }
+        let ids = Set(snapshots.map(\.id))
+        guard snapshots.count == expected.count, expected.isSubset(of: Set(document.deletions.map(\.identity))),
+              records.allSatisfy({ !ids.contains($0.id) }) else {
+            errorMessage = "最近删除中的记录已变化，请重新选择。"
+            return false
+        }
+        var next = document
+        next.recentDeletions?.removeAll { ids.contains($0.id) }
+        // Keep the deletion markers so sync or a later import cannot revive a purged record.
+        return commit(next, requestSync: false, purgedSnapshots: snapshots)
+    }
+
+    var nextTrashExpiration: Date? { document.recentDeletions?.map(\.expiresAt).min() }
+
+    var folderSyncDocument: CaptureDocument? {
+        guard canWrite else { return nil }
+        return CaptureDocument(records: document.records, deletions: document.deletions)
+    }
+
+    func applyFolderSync(_ incoming: CaptureDocument, since base: CaptureDocument? = nil) throws -> Bool {
+        guard let current = folderSyncDocument else { return false }
+        if incoming.records == current.records, incoming.deletions == current.deletions { return true }
+        let byID = Dictionary(current.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let prior = Set(current.deletions.map(\.identity))
+        // Records in the local store can be in a different order. Avoid hashing entire
+        // bodies and attachments on the main thread just to compare two snapshots.
+        func sameRecords(_ candidates: [Capture]) -> Bool {
+            candidates.count == byID.count && byID.count == current.records.count &&
+                candidates.allSatisfy { byID[$0.id] == $0 }
+        }
+        // Keep newer local edits made while the sync files were being read.
+        let receivedDates = Dictionary(incoming.records.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: max)
+        let newer = CaptureDocument(
+            records: current.records.filter { receivedDates[$0.id] != $0.updatedAt },
+            deletions: current.deletions
+        )
+        // The same content timestamp can have a newer local filing decision from a swipe during sync.
+        // Keep the incoming file paths, which the folder exchange has resolved for this device.
+        var incoming = incoming
+        let localAssignments = Dictionary(uniqueKeysWithValues: current.records.compactMap { record in
+            record.topicAssignment.map { (record.id, $0) }
+        })
+        for index in incoming.records.indices {
+            let record = incoming.records[index]
+            if record.origin == nil { incoming.records[index].origin = byID[record.id]?.origin }
+            if let assignment = localAssignments[record.id], assignment.category.unified == record.category,
+               assignment.supersedes(record.topicAssignment) {
+                incoming.records[index].topicAssignment = assignment
+            }
+        }
+        var next = try CaptureDocument.integrating(newer, with: incoming, since: base)
+        let latest = Set(next.deletions.map(\.identity))
+        let kept = (document.recentDeletions ?? []).filter {
+            latest.contains(CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt))
+        }
+        let received = latest.subtracting(prior).compactMap { deletion in
+            byID[deletion.id].map { DeletedCapture(record: $0, deletedAt: deletion.updatedAt) }
+        }
+        let snapshots = kept + received
+        next.recentDeletions = snapshots.isEmpty ? nil : snapshots
+        guard Set(next.deletions) != Set(current.deletions) || snapshots != (document.recentDeletions ?? []) || !sameRecords(next.records) else { return true }
+        return commit(next, requestSync: false)
+    }
+
+    func scheduleConflict() {
+        errorMessage = "任务已在别处更改，请重新打开日期面板。"
+    }
+
+    func clearError() {
+        errorMessage = nil
+    }
+
+    func sync() {
+        removeExpiredSnapshotsIfNeeded()
+        #if CAPTURE_CLOUDKIT
+        guard canWrite, let cloud, syncTask == nil else { return }
+        let snapshot = document
+        syncTask = Task {
+            do {
+                let merged = try await cloud.exchange(snapshot)
+                // A local save may have landed while the network roundtrip was in flight.
+                var latest = CaptureCloud.merge(document, with: merged)
+                // Keep a recoverable copy when another device deletes a record we still have locally.
+                let localRecords = Dictionary(document.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+                let remoteDeletes = latest.deletions.compactMap { deletion in
+                    localRecords[deletion.id].map { DeletedCapture(record: $0, deletedAt: deletion.updatedAt) }
+                }
+                let tombstones = Set(latest.deletions.map(\.identity))
+                let kept = (document.recentDeletions ?? []).filter {
+                    tombstones.contains(CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt))
+                } + remoteDeletes
+                latest.recentDeletions = kept.isEmpty ? nil : kept
+                if latest != document {
+                    commit(latest, requestSync: false)
+                }
+            } catch {
+                // Local reads and writes continue while the account or network is unavailable.
+            }
+            syncTask = nil
+            if changesWhileSyncing {
+                changesWhileSyncing = false
+                sync()
+            }
+        }
+        #endif
+    }
+
+    @discardableResult
+    private func mutate(_ id: UUID, changes: (inout Capture) -> Void) -> Bool {
+        guard let index = document.records.firstIndex(where: { $0.id == id }) else { return false }
+        var next = document
+        let previous = next.records[index]
+        changes(&next.records[index])
+        guard previous != next.records[index] else { return true }
+        next.records[index].updatedAt = timestamp(after: previous.updatedAt)
+        return commit(next)
+    }
+
+    private func timestamp(after prior: Date) -> Date {
+        max(Date(), prior.addingTimeInterval(0.001))
+    }
+
+    #if os(macOS)
+    func saveAutomaticTranscript(_ text: String, recordings: [URL], for id: UUID) -> Bool {
+        let transcript = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let consumed = Set(recordings)
+        guard !transcript.isEmpty, !consumed.isEmpty,
+              let record = records.first(where: { $0.id == id }),
+              case .files(let files) = record.attachment, consumed.isSubset(of: Set(files)) else { return false }
+        let remaining = files.filter { !consumed.contains($0) }
+        func append(to body: String) -> String {
+            let content = body.trimmingCharacters(in: .whitespacesAndNewlines)
+            if content.isEmpty { return transcript }
+            if content == transcript || content.hasSuffix("\n\n" + transcript) { return body }
+            return body + "\n\n" + transcript
+        }
+        return mutate(id) { capture in
+            if record.kind == .task {
+                capture.taskMarkdown = append(to: record.taskMarkdown ?? "")
+            } else {
+                capture.noteTitle = record.noteTitle ?? record.capturedNoteTitle
+                    ?? transcript.split(whereSeparator: \.isNewline).first.map { String($0.prefix(60)) }
+                capture.noteMarkdown = append(to: record.noteBody)
+                if capture.quickMemoText != nil { capture.quickMemoText = Capture.memoEditorText(title: capture.noteTitle, body: capture.noteBody) }
+            }
+            capture.attachment = remaining.isEmpty ? nil : .files(remaining)
+            if var receipt = capture.feishuMedia {
+                for index in receipt.items.indices where receipt.items[index].localURL.map(consumed.contains) == true {
+                    receipt.items[index].localURL = nil
+                    receipt.items[index].lastError = nil
+                    receipt.items[index].transcribed = true
+                }
+                capture.feishuMedia = receipt
+            }
+        }
+    }
+
+    func applyIdeaSortAudio(_ changes: [IdeaSortAudioChange], restoring: Bool = false) -> Bool {
+        guard !changes.isEmpty else { return true }
+        let byID = Dictionary(uniqueKeysWithValues: changes.map { ($0.id, $0) })
+        var next = document
+        for index in next.records.indices {
+            let record = next.records[index]
+            guard record.category == .idea, let change = byID[record.id] else { continue }
+            let transcriptInNote = change.storesTranscriptInNote == true
+            let transcribedText = transcriptInNote ? change.originalText : change.transcript
+            let transcribedNote = transcriptInNote ? change.transcript : change.originalNoteMarkdown
+            let expectedText = restoring ? transcribedText : change.originalText
+            let expectedAttachment = restoring ? change.remainingAttachment : change.originalAttachment
+            let expectedNote = restoring ? transcribedNote : change.originalNoteMarkdown
+            let newText = restoring ? change.originalText : transcribedText
+            let newAttachment = restoring ? change.originalAttachment : change.remainingAttachment
+            let newNote = restoring ? change.originalNoteMarkdown : transcribedNote
+            if record.text == newText, record.attachment == newAttachment, record.noteMarkdown == newNote { continue }
+            guard record.text == expectedText, record.attachment == expectedAttachment, record.noteMarkdown == expectedNote else {
+                if restoring { continue }
+                return false
+            }
+            next.records[index].text = newText
+            next.records[index].attachment = newAttachment
+            next.records[index].noteMarkdown = newNote
+            next.records[index].updatedAt = timestamp(after: record.updatedAt)
+        }
+        return next == document || commit(next)
+    }
+    #endif
+
+    private func load() {
+        do {
+            let data = try Data(contentsOf: fileURL)
+            let decoder = JSONDecoder()
+            if let current = try? decoder.decode(CaptureDocument.self, from: data) {
+                document = current
+            } else {
+                document.records = try decoder.decode([Capture].self, from: data)
+            }
+            document.retainCollectionHistory()
+            records = sortedRecords(document.records)
+            recentlyDeleted = sortedDeletions(document)
+            canWrite = true
+            removeExpiredSnapshotsIfNeeded()
+        } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
+            canWrite = true
+        } catch {
+            errorMessage = "读取本地收件箱失败。原有文件仍保留在设备上。"
+        }
+    }
+
+    @discardableResult
+    private func commit(_ next: CaptureDocument, requestSync: Bool = true, purgedSnapshots: [DeletedCapture] = []) -> Bool {
+        guard canWrite else {
+            errorMessage = "收件箱读取失败，请重新打开应用后再试。"
+            return false
+        }
+
+        var next = next
+        next.retainCollectionHistory()
+        let now = Date()
+        let expired = (next.recentDeletions ?? []).filter { $0.expiresAt <= now }
+        let retained = (next.recentDeletions ?? []).filter { $0.expiresAt > now }
+        next.recentDeletions = retained.isEmpty ? nil : retained
+        do {
+            try FileManager.default.createDirectory(
+                at: fileURL.deletingLastPathComponent(),
+                withIntermediateDirectories: true,
+                attributes: [.posixPermissions: 0o700]
+            )
+            let encoder = JSONEncoder()
+            encoder.outputFormatting = .withoutEscapingSlashes
+            try encoder.encode(next).write(to: fileURL, options: .atomic)
+            let trashChanged = document.recentDeletions != next.recentDeletions
+            document = next
+            records = sortedRecords(next.records)
+            if trashChanged {
+                recentlyDeleted = sortedDeletions(next)
+                let recoverable = Set(recentlyDeleted.map { CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt) })
+                for index in deletionHistory.indices {
+                    deletionHistory[index].tombstones.removeAll { !recoverable.contains($0) }
+                }
+                deletionHistory.removeAll { $0.tombstones.isEmpty }
+                if let undoDeletion, !undoDeletion.ids.isSubset(of: Set(recentlyDeleted.map(\.id))) {
+                    dismissUndoNotice(undoDeletion)
+                }
+            }
+            if let undo = attachmentRemovalUndo,
+               !next.records.contains(where: { $0.id == undo.recordID && $0.attachment == undo.remainingAttachment }) {
+                attachmentRemovalUndo = nil
+            }
+            if let notice = undoCompletion, !next.records.contains(where: { isCompletion($0, matching: notice) }) {
+                dismissCompletionUndo()
+            }
+            if errorMessage != nil { errorMessage = nil }
+            if !removeUnreferencedTrashFiles(in: purgedSnapshots + expired, keeping: next) {
+                errorMessage = "记录已彻底删除，但部分本地附件未能清理。"
+            }
+            if requestSync { onLocalSyncChange?() }
+            #if CAPTURE_CLOUDKIT
+            if requestSync {
+                if syncTask == nil {
+                    sync()
+                } else {
+                    changesWhileSyncing = true
+                }
+            }
+            #endif
+            return true
+        } catch {
+            errorMessage = "这次更改未保存到设备，请稍后再试。"
+            return false
+        }
+    }
+
+    private func sortedDeletions(_ data: CaptureDocument) -> [DeletedCapture] {
+        (data.recentDeletions ?? []).filter(\.isRecoverable).sorted { $0.deletedAt > $1.deletedAt }
+    }
+
+    func removeExpiredSnapshotsIfNeeded() {
+        if document.recentDeletions?.contains(where: { !$0.isRecoverable }) == true {
+            commit(document, requestSync: false)
+        }
+    }
+
+    private func removeUnreferencedTrashFiles(in snapshots: [DeletedCapture], keeping next: CaptureDocument) -> Bool {
+        guard !snapshots.isEmpty else { return true }
+        func files(of attachment: CaptureAttachment?) -> [URL] {
+            if case .files(let urls) = attachment { return urls }
+            return []
+        }
+        func files(of record: Capture) -> [URL] {
+            files(of: record.attachment) + (record.feishuMedia?.items.compactMap(\.localURL) ?? [])
+        }
+        func localPaths(_ urls: [URL]) -> Set<URL> {
+            Set(urls.filter(\.isFileURL).map { $0.resolvingSymlinksInPath().standardizedFileURL })
+        }
+        let candidates = localPaths(snapshots.flatMap { files(of: $0.record) })
+        guard !candidates.isEmpty else { return true }
+        let referenced = localPaths(next.records.flatMap { files(of: $0) } +
+                                    (next.recentDeletions ?? []).flatMap { files(of: $0.record) } +
+                                    files(of: attachmentRemovalUndo?.previousAttachment))
+        let home = localDirectory.resolvingSymlinksInPath().standardizedFileURL
+        let managedPrefixes = ["Attachments", "Imports/Feishu", "Imports/Flomo"].map { home.path + "/" + $0 + "/" }
+        let manager = FileManager.default
+        var removedAll = true
+        for url in candidates.subtracting(referenced) where managedPrefixes.contains(where: { url.path.hasPrefix($0) }) {
+            do {
+                let values = try url.resourceValues(forKeys: [.isRegularFileKey])
+                if values.isRegularFile == true { try manager.removeItem(at: url) }
+            } catch let error as CocoaError where error.code == .fileNoSuchFile || error.code == .fileReadNoSuchFile {
+                continue
+            } catch {
+                removedAll = false
+            }
+        }
+        return removedAll
+    }
+
+    private func sortedRecords(_ entries: [Capture]) -> [Capture] {
+        entries.sorted {
+            if $0.createdAt == $1.createdAt {
+                return $0.id.uuidString < $1.id.uuidString
+            }
+            return $0.createdAt > $1.createdAt
+        }
+    }
+
+    private func webLink(_ url: URL?) -> URL? {
+        guard let url, let scheme = url.scheme?.lowercased(),
+              ["https", "http"].contains(scheme), let host = url.host, !host.isEmpty
+        else { return nil }
+        return url
+    }
+}
+
+extension Capture {
+    // Excerpts can be identical even when full notes or their attachments differ.
+    func sameFilingContent(as other: Capture) -> Bool {
+        guard category == other.category, attachment == nil, other.attachment == nil,
+              feishuMedia == nil, other.feishuMedia == nil, link == other.link else { return false }
+        return text == other.text && noteTitle == other.noteTitle && noteMarkdown == other.noteMarkdown &&
+            quickMemoText == other.quickMemoText && collectionNote == other.collectionNote && taskMarkdown == other.taskMarkdown
+    }
+}
+
+// A preview is read-only. A confirmed batch and its inverse each write one document.
+// Undo is local to the device that performed the action, like the other inbox receipts.
+enum FilingDecision: Hashable {
+    case topic(String), task, trash(keeping: UUID)
+}
+
+struct FilingReceipt {
+    let id = UUID()
+    let category: CaptureCategory
+    let assignments: [UUID: CaptureTopicAssignment]
+    let conversions: [UUID: Capture]
+    let stamps: [UUID: Date]
+    var count: Int { assignments.count + stamps.count }
+}
+
+extension CaptureStore {
+    @discardableResult
+    func filePreview(_ decisions: [UUID: FilingDecision], category: CaptureCategory,
+                     preview: [UUID: Capture], catalog: CaptureBrowseCatalog) -> Bool {
+        guard category == .idea || category == .collection, !decisions.isEmpty else { return false }
+        let indexes = Dictionary(uniqueKeysWithValues: document.records.indices.map { (document.records[$0].id, $0) })
+        func unchanged(_ id: UUID) -> Bool {
+            guard let index = indexes[id], let original = preview[id] else { return false }
+            let current = document.records[index]
+            return current.category == category && current.updatedAt == original.updatedAt &&
+                current.topicAssignment == original.topicAssignment && catalog.topicID(for: current) == nil
+        }
+        var next = document
+        var assignments: [UUID: CaptureTopicAssignment] = [:]
+        var conversions: [UUID: Capture] = [:]
+        var stamps: [UUID: Date] = [:]
+        var removed = Set<UUID>()
+        let batch = UUID()
+        for (id, decision) in decisions {
+            guard unchanged(id), let index = indexes[id] else {
+                errorMessage = "记录已修改、归类或移除。整批未执行，请重新预览。"
+                return false
+            }
+            let original = document.records[index]
+            switch decision {
+            case .topic(let topic):
+                guard catalog.containsTopic(topic, in: category) else {
+                    errorMessage = "目标分类已变化。整批未执行，请重新预览。"
+                    return false
+                }
+                let previous = max(original.topicAssignment?.changedAt ?? .distantPast,
+                                   catalog.membershipDates?[category.rawValue]?[id.uuidString] ?? .distantPast)
+                let assignment = CaptureTopicAssignment(category: category, topicID: topic, changedAt: timestamp(after: previous))
+                next.records[index].topicAssignment = assignment
+                assignments[id] = assignment
+            case .task:
+                conversions[id] = original
+                next.records[index].changeCategory(to: .task)
+                let stamp = timestamp(after: original.updatedAt)
+                next.records[index].updatedAt = stamp
+                next.records[index].topicAssignment = .init(category: .task, topicID: nil, changedAt: stamp)
+                next.records[index].dueDateIsManual = true
+                stamps[id] = stamp
+            case .trash(let keep):
+                guard id != keep, unchanged(keep), let other = preview[keep], original.sameFilingContent(as: other), decisions[keep].map({ if case .trash = $0 { return false }; return true }) ?? true else {
+                    errorMessage = "请保留至少一条原记录。若对照记录已变化，请重新预览。"
+                    return false
+                }
+                let stamp = timestamp(after: original.updatedAt)
+                removed.insert(id)
+                stamps[id] = stamp
+                next.deletions.append(.init(id: id, updatedAt: stamp))
+                if next.recentDeletions == nil { next.recentDeletions = [] }
+                next.recentDeletions?.append(.init(record: original, deletedAt: stamp, batchID: batch))
+            }
+        }
+        next.records.removeAll { removed.contains($0.id) }
+        guard commit(next) else { return false }
+        filingReceipts[category] = FilingReceipt(category: category, assignments: assignments, conversions: conversions, stamps: stamps)
+        return true
+    }
+
+    @discardableResult
+    func undoFiling(_ receipt: FilingReceipt, catalog: CaptureBrowseCatalog) -> Bool {
+        guard filingReceipts[receipt.category]?.id == receipt.id else { return false }
+        var next = document
+        let indexes = Dictionary(uniqueKeysWithValues: next.records.indices.map { (next.records[$0].id, $0) })
+        func conflict() -> Bool {
+            errorMessage = "这批记录中有内容已被再次处理，未覆盖后续修改。"
+            return false
+        }
+        for (id, assignment) in receipt.assignments {
+            guard let index = indexes[id], next.records[index].category == receipt.category,
+                  next.records[index].topicAssignment == assignment,
+                  catalog.topicID(for: next.records[index]) == assignment.topicID,
+                  (catalog.membershipDates?[receipt.category.rawValue]?[id.uuidString] ?? .distantPast) <= assignment.changedAt else { return conflict() }
+            next.records[index].topicAssignment = .init(category: receipt.category, topicID: nil, changedAt: timestamp(after: assignment.changedAt))
+        }
+        var restored = Set<UUID>()
+        for (id, stamp) in receipt.stamps {
+            if var original = receipt.conversions[id] {
+                guard let index = indexes[id], next.records[index].category == .task,
+                      next.records[index].updatedAt == stamp, catalog.topicID(for: next.records[index]) == nil,
+                      catalog.topicID(for: original) == nil else { return conflict() }
+                original.updatedAt = timestamp(after: stamp)
+                original.attachment = next.records[index].attachment
+                original.feishuMedia = next.records[index].feishuMedia
+                next.records[index] = original
+            } else {
+                guard indexes[id] == nil,
+                      let deleted = next.recentDeletions?.first(where: { $0.id == id && $0.deletedAt == stamp && $0.isRecoverable }),
+                      next.deletions.contains(where: { $0.id == id && $0.updatedAt == stamp }) else { return conflict() }
+                var original = deleted.record
+                original.updatedAt = timestamp(after: stamp)
+                next.records.append(original)
+                restored.insert(id)
+            }
+        }
+        next.deletions.removeAll { restored.contains($0.id) }
+        next.recentDeletions?.removeAll { restored.contains($0.id) }
+        guard commit(next) else { return false }
+        filingReceipts[receipt.category] = nil
+        return true
+    }
+}
+
+/// Three-way edits use the version the user actually opened. Never inject conflict
+/// markers into Markdown, where they would become part of the rendered document.
+enum CaptureEdits {
+    private struct Change: Equatable {
+        let range: Range<Int>
+        let replacement: [String]
+    }
+
+    private static func changes(from old: [String], to new: [String]) -> [Change] {
+        let difference = new.difference(from: old)
+        var removed = Set<Int>(), inserted = Set<Int>()
+        for change in difference {
+            switch change {
+            case .remove(let i, _, _): removed.insert(i)
+            case .insert(let j, _, _): inserted.insert(j)
+            }
+        }
+        var result: [Change] = []
+        var i = 0, j = 0
+        while i < old.count || j < new.count {
+            let start = i, offset = j
+            while removed.contains(i) { i += 1 }
+            while inserted.contains(j) { j += 1 }
+            if start == i && offset == j {
+                i += 1
+                j += 1
+            } else {
+                result.append(Change(range: start..<i, replacement: Array(new[offset..<j])))
+            }
+        }
+        return result
+    }
+
+    static func text(base: String, local: String, remote: String) -> String? {
+        if local == base || local == remote { return remote }
+        if remote == base { return local }
+        // Bound the worst case for a large paste on the editor's main thread.
+        let documents = [base, local, remote]
+        guard documents.allSatisfy({ $0.utf8.count <= 256_000 }) else { return nil }
+        let lines = documents.map { $0.components(separatedBy: "\n") }
+        guard lines.allSatisfy({ $0.count <= 1500 }) else { return nil }
+        var edits = changes(from: lines[0], to: lines[2])
+        for edit in changes(from: lines[0], to: lines[1]) {
+            if edits.contains(edit) { continue }
+            if let index = edits.firstIndex(where: { $0.range == edit.range && edit.range.isEmpty }) {
+                // Both appended lines at the end. Preserve their order within each branch.
+                guard edit.range.lowerBound == lines[0].count else { return nil }
+                let other = edits[index].replacement
+                if other.starts(with: edit.replacement) { continue }
+                edits[index] = Change(range: edit.range, replacement: edit.replacement.starts(with: other)
+                    ? edit.replacement : other + edit.replacement)
+            } else {
+                edits.append(edit)
+            }
+        }
+        edits.sort { ($0.range.lowerBound, $0.range.upperBound) < ($1.range.lowerBound, $1.range.upperBound) }
+        var result: [String] = []
+        var cursor = 0
+        for edit in edits {
+            guard edit.range.lowerBound >= cursor else { return nil }
+            result += lines[0][cursor..<edit.range.lowerBound]
+            result += edit.replacement
+            cursor = edit.range.upperBound
+        }
+        result += lines[0][cursor...]
+        return result.joined(separator: "\n")
+    }
+
+    enum Conflict: Error { case overlappingEdits }
+
+    static func files(base: CaptureAttachment?, local: CaptureAttachment?, remote: CaptureAttachment?) throws -> CaptureAttachment? {
+        if local == base || local == remote { return remote }
+        if remote == base { return local }
+        guard case .files(let lhs) = local, case .files(let rhs) = remote else { throw Conflict.overlappingEdits }
+        var original: [URL] = []
+        if let base {
+            guard case .files(let urls) = base else { throw Conflict.overlappingEdits }
+            original = urls
+        }
+        guard lhs.starts(with: original), rhs.starts(with: original) else { throw Conflict.overlappingEdits }
+        var seen = Set(rhs)
+        return .files(rhs + lhs.dropFirst(original.count).filter { seen.insert($0).inserted })
+    }
+
+    static func combine(base: Capture, local: Capture, remote: Capture) -> Capture? {
+        guard base.id == local.id, base.id == remote.id else { return nil }
+        if local == base || local == remote { return remote }
+        if remote == base { return local }
+        guard local.category == base.category, remote.category == base.category else { return nil }
+        var result = remote
+        var conflict = false
+        func apply<T: Equatable>(_ key: WritableKeyPath<Capture, T>) {
+            let before = base[keyPath: key], value = local[keyPath: key]
+            guard value != before, value != remote[keyPath: key] else { return }
+            if remote[keyPath: key] != before { conflict = true }
+            result[keyPath: key] = value
+        }
+        func body(_ key: WritableKeyPath<Capture, String?>) {
+            let before = base[keyPath: key], lhs = local[keyPath: key], rhs = remote[keyPath: key]
+            guard lhs != before, lhs != rhs else { return }
+            if rhs == before { result[keyPath: key] = lhs; return }
+            guard let merged = text(base: before ?? "", local: lhs ?? "", remote: rhs ?? "") else {
+                conflict = true
+                return
+            }
+            result[keyPath: key] = merged
+        }
+        do { result.attachment = try files(base: base.attachment, local: local.attachment, remote: remote.attachment) }
+        catch { return nil }
+        if base.category == .idea && (local.quickMemoText != nil || remote.quickMemoText != nil) {
+            // A detail pane can edit the split fields before CaptureStore has
+            // mirrored them back into quickMemoText.
+            let splitChanged = local.quickMemoText == base.quickMemoText &&
+                (local.noteTitle != base.noteTitle || local.noteBody != base.noteBody)
+            let edited = splitChanged ? Capture.memoEditorText(title: local.noteTitle, body: local.noteBody) : local.unifiedNoteText
+            guard let source = text(base: base.unifiedNoteText, local: edited,
+                                    remote: remote.unifiedNoteText) else { return nil }
+            if source != remote.unifiedNoteText {
+                let split = CaptureMarkdown.titleAndBody(source)
+                let plain = source.trimmingCharacters(in: .whitespacesAndNewlines)
+                result.text = split?.title ?? (plain.isEmpty ? result.attachment?.title ?? "新笔记" : plain)
+                result.noteTitle = result.text
+                result.noteMarkdown = split?.markdown ?? ""
+                result.quickMemoText = source
+                result.link = CaptureClassifier.classify(source, capturedAt: base.createdAt).link
+            }
+        } else {
+            apply(\.text)
+            apply(\.link)
+            apply(\.noteTitle)
+            body(\.taskMarkdown)
+            body(\.noteMarkdown)
+            body(\.collectionNote)
+        }
+        apply(\.kind)
+        apply(\.feishuMedia)
+        apply(\.originalTaskInput)
+        apply(\.completed)
+        apply(\.taskCompletedAt)
+        apply(\.recurringTaskSuccessorID)
+        apply(\.archivedTaskStatus)
+        apply(\.inheritedTaskTopicID)
+        if TaskSchedule(local) != TaskSchedule(base), TaskSchedule(remote) != TaskSchedule(base),
+           TaskSchedule(local) != TaskSchedule(remote) { return nil }
+        apply(\.dueDate)
+        apply(\.dueDateIsManual)
+        apply(\.manualPrecision)
+        apply(\.taskRecurrence)
+        apply(\.taskRecurrenceAnchor)
+        return conflict ? nil : result
+    }
+
+    static func copy(of record: Capture, id: UUID = UUID(), date: Date = Date()) -> Capture {
+        let source = record.category == .idea ? record.unifiedNoteText :
+            Capture.memoEditorText(title: record.kind == .task ? record.text : record.noteTitle ?? record.capturedNoteTitle,
+                                   body: record.kind == .task ? record.taskMarkdown ?? "" : record.noteBody)
+        let label = (record.kind == .task ? record.taskDisplayTitle : record.noteTitle ?? record.capturedNoteTitle ?? "未命名")
+        let firstLine = String(label.prefix(while: { !$0.isNewline }).prefix(80))
+        let titleLine = firstLine + "（编辑副本）"
+        var lines = [titleLine]
+        if record.category != .idea, !firstLine.isEmpty, source.hasPrefix(firstLine + "\n") {
+            lines.append(String(source.dropFirst(firstLine.count + 1)))
+        } else if source != firstLine {
+            lines.append(source)
+        }
+        if let url = record.link?.absoluteString, !source.contains(url) { lines.append(url) }
+        let title = lines[0]
+        return Capture(id: id, text: title, kind: .inbox, link: record.link, createdAt: date,
+                       dueDate: nil, completed: false, updatedAt: date, attachment: record.attachment,
+                       noteTitle: title, noteMarkdown: lines.dropFirst().joined(separator: "\n"),
+                       quickMemoText: lines.joined(separator: "\n"))
+    }
+}

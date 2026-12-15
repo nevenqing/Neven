@@ -1,0 +1,77 @@
+import Foundation
+
+/// The extension stages material in its own directory and publishes one ready
+/// directory with an atomic rename. Only the main app edits captures.json.
+struct SharedCapture: Codable, Sendable {
+    var id = UUID()
+    var date = Date()
+    var fragments: [String] = []
+    var urls: [URL] = []
+    var filenames: [String] = []
+    var note = ""
+    var destination: CaptureCategory?
+
+    static func folder() throws -> URL {
+        guard let base = FileManager.default.containerURL(
+            forSecurityApplicationGroupIdentifier: "group.com.neven.suishouinbox.ios.capture"
+        ) else { throw CocoaError(.fileWriteNoPermission) }
+        let root = base.appendingPathComponent("Inbox", isDirectory: true)
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        return root
+    }
+
+    mutating func append(_ fragment: String) {
+        let value = fragment.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !value.isEmpty, !fragments.contains(value) { fragments.append(value) }
+    }
+
+    mutating func append(_ url: URL) {
+        guard ["http","https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil else { return }
+        if !urls.contains(url) { urls.append(url) }
+    }
+
+    var link: URL? { urls.first ?? CaptureClassifier.foundLink(in: fragments.joined(separator: "\n")) }
+    var text: String {
+        var parts = fragments
+        for url in urls where !parts.contains(where: { $0.contains(url.absoluteString) }) {
+            parts.append(url.absoluteString)
+        }
+        let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        if !extra.isEmpty { parts.append(extra) }
+        return parts.isEmpty ? filenames.joined(separator: "、") : parts.joined(separator: "\n\n")
+    }
+
+    var category: CaptureCategory {
+        if let destination { return destination }
+        if let keyword = CaptureClassifier.leadingEntryKeyword(in: text) {
+            return CaptureCategory(kind: keyword.kind)
+        }
+        if !filenames.isEmpty || link != nil { return .collection }
+        let kind = CaptureClassifier.classify(text, capturedAt: date).kind
+        return kind == .inbox ? .memo : CaptureCategory(kind: kind)
+    }
+
+    func publish(in root: URL) throws {
+        guard !fragments.isEmpty || !urls.isEmpty || !filenames.isEmpty else { throw CocoaError(.fileReadCorruptFile) }
+        let stage = staging(in: root)
+        try FileManager.default.createDirectory(at: stage, withIntermediateDirectories: true)
+        try JSONEncoder().encode(self).write(to: stage.appendingPathComponent("share.json"), options: .atomic)
+        try FileManager.default.moveItem(at: stage, to: root.appendingPathComponent(id.uuidString, isDirectory: true))
+    }
+
+    func staging(in root: URL) -> URL { root.appendingPathComponent(".staging-" + id.uuidString, isDirectory: true) }
+
+    func files(in directory: URL) throws -> [URL] {
+        try filenames.enumerated().map { index, name in
+            guard !name.isEmpty, name != ".", name != "..", !name.contains("/"), !name.utf8.contains(0)
+            else { throw CocoaError(.fileReadInvalidFileName) }
+            let file = directory.appendingPathComponent(String(index)).appendingPathComponent(name)
+            guard file.resolvingSymlinksInPath().deletingLastPathComponent().deletingLastPathComponent().path ==
+                    directory.resolvingSymlinksInPath().path,
+                  try file.resourceValues(forKeys: [.isRegularFileKey]).isRegularFile == true else {
+                throw CocoaError(.fileReadCorruptFile)
+            }
+            return file
+        }
+    }
+}

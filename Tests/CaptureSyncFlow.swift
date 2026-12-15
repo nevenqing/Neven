@@ -1,0 +1,816 @@
+import Foundation
+
+@MainActor
+private struct Device {
+    let store: CaptureStore
+    let exchange: CaptureFolderExchange
+    var document: CaptureDocument { store.folderSyncDocument! }
+    var snapshot: URL {
+        CaptureFolderExchange.snapshotDirectory(in: exchange.folder)
+            .appendingPathComponent("records-\(exchange.deviceID.uuidString).json")
+    }
+
+    init(_ root: URL, _ name: String) {
+        let local = root.appendingPathComponent(name)
+        store = CaptureStore(fileURL: local.appendingPathComponent("captures.json"))
+        exchange = CaptureFolderExchange(folder: root.appendingPathComponent("shared"),
+                                         localDirectory: local, deviceID: UUID())
+    }
+
+    @discardableResult
+    func sync(_ catalog: CaptureBrowseCatalog? = nil, duringRead: () -> Void = {}) throws -> CaptureBrowseCatalog? {
+        let base = document
+        let result = try exchange.exchange(base, localBrowseCatalog: catalog)
+        duringRead()
+        let applied = try store.applyFolderSync(result.document, since: base)
+        precondition(applied)
+        return result.browseCatalog
+    }
+}
+
+@main @MainActor
+struct CaptureSyncFlow {
+    static func concurrentEdits(_ root: URL) throws {
+        let mac = Device(root, "desktop"), phone = Device(root, "phone")
+        let body = "- 甲\n- 乙\n\n|A|B|\n|---|---|\n|1|2|\n"
+        let a = body.replacingOccurrences(of: "甲", with: "**甲**")
+        let b = body.replacingOccurrences(of: "|1|", with: "|3|")
+        let expected = a.replacingOccurrences(of: "|1|", with: "|3|")
+        precondition(CaptureEdits.text(base: body, local: a, remote: b) == expected)
+        precondition(CaptureEdits.text(base: body, local: a, remote: a) == a)
+        precondition(CaptureEdits.text(base: body, local: a, remote: "- 丙\n" + body.dropFirst(4)) == nil)
+        precondition(CaptureEdits.text(base: "a", local: "a\nb", remote: "a\nc") == "a\nc\nb")
+        precondition(CaptureEdits.text(base: "a\nb\nc", local: "a\nc", remote: "a\nB\nc") == nil)
+        let x = root.appendingPathComponent("x"), y = root.appendingPathComponent("y")
+        let files = try CaptureEdits.files(base: nil, local: .files([x]), remote: .files([y]))
+        precondition(files == .files([y, x]))
+        let task = mac.store.add("清单", kindOverride: .task, formattedBody: ("清单", body))!
+        func read(_ device: Device) -> Capture { device.store.records.first { $0.id == task.id }! }
+        try mac.sync()
+        try phone.sync()
+        precondition(mac.store.setTaskMarkdown(a, for: task.id))
+        precondition(phone.store.setTaskMarkdown(b, for: task.id))
+        try mac.sync()
+        try phone.sync()
+        try mac.sync()
+        precondition(read(phone).taskMarkdown == expected && read(mac) == read(phone))
+        precondition(phone.store.setTaskMarkdown("手机", for: task.id))
+        precondition(mac.store.setTaskMarkdown("电脑", for: task.id))
+        try phone.sync()
+        try mac.sync()
+        try phone.sync()
+        try mac.sync()
+        for device in [mac, phone] {
+            let copies = device.store.records.filter { $0.category == .idea }
+            precondition(copies.count == 1 && copies[0].unifiedNoteText.contains("手机"))
+            precondition(copies[0].dueDate == nil && read(device).taskMarkdown == "电脑")
+        }
+        precondition(mac.store.setTaskMarkdown(body, for: task.id))
+        try mac.sync()
+        try phone.sync()
+        precondition(mac.store.setTaskMarkdown(b, for: task.id))
+        try mac.sync()
+        try phone.sync(duringRead: { precondition(phone.store.setTaskMarkdown(a, for: task.id)) })
+        precondition(read(phone).taskMarkdown == expected)
+        try phone.sync()
+        try mac.sync()
+        precondition(read(mac).taskMarkdown == expected && mac.store.records.count == 2)
+        // Simulate two iCloud replicas that cannot see each other's writes
+        // until *after* both have published locally. Use only the test folder.
+        precondition(mac.store.setTaskMarkdown(body, for: task.id))
+        try mac.sync()
+        try phone.sync()
+        try mac.sync()
+        let before = try Data(contentsOf: mac.snapshot)
+        precondition(mac.store.setTaskMarkdown(a, for: task.id))
+        precondition(phone.store.setTaskMarkdown(b, for: task.id))
+        try mac.sync()
+        let isolated = try Data(contentsOf: mac.snapshot)
+        try before.write(to: mac.snapshot, options: .atomic)
+        try phone.sync()
+        try phone.sync()
+        try isolated.write(to: mac.snapshot, options: .atomic)
+        try mac.sync()
+        try phone.sync()
+        try mac.sync()
+        precondition(read(mac).taskMarkdown == expected && read(phone) == read(mac))
+        precondition(mac.store.records.count == 2)
+        for device in [mac, phone] {
+            let files = try FileManager.default.contentsOfDirectory(atPath: device.store.localDirectory.path)
+            precondition(!files.contains(where: { $0.hasPrefix("edit-bases-") }))
+        }
+        for kind in [CaptureKind.thought, .article] {
+            let source = "并行记录\n" + body
+            let note = phone.store.add("并行记录", kindOverride: kind, formattedBody: ("并行记录", body),
+                                       quickMemoText: kind == .thought ? source : nil)!
+            try phone.sync()
+            try mac.sync()
+            func save(_ device: Device, _ markdown: String) {
+                var local = device.store.records.first { $0.id == note.id }!
+                local.noteMarkdown = markdown
+                if kind == .thought {
+                    local.quickMemoText = "并行记录\n" + markdown
+                    local.updatedAt = local.updatedAt.addingTimeInterval(1)
+                    precondition(device.store.saveQuickMemo(local))
+                } else {
+                    precondition(device.store.update(local))
+                }
+            }
+            save(mac, a)
+            save(phone, b)
+            try phone.sync()
+            try mac.sync()
+            try phone.sync()
+            for device in [mac, phone] {
+                let item = device.store.records.first { $0.id == note.id }!
+                precondition(item.category == note.category)
+                if kind == .thought { precondition(item.unifiedNoteText == "并行记录\n" + expected) }
+                else { precondition(item.noteBody == expected) }
+            }
+        }
+        var left = task, right = task
+        left.taskMarkdown = a
+        right.completed = true
+        right.taskCompletedAt = Date()
+        right.attachment = .files([x])
+        let combined = CaptureEdits.combine(base: task, local: left, remote: right)
+        precondition(combined?.taskMarkdown == a && combined?.completed == true && combined?.attachment == right.attachment)
+        right.taskMarkdown = body.replacingOccurrences(of: "甲", with: "不同改动")
+        precondition(CaptureEdits.combine(base: task, local: left, remote: right) == nil)
+        print("PASS notes, favorites, simultaneous completion, attachment and description changes")
+        print("PASS delayed iCloud snapshot delivery after two independent offline writes")
+        print("PASS concurrent Markdown edits, conflict copy, files, replay and edits during exchange")
+    }
+
+    static func diarySync(_ root: URL) throws {
+        let phone = Device(root, "phone")
+        let mac = Device(root, "mac")
+        let item = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: "2026-12-12", section: "生活", minute: 602, sentence: "晚饭后散步。")
+        let suite = UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        prefs.set(Data(), forKey: "recordsSync.folderBookmark")
+        let local = CaptureFolderSync(store: phone.store, preferences: prefs)
+        try local.appendDiary(item)
+        try local.appendDiary(item)
+        let reopened = CaptureFolderSync(store: phone.store, preferences: prefs)
+        precondition(reopened.pendingDiary == [item])
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, diaryAdditions: reopened.pendingDiary)
+        // Reloading a phone without a queue must not clear an unacknowledged contribution.
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil)
+        let result = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
+        precondition(result.diaryAdditions == [item])
+        var catalog = CaptureBrowseCatalog()
+        catalog.diary = [item.day: [item.line], "2026-12-11": []]
+        catalog.diaryStatus = ["2026-12-11": .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: "2026-12-10")]
+        catalog.diaryReceipts = [item.id]
+        try mac.sync(catalog)
+        let received = try phone.sync()
+        precondition(received?.diaryStatus == catalog.diaryStatus && received?.diary?["2026-12-11"]?.isEmpty == true)
+        precondition(received?.diaryReceipts == [item.id] && received?.diary?[item.day] == [item.line])
+        let cleared = try mac.exchange.exchange(mac.document, localBrowseCatalog: catalog)
+        precondition(cleared.diaryAdditions.isEmpty)
+        print("PASS persistent mobile journal queue, delivery, and acknowledgement")
+    }
+
+    static func liveDiarySync(_ root: URL) async throws {
+        let one = UUID().uuidString, two = UUID().uuidString
+        let first = UserDefaults(suiteName: one)!, second = UserDefaults(suiteName: two)!
+        defer { first.removePersistentDomain(forName: one); second.removePersistentDomain(forName: two) }
+        let a = Device(root, "mobile"), b = Device(root, "desktop")
+        let folder = a.exchange.folder
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let mobile = CaptureFolderSync(store: a.store, preferences: first)
+        var catalog = CaptureBrowseCatalog()
+        let desktop = CaptureFolderSync(store: b.store, preferences: second, localBrowseCatalog: { catalog })
+        let extra = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: "2026-12-10", section: "工作", minute: nil, sentence: "确认发布时间。")
+        var received = 0
+        desktop.acceptDiary = { item in
+            precondition(extra == item)
+            received += 1
+            catalog.diary = [item.day: [item.line], "2026-12-11": []]
+        catalog.diaryStatus = ["2026-12-11": .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: "2026-12-10")]
+            catalog.diaryReceipts = [item.id]
+            return true
+        }
+        mobile.connect(to: folder)
+        try mobile.appendDiary(extra)
+        await mobile.flushPendingChanges()
+        precondition(mobile.pendingDiary == [extra])
+        desktop.connect(to: folder)
+        await desktop.flushPendingChanges()
+        precondition(received == 1)
+        mobile.syncNow()
+        await mobile.flushPendingChanges()
+        precondition(mobile.browseCatalog?.diary?[extra.day] == [extra.line])
+        precondition(mobile.pendingDiary.isEmpty)
+        desktop.syncNow()
+        await desktop.flushPendingChanges()
+        precondition(received == 1)
+        let restarted = CaptureFolderSync(store: a.store, preferences: first)
+        precondition(restarted.pendingDiary.isEmpty && restarted.browseCatalog?.diary?[extra.day] == [extra.line])
+        mobile.disconnect()
+        desktop.disconnect()
+        print("PASS live diary synchronization with acknowledgements, cache reload and no duplicate")
+    }
+
+    static func main() async throws {
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        try concurrentEdits(root.appendingPathComponent("parallel"))
+        try diarySync(root.appendingPathComponent("diary"))
+        try await liveDiarySync(root.appendingPathComponent("diary-delivery"))
+        insightModes()
+        timeGroups()
+        try scheduledClocks(root.appendingPathComponent("clock"))
+        try sidebarSync(root.appendingPathComponent("sidebar"))
+        for category in [CaptureCategory.idea, .collection] {
+            try filing(root.appendingPathComponent("filing-" + category.rawValue), category: category)
+        }
+        let inputs = Device(root.appendingPathComponent("unfiled"), "test").store
+        let origins: [CaptureOrigin] = [.watchVoice, .phoneShare, .phoneInput, .phoneClipboard, .macClipboard, .macQuick]
+        for origin in origins {
+            for kind in [CaptureKind.thought, .article] where origin != .watchVoice || kind == .thought {
+                let item = inputs.add("测试录入 " + UUID().uuidString, kindOverride: kind,
+                                      quickMemoText: origin == .watchVoice ? "测试录音" : nil, origin: origin)!
+                let filter: InboxSmartFilter = kind == .thought ? .ideaUnsorted : .collectionUnsorted
+                precondition(item.category == filter.category && item.topicAssignment?.topicID == nil)
+                precondition(filter.matches(item, hasTopic: false, now: .now, calendar: .current))
+                precondition(!filter.matches(item, hasTopic: true, now: .now, calendar: .current))
+            }
+        }
+        print("PASS unfiled capture inputs")
+
+        try edits(root.appendingPathComponent("edits"))
+        try markdown(root.appendingPathComponent("markdown"))
+        try postpone(root.appendingPathComponent("postpone"))
+        try purgeLifetime(root.appendingPathComponent("purge"))
+        try attachments(root.appendingPathComponent("files"))
+        try images(root.appendingPathComponent("images"))
+        try await background(root.appendingPathComponent("background"))
+        print("CaptureSyncFlow passed")
+    }
+
+    static func filing(_ root: URL, category: CaptureCategory) throws {
+        let mac = Device(root, "mac"), phone = Device(root, "phone")
+        let note = category == .idea
+        let owner = note ? phone : mac
+        let peer = note ? mac : phone
+        let store = owner.store
+        let key = category.rawValue
+        let topic = key + "-work"
+        var catalog = CaptureBrowseCatalog(sections: [
+            key: [.ungrouped(in: category, items: [.init(id: topic, name: "工作")])]
+        ]).unifiedNotes
+        func exchange() throws {
+            try mac.sync(catalog)
+            try phone.sync()
+            try mac.sync(catalog)
+            try phone.sync()
+        }
+        func records(_ device: Device) -> [UUID: Capture] {
+            Dictionary(uniqueKeysWithValues: device.store.records.map { ($0.id, $0) })
+        }
+        let kind: CaptureKind = note ? .thought : .article
+        let filed = store.add("工作讨论", kindOverride: kind)!
+        let body = "- [ ] 核对 **方案**"
+        let action = store.add("确认方案", link: note ? nil : URL(string: "https://example.org/plan"),
+                               kindOverride: kind, formattedBody: ("确认方案", body),
+                               quickMemoText: note ? "确认方案\n" + body : nil,
+                               origin: note ? .watchVoice : .phoneShare)!
+        let keep = store.add("参考资料", kindOverride: kind)!
+        let duplicate = store.add("参考资料", kindOverride: kind)!
+        let unchecked = store.add("不参与整理", kindOverride: kind)!
+        try exchange()
+        let decisions: [UUID: FilingDecision] = [
+            filed.id: .topic(topic), action.id: .task, duplicate.id: .trash(keeping: keep.id)
+        ]
+        func reject(_ choices: [UUID: FilingDecision], _ preview: [UUID: Capture]) {
+            let before = owner.document
+            let revision = store.recordsRevision
+            precondition(!store.filePreview(choices, category: category, preview: preview, catalog: catalog))
+            precondition(store.recordsRevision == revision && owner.document == before)
+            precondition(store.recentlyDeleted.isEmpty && store.filingReceipts[category] == nil)
+            store.clearError()
+        }
+
+        // A remote edit to either a selected item or its unselected duplicate reference
+        // must invalidate the entire preview, even if the other two decisions are valid.
+        for id in [action.id, keep.id, duplicate.id, filed.id] {
+            let stale = records(owner)
+            var edited = records(peer)[id]!
+            edited.noteMarkdown = "另一端的补充：" + body
+            precondition(peer.store.update(edited))
+            try exchange()
+            reject(decisions, stale)
+        }
+        let preview = records(owner)
+        reject(decisions.merging([filed.id: .topic("missing")]) { _, new in new }, preview)
+        reject(decisions.merging([keep.id: .trash(keeping: duplicate.id)]) { _, new in new }, preview)
+        let revision = store.recordsRevision
+        precondition(store.filePreview(decisions, category: category, preview: preview, catalog: catalog))
+        let receipt = store.filingReceipts[category]!
+        precondition(store.recordsRevision == revision + 1 && receipt.count == decisions.count)
+        // Mirror the Mac adopting the filing assignment in its catalog.
+        catalog.memberships[key] = [filed.id.uuidString: topic]
+        catalog.membershipDates = [key: [filed.id.uuidString: receipt.assignments[filed.id]!.changedAt]]
+        try exchange()
+        for device in [owner, peer] {
+            let saved = records(device)
+            precondition(catalog.topicID(for: saved[filed.id]!) == topic)
+            precondition(saved[action.id]?.category == .task && saved[action.id]?.taskMarkdown == preview[action.id]?.noteMarkdown)
+            precondition(saved[duplicate.id] == nil && device.store.recentlyDeleted.first?.record == preview[duplicate.id])
+            precondition(device.document.deletions.map(\.id) == [duplicate.id] && device.document.recentDeletions == nil)
+            precondition(saved[keep.id] == preview[keep.id] && saved[unchecked.id] == unchecked)
+        }
+        let beforeUndo = store.recordsRevision
+        precondition(store.undoFiling(receipt, catalog: catalog))
+        precondition(store.recordsRevision == beforeUndo + 1 && store.filingReceipts[category] == nil)
+        precondition(!store.undoFiling(receipt, catalog: catalog))
+        try exchange()
+        for device in [owner, peer] {
+            let restored = records(device)
+            precondition(restored.count == preview.count && device.document.deletions.isEmpty && device.store.recentlyDeleted.isEmpty)
+            for (id, original) in preview {
+                var item = restored[id]!
+                precondition(catalog.topicID(for: item) == nil)
+                // Only conflict-resolution clocks and the explicit removal of a topic differ.
+                item.updatedAt = original.updatedAt
+                if id == filed.id { item.topicAssignment = nil }
+                precondition(item == original)
+            }
+        }
+
+        // A later task edit must block the whole undo, including unfiling and restoring trash.
+        precondition(store.filePreview(decisions, category: category, preview: records(owner), catalog: catalog))
+        let next = store.filingReceipts[category]!
+        try exchange()
+        precondition(peer.store.setTaskMarkdown("后续修改", for: action.id))
+        try exchange()
+        let beforeConflict = owner.document
+        precondition(!store.undoFiling(next, catalog: catalog) && owner.document == beforeConflict)
+        precondition(records(owner)[action.id]?.taskMarkdown == "后续修改" && store.wasDeleted(duplicate.id))
+        print("PASS \(key) mixed filing, stale preview, two-device sync, atomic undo and conflict protection")
+    }
+
+    static func sidebarSync(_ root: URL) throws {
+        let mac = Device(root, "mac"), phone = Device(root, "phone")
+        var catalog = CaptureBrowseCatalog().unifiedNotes
+        for kind in CaptureCategory.filingDestinations {
+            let key = kind.rawValue
+            var groups = catalog.sections[key]!
+            let overview = groups[0].id
+            let first = groups[0].items[0].id
+            let second = groups[0].items[1].id
+            groups += [.init(id: "a", name: "A", items: [.init(id: "x", name: "X")]),
+                       .init(id: "b", name: "B", items: [])]
+            catalog.sections[key] = groups
+            try mac.sync(catalog)
+            precondition(!SidebarOrder.move(first, section: "b", before: nil, in: &groups))
+            precondition(!SidebarOrder.move("x", section: overview, before: nil, in: &groups))
+            precondition(!SidebarOrder.move(overview, section: nil, before: nil, in: &groups))
+            precondition(SidebarOrder.move(second, section: overview, before: first, in: &groups))
+            precondition(SidebarOrder.move("b", section: nil, before: "a", in: &groups))
+            precondition(SidebarOrder.move("x", section: "b", before: nil, in: &groups))
+            let order = SidebarOrder(groups)
+            _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, mobileOrders: [key: order])
+            catalog.sections[key]?.append(.init(id: "c", name: "C", items: []))
+            catalog = try mac.sync(catalog)!.unifiedNotes
+            groups.append(.init(id: "c", name: "C", items: []))
+            precondition(catalog.sections[key] == groups)
+            precondition(SidebarOrder.move(first, section: overview, before: second, in: &groups))
+            catalog.mergeOrders([key: SidebarOrder(groups, after: order)])
+            try mac.sync(catalog)
+            let result = try phone.sync()?.unifiedNotes
+            precondition(result?.sections[key] == groups)
+        }
+        print("PASS phone → Mac → phone order, stale updates, concurrent additions and protected filters")
+    }
+
+    static func insightModes() {
+        let now = Date()
+        func sample(_ text: String, _ kind: CaptureKind = .thought) -> Capture {
+            Capture(id: UUID(), text: text, kind: kind, link: nil, createdAt: now, dueDate: nil, completed: false, updatedAt: now)
+        }
+        var catalog = CaptureBrowseCatalog().unifiedNotes
+        catalog.sections["idea", default: []].append(.init(id: "custom", name: "分区", items: [.init(id: "sample", name: "产品与设计")]))
+        let note = sample("产品设计 · 用手表语音快速记录")
+        let copy = sample(note.text)
+        let action = sample("明天联系产品经理")
+        var assigned = note
+        assigned.topicAssignment = .init(category: .idea, topicID: "sample", changedAt: now)
+        let organize = InsightAnalysis.build(.init(title: "待整理", category: .idea, filter: .ideaUnsorted,
+                                                  records: [copy, action, sample(action.text), assigned]),
+                                             catalog: catalog, examples: [assigned])
+        precondition(organize.input.entries.count == 3)
+        precondition(organize.output.choices[0].topic == 0 && organize.output.choices[0].confident)
+        precondition(organize.output.choices[1].actionable && !organize.output.choices[1].confident)
+        precondition(organize.output.choices[2].duplicate == 1 && !organize.output.choices[2].confident)
+        let long = String(repeating: "前言", count: 500)
+        precondition(!sample(long + "甲").sameFilingContent(as: sample(long + "乙")))
+        var attached = copy
+        attached.attachment = .image(Data([1]))
+        precondition(!note.sameFilingContent(as: attached))
+        let knowledge = InsightAnalysis.build(.init(title: "产品与设计", category: .idea, filter: nil,
+                                                   records: [note, sample("产品设计 · 手机录音交互")]), catalog: catalog, examples: [])
+        precondition(knowledge.input.mode == .knowledge && knowledge.output.sections.first?.references.count == 2)
+        var tasks = (1...5).map { sample("任务 " + String($0), .task) }
+        tasks[3].text = "紧急：提交方案"
+        tasks[4].completed = true
+        let priority = InsightAnalysis.build(.init(title: "今天", category: .task, filter: .taskToday, records: tasks),
+                                             catalog: catalog, examples: [])
+        precondition(priority.input.mode == .priority && priority.output.sections.count == 3)
+        precondition(priority.output.sections.first?.references == [3] && priority.input.entries.count == 4)
+        let days: [String: [CaptureBrowseCatalog.DiaryLine]] = [
+            "2026-12-11": [.init(id: UUID(), time: nil, section: "工作", sentence: "讨论产品设计", sources: ["微信"], supplemental: false)],
+            "2026-12-12": [.init(id: UUID(), time: nil, section: "工作", sentence: "复盘产品设计", sources: ["飞书"], supplemental: false)]
+        ]
+        let review = InsightAnalysis.build(.init(title: "日记", days: days), catalog: catalog, examples: [])
+        precondition(review.input.mode == .recap && review.output.sections.count >= 2)
+        for report in [priority, review, knowledge] {
+            precondition(report.output.sections.allSatisfy { section in
+                !section.references.isEmpty && section.references.allSatisfy { report.input.entries.indices.contains($0) }
+            })
+        }
+        print("PASS four insight modes, scoped evidence, duplicates and attachment protection")
+    }
+
+    static func timeGroups() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 1, day: 3, hour: 18))!
+        func row(_ offset: Int) -> Capture {
+            let day = calendar.date(byAdding: .day, value: offset, to: now)!
+            return Capture(id: UUID(), text: "test", kind: .task, link: nil, createdAt: day,
+                           dueDate: day, completed: false, updatedAt: now)
+        }
+        let rows = [0,-1,-6,-7,-29,-30].map(row)
+        let groups = QuickMemoPeriod.groups(rows.reversed(), now: now, calendar: calendar,
+                                             separatesToday: true, separatesYesterday: true)
+        precondition(groups.map { $0.records.count } == [1,1,1,2,1])
+        precondition(groups.flatMap { $0.records } == rows)
+        for (offset, expected) in [(-1,RecordTimeGroup.overdue),(0,.today),(1,.tomorrow),(2,.upcoming),(7,.upcoming),(8,.later)] {
+            precondition(RecordTimeGroup.task(row(offset), now: now, calendar: calendar) == expected)
+            precondition(InboxSmartFilter.taskNextSeven.matches(row(offset), hasTopic: false, now: now, calendar: calendar) == (1...7).contains(offset))
+        }
+        let week = InboxSmartFilter.timeOptions(for: .idea, selection: "product").first { $0 == .memoWeek }!
+        precondition(rows.filter { week.matches($0, hasTopic: true, now: now, calendar: calendar) }.count == 3)
+        precondition(InboxSmartFilter.timeOptions(for: .collection, selection: "collection.web").contains(.collectionWeek))
+        let catalog = CaptureBrowseCatalog().unifiedNotes
+        precondition(catalog.unifiedNotes == catalog)
+        precondition(catalog.sections["collection"]?.map { $0.name } == ["速览","类型"])
+        let keys = ["2025-12-26","2026-01-02","2026-01-03"]
+        precondition(HistoryWindow.groups(keys, window: .week, now: now, calendar: calendar).flatMap { $0.days } == ["2026-01-03","2026-01-02"])
+    }
+
+    static func scheduledClocks(_ root: URL) throws {
+        let phone = Device(root, "phone")
+        let mac = Device(root, "mac")
+        let cal = Calendar.current
+        let today = cal.startOfDay(for: Date())
+        func date(_ offset: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            let day = cal.date(byAdding: .day, value: offset, to: today)!
+            return cal.date(bySettingHour: hour, minute: minute, second: 0, of: day)!
+        }
+        let store = phone.store
+        let input = store.add("明天 15:30 讨论方案", kindOverride: .task, taskRecurrence: .init(frequency: .daily))!
+        precondition(input.dueDate == date(1, 15, 30) && input.deadlineSuffix == " 15:30")
+        var legacy = input
+        legacy.dueDate = date(1)
+        precondition(legacy.workspaceDeadline?.date == input.dueDate)
+        legacy.applyWorkspaceSchedule(date(2), recurrence: input.taskRecurrence)
+        precondition(legacy.dueDate == date(2, 15, 30) && legacy.taskDisplayTitle == "讨论方案")
+        precondition(store.rescheduleTask(input.id, to: date(1, 9, 5), precision: .time))
+        precondition(store.rescheduleTask(input.id, to: date(2)))
+        let changed = store.records.first!
+        precondition(changed.dueDate == date(2, 9, 5) && changed.taskRecurrence == input.taskRecurrence)
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.first?.deadlineSuffix == " 09:05")
+        mac.store.toggleCompleted(input.id, now: today, offerUndo: true)
+        let next = mac.store.records.first { $0.id != input.id }!
+        precondition(next.dueDate == date(3, 9, 5) && next.deadlinePrecision == .time)
+        precondition(mac.store.undoTaskCompletion(mac.store.undoCompletion!) && mac.store.records.count == 1)
+        precondition(mac.store.rescheduleTask(input.id, to: date(2), precision: .time))
+        precondition(mac.store.records.first?.deadlineSuffix == " 00:00")
+        precondition(mac.store.rescheduleTask(input.id, to: date(2), precision: .allDay))
+        precondition(mac.store.records.first?.deadlineSuffix == "")
+        let period = store.add("明天下午回电话", kindOverride: .task, taskRecurrence: .init(frequency: .daily))!
+        store.toggleCompleted(period.id, now: today)
+        precondition(store.records.contains { $0.id != period.id && $0.deadlineSuffix == " 下午" })
+        let manual = store.add("不推断", kindOverride: .task, inferDueDate: false, fallbackDueDate: date(1, 20))!
+        precondition(manual.dueDate == date(1) && manual.deadlinePrecision == .allDay)
+        let fixed = store.add("指定时间", kindOverride: .task, inferDueDate: false, fallbackDueDate: date(2, 20),
+                              fallbackPrecision: .time)!
+        precondition(fixed.dueDate == date(2, 20) && fixed.deadlineSuffix == " 20:00")
+        var edited = fixed
+        edited.taskMarkdown = "另一端补充的内容"
+        precondition(store.update(edited, preserveDueDate: true))
+        let nextSchedule = TaskSchedule(date: date(3, 8, 10), precision: .time)
+        precondition(store.applySchedule(nextSchedule, for: fixed.id, replacing: TaskSchedule(fixed)))
+        precondition(!store.applySchedule(.init(date: nil), for: fixed.id, replacing: TaskSchedule(fixed)))
+        let merged = store.records.first { $0.id == fixed.id }!
+        precondition(merged.taskMarkdown == edited.taskMarkdown && TaskSchedule(merged) == nextSchedule)
+        print("PASS concurrent edits keep body and reject a stale schedule")
+        print("PASS inferred clock, legacy time, midnight, day part, recurrence, undo and two-store exchange")
+    }
+
+    static func postpone(_ root: URL) throws {
+        let phone = Device(root, "phone"), mac = Device(root, "mac")
+        let store = phone.store
+        let calendar = Calendar.current
+        let today = calendar.startOfDay(for: Date())
+        let previous = calendar.date(byAdding: .day, value: -12, to: today)!
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: today)!
+        func timed(_ day: Date) -> Date {
+            calendar.date(bySettingHour: 15, minute: 35, second: 0, of: day)!
+        }
+        let rule = TaskRecurrence(frequency: .monthly)
+        var first = store.add("每月回顾", kindOverride: .task, inferDueDate: false, fallbackDueDate: previous,
+                              taskRecurrence: rule, formattedBody: ("每月回顾", "检查报告"), topicID: "work")!
+        first.manualPrecision = .time
+        first.dueDate = timed(previous)
+        precondition(store.update(first, preserveDueDate: true))
+        let second = store.add("整理材料", kindOverride: .task, inferDueDate: false, fallbackDueDate: previous)!
+        let hidden = store.add("其他分类", kindOverride: .task, inferDueDate: false, fallbackDueDate: previous)!
+        func saved(_ id: UUID) -> Capture { store.records.first { $0.id == id }! }
+        func selection() -> [UUID: Date] { [first.id: saved(first.id).updatedAt, second.id: saved(second.id).updatedAt] }
+        try phone.sync()
+        try mac.sync()
+        let batch = store.postponeOverdue(selection(), to: tomorrow)!
+        precondition(batch.count == 2 && saved(first.id).dueDate == timed(tomorrow))
+        precondition(saved(first.id).taskRecurrence == rule && saved(first.id).taskRecurrenceAnchor == previous)
+        precondition(saved(first.id).taskMarkdown == "检查报告" && saved(first.id).topicAssignment == first.topicAssignment)
+        precondition(saved(second.id).dueDate == tomorrow && saved(hidden.id) == hidden)
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.first { $0.id == first.id }?.dueDate == timed(tomorrow))
+        precondition(store.undoPostponement(batch))
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.first { $0.id == first.id }?.dueDate == timed(previous))
+        precondition(saved(second.id).dueDate == previous)
+        let stale = selection()
+        precondition(store.setTaskMarkdown("补充资料", for: second.id))
+        precondition(store.postponeOverdue(stale, to: today) == nil && saved(first.id).dueDate == timed(previous))
+        store.clearError()
+        let next = store.postponeOverdue(selection(), to: today)!
+        precondition(store.setTaskMarkdown("另一端刚编辑过", for: first.id))
+        precondition(!store.undoPostponement(next) && saved(second.id).dueDate == today)
+        precondition(saved(first.id).taskMarkdown == "另一端刚编辑过")
+        store.clearError()
+        precondition(store.rescheduleTask(first.id, to: tomorrow))
+        precondition(saved(first.id).dueDate == timed(tomorrow) && saved(first.id).taskRecurrenceAnchor == previous)
+        print("PASS scoped postponement, time and recurrence, sync, undo and stale edits")
+    }
+
+    static func markdown(_ root: URL) throws {
+        let phone = Device(root, "phone"), mac = Device(root, "mac")
+        let source = "| 任务 | 进度 |\n| :--- | ---: |\n| **验收** | ✅ 完成 |\n\n- [ ] 检查\n  - 保留缩进"
+        let revised = source.replacingOccurrences(of: "完成", with: "编辑完成 \\| 已保存")
+        for destination in [CaptureCategory.task, .idea, .collection] {
+            // Old mobile drafts sometimes split the header into the title.
+            let record = mac.store.add(source, kindOverride: .inbox,
+                formattedBody: ("任务 | 进度", String(source.drop(while: { !$0.isNewline }))),
+                quickMemoText: source)!
+            try mac.sync()
+            try phone.sync()
+            let local = phone.store.records.first { $0.id == record.id }!
+            precondition(local.quickMemoText == source)
+            if destination == .idea {
+                precondition(local.category == .idea && local.unifiedNoteText == source)
+                var draft = local
+                draft.quickMemoText = revised
+                draft.noteMarkdown = revised
+                draft.updatedAt = local.updatedAt.addingTimeInterval(1)
+                precondition(phone.store.saveQuickMemo(draft))
+                try phone.sync()
+                try mac.sync()
+                precondition(mac.store.records.first { $0.id == local.id }?.unifiedNoteText == revised)
+                continue
+            }
+            precondition(phone.store.setCategory(destination, for: local.id))
+            var edited = phone.store.records.first { $0.id == record.id }!
+            precondition((destination == .task ? edited.taskMarkdown : edited.noteMarkdown) == source)
+            if destination == .task { edited.taskMarkdown = revised }
+            else { edited.noteMarkdown = revised }
+            precondition(phone.store.update(edited))
+            try phone.sync()
+            try mac.sync()
+            let saved = mac.store.records.first { $0.id == record.id }!
+            precondition(saved.category == destination && saved.quickMemoText == nil)
+            precondition((destination == .task ? saved.taskMarkdown : saved.noteMarkdown) == revised)
+        }
+        let note = mac.store.add("标题", kindOverride: .thought, formattedBody: ("标题", source))!
+        precondition(note.unifiedNoteText == "标题\n" + source)
+        let voice = phone.store.add("手表", kindOverride: .thought, quickMemoText: "手表", origin: .watchVoice)!
+        try phone.sync()
+        try mac.sync()
+        let received = mac.store.records.first { $0.id == voice.id }!
+        let section = InboxClassificationSection(id: "memo.topics", name: "分类", items: [.init(id: "old", name: "旧分类")])
+        let catalog = CaptureBrowseCatalog(sections: ["memo": [section]], memberships: ["memo": [note.id.uuidString: "old"]]).unifiedNotes
+        precondition(catalog.unifiedNotes == catalog && catalog.topicID(for: note) == "old")
+        precondition(received.category == .idea && received.origin == .watchVoice && catalog.topicID(for: received) == nil)
+        precondition(InboxSmartFilter.ideaUnsorted.matches(received, hasTopic: false, now: Date(), calendar: .current))
+        print("PASS Markdown table, task list, memo filing and two-store sync")
+    }
+
+    static func edits(_ root: URL) throws {
+        let a = Device(root, "a"), b = Device(root, "b")
+        let catalog = CaptureBrowseCatalog(sections: ["idea": [.ungrouped(in: .idea, items: [
+            .init(id: "one", name: "甲"), .init(id: "two", name: "乙")
+        ])]])
+        var note = a.store.add("alpha", kindOverride: .thought, topicID: "one")!
+        let task = b.store.add("待办", kindOverride: .task)!
+        try a.sync(catalog)
+        let received = try b.sync()
+        precondition(received == catalog)
+        try a.sync(catalog) {
+            note.text = "edited"
+            precondition(a.store.update(note))
+        }
+        precondition(a.store.records.first { $0.id == note.id }?.text == "edited")
+        b.store.toggleCompleted(task.id)
+        try a.sync(catalog)
+        try b.sync {
+            precondition(b.store.moveToTopic(note.id, category: .idea, topicID: "two", catalog: received))
+        }
+        try b.sync()
+        try a.sync(catalog)
+        for peer in [a, b] {
+            let merged = peer.store.records.first { $0.id == note.id }!
+            precondition(merged.text == "edited" && catalog.topicID(for: merged) == "two")
+            precondition(peer.store.records.first { $0.id == task.id }?.completed == true)
+        }
+
+        // A stale in-flight read cannot revive a local deletion. Only tombstones travel.
+        try b.sync { precondition(b.store.delete(note.id)) }
+        try b.sync()
+        try a.sync(catalog)
+        for peer in [a, b] {
+            precondition(peer.document.deletions.map(\.id) == [note.id])
+            precondition(peer.document.recentDeletions == nil && peer.store.recentlyDeleted.first?.id == note.id)
+            precondition(peer.store.records.map(\.id) == [task.id])
+        }
+        try a.sync(catalog) { precondition(a.store.restoreDeleted(note.id)) }
+        try a.sync(catalog)
+        try b.sync()
+        for peer in [a, b] {
+            precondition(peer.document.deletions.isEmpty && peer.store.recentlyDeleted.isEmpty)
+            precondition(peer.store.records.first { $0.id == note.id }?.text == "edited")
+        }
+
+        // Explicitly backdate both snapshots, so this checks actual rewrites even on coarse filesystems.
+        let date = Date(timeIntervalSince1970: 1_700_000_000)
+        for peer in [a, b] { try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: peer.snapshot.path) }
+        try a.sync(catalog)
+        try b.sync()
+        for peer in [a, b] {
+            let attributes = try FileManager.default.attributesOfItem(atPath: peer.snapshot.path)
+            precondition(attributes[.modificationDate] as? Date == date)
+        }
+
+        // Simulate an external in-place rewrite. The lexically greater equal-date edit wins.
+        let json = try String(contentsOf: a.snapshot, encoding: .utf8)
+        let changed = json.replacingOccurrences(of: "\"edited\"", with: "\"rename\"")
+        precondition(json != changed && json.utf8.count == changed.utf8.count)
+        try Data(changed.utf8).write(to: a.snapshot)
+        try FileManager.default.setAttributes([.modificationDate: date], ofItemAtPath: a.snapshot.path)
+        try b.sync()
+        precondition(b.store.records.first { $0.id == note.id }?.text == "rename")
+    }
+
+    static func purgeLifetime(_ root: URL) throws {
+        let store = Device(root, "mobile").store
+        let managed = store.localDirectory.appendingPathComponent("Attachments")
+        let fm = FileManager.default
+        try fm.createDirectory(at: managed, withIntermediateDirectories: true)
+        let shared = managed.appendingPathComponent("sample.txt")
+        let external = root.appendingPathComponent("original.txt")
+        for file in [shared, external] { try Data("fixture".utf8).write(to: file) }
+        let a = store.add("选花", kindOverride: .thought, attachment: .files([shared, external]), origin: .watchVoice)!
+        let b = store.add("花展", kindOverride: .article, attachment: .files([shared]))!
+        precondition(a.matchesSearch(["手表", "选花", "花园"], extraFields: ["花园"]))
+        precondition(!b.matchesSearch(["手表"]))
+        let original = store.folderSyncDocument!
+        func deletion(_ id: UUID) -> CaptureDeletion {
+            let entry = store.recentlyDeleted.first { $0.id == id }!
+            precondition(entry.expiresAt.timeIntervalSince(entry.deletedAt) == 30 * 86_400)
+            return .init(id: id, updatedAt: entry.deletedAt)
+        }
+        precondition(store.delete(a.id))
+        let stale = deletion(a.id)
+        precondition(store.restoreDeleted(a.id) && store.delete(a.id))
+        precondition(!store.purgeDeleted([stale]))
+        store.clearError()
+        precondition(store.purgeDeleted([deletion(a.id)]))
+        precondition(fm.fileExists(atPath: shared.path) && fm.fileExists(atPath: external.path))
+        precondition(store.delete(b.id) && store.purgeDeleted([deletion(b.id)]))
+        precondition(!fm.fileExists(atPath: shared.path) && fm.fileExists(atPath: external.path))
+        let applied = try store.applyFolderSync(original)
+        precondition(applied && store.records.isEmpty && store.recentlyDeleted.isEmpty)
+        print("PASS source & topic search, 30-day retention, stale confirmation, shared assets and replay after purge")
+    }
+
+    static func attachments(_ root: URL) throws {
+        let a = Device(root, "a"), b = Device(root, "b"), c = Device(root, "c")
+        let file = root.appendingPathComponent("source.txt")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let stamp = Date(timeIntervalSince1970: 1_700_000_000)
+        func write(_ text: String, to target: URL) throws {
+            try Data(text.utf8).write(to: target)
+            try FileManager.default.setAttributes([.modificationDate: stamp], ofItemAtPath: target.path)
+        }
+        try write("before", to: file)
+        var record = a.store.add("file", kindOverride: .article, attachment: .files([file]))!
+        try a.sync()
+        try b.sync()
+        guard case .files(let first) = b.store.records.first?.attachment else { fatalError() }
+        let original = try Data(contentsOf: first[0])
+        precondition(first[0] != file && original == Data("before".utf8))
+
+        // Same name, length and mtime. The file's content changed and must acquire a new hash.
+        try write("second", to: file)
+        record.text = "updated"
+        precondition(a.store.update(record))
+        try a.sync()
+        try b.sync()
+        guard case .files(let second) = b.store.records.first?.attachment else { fatalError() }
+        let downloaded = try Data(contentsOf: second[0])
+        precondition(first != second && downloaded == Data("second".utf8))
+
+        let hash = second[0].deletingLastPathComponent().lastPathComponent
+        let cloud = CaptureFolderExchange.snapshotDirectory(in: a.exchange.folder).appendingPathComponent("附件/" + hash)
+        try write("broken", to: cloud)
+        do { try c.sync(); fatalError("Corrupt remote asset accepted") } catch CaptureFolderError.badAsset {}
+        precondition(c.store.records.isEmpty && !FileManager.default.fileExists(atPath: c.snapshot.path))
+        try a.sync()
+        try c.sync()
+        precondition(c.store.records.first?.text == "updated")
+
+        try FileManager.default.removeItem(at: file)
+        do { try a.sync(); fatalError("Missing source accepted") } catch CaptureFolderError.unavailableAttachment {}
+    }
+
+    static func images(_ root: URL) throws {
+        let a = Device(root, "a"), b = Device(root, "b")
+        // A tiny PNG with opaque trailing data tests byte preservation without
+        // introducing image compression or depending on a real photo library.
+        var png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+        png.append(Data(repeating: 7, count: 40_000))
+        let invalid = Data(repeating: 8, count: 40_000)
+        let image = a.store.add("照片", kindOverride: .article, attachment: .image(png))!
+        let invalidID = a.store.add("未知", kindOverride: .article, attachment: .image(invalid))!.id
+        let duplicate = b.store.add("同图", kindOverride: .article, attachment: .image(png))!
+        try a.sync()
+        try b.sync()
+        try a.sync()
+        let assets = CaptureFolderExchange.snapshotDirectory(in: a.exchange.folder).appendingPathComponent("附件")
+        let names = try FileManager.default.contentsOfDirectory(atPath: assets.path)
+        precondition(names.count == 1)
+        for peer in [a, b] {
+            let reopened = CaptureStore(fileURL: peer.store.localDirectory.appendingPathComponent("captures.json"))
+            guard let migrated = reopened.records.first(where: { $0.id == image.id }),
+                  case .files(let urls) = migrated.attachment else { fatalError("Missing image") }
+            let bytes = try Data(contentsOf: urls[0])
+            precondition(bytes == png && migrated.updatedAt == image.updatedAt && migrated.text == image.text)
+            precondition(reopened.records.first { $0.id == duplicate.id }?.attachment == migrated.attachment)
+            precondition(reopened.records.first { $0.id == invalidID }?.attachment == .image(invalid))
+        }
+        let blocked = Device(root, "blocked")
+        let original = blocked.store.add("原图", kindOverride: .article, attachment: .image(png))!
+        try Data().write(to: blocked.store.localDirectory.appendingPathComponent("Attachments"))
+        let other = CaptureFolderExchange(folder: root.appendingPathComponent("other"),
+                                          localDirectory: blocked.store.localDirectory, deviceID: UUID())
+        let fallback = try other.exchange(blocked.document, localBrowseCatalog: nil)
+        precondition(fallback.document.records == [original])
+    }
+
+    static func background(_ root: URL) async throws {
+        let suite = "test.capture.sync." + UUID().uuidString
+        let prefs = UserDefaults(suiteName: suite)!
+        defer { prefs.removePersistentDomain(forName: suite) }
+        let a = Device(root, "a"), b = Device(root, "b")
+        try FileManager.default.createDirectory(at: a.exchange.folder, withIntermediateDirectories: true)
+        let sync = CaptureFolderSync(store: a.store, preferences: prefs)
+        sync.connect(to: a.exchange.folder)
+        // Connect captured an empty snapshot. Exit before the debounce timer fires.
+        let first = a.store.add("新增", kindOverride: .task)!
+        a.store.toggleCompleted(first.id)
+        sync.stopWatching()
+        await sync.flushPendingChanges()
+        guard case .finished = sync.state else { fatalError("Background exchange failed") }
+        try b.sync()
+        precondition(b.store.records.first?.completed == true)
+        let memo = a.store.add("手表速记", kindOverride: .inbox, quickMemoText: "手表速记")!
+        await sync.flushVoiceMemo()
+        try b.sync()
+        precondition(b.store.records.first { $0.id == memo.id }?.quickMemoText == "手表速记")
+        b.store.toggleCompleted(first.id)
+        try b.sync()
+        sync.syncNow()
+        await sync.flushPendingChanges()
+        precondition(a.store.records.first { $0.id == first.id }?.completed == false)
+        sync.disconnect()
+    }
+}

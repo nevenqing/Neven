@@ -1,0 +1,500 @@
+import AVFoundation
+import SwiftUI
+import UIKit
+
+/// Each draft keeps its ID across interruptions. Only the store commit permits automatic removal.
+struct PhoneVoiceDraft {
+    let url: URL
+    let id: UUID
+    let date: Date
+
+    static func directory(_ root: URL) -> URL {
+        root.appendingPathComponent("PhoneVoiceDrafts", isDirectory: true)
+    }
+
+    static func make(in root: URL) throws -> Self {
+        let folder = directory(root)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let id = UUID()
+        return Self(url: folder.appendingPathComponent(id.uuidString + ".caf"), id: id, date: Date())
+    }
+
+    @MainActor static func pending(in store: CaptureStore) throws -> [Self] {
+        let folder = directory(store.localDirectory)
+        guard FileManager.default.fileExists(atPath: folder.path) else { return [] }
+        let files = try FileManager.default.contentsOfDirectory(at: folder, includingPropertiesForKeys: [.creationDateKey])
+        return files.compactMap { url -> Self? in
+            guard ["caf", "m4a"].contains(url.pathExtension), let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
+            else { return nil }
+            if store.hasProcessed(id) {
+                try? FileManager.default.removeItem(at: url)
+                return nil
+            }
+            let date = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
+            return Self(url: url, id: id, date: date ?? Date())
+        }.sorted { $0.date < $1.date }
+    }
+
+    @MainActor func commit(_ text: String, to store: CaptureStore, audio: RecordAttachmentPicker.Selection? = nil) throws -> Capture {
+        let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let parts = content.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
+        guard let first = parts.first, let record = store.add(content, id: id, capturedAt: date, kindOverride: .inbox,
+            attachment: audio?.attachment, inferDueDate: false,
+            formattedBody: (String(first), String(parts.dropFirst().first ?? "")), quickMemoText: content, origin: .phoneVoice) else {
+            audio?.discard()
+            throw CocoaError(.fileWriteUnknown)
+        }
+        audio?.finish(keeping: record.attachment)
+        try? FileManager.default.removeItem(at: url)
+        return record
+    }
+}
+
+// The input tap owns the audio samples. Publish only successfully written frames.
+private final class PhoneAudioSink: @unchecked Sendable {
+    private let lock = NSLock()
+    private var file: AVAudioFile?
+    private var frames: Int64 = 0
+    private var peak: Float = 0
+    private var failed = false
+    private let rate: Double
+
+    init(_ url: URL, format: AVAudioFormat) throws {
+        rate = format.sampleRate
+        file = try AVAudioFile(forWriting: url, settings: format.settings)
+    }
+
+    static func amplitude(_ buffer: AVAudioPCMBuffer) -> Float {
+        guard let channels = buffer.floatChannelData else { return 0 }
+        var maxSample: Float = 0
+        for c in 0..<Int(buffer.format.channelCount) {
+            for f in 0..<Int(buffer.frameLength) {
+                maxSample = max(maxSample, abs(channels[c][f * buffer.stride]))
+            }
+        }
+        return maxSample
+    }
+
+    func attach(to input: AVAudioInputNode) {
+        input.installTap(onBus: 0, bufferSize: 2048, format: nil) { [self] buffer, _ in
+            lock.lock()
+            defer { lock.unlock() }
+            guard let file, !failed else { return }
+            do {
+                try file.write(from: buffer)
+                frames += Int64(buffer.frameLength)
+                peak = max(peak, Self.amplitude(buffer))
+            } catch { failed = true }
+        }
+    }
+
+    func read() -> (seconds: Double, peak: Float, failed: Bool) {
+        lock.lock()
+        defer { peak = 0; lock.unlock() }
+        return (Double(frames) / rate, peak, failed)
+    }
+
+    func finish() {
+        lock.lock()
+        defer { lock.unlock() }
+        file = nil
+    }
+
+    // Skip only confirmed silence. Leave unreadable or ambiguous files available for recovery.
+    static func silent(_ url: URL) -> Bool {
+        guard let audio = try? AVAudioFile(forReading: url) else { return false }
+        guard audio.length > 0 else { return true }
+        guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 4096) else { return false }
+        while audio.framePosition < audio.length {
+            do { try audio.read(into: buffer) } catch { return false }
+            if buffer.frameLength == 0 { return false }
+            if amplitude(buffer) > 0.00005 { return false }
+        }
+        return true
+    }
+}
+
+@MainActor
+private final class PhoneRecorder: ObservableObject {
+    enum Phase: Equatable { case preparing, recording, paused, saving, draft, blocked, error }
+    @Published private(set) var phase: Phase = .preparing
+    @Published private(set) var message = ""
+    @Published private(set) var draft: PhoneVoiceDraft?
+    @Published var seconds = 0
+    @Published var levels = Array(repeating: CGFloat(0), count: 31)
+    @Published private(set) var storedFromIsland: Capture?
+    private var activity: PhoneLiveSession?
+    var canContinueInBackground: Bool { activity?.visible == true }
+    var inSession: Bool { phase == .recording || phase == .paused }
+    private var engine: AVAudioEngine?
+    private var sink: PhoneAudioSink?
+    private var monitor: Task<Void, Never>?
+    private var backgroundID = UIBackgroundTaskIdentifier.invalid
+    private var work: Task<Void, Never>?
+
+    func open(_ store: CaptureStore) async {
+        do {
+            let candidates = try PhoneVoiceDraft.pending(in: store)
+            let pending = await Task.detached {
+                candidates.first { !PhoneAudioSink.silent($0.url) }
+            }.value
+            guard !Task.isCancelled else { return }
+            if let pending {
+                draft = pending
+                message = "有一段录音还没存入笔记"
+                phase = .draft
+                return
+            }
+        } catch {
+            phase = .error
+            message = "暂时无法读取录音，请稍后重试"
+            return
+        }
+        await start(store)
+    }
+
+    func start(_ store: CaptureStore) async {
+        guard engine == nil, work == nil else { return }
+        phase = .preparing
+        draft = nil
+        guard await AVAudioApplication.requestRecordPermission() else { phase = .blocked; return }
+        // The first permission dialog can dismiss just before UIKit becomes active.
+        for _ in 0..<15 where !Task.isCancelled && UIApplication.shared.applicationState == .inactive {
+            try? await Task.sleep(for: .milliseconds(80))
+        }
+        guard !Task.isCancelled, UIApplication.shared.applicationState == .active else {
+            phase = .error
+            message = "请回到 Neven 再开始录音"
+            return
+        }
+        begin(store, retry: false)
+    }
+
+    private func begin(_ store: CaptureStore, retry: Bool) {
+        guard UIApplication.shared.applicationState == .active else {
+            phase = .error
+            message = "请回到 Neven 再试"
+            return
+        }
+        do {
+            let session = AVAudioSession.sharedInstance()
+            if retry {
+                try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
+            } else {
+                try session.setCategory(.record, mode: .default)
+            }
+            try session.setActive(true)
+            if retry, let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
+                if let front = builtIn.dataSources?.first(where: { $0.orientation == .front }) {
+                    try? builtIn.setPreferredDataSource(front)
+                }
+                try session.setPreferredInput(builtIn)
+            }
+            if AVAudioApplication.shared.isInputMuted {
+                deactivate()
+                phase = .error
+                message = "Neven 的麦克风已静音，请取消静音后重试"
+                return
+            }
+            let audio = AVAudioEngine()
+            let input = audio.inputNode
+            let format = input.outputFormat(forBus: 0)
+            guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32
+            else { throw CocoaError(.fileReadUnknown) }
+            let item = try PhoneVoiceDraft.make(in: store.localDirectory)
+            let writer = try PhoneAudioSink(item.url, format: format)
+            writer.attach(to: input)
+            engine = audio
+            sink = writer
+            draft = item
+            audio.prepare()
+            try audio.start()
+            seconds = 0
+            levels = Array(repeating: 0, count: 31)
+            message = retry ? "已切换录音输入，请对着手机顶部再说一遍" : ""
+            phase = .recording
+            beginActivity(store)
+            monitor = Task { [weak self] in
+                var last = 0.0
+                var stalled = 0
+                var heard = false
+                var tick = 0
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    guard let self, self.sink === writer else { return }
+                    guard phase == .recording else { stalled = 0; continue }
+                    tick += 1
+                    let sample = writer.read()
+                    heard = heard || sample.peak > 0.00005
+                    stalled = sample.seconds > last ? 0 : stalled + 1
+                    last = sample.seconds
+                    seconds = Int(last)
+                    let level = CGFloat(max(0, min(1, (20 * log10(max(0.000001, sample.peak)) + 65) / 55)))
+                    levels = Array(levels.dropFirst()) + [level]
+                    if sample.failed || stalled >= 15 || (!heard && tick >= 30) {
+                        let muted = AVAudioApplication.shared.isInputMuted
+                        let port = AVAudioSession.sharedInstance().currentRoute.inputs.first
+                        let route = port?.selectedDataSource?.dataSourceName ?? port?.portName ?? "无输入"
+                        let status = "retry=\(retry) muted=\(muted) route=\(route) seconds=\(last) writeFailed=\(sample.failed) stalled=\(stalled)"
+                        try? status.write(to: URL.cachesDirectory.appendingPathComponent("phone-input-status.txt"), atomically: true, encoding: .utf8)
+                        deactivate()
+                        if heard {
+                            phase = .draft
+                            message = "录音中断，已保留录到的部分"
+                        } else if muted {
+                            phase = .error
+                            message = "麦克风已静音，请取消静音后重试"
+                        } else {
+                            retryStart(store, retry: retry)
+                        }
+                        return
+                    }
+                }
+            }
+        } catch {
+            deactivate()
+            retryStart(store, retry: retry)
+        }
+    }
+
+    private func beginActivity(_ store: CaptureStore) {
+        let session = PhoneLiveSession(.voice)
+        activity = session
+        session.onDismiss = { [weak self] in
+            guard let self, inSession else { return }
+            save(store) { [weak self] record in self?.storedFromIsland = record }
+        }
+        session.command = { [weak self] stop, resume in
+            guard let self, inSession else { throw PhoneTodayActivity.CommandError.changed }
+            if stop {
+                save(store) { [weak self] record in self?.storedFromIsland = record }
+            } else if resume == (phase == .paused) {
+                togglePause()
+            }
+        }
+        session.show(.init(phase: .recording, label: "正在录音", started: Date()))
+    }
+
+    func togglePause() {
+        guard let engine, let sink, let activity, inSession else { return }
+        if phase == .recording {
+            engine.pause()
+            seconds = Int(sink.read().seconds)
+            phase = .paused
+            activity.show(.init(phase: .paused, label: "录音已暂停", seconds: seconds))
+        } else {
+            do {
+                try engine.start()
+                message = ""
+                phase = .recording
+                activity.show(.init(phase: .recording, label: "正在录音",
+                                    started: Date().addingTimeInterval(-sink.read().seconds)))
+            } catch {
+                message = "请回到 Neven 继续录音，或停止并保存"
+                activity.show(.init(phase: .paused, label: "打开 Neven 继续录音", seconds: seconds))
+            }
+        }
+    }
+
+    private func retryStart(_ store: CaptureStore, retry: Bool) {
+        draft = nil
+        if retry {
+            message = "两次都未收到声音，请断开外接设备或重启手机后再试"
+            phase = .error
+            return
+        }
+        phase = .preparing
+        monitor = Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
+            guard UIApplication.shared.applicationState == .active else {
+                self?.phase = .error
+                self?.message = "未收到声音，回到 Neven 再试一次"
+                return
+            }
+            self?.begin(store, retry: true)
+        }
+    }
+
+    func deactivate() {
+        activity?.cancel()
+        activity = nil
+        monitor?.cancel()
+        monitor = nil
+        engine?.stop()
+        engine?.inputNode.removeTap(onBus: 0)
+        sink?.finish()
+        engine = nil
+        sink = nil
+        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+    }
+
+    func save(_ store: CaptureStore, keepAudio: Bool = false, didSave: @escaping (Capture) -> Void) {
+        guard let draft, inSession || phase == .draft, work == nil else { return }
+        let progress = activity ?? PhoneLiveSession(.voice)
+        activity = nil
+        phase = .saving
+        progress.show(.init(phase: .working, label: keepAudio ? "正在保存音频" : "正在转写录音"))
+        if engine != nil { deactivate() }
+        backgroundID = UIApplication.shared.beginBackgroundTask(withName: "保存语音速记") { [weak self] in
+            self?.work?.cancel()
+            progress.finish("录音已保留，打开重试", failed: true)
+            self?.endBackground()
+        }
+        work = Task {
+            defer { progress.cancel(); endBackground(); work = nil }
+            do {
+                let record: Capture
+                if keepAudio {
+                    let folder = store.localDirectory.appendingPathComponent("Attachments", isDirectory: true)
+                    let selection = try await Task.detached {
+                        try RecordAttachmentPicker.importFiles([draft.url], addingTo: nil, directory: folder)
+                    }.value
+                    record = try draft.commit("语音速记", to: store, audio: selection)
+                } else {
+                    if await Task.detached(operation: { PhoneAudioSink.silent(draft.url) }).value {
+                        progress.finish("没有录到声音，请重新录音", failed: true)
+                        message = "没有录到声音，请重新录音"
+                        phase = .error
+                        return
+                    }
+                    let text = try await PhoneWatchVoiceInbox.transcribePhoneRecording(draft.url)
+                    try Task.checkCancellation()
+                    record = try draft.commit(text, to: store)
+                }
+                progress.finish("已存入笔记")
+                didSave(record)
+            } catch {
+                progress.finish("录音已保留，打开重试", failed: true)
+                phase = .draft
+                message = (error as? LocalizedError)?.errorDescription ?? "未能完成转写或保存，录音已保留在本机"
+            }
+        }
+    }
+
+    private func endBackground() {
+        guard backgroundID != .invalid else { return }
+        let id = backgroundID
+        backgroundID = .invalid
+        UIApplication.shared.endBackgroundTask(id)
+    }
+
+    func discard() -> Bool {
+        guard let draft, phase == .draft else { return false }
+        do { try FileManager.default.removeItem(at: draft.url); return true }
+        catch { message = "删除失败，录音仍在本机"; return false }
+    }
+}
+
+struct PhoneVoiceCapture: View {
+    let store: CaptureStore
+    let saved: (Capture) -> Void
+    @StateObject private var mic = PhoneRecorder()
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.scenePhase) private var scene
+    @State private var confirmDelete = false
+    @Environment(\.dynamicTypeSize) private var typeSize
+
+    private var busy: Bool { [.preparing, .recording, .paused, .saving].contains(mic.phase) }
+
+    var body: some View {
+        VStack(spacing: 12) {
+            HStack {
+                Text("语音录入").font(.headline)
+                Spacer()
+                if !busy {
+                    Button { dismiss() } label: {
+                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44)
+                    }.accessibilityLabel("关闭")
+                }
+            }.frame(height: 44)
+            Spacer(minLength: 0)
+            switch mic.phase {
+            case .preparing:
+                ProgressView("正在准备麦克风…")
+            case .recording, .paused:
+                Text(String(format: "%02d:%02d", mic.seconds / 60, mic.seconds % 60))
+                    .font(.system(size: 36, weight: .medium, design: .rounded)).monospacedDigit()
+                PhoneVoiceLevel(levels: mic.levels).opacity(mic.phase == .paused ? 0.35 : 1)
+                HStack(spacing: 30) {
+                    Button(action: mic.togglePause) {
+                        Image(systemName: mic.phase == .paused ? "play.fill" : "pause.fill")
+                            .font(.title3).frame(width: 52, height: 52)
+                            .background(.quaternary, in: Circle())
+                    }
+                    .accessibilityLabel(mic.phase == .paused ? "继续录音" : "暂停录音")
+                    .accessibilityIdentifier("phoneVoicePause")
+                    Button(action: save) {
+                        Image(systemName: "stop.fill").font(.title2).foregroundStyle(.white)
+                            .frame(width: 60, height: 60).background(.red, in: Circle())
+                    }.accessibilityLabel("停止录音并转写").accessibilityIdentifier("phoneVoiceStop")
+                }
+                Text(mic.message.isEmpty ? (mic.phase == .paused ? "已暂停，点播放继续" :
+                    mic.canContinueInBackground ? "切到后台继续录音，停止后自动转写" : "离开时自动停止并转写") : mic.message)
+                    .font(.footnote).foregroundStyle(.secondary)
+            case .saving:
+                ProgressView("正在处理语音…")
+            case .blocked:
+                Text("需要允许访问麦克风才能录音").font(.callout)
+                Button("打开设置") {
+                    if let settings = URL(string: UIApplication.openSettingsURLString) { UIApplication.shared.open(settings) }
+                    dismiss()
+                }.buttonStyle(.borderedProminent)
+            case .error:
+                Text(mic.message)
+                Button("重试") { Task { await mic.open(store) } }.buttonStyle(.borderedProminent)
+            case .draft:
+                if let draft = mic.draft {
+                    Text(draft.date.formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(.secondary)
+                }
+                Text(mic.message).font(.callout).multilineTextAlignment(.center)
+                HStack(spacing: 14) {
+                    if #available(iOS 26.0, *) {
+                        Button("重新转写", action: save).buttonStyle(.borderedProminent)
+                    }
+                    Button("保存为音频") { mic.save(store, keepAudio: true, didSave: complete) }.buttonStyle(.bordered)
+                }
+                HStack(spacing: 28) {
+                    Button("另录一条") { Task { await mic.start(store) } }
+                    Button("删除录音", role: .destructive) { confirmDelete = true }
+                }.font(.callout).frame(minHeight: 44)
+            }
+            Spacer(minLength: 0)
+        }
+        .padding(.horizontal, 24).padding(.vertical, 16)
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(330), .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(busy)
+        .task { await mic.open(store) }
+        .onDisappear { if mic.phase != .saving { mic.deactivate() } }
+        .onChange(of: mic.storedFromIsland?.id) { _, _ in
+            if let record = mic.storedFromIsland { complete(record) }
+        }
+        .onChange(of: scene) { _, new in
+            if new == .background, mic.inSession, !mic.canContinueInBackground { save() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+            if mic.inSession { save() }
+        }
+        .confirmationDialog("删除这段尚未保存的录音？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除录音", role: .destructive) { if mic.discard() { dismiss() } }
+        }
+    }
+
+    private func save() { mic.save(store, didSave: complete) }
+    private func complete(_ record: Capture) { dismiss(); saved(record) }
+}
+
+private struct PhoneVoiceLevel: View {
+    let levels: [CGFloat]
+    var body: some View {
+        HStack(spacing: 3) {
+            ForEach(levels.indices, id: \.self) { index in
+                Capsule().fill(PhonePalette.accent.opacity(0.3 + 0.7 * Double(index + 1) / Double(levels.count)))
+                    .frame(width: 3, height: 4 + levels[index] * 26)
+            }
+        }.frame(height: 30)
+            .accessibilityHidden(true)
+    }
+}

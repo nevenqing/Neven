@@ -1,0 +1,850 @@
+// !$*UTF8*$!
+{
+	archiveVersion = 1;
+	classes = {
+	};
+	objectVersion = 56;
+	objects = {
+
+/* Begin PBXBuildFile section */
+		E9C010000000000000000011 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
+		E9C010000000000000000012 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
+		E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
+		E9C010000000000000000022 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
+		E9C010000000000000000023 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
+		E9C010000000000000000024 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
+		E9C010000000000000000025 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
+		A10000000000000000000045 /* LICENSE in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000045 /* LICENSE */; };
+		A10000000000000000000044 /* markdown-it.min.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000044 /* markdown-it.min.js */; };
+		A10000000000000000000043 /* MarkdownDocument.js in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000043 /* MarkdownDocument.js */; };
+		A10000000000000000000042 /* CaptureMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000042 /* CaptureMarkdown.swift */; };
+		DFA100000000000000000042 /* CollectionLinkPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFA200000000000000000042 /* CollectionLinkPreview.swift */; };
+		A10000000000000000000041 /* MarkdownEditorPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000041 /* MarkdownEditorPage.swift */; };
+		A10000000000000000000040 /* PhoneMarkdownEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000040 /* PhoneMarkdownEditor.swift */; };
+		A10000000000000000000020 /* RecordAttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020 /* RecordAttachmentPicker.swift */; };
+		A10000000000000000000021 /* PhoneAttachmentEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* PhoneAttachmentEditor.swift */; };
+		A10000000000000000000031 /* PhoneMemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* PhoneMemoView.swift */; };
+		A10000000000000000000017 /* PhoneCaptureSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017 /* PhoneCaptureSelection.swift */; };
+		A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* PhoneCaptureShortcut.swift */; };
+		A10000000000000000000016 /* PhoneCaptureSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* PhoneCaptureSource.swift */; };
+		A10000000000000000000014 /* CaptureBrowseCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* CaptureBrowseCatalog.swift */; };
+		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
+		A100000000000000000000D7 /* DiaryBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D7 /* DiaryBrowser.swift */; };
+		A100000000000000000000D2 /* LocalInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D2 /* LocalInsights.swift */; };
+		A100000000000000000000D1 /* ContextInsight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D1 /* ContextInsight.swift */; };
+		A10000000000000000000032 /* WorkspaceModuleOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000032 /* WorkspaceModuleOrder.swift */; };
+		A10000000000000000000090 /* TaskCompletionMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000090 /* TaskCompletionMotion.swift */; };
+		A10000000000000000000019 /* CollectionReadingPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019 /* CollectionReadingPosition.swift */; };
+		A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SuishouPhoneApp.swift */; };
+		A10000000000000000000002 /* PhoneInboxView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000002 /* PhoneInboxView.swift */; };
+		A10000000000000000000003 /* PhoneRecordEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000003 /* PhoneRecordEditor.swift */; };
+		A10000000000000000000018 /* PhoneMediaPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000018 /* PhoneMediaPreview.swift */; };
+		A10000000000000000000004 /* CaptureStore.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000004 /* CaptureStore.swift */; };
+		A10000000000000000000005 /* Classifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* Classifier.swift */; };
+		A10000000000000000000006 /* CaptureDeadline.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000006 /* CaptureDeadline.swift */; };
+		A10000000000000000000007 /* TaskRecurrence.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000007 /* TaskRecurrence.swift */; };
+		A10000000000000000000008 /* MainlandChinaHolidays.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000008 /* MainlandChinaHolidays.swift */; };
+		A10000000000000000000009 /* Assets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000009 /* Assets.xcassets */; };
+		A10000000000000000000012 /* CaptureFolderSync.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000012 /* CaptureFolderSync.swift */; };
+		A10000000000000000000013 /* CaptureSyncSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* CaptureSyncSettings.swift */; };
+		A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */; };
+		A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		A10000000000000000000035 /* SuishouWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000035 /* SuishouWatchApp.swift */; };
+		A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000036 /* WatchVoiceRecorder.swift */; };
+		A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* WatchVoiceWidget.swift */; };
+		A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		A10000000000000000000039 /* SuishouWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A20000000000000000000038 /* SuishouWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1000000000000000000003A /* SuishouWatchWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* SuishouWatchWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		A1000000000000000000003B /* WatchAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003B /* WatchAssets.xcassets */; };
+		B0000000000000000000000A /* SharedCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000000 /* SharedCapture.swift */; };
+		B0000000000000000000000B /* PhoneShareReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* PhoneShareReceiver.swift */; };
+		B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* PhoneVoiceCapture.swift */; };
+		E10000000000000000000003 /* PhoneContextFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000003 /* PhoneContextFlow.swift */; };
+		E10000000000000000000002 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000002 /* Models.swift */; };
+		E10000000000000000000001 /* Statistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000001 /* Statistics.swift */; };
+		E10000000000000000000000 /* Flow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000000 /* Flow.swift */; };
+		B0000000000000000000000D /* SharedCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000000 /* SharedCapture.swift */; };
+		B0000000000000000000000E /* ShareViewController.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000001 /* ShareViewController.swift */; };
+		B0000000000000000000000F /* Classifier.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000005 /* Classifier.swift */; };
+		B00000000000000000000010 /* SuishouShare.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = B00000000000000000000006; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+		F10000000000000000000001 /* PhoneIsland.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001 /* PhoneIsland.swift */; };
+		F10000000000000000000002 /* PhoneTodayActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* PhoneTodayActivity.swift */; };
+		F10000000000000000000003 /* TodayAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* TodayAttributes.swift */; };
+		F10000000000000000000004 /* TodayAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* TodayAttributes.swift */; };
+		F10000000000000000000005 /* TodayWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000004 /* TodayWidget.swift */; };
+		F10000000000000000000006 /* SuishouToday.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = F20000000000000000000006 /* SuishouToday.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
+/* End PBXBuildFile section */
+
+/* Begin PBXFileReference section */
+		E9C010000000000000000001 /* NevenIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NevenIcons.swift; sourceTree = "<group>"; };
+		E9C010000000000000000002 /* NevenSymbols.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = NevenSymbols.xcassets; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000045 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../ThirdParty/markdown-it/LICENSE"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000044 /* markdown-it.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "../ThirdParty/markdown-it/markdown-it.min.js"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000043 /* MarkdownDocument.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "../macOS/MarkdownDocument.js"; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000042 /* CaptureMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureMarkdown.swift; sourceTree = "<group>"; };
+		DFA200000000000000000042 /* CollectionLinkPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionLinkPreview.swift; sourceTree = "<group>"; };
+		A20000000000000000000041 /* MarkdownEditorPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEditorPage.swift; sourceTree = "<group>"; };
+		A20000000000000000000040 /* PhoneMarkdownEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMarkdownEditor.swift; sourceTree = "<group>"; };
+		A20000000000000000000020 /* RecordAttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordAttachmentPicker.swift; sourceTree = "<group>"; };
+		A20000000000000000000021 /* PhoneAttachmentEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAttachmentEditor.swift; sourceTree = "<group>"; };
+		A20000000000000000000031 /* PhoneMemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoView.swift; sourceTree = "<group>"; };
+		A20000000000000000000017 /* PhoneCaptureSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureSelection.swift; sourceTree = "<group>"; };
+		A20000000000000000000015 /* PhoneCaptureShortcut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureShortcut.swift; sourceTree = "<group>"; };
+		A20000000000000000000016 /* PhoneCaptureSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureSource.swift; sourceTree = "<group>"; };
+		A20000000000000000000014 /* CaptureBrowseCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureBrowseCatalog.swift; sourceTree = "<group>"; };
+		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
+		A200000000000000000000D7 /* DiaryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryBrowser.swift; sourceTree = "<group>"; };
+		A200000000000000000000D2 /* LocalInsights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalInsights.swift; sourceTree = "<group>"; };
+		A200000000000000000000D1 /* ContextInsight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsight.swift; sourceTree = "<group>"; };
+		A20000000000000000000032 /* WorkspaceModuleOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModuleOrder.swift; sourceTree = "<group>"; };
+		A20000000000000000000090 /* TaskCompletionMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskCompletionMotion.swift; sourceTree = "<group>"; };
+		A20000000000000000000019 /* CollectionReadingPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionReadingPosition.swift; sourceTree = "<group>"; };
+		A20000000000000000000001 /* SuishouPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuishouPhoneApp.swift; sourceTree = "<group>"; };
+		A20000000000000000000002 /* PhoneInboxView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneInboxView.swift; sourceTree = "<group>"; };
+		A20000000000000000000003 /* PhoneRecordEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneRecordEditor.swift; sourceTree = "<group>"; };
+		A20000000000000000000018 /* PhoneMediaPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMediaPreview.swift; sourceTree = "<group>"; };
+		A20000000000000000000004 /* CaptureStore.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureStore.swift; sourceTree = "<group>"; };
+		A20000000000000000000005 /* Classifier.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = Classifier.swift; sourceTree = "<group>"; };
+		A20000000000000000000006 /* CaptureDeadline.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDeadline.swift; sourceTree = "<group>"; };
+		A20000000000000000000007 /* TaskRecurrence.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskRecurrence.swift; sourceTree = "<group>"; };
+		A20000000000000000000008 /* MainlandChinaHolidays.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MainlandChinaHolidays.swift; sourceTree = "<group>"; };
+		A20000000000000000000009 /* Assets.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = Assets.xcassets; sourceTree = "<group>"; };
+		A20000000000000000000010 /* SuishouJi.app */ = {isa = PBXFileReference; explicitFileType = wrapper.application; includeInIndex = 0; path = SuishouJi.app; sourceTree = BUILT_PRODUCTS_DIR; };
+		A20000000000000000000011 /* Phone.xcconfig */ = {isa = PBXFileReference; lastKnownFileType = text.xcconfig; path = Phone.xcconfig; sourceTree = SOURCE_ROOT; };
+		A20000000000000000000012 /* CaptureFolderSync.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureFolderSync.swift; sourceTree = "<group>"; };
+		A20000000000000000000013 /* CaptureSyncSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSyncSettings.swift; sourceTree = "<group>"; };
+		A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */ = {isa = PBXFileReference; path = PhoneWatchVoiceInbox.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A20000000000000000000034 /* WatchVoiceExchange.swift */ = {isa = PBXFileReference; path = WatchVoiceExchange.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A20000000000000000000035 /* SuishouWatchApp.swift */ = {isa = PBXFileReference; path = SuishouWatchApp.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A20000000000000000000036 /* WatchVoiceRecorder.swift */ = {isa = PBXFileReference; path = WatchVoiceRecorder.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A20000000000000000000037 /* WatchVoiceWidget.swift */ = {isa = PBXFileReference; path = WatchVoiceWidget.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A20000000000000000000038 /* SuishouWatch.app */ = {isa = PBXFileReference; path = SuishouWatch.app; explicitFileType = wrapper.application; includeInIndex = 0; sourceTree = BUILT_PRODUCTS_DIR;};
+		A20000000000000000000039 /* SuishouWatchWidget.appex */ = {isa = PBXFileReference; path = SuishouWatchWidget.appex; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; sourceTree = BUILT_PRODUCTS_DIR;};
+		A2000000000000000000003A /* Watch.xcconfig */ = {isa = PBXFileReference; path = Watch.xcconfig; lastKnownFileType = text.xcconfig; sourceTree = SOURCE_ROOT;};
+		A2000000000000000000003B /* WatchAssets.xcassets */ = {isa = PBXFileReference; path = WatchAssets.xcassets; lastKnownFileType = folder.assetcatalog; sourceTree = SOURCE_ROOT;};
+		A2000000000000000000003C /* Watch-Info.plist */ = {isa = PBXFileReference; path = Watch-Info.plist; lastKnownFileType = text.plist.xml; sourceTree = SOURCE_ROOT;};
+		A2000000000000000000003D /* WatchWidget-Info.plist */ = {isa = PBXFileReference; path = WatchWidget-Info.plist; lastKnownFileType = text.plist.xml; sourceTree = SOURCE_ROOT;};
+		A2000000000000000000003E /* Phone-Info.plist */ = {isa = PBXFileReference; path = Phone-Info.plist; lastKnownFileType = text.plist.xml; sourceTree = SOURCE_ROOT;};
+		A2000000000000000000003F /* AppVersion.xcconfig */ = {isa = PBXFileReference; path = AppVersion.xcconfig; lastKnownFileType = text.xcconfig; sourceTree = SOURCE_ROOT;};
+		B00000000000000000000000 /* SharedCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/Share/SharedCapture.swift"; sourceTree = SOURCE_ROOT; };
+		B00000000000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/Share/ShareViewController.swift"; sourceTree = SOURCE_ROOT; };
+		B00000000000000000000002 /* PhoneShareReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneShareReceiver.swift"; sourceTree = SOURCE_ROOT; };
+		B00000000000000000000003 /* PhoneVoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneVoiceCapture.swift"; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000003 /* PhoneContextFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneContextFlow.swift"; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000002 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/ContextFlow/Models.swift"; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000001 /* Statistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/ContextFlow/Statistics.swift"; sourceTree = SOURCE_ROOT; };
+		E20000000000000000000000 /* Flow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/ContextFlow/Flow.swift"; sourceTree = SOURCE_ROOT; };
+		B00000000000000000000006 /* SuishouShare.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SuishouShare.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+		F20000000000000000000001 /* PhoneIsland.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneIsland.swift; sourceTree = "<group>"; };
+		F20000000000000000000002 /* PhoneTodayActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTodayActivity.swift; sourceTree = "<group>"; };
+		F20000000000000000000003 /* TodayAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayAttributes.swift; sourceTree = "<group>"; };
+		F20000000000000000000004 /* TodayWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayWidget.swift; sourceTree = "<group>"; };
+		F20000000000000000000005 /* Today-Info.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = "Today-Info.plist"; sourceTree = SOURCE_ROOT; };
+		F20000000000000000000006 /* SuishouToday.appex */ = {isa = PBXFileReference; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; path = SuishouToday.appex; sourceTree = BUILT_PRODUCTS_DIR; };
+/* End PBXFileReference section */
+
+/* Begin PBXCopyFilesBuildPhase section */
+		A50000000000000000000004 /* Embed Watch Content */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "$(CONTENTS_FOLDER_PATH)/Watch";
+			dstSubfolderSpec = 16;
+			name = "Embed Watch Content";
+			files = (
+				A10000000000000000000039 /* SuishouWatch.app in Embed Watch Content */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000007 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			name = "Embed App Extensions";
+			files = (
+				A1000000000000000000003A /* SuishouWatchWidget.appex in Embed App Extensions */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000011 /* Embed App Extensions */ = {
+			isa = PBXCopyFilesBuildPhase;
+			buildActionMask = 2147483647;
+			dstPath = "";
+			dstSubfolderSpec = 13;
+			files = (
+				B00000000000000000000010 /* SuishouShare.appex in Embed App Extensions */,
+				F10000000000000000000006 /* SuishouToday.appex in Embed App Extensions */,
+			);
+			name = "Embed App Extensions";
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXCopyFilesBuildPhase section */
+
+/* Begin PBXContainerItemProxy section */
+		A90000000000000000000001 /* SuishouWatch */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A40000000000000000000003;
+			remoteInfo = SuishouWatch;
+		};
+		A90000000000000000000002 /* SuishouWatchWidget */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = A40000000000000000000004;
+			remoteInfo = SuishouWatchWidget;
+		};
+		B00000000000000000000012 = {isa = PBXContainerItemProxy; containerPortal = A40000000000000000000002; proxyType = 1; remoteGlobalIDString = B00000000000000000000014; remoteInfo = SuishouShare; };
+		F90000000000000000000001 /* SuishouToday */ = {
+			isa = PBXContainerItemProxy;
+			containerPortal = A40000000000000000000002 /* Project object */;
+			proxyType = 1;
+			remoteGlobalIDString = F40000000000000000000001;
+			remoteInfo = SuishouToday;
+		};
+/* End PBXContainerItemProxy section */
+
+/* Begin PBXTargetDependency section */
+		A80000000000000000000001 /* SuishouWatch */ = {
+			isa = PBXTargetDependency;
+			target = A40000000000000000000003 /* SuishouWatch */;
+			targetProxy = A90000000000000000000001 /* SuishouWatch */;
+		};
+		A80000000000000000000002 /* SuishouWatchWidget */ = {
+			isa = PBXTargetDependency;
+			target = A40000000000000000000004 /* SuishouWatchWidget */;
+			targetProxy = A90000000000000000000002 /* SuishouWatchWidget */;
+		};
+		B00000000000000000000013 /* SuishouShare */ = {isa = PBXTargetDependency; target = B00000000000000000000014; targetProxy = B00000000000000000000012; };
+		F80000000000000000000001 /* SuishouToday */ = {
+			isa = PBXTargetDependency;
+			target = F40000000000000000000001 /* SuishouToday */;
+			targetProxy = F90000000000000000000001 /* SuishouToday */;
+		};
+/* End PBXTargetDependency section */
+
+/* Begin PBXFrameworksBuildPhase section */
+		A50000000000000000000002 /* Frameworks */ = {
+			isa = PBXFrameworksBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXFrameworksBuildPhase section */
+
+/* Begin PBXGroup section */
+		0B809D3E30C84FBC0020F08C /* Recovered References */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000011 /* Phone.xcconfig */,
+			);
+			name = "Recovered References";
+			sourceTree = "<group>";
+		};
+		A30000000000000000000001 = {
+			isa = PBXGroup;
+			children = (
+				B00000000000000000000005 /* Capture */,
+				A30000000000000000000002 /* iPhone */,
+				F30000000000000000000001 /* Today */,
+				A30000000000000000000003 /* Shared */,
+				A20000000000000000000009 /* Assets.xcassets */,
+				E9C010000000000000000002 /* NevenSymbols.xcassets */,
+				A30000000000000000000005 /* Apple Watch */,
+				A30000000000000000000006 /* Watch Widget */,
+				A2000000000000000000003A /* Watch.xcconfig */,
+				A2000000000000000000003B /* WatchAssets.xcassets */,
+				A2000000000000000000003C /* Watch-Info.plist */,
+				A2000000000000000000003D /* WatchWidget-Info.plist */,
+				A2000000000000000000003E /* Phone-Info.plist */,
+				F20000000000000000000005 /* Today-Info.plist */,
+				A2000000000000000000003F /* AppVersion.xcconfig */,
+				A30000000000000000000004 /* Products */,
+				0B809D3E30C84FBC0020F08C /* Recovered References */,
+			);
+			sourceTree = "<group>";
+		};
+		A30000000000000000000002 /* iPhone */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000001 /* SuishouPhoneApp.swift */,
+				A20000000000000000000015 /* PhoneCaptureShortcut.swift */,
+				A20000000000000000000016 /* PhoneCaptureSource.swift */,
+				A20000000000000000000017 /* PhoneCaptureSelection.swift */,
+				A20000000000000000000002 /* PhoneInboxView.swift */,
+				F20000000000000000000001 /* PhoneIsland.swift */,
+				F20000000000000000000002 /* PhoneTodayActivity.swift */,
+				A20000000000000000000003 /* PhoneRecordEditor.swift */,
+				A20000000000000000000018 /* PhoneMediaPreview.swift */,
+				A20000000000000000000021 /* PhoneAttachmentEditor.swift */,
+				A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */,
+				A20000000000000000000031 /* PhoneMemoView.swift */,
+				A20000000000000000000045 /* LICENSE */,
+				A20000000000000000000044 /* markdown-it.min.js */,
+				A20000000000000000000043 /* MarkdownDocument.js */,
+				A20000000000000000000040 /* PhoneMarkdownEditor.swift */,
+			);
+			name = iPhone;
+			path = ../Sources/iOS;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000003 /* Shared */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000034 /* WatchVoiceExchange.swift */,
+				A20000000000000000000004 /* CaptureStore.swift */,
+				A20000000000000000000042 /* CaptureMarkdown.swift */,
+				DFA200000000000000000042 /* CollectionLinkPreview.swift */,
+				A20000000000000000000041 /* MarkdownEditorPage.swift */,
+				A20000000000000000000013 /* CaptureSyncSettings.swift */,
+				A20000000000000000000012 /* CaptureFolderSync.swift */,
+				A20000000000000000000014 /* CaptureBrowseCatalog.swift */,
+				A200000000000000000000D3 /* ContextInsightView.swift */,
+				A200000000000000000000D7 /* DiaryBrowser.swift */,
+				A200000000000000000000D2 /* LocalInsights.swift */,
+				A200000000000000000000D1 /* ContextInsight.swift */,
+				A20000000000000000000032 /* WorkspaceModuleOrder.swift */,
+				E9C010000000000000000001 /* NevenIcons.swift */,
+				A20000000000000000000090 /* TaskCompletionMotion.swift */,
+				A20000000000000000000019 /* CollectionReadingPosition.swift */,
+				A20000000000000000000005 /* Classifier.swift */,
+				A20000000000000000000006 /* CaptureDeadline.swift */,
+				A20000000000000000000007 /* TaskRecurrence.swift */,
+				A20000000000000000000008 /* MainlandChinaHolidays.swift */,
+				A20000000000000000000020 /* RecordAttachmentPicker.swift */,
+			);
+			name = Shared;
+			path = ../Sources/Shared;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000004 /* Products */ = {
+			isa = PBXGroup;
+			children = (
+				B00000000000000000000006 /* SuishouShare.appex */,
+				F20000000000000000000006 /* SuishouToday.appex */,
+				A20000000000000000000038 /* SuishouWatch.app */,
+				A20000000000000000000039 /* SuishouWatchWidget.appex */,
+				A20000000000000000000010 /* SuishouJi.app */,
+			);
+			name = Products;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000005 /* Apple Watch */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000035 /* SuishouWatchApp.swift */,
+				A20000000000000000000036 /* WatchVoiceRecorder.swift */,
+			);
+			name = "Apple Watch";
+			path = ../Sources/watchOS;
+			sourceTree = "<group>";
+		};
+		A30000000000000000000006 /* Watch Widget */ = {
+			isa = PBXGroup;
+			children = (
+				A20000000000000000000037 /* WatchVoiceWidget.swift */,
+			);
+			name = "Watch Widget";
+			path = ../Sources/watchOSWidget;
+			sourceTree = "<group>";
+		};
+		B00000000000000000000005 /* Capture */ = {
+			isa = PBXGroup;
+			children = (
+				B00000000000000000000000 /* SharedCapture.swift */,
+				B00000000000000000000001 /* ShareViewController.swift */,
+				B00000000000000000000002 /* PhoneShareReceiver.swift */,
+				B00000000000000000000003 /* PhoneVoiceCapture.swift */,
+				E20000000000000000000003 /* PhoneContextFlow.swift */,
+				E20000000000000000000002 /* Models.swift */,
+				E20000000000000000000001 /* Statistics.swift */,
+				E20000000000000000000000 /* Flow.swift */,
+			);
+			name = Capture;
+			sourceTree = "<group>";
+		};
+		F30000000000000000000001 /* Today */ = {
+			isa = PBXGroup;
+			children = (
+				F20000000000000000000003 /* TodayAttributes.swift */,
+				F20000000000000000000004 /* TodayWidget.swift */,
+			);
+			name = Today;
+			path = ../Sources/Today;
+			sourceTree = "<group>";
+		};
+/* End PBXGroup section */
+
+/* Begin PBXNativeTarget section */
+		A40000000000000000000001 /* SuishouJi */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000002 /* Build configuration list for PBXNativeTarget "SuishouJi" */;
+			buildPhases = (
+				A50000000000000000000001 /* Sources */,
+				B00000000000000000000011 /* Embed App Extensions */,
+				A50000000000000000000002 /* Frameworks */,
+				A50000000000000000000004 /* Embed Watch Content */,
+				A50000000000000000000003 /* Resources */,
+			);
+			buildRules = (
+			);
+			dependencies = (
+				B00000000000000000000013 /* SuishouShare */,
+				F80000000000000000000001 /* SuishouToday */,
+				A80000000000000000000001 /* SuishouWatch */,
+			);
+			name = SuishouJi;
+			productName = SuishouJi;
+			productReference = A20000000000000000000010 /* SuishouJi.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A40000000000000000000003 /* SuishouWatch */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000003 /* Build configuration list for SuishouWatch */;
+			buildPhases = (
+				A50000000000000000000005 /* Sources */,
+				A50000000000000000000006 /* Resources */,
+				A50000000000000000000007 /* Embed App Extensions */,
+			);
+			buildRules = ();
+			dependencies = (
+				A80000000000000000000002 /* SuishouWatchWidget */,
+			);
+			name = SuishouWatch;
+			productName = SuishouWatch;
+			productReference = A20000000000000000000038 /* SuishouWatch.app */;
+			productType = "com.apple.product-type.application";
+		};
+		A40000000000000000000004 /* SuishouWatchWidget */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = A70000000000000000000004 /* Build configuration list for SuishouWatchWidget */;
+			buildPhases = (
+				A50000000000000000000008 /* Sources */,
+				E9C010000000000000000033 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SuishouWatchWidget;
+			productName = SuishouWatchWidget;
+			productReference = A20000000000000000000039 /* SuishouWatchWidget.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		B00000000000000000000014 /* SuishouShare */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = B00000000000000000000015;
+			buildPhases = (B00000000000000000000016 /* Sources */, E9C010000000000000000034 /* Resources */, );
+			buildRules = ();
+			dependencies = ();
+			name = SuishouShare;
+			productName = SuishouShare;
+			productReference = B00000000000000000000006 /* SuishouShare.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+		F40000000000000000000001 /* SuishouToday */ = {
+			isa = PBXNativeTarget;
+			buildConfigurationList = F70000000000000000000001 /* Build configuration list for SuishouToday */;
+			buildPhases = (
+				F50000000000000000000001 /* Sources */,
+				E9C010000000000000000035 /* Resources */,
+			);
+			buildRules = ();
+			dependencies = ();
+			name = SuishouToday;
+			productName = SuishouToday;
+			productReference = F20000000000000000000006 /* SuishouToday.appex */;
+			productType = "com.apple.product-type.app-extension";
+		};
+/* End PBXNativeTarget section */
+
+/* Begin PBXProject section */
+		A40000000000000000000002 /* Project object */ = {
+			isa = PBXProject;
+			attributes = {
+				LastSwiftUpdateCheck = 1600;
+				LastUpgradeCheck = 1600;
+				TargetAttributes = {
+					A40000000000000000000001 = {
+						CreatedOnToolsVersion = 16.0;
+					};
+				};
+			};
+			buildConfigurationList = A70000000000000000000001 /* Build configuration list for PBXProject "SuishouJi" */;
+			compatibilityVersion = "Xcode 14.0";
+			developmentRegion = "zh-Hans";
+			hasScannedForEncodings = 0;
+			knownRegions = (
+				"zh-Hans",
+				en,
+				Base,
+			);
+			mainGroup = A30000000000000000000001;
+			productRefGroup = A30000000000000000000004 /* Products */;
+			projectDirPath = "";
+			projectRoot = "";
+			targets = (
+				B00000000000000000000014 /* SuishouShare */,
+				F40000000000000000000001 /* SuishouToday */,
+				A40000000000000000000001 /* SuishouJi */,
+				A40000000000000000000003 /* SuishouWatch */,
+				A40000000000000000000004 /* SuishouWatchWidget */,
+			);
+		};
+/* End PBXProject section */
+
+/* Begin PBXResourcesBuildPhase section */
+		E9C010000000000000000033 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (E9C010000000000000000023 /* NevenSymbols.xcassets in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		E9C010000000000000000034 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (E9C010000000000000000024 /* NevenSymbols.xcassets in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		E9C010000000000000000035 /* Resources */ = {isa = PBXResourcesBuildPhase; buildActionMask = 2147483647; files = (E9C010000000000000000025 /* NevenSymbols.xcassets in Resources */, ); runOnlyForDeploymentPostprocessing = 0; };
+		A50000000000000000000003 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000009 /* Assets.xcassets in Resources */,
+				E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */,
+				A10000000000000000000045 /* LICENSE in Resources */,
+				A10000000000000000000044 /* markdown-it.min.js in Resources */,
+				A10000000000000000000043 /* MarkdownDocument.js in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000006 /* Resources */ = {
+			isa = PBXResourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A1000000000000000000003B /* WatchAssets.xcassets in Resources */,
+				E9C010000000000000000022 /* NevenSymbols.xcassets in Resources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXResourcesBuildPhase section */
+
+/* Begin PBXSourcesBuildPhase section */
+		A50000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */,
+				E10000000000000000000003 /* PhoneContextFlow.swift in Sources */,
+				E10000000000000000000002 /* Models.swift in Sources */,
+				E10000000000000000000001 /* Statistics.swift in Sources */,
+				E10000000000000000000000 /* Flow.swift in Sources */,
+				B0000000000000000000000B /* PhoneShareReceiver.swift in Sources */,
+				B0000000000000000000000A /* SharedCapture.swift in Sources */,
+				A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */,
+				A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */,
+				A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */,
+				A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */,
+				A10000000000000000000016 /* PhoneCaptureSource.swift in Sources */,
+				A10000000000000000000017 /* PhoneCaptureSelection.swift in Sources */,
+				A10000000000000000000002 /* PhoneInboxView.swift in Sources */,
+				F10000000000000000000001 /* PhoneIsland.swift in Sources */,
+				F10000000000000000000002 /* PhoneTodayActivity.swift in Sources */,
+				F10000000000000000000003 /* TodayAttributes.swift in Sources */,
+				A10000000000000000000003 /* PhoneRecordEditor.swift in Sources */,
+				A10000000000000000000018 /* PhoneMediaPreview.swift in Sources */,
+				A10000000000000000000021 /* PhoneAttachmentEditor.swift in Sources */,
+				A10000000000000000000031 /* PhoneMemoView.swift in Sources */,
+				A10000000000000000000042 /* CaptureMarkdown.swift in Sources */,
+				DFA100000000000000000042 /* CollectionLinkPreview.swift in Sources */,
+				A10000000000000000000041 /* MarkdownEditorPage.swift in Sources */,
+				A10000000000000000000040 /* PhoneMarkdownEditor.swift in Sources */,
+				A10000000000000000000020 /* RecordAttachmentPicker.swift in Sources */,
+				A10000000000000000000004 /* CaptureStore.swift in Sources */,
+				A10000000000000000000013 /* CaptureSyncSettings.swift in Sources */,
+				A10000000000000000000012 /* CaptureFolderSync.swift in Sources */,
+				A10000000000000000000014 /* CaptureBrowseCatalog.swift in Sources */,
+				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
+				A100000000000000000000D7 /* DiaryBrowser.swift in Sources */,
+				A100000000000000000000D2 /* LocalInsights.swift in Sources */,
+				A100000000000000000000D1 /* ContextInsight.swift in Sources */,
+				A10000000000000000000032 /* WorkspaceModuleOrder.swift in Sources */,
+				A10000000000000000000090 /* TaskCompletionMotion.swift in Sources */,
+				A10000000000000000000019 /* CollectionReadingPosition.swift in Sources */,
+				A10000000000000000000005 /* Classifier.swift in Sources */,
+				E9C010000000000000000011 /* NevenIcons.swift in Sources */,
+				A10000000000000000000006 /* CaptureDeadline.swift in Sources */,
+				A10000000000000000000007 /* TaskRecurrence.swift in Sources */,
+				A10000000000000000000008 /* MainlandChinaHolidays.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000005 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000035 /* SuishouWatchApp.swift in Sources */,
+				A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */,
+				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		A50000000000000000000008 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		B00000000000000000000016 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				B0000000000000000000000D /* SharedCapture.swift in Sources */,
+				B0000000000000000000000E /* ShareViewController.swift in Sources */,
+				B0000000000000000000000F /* Classifier.swift in Sources */,
+				E9C010000000000000000012 /* NevenIcons.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+		F50000000000000000000001 /* Sources */ = {
+			isa = PBXSourcesBuildPhase;
+			buildActionMask = 2147483647;
+			files = (
+				F10000000000000000000004 /* TodayAttributes.swift in Sources */,
+				F10000000000000000000005 /* TodayWidget.swift in Sources */,
+			);
+			runOnlyForDeploymentPostprocessing = 0;
+		};
+/* End PBXSourcesBuildPhase section */
+
+/* Begin XCBuildConfiguration section */
+		A60000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = dwarf;
+				ENABLE_TESTABILITY = YES;
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_OPTIMIZATION_LEVEL = "-Onone";
+			};
+			name = Debug;
+		};
+		A60000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			buildSettings = {
+				DEBUG_INFORMATION_FORMAT = "dwarf-with-dsym";
+				IPHONEOS_DEPLOYMENT_TARGET = 17.0;
+				SDKROOT = iphoneos;
+				SWIFT_COMPILATION_MODE = wholemodule;
+			};
+			name = Release;
+		};
+		A60000000000000000000003 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000011 /* Phone.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+			};
+			name = Debug;
+		};
+		A60000000000000000000004 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A20000000000000000000011 /* Phone.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+			};
+			name = Release;
+		};
+		A60000000000000000000005 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003A /* Watch.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "NevenWatchIcon";
+				INFOPLIST_FILE = "Watch-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Neven";
+				PRODUCT_NAME = Neven;
+				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
+				EXECUTABLE_NAME = "$(TARGET_NAME)";
+				WRAPPER_NAME = "$(TARGET_NAME).app";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "使用麦克风录制语音速记。";
+				INFOPLIST_KEY_WKApplication = "YES";
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "com.neven.suishouinbox.ios";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp";
+			};
+			name = Debug;
+		};
+		A60000000000000000000006 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003A /* Watch.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				ASSETCATALOG_COMPILER_APPICON_NAME = "NevenWatchIcon";
+				INFOPLIST_FILE = "Watch-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Neven";
+				PRODUCT_NAME = Neven;
+				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
+				EXECUTABLE_NAME = "$(TARGET_NAME)";
+				WRAPPER_NAME = "$(TARGET_NAME).app";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "使用麦克风录制语音速记。";
+				INFOPLIST_KEY_WKApplication = "YES";
+				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "com.neven.suishouinbox.ios";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp";
+			};
+			name = Release;
+		};
+		A60000000000000000000007 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003A /* Watch.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				APPLICATION_EXTENSION_API_ONLY = "YES";
+				INFOPLIST_FILE = "WatchWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Neven 录音";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp.widgets";
+			};
+			name = Debug;
+		};
+		A60000000000000000000008 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003A /* Watch.xcconfig */;
+			buildSettings = {
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				APPLICATION_EXTENSION_API_ONLY = "YES";
+				INFOPLIST_FILE = "WatchWidget-Info.plist";
+				INFOPLIST_KEY_CFBundleDisplayName = "Neven 录音";
+				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp.widgets";
+			};
+			name = Release;
+		};
+		B00000000000000000000017 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003F /* AppVersion.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Capture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Share-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.neven.suishouinbox.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		B00000000000000000000018 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003F /* AppVersion.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_ENTITLEMENTS = Capture.entitlements;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Share-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.neven.suishouinbox.ios.share;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+		F60000000000000000000001 /* Debug */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003F /* AppVersion.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Today-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.neven.suishouinbox.ios.today;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Debug;
+		};
+		F60000000000000000000002 /* Release */ = {
+			isa = XCBuildConfiguration;
+			baseConfigurationReference = A2000000000000000000003F /* AppVersion.xcconfig */;
+			buildSettings = {
+				APPLICATION_EXTENSION_API_ONLY = YES;
+				CODE_SIGN_STYLE = Automatic;
+				DEVELOPMENT_TEAM = W8Y334TX5G;
+				GENERATE_INFOPLIST_FILE = YES;
+				INFOPLIST_FILE = "Today-Info.plist";
+				LD_RUNPATH_SEARCH_PATHS = "$(inherited) @executable_path/Frameworks @executable_path/../../Frameworks";
+				PRODUCT_BUNDLE_IDENTIFIER = com.neven.suishouinbox.ios.today;
+				PRODUCT_NAME = "$(TARGET_NAME)";
+				SKIP_INSTALL = YES;
+				SUPPORTED_PLATFORMS = "iphoneos iphonesimulator";
+				SUPPORTS_MACCATALYST = NO;
+				SWIFT_VERSION = 5.0;
+				TARGETED_DEVICE_FAMILY = 1;
+			};
+			name = Release;
+		};
+/* End XCBuildConfiguration section */
+
+/* Begin XCConfigurationList section */
+		A70000000000000000000001 /* Build configuration list for PBXProject "SuishouJi" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000001 /* Debug */,
+				A60000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000002 /* Build configuration list for PBXNativeTarget "SuishouJi" */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000003 /* Debug */,
+				A60000000000000000000004 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000003 /* Build configuration list for SuishouWatch */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000005 /* Debug */,
+				A60000000000000000000006 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		A70000000000000000000004 /* Build configuration list for SuishouWatchWidget */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				A60000000000000000000007 /* Debug */,
+				A60000000000000000000008 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		B00000000000000000000015 /* Build configuration list for SuishouShare */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (B00000000000000000000017 /* Debug */, B00000000000000000000018 /* Release */, );
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+		F70000000000000000000001 /* Build configuration list for SuishouToday */ = {
+			isa = XCConfigurationList;
+			buildConfigurations = (
+				F60000000000000000000001 /* Debug */,
+				F60000000000000000000002 /* Release */,
+			);
+			defaultConfigurationIsVisible = 0;
+			defaultConfigurationName = Release;
+		};
+/* End XCConfigurationList section */
+	};
+	rootObject = A40000000000000000000002 /* Project object */;
+}

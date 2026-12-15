@@ -1,0 +1,3 @@
+SQLCipher 4.20.0 by Zetetic LLC supplies the SQLite amalgamation used by the Mac journal import helper. The helper uses Apple's CommonCrypto provider. The app bundle includes the upstream license in `Contents/Resources/Licenses`.
+
+The upstream archive has SHA-256 `38705f51b61ac0636a5fd064f9a77fafabc7227b2aa2513f1b14c8bb1102affc`. Download the [upstream source archive](https://github.com/sqlcipher/sqlcipher/archive/refs/tags/v4.20.0.tar.gz), verify the hash, then run `./configure --disable-tcl --with-tempstore=yes --enable-fts5` and `make sqlite3.c`. The local archive contains the resulting unmodified `sqlite3.c` and `sqlite3.h`. The helper build script verifies the local archive before compiling.

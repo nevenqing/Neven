@@ -1,0 +1,107 @@
+import Foundation
+
+actor FeishuAccountChatClient: FeishuHistorySource {
+    private struct Response: Decodable {
+        var ok: Bool
+        var data: FeishuChatClient.Page?
+    }
+
+    private let executable: URL
+
+    init(executable: URL) {
+        self.executable = executable
+    }
+
+    static func findExecutable() -> URL? {
+        let home = FileManager.default.homeDirectoryForCurrentUser.path
+        let systemPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
+        let directories = systemPath.split(separator: ":").map(String.init) + [
+            home + "/.npm-global/bin", "/opt/homebrew/bin", "/usr/local/bin"
+        ]
+        return directories
+            .map { URL(fileURLWithPath: $0, isDirectory: true).appendingPathComponent("lark-cli") }
+            .first { FileManager.default.isExecutableFile(atPath: $0.path) }
+    }
+
+    func page(chatID: String, start: Int, end: Int, pageToken: String?) async throws -> FeishuChatClient.Page {
+        var query = [
+            "container_id_type": "chat", "container_id": chatID,
+            "start_time": String(start), "end_time": String(end),
+            "sort_type": "ByCreateTimeAsc", "page_size": "50"
+        ]
+        if let pageToken { query["page_token"] = pageToken }
+        let data = try JSONEncoder().encode(query)
+        let arguments = [
+            "api", "GET", "/open-apis/im/v1/messages", "--params", String(decoding: data, as: UTF8.self),
+            "--as", "user", "--format", "json"
+        ]
+        let output = try await Self.request(executable, arguments: arguments)
+        try Task.checkCancellation()
+        let decoder = JSONDecoder()
+        decoder.keyDecodingStrategy = .convertFromSnakeCase
+        guard let response = try? decoder.decode(Response.self, from: output) else {
+            throw FeishuFailure.invalidResponse
+        }
+        guard response.ok else { throw FeishuFailure.accountReadFailed }
+        guard let page = response.data else { throw FeishuFailure.invalidResponse }
+        return page
+    }
+
+    func download(messageID: String, item: FeishuMediaReceipt.Item, in directory: URL) async throws -> URL {
+        let arguments = [
+            "im", "+messages-resources-download", "--message-id", messageID, "--file-key", item.key,
+            "--type", item.kind == .image ? "image" : "file", "--as", "user", "--format", "json"
+        ]
+        _ = try await Self.request(executable, arguments: arguments, directory: directory, timeoutSeconds: 180)
+        try Task.checkCancellation()
+        return try FeishuMediaStorage.onlyFile(in: directory)
+    }
+
+    static func request(_ executable: URL, arguments: [String], directory: URL? = nil, timeoutSeconds: Int = 25) async throws -> Data {
+        try await withCheckedThrowingContinuation { continuation in
+            DispatchQueue.global(qos: .utility).async {
+                let command = Process()
+                let output = Pipe()
+                command.executableURL = executable
+                command.arguments = arguments
+                command.currentDirectoryURL = directory
+                command.standardOutput = output
+                command.standardError = FileHandle.nullDevice
+                command.standardInput = FileHandle.nullDevice
+
+                var environment = ProcessInfo.processInfo.environment
+                environment["PATH"] = [
+                    executable.deletingLastPathComponent().path, "/opt/homebrew/bin", "/usr/local/bin",
+                    environment["PATH"] ?? "/usr/bin:/bin"
+                ].joined(separator: ":")
+                environment["LARKSUITE_CLI_NO_UPDATE_NOTIFIER"] = "1"
+                environment["LARKSUITE_CLI_NO_SKILLS_NOTIFIER"] = "1"
+                command.environment = environment
+                do {
+                    try command.run()
+                } catch {
+                    continuation.resume(throwing: FeishuFailure.accountLaunchFailed)
+                    return
+                }
+
+                let timeout = DispatchTime.now() + .seconds(timeoutSeconds)
+                let deadline = DispatchWorkItem {
+                    if command.isRunning { command.terminate() }
+                }
+                DispatchQueue.global(qos: .utility).asyncAfter(deadline: timeout, execute: deadline)
+                let data = output.fileHandleForReading.readDataToEndOfFile()
+                command.waitUntilExit()
+                deadline.cancel()
+
+                if command.terminationStatus == 0 {
+                    continuation.resume(returning: data)
+                } else if DispatchTime.now() >= timeout, command.terminationReason == .uncaughtSignal,
+                          command.terminationStatus == SIGTERM {
+                    continuation.resume(throwing: FeishuFailure.accountTimeout)
+                } else {
+                    continuation.resume(throwing: FeishuFailure.accountReadFailed)
+                }
+            }
+        }
+    }
+}

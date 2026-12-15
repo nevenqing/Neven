@@ -1,0 +1,256 @@
+import SwiftUI
+import WebKit
+
+// Only the unrelated journal link and attachment preview UI are stubbed.
+typealias QuickCaptureMarkdown = CaptureMarkdown
+enum JournalInput {
+    static func validDay(_: String) -> Bool { false }
+}
+extension Notification.Name {
+    static let openJournalDay = Notification.Name("test.openJournalDay")
+}
+struct AttachmentPreview: View {
+    let attachment: CaptureAttachment
+    let onRemove: (Int) -> Void
+    var body: some View { EmptyView() }
+}
+
+@MainActor
+private final class Navigation: ObservableObject {
+    let session = InboxDetailSession()
+    @Published var selected: UUID
+    var visited: [UUID] = []
+
+    init(selected: UUID) { self.selected = selected }
+
+    func jump(_ id: UUID) {
+        session.navigate(module: "idea", selection: id.uuidString) {
+            self.visited.append(id)
+            self.selected = id
+        }
+    }
+}
+
+private struct Detail: View {
+    @ObservedObject var navigation: Navigation
+    let store: CaptureStore
+
+    var body: some View {
+        MacMemoEditor(id: navigation.selected, initialDate: .now, store: store,
+                      attachmentRequest: nil, formatRequest: nil)
+            .environmentObject(navigation.session)
+            .id(navigation.selected)
+    }
+}
+
+@main @MainActor
+enum MacEditorSwitchTest {
+    static func main() {
+        let app = NSApplication.shared
+        app.setActivationPolicy(.prohibited)
+        DispatchQueue.main.asyncAfter(deadline: .now() + 45) { fail("Timed out switching editors") }
+        Task {
+            do {
+                try await run()
+                exit(0)
+            } catch { fail("\(error) \((error as NSError).userInfo)") }
+        }
+        app.run()
+    }
+
+    static func fail(_ reason: String) -> Never {
+        FileHandle.standardError.write(Data("FAIL \(reason)\n".utf8))
+        exit(1)
+    }
+
+    static func check(_ valid: Bool, _ reason: String) {
+        if !valid { fail(reason) }
+    }
+
+    static func webView(_ parent: NSView) -> WKWebView? {
+        if let web = parent as? WKWebView { return web }
+        for child in parent.subviews {
+            if let web = webView(child) { return web }
+        }
+        return nil
+    }
+
+    static func run() async throws {
+        // Everything lives under the temporary directory created by the runner.
+        let root = Bundle.main.executableURL!.deletingLastPathComponent()
+        let folder = root.appendingPathComponent("fixture")
+        let file = folder.appendingPathComponent("captures.json")
+        let store = CaptureStore(fileURL: file)
+        let a = UUID(), b = UUID(), skip = UUID()
+        let original = "甲\n\n| 列一 | 列二 |\n| --- | --- |\n| 苏州 | 杭州 |"
+        var expected = [a: original, b: "乙", skip: "不应打开"]
+        for (id, value) in expected {
+            check(store.add(value, id: id, kindOverride: .inbox, quickMemoText: value) != nil, "fixture")
+        }
+        let nav = Navigation(selected: a)
+        let frame = NSRect(x: 0, y: 0, width: 680, height: 480)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        let content = NSHostingView(rootView: Detail(navigation: nav, store: store))
+        window.contentView = content
+        window.setContentSize(frame.size)
+        window.setFrameOrigin(NSPoint(x: -15000, y: -15000))
+        window.orderBack(nil)
+        defer { window.close() }
+
+        func ready(_ id: UUID) async throws -> WKWebView {
+            let deadline = ContinuousClock.now + .seconds(8)
+            while ContinuousClock.now < deadline {
+                if nav.selected == id, let web = webView(content), !web.isLoading,
+                   let current = try? await web.evaluateJavaScript("currentMarkdown()") as? String,
+                   current == expected[id] { return web }
+                try await Task.sleep(for: .milliseconds(15))
+            }
+            fail("Editor did not show expected record after \(nav.visited.count) changes, selected target = \(nav.selected == id)")
+        }
+
+        func verifyDisk() throws {
+            let doc = try JSONDecoder().decode(CaptureDocument.self, from: Data(contentsOf: file))
+            check(doc.records.count == expected.count, "Created or lost a record")
+            for row in doc.records {
+                check(row.unifiedNoteText == expected[row.id], "Record contents changed across a navigation")
+            }
+        }
+
+        func burst(to destination: UUID) async throws -> WKWebView {
+            let previous = nav.visited
+            for _ in 0..<6 { nav.jump(skip); nav.jump(destination) }
+            check(nav.session.feedback.target?.selection == destination.uuidString, "Last target not highlighted")
+            let web = try await ready(destination)
+            check(nav.session.feedback.target == nil && nav.visited == previous + [destination],
+                  "Intermediate destination committed or highlight stuck")
+            try verifyDisk()
+            return web
+        }
+
+        let first = try await ready(a)
+        // Include a warm switch as well as the rapid switches below.
+        try await Task.sleep(for: .milliseconds(450))
+        // Simulate an IME posting its final Chinese characters one tick after
+        // blur. The input event hasn't yet published the new value to Swift.
+        let updated = try await first.evaluateJavaScript("""
+            noteInput.focus();
+            noteInput.addEventListener('blur', () => setTimeout(() => {
+                noteInput.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+            }, 0), {once:true});
+            noteInput.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+            noteInput.querySelector('td').textContent = '苏州与上海';
+            noteInput.dispatchEvent(new InputEvent('input', {bubbles:true,isComposing:true}));
+            currentMarkdown()
+            """) as! String
+        check(updated.contains("苏州与上海") && updated.contains("杭州"), "Table composition failed")
+        expected[a] = updated
+        let second = try await burst(to: b)
+        print("PASS Mac Chinese composition and table persisted across a rapid burst")
+
+        // No compositionend at all must fail closed with the same editor active.
+        _ = try await second.evaluateJavaScript("""
+            noteInput.focus();
+            noteInput.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
+            """)
+        let oldPath = nav.visited
+        nav.jump(skip)
+        nav.jump(a)
+        let settling = ContinuousClock.now + .seconds(4)
+        while nav.session.feedback.target != nil && ContinuousClock.now < settling {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        check(nav.session.feedback.target == nil && nav.visited == oldPath && nav.selected == b,
+              "Abandoned an unfinished composition")
+        _ = try await second.evaluateJavaScript("""
+            noteInput.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+            """)
+        print("PASS Unfinished composition blocked navigation and cleared pending highlight")
+
+        // Produce a native undoable change. A fresh record must not inherit it.
+        let typed = try await second.evaluateJavaScript("""
+            restoreCursor({});
+            document.execCommand('insertText', false, '，已修改');
+            currentMarkdown()
+            """) as! String
+        check(typed == "乙，已修改", "Typing into second record failed")
+        expected[b] = typed
+        let returned = try await burst(to: a)
+        let afterUndo = try await returned.evaluateJavaScript("""
+            restoreCursor({});
+            document.execCommand('undo');
+            currentMarkdown()
+            """) as! String
+        check(afterUndo == updated, "Undo crossed record boundaries")
+        print("PASS Last target wins, Markdown round trip and native undo isolation")
+
+        // Block atomic writes by substituting a regular file for the temporary
+        // store's parent directory. Observe the real store failure before retry.
+        let backup = root.appendingPathComponent("backup")
+        try FileManager.default.moveItem(at: folder, to: backup)
+        try Data().write(to: folder)
+        var failed = false
+        let errors = store.$errorMessage.compactMap { $0 }.sink { _ in failed = true }
+        defer { errors.cancel() }
+        expected[a] = updated + "\n\n保存失败也必须保留"
+        _ = try await returned.callAsyncJavaScript("""
+            toggleSource();
+            rawInput.value = text;
+            rawInput.dispatchEvent(new InputEvent('input', {bubbles:true}));
+            """, arguments: ["text": expected[a]!], contentWorld: .page)
+        let path = nav.visited
+        nav.jump(skip)
+        nav.jump(b)
+        let deadline = ContinuousClock.now + .seconds(5)
+        while !failed && ContinuousClock.now < deadline { try await Task.sleep(for: .milliseconds(10)) }
+        check(failed && nav.visited == path && nav.selected == a && nav.session.feedback.target == nil,
+              "Navigation proceeded or highlight remained after write failure")
+        let same = try await ready(a)
+        check(same === returned, "Draft editor replaced after failure")
+        try FileManager.default.removeItem(at: folder)
+        try FileManager.default.moveItem(at: backup, to: folder)
+        let retried = try await burst(to: b)
+        let rendered = try await retried.evaluateJavaScript("rawInput.hidden && !noteInput.hidden")
+        check(rendered as? Bool == true, "Source mode leaked into another record")
+        print("PASS Write failure kept the draft and original selection, retry saved it")
+
+        // Start a real flush before jumping, as when using Save and immediately
+        // clicking another category. Do not let the rapid-switch delay mask it.
+        try await Task.sleep(for: .milliseconds(230))
+        _ = try await retried.evaluateJavaScript("""
+            restoreCursor({});
+            document.execCommand('insertText', false, '，同时保存');
+            """)
+        expected[b] = typed + "，同时保存"
+        var outcomes: [Bool] = []
+        nav.session.flushRecord(b) { outcomes.append($0) }
+        _ = try await burst(to: a)
+        check(outcomes == [true], "An overlapping save was lost or completed twice")
+        print("PASS Concurrent explicit save and navigation each completed once")
+
+        // Exercise several teardown/reuse cycles, then outwait delayed autosave.
+        for _ in 0..<3 {
+            _ = try await burst(to: b)
+            _ = try await burst(to: a)
+        }
+        try await Task.sleep(for: .milliseconds(600))
+        try verifyDisk()
+        print("PASS Repeated switching and delayed callbacks preserved all records")
+
+        // A preloaded editor must still publish input through its newly attached
+        // message handler even if the user never switches away or presses Save.
+        let warmed = try await burst(to: b)
+        _ = try await warmed.evaluateJavaScript("""
+            restoreCursor({});
+            document.execCommand('insertText', false, '，停留自动保存');
+            """)
+        expected[b]! += "，停留自动保存"
+        let timeout = ContinuousClock.now + .seconds(4)
+        while store.records.first(where: { $0.id == b })?.unifiedNoteText != expected[b],
+              ContinuousClock.now < timeout {
+            try await Task.sleep(for: .milliseconds(25))
+        }
+        try verifyDisk()
+        print("PASS Warm editor publishes to autosave before leaving")
+    }
+}

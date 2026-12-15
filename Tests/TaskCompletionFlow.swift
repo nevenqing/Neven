@@ -1,0 +1,55 @@
+import Foundation
+
+@main @MainActor
+struct TaskCompletionFlow {
+    static func main() async throws {
+        let temp = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: temp) }
+        let file = temp.appendingPathComponent("captures.json")
+        let store = CaptureStore(fileURL: file)
+        let motion = TaskCompletionMotion()
+        let first = store.add("确认计划", kindOverride: .task)!
+        let recurring = store.add("明天 15:30 整理记录", kindOverride: .task,
+                                  taskRecurrence: .init(frequency: .daily))!
+        var writes = 0
+        store.onLocalSyncChange = { writes += 1 }
+
+        // No suspension here. Both toggles must be durable before the first frame.
+        motion.toggle(first.id, store: store, reduceMotion: false)
+        let oldNotice = store.undoCompletion!
+        motion.toggle(recurring.id, store: store, reduceMotion: false)
+        let repeatNotice = store.undoCompletion!
+        let nextID = repeatNotice.successorID!
+        let persisted = CaptureStore(fileURL: file).records
+        precondition(writes == 2 && persisted.filter(\.completed).count == 2)
+        precondition(persisted.count == 3 && persisted.contains { $0.id == nextID && !$0.completed })
+        let grouped = motion.placement.forGrouping(store.records)
+        precondition(grouped.count == 2 && grouped.allSatisfy { !$0.completed && motion.placement.displayed($0).completed })
+        print("PASS consecutive checks persist immediately and hold only the visible rows")
+
+        motion.undo(oldNotice, store: store, reduceMotion: false)
+        precondition(writes == 2 && store.undoCompletion == repeatNotice)
+        motion.undo(repeatNotice, store: store, reduceMotion: false)
+        precondition(writes == 3 && store.records.count == 2)
+        precondition(store.records.contains { $0.id == recurring.id && !$0.completed && $0.taskRecurrence == recurring.taskRecurrence })
+        precondition(store.records.contains { $0.id == first.id && $0.completed && motion.placement.holds($0) })
+        print("PASS immediate undo removes only the matching recurrence and rejects stale undo")
+
+        motion.toggle(first.id, store: store, reduceMotion: false)
+        precondition(motion.placement.isEmpty && store.records.allSatisfy { !$0.completed })
+        motion.toggle(first.id, store: store, reduceMotion: false)
+        motion.toggle(recurring.id, store: store, reduceMotion: true)
+        let reduced = motion.placement.forGrouping(store.records)
+        precondition(reduced.count == 3 && reduced.contains { $0.id == recurring.id && $0.completed })
+        precondition(reduced.contains { $0.id == first.id && !$0.completed })
+        motion.undo(store.undoCompletion!, store: store, reduceMotion: true)
+        precondition(store.records.count == 2 && writes == 7)
+        for _ in 0..<50 where !motion.placement.isEmpty {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        precondition(motion.placement.isEmpty && writes == 7)
+        precondition(motion.placement.forGrouping(store.records) == store.records)
+        precondition(store.records.contains { $0.id == first.id && $0.completed })
+        print("PASS rapid recheck, reduced motion and visual cleanup without additional sync writes")
+    }
+}

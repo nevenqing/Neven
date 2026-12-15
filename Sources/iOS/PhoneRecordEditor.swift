@@ -1,0 +1,926 @@
+import SwiftUI
+#if os(iOS)
+import UIKit
+import QuickLook
+#endif
+
+private struct PhoneEditorChrome<S: InsettableShape>: ViewModifier {
+    let shape: S
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    func body(content: Content) -> some View {
+        if solid || contrast == .increased {
+            content.background(PhonePalette.surface, in: shape)
+                .overlay { shape.strokeBorder(PhonePalette.icon.opacity(0.6), lineWidth: 1).allowsHitTesting(false) }
+        } else if #available(iOS 26.0, *) {
+            content.glassEffect(.regular, in: shape)
+        } else {
+            content.background(.regularMaterial, in: shape)
+                .overlay { shape.strokeBorder(PhonePalette.line, lineWidth: 0.5).allowsHitTesting(false) }
+                .shadow(color: .black.opacity(0.10), radius: 9, y: 3)
+        }
+    }
+}
+
+extension View {
+    func phoneEditorChrome<S: InsettableShape>(_ shape: S) -> some View {
+        modifier(PhoneEditorChrome(shape: shape))
+    }
+}
+
+private extension View {
+    func phoneDraftDiscardAlert(isPresented: Binding<Bool>, discard: @escaping () -> Void,
+                                resume: @escaping () -> Void) -> some View {
+        alert("放弃修改？", isPresented: isPresented) {
+            Button("继续编辑", role: .cancel, action: resume)
+            Button("放弃修改", role: .destructive, action: discard)
+        }
+    }
+}
+
+private struct PhoneTableActions: View {
+    let actions: [MarkdownTableAction]
+    let apply: (String) -> Void
+    var fromLongPress = false
+
+    var body: some View {
+        ForEach(actions) { action in
+            Button(action.title, role: action == .deleteTable ? .destructive : nil) {
+                apply((fromLongPress ? "menu." : "table.") + action.rawValue)
+            }
+        }
+    }
+}
+
+struct PhoneMarkdownFormatMenu: View {
+    @ObservedObject var session: PhoneMarkdownSession
+    var includeLists = true
+    let prepare: () -> Void
+
+    var body: some View {
+        if session.isSource {
+            Button { apply("source") } label: {
+                Text("排版")
+                    .font(.subheadline.weight(.medium))
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.75)
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .accessibilityLabel("返回排版")
+        } else {
+            Menu {
+                Button("标题", systemImage: "textformat.size.larger") { apply("title") }
+                Button("小标题", systemImage: "textformat.size.smaller") { apply("heading") }
+                Button("正文", systemImage: "text.alignleft") { apply("body") }
+                Divider()
+                Button("粗体", systemImage: "bold") { apply("bold") }
+                Button("斜体", systemImage: "italic") { apply("italic") }
+                if includeLists {
+                    Menu("列表", systemImage: "list.bullet") { PhoneListFormatActions(apply: apply) }
+                }
+                if session.tableActions.isEmpty {
+                    Button("插入表格", systemImage: "tablecells") { apply("table") }
+                } else {
+                    Menu("编辑表格", systemImage: "tablecells") {
+                        PhoneTableActions(actions: session.tableActions, apply: apply)
+                    }
+                }
+                Divider()
+                Button("Markdown 源码", systemImage: "chevron.left.forwardslash.chevron.right") { apply("source") }
+            } label: {
+                Image(systemName: "textformat")
+                    .font(.system(size: 18))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+                    .accessibilityLabel("格式")
+            }
+            .confirmationDialog("编辑表格", isPresented: Binding(
+                get: { !session.tableMenu.isEmpty },
+                set: { if !$0 { session.tableMenu = [] } }
+            )) {
+                PhoneTableActions(actions: session.tableMenu, apply: apply, fromLongPress: true)
+                Button("取消", role: .cancel) {}
+            }
+        }
+    }
+
+    private func apply(_ format: String) {
+        prepare()
+        session.apply(format)
+    }
+}
+
+struct PhoneListFormatActions: View {
+    let apply: (String) -> Void
+
+    var body: some View {
+        Button("项目符号", systemImage: "list.bullet") { apply("bullets") }
+        Button("编号列表", systemImage: "list.number") { apply("ordered") }
+        Button("勾选清单", systemImage: "checklist") { apply("checklist") }
+        Divider()
+        Button("增加缩进", systemImage: "increase.indent") { apply("indent") }
+        Button("减少缩进", systemImage: "decrease.indent") { apply("outdent") }
+    }
+}
+
+/// Keep the four editing actions in the same positions in notes, tasks and bookmarks.
+struct PhoneEditorTools: View {
+    @ObservedObject var session: PhoneMarkdownSession
+    let identifier: String
+    let prepare: () -> Void
+
+    var body: some View {
+        HStack(spacing: 2) {
+            PhoneMarkdownFormatMenu(session: session, includeLists: false, prepare: prepare)
+                .accessibilityIdentifier(identifier + "Format")
+            Menu {
+                PhoneListFormatActions(apply: apply)
+            } label: {
+                Image(systemName: "list.bullet")
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(session.isSource)
+            .accessibilityLabel("列表")
+            .accessibilityIdentifier(identifier + "List")
+            Group {
+                if session.tableActions.isEmpty {
+                    Button { apply("table") } label: { tableIcon }
+                        .accessibilityLabel("插入表格")
+                } else {
+                    Menu {
+                        PhoneTableActions(actions: session.tableActions, apply: apply)
+                    } label: { tableIcon }
+                    .accessibilityLabel("编辑表格")
+                }
+            }
+            .disabled(session.isSource)
+            .accessibilityIdentifier(identifier + "Table")
+        }
+        .font(.system(size: 18))
+    }
+
+    private var tableIcon: some View {
+        Image(systemName: "tablecells")
+            .frame(width: 44, height: 44)
+            .contentShape(Rectangle())
+    }
+
+    private func apply(_ format: String) {
+        prepare()
+        session.apply(format)
+    }
+}
+
+struct PhoneKeyboardDismissButton: View {
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            Image(systemName: "keyboard.chevron.compact.down")
+                .font(.system(size: 18))
+                .foregroundStyle(PhonePalette.icon)
+                .frame(width: 44, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityLabel("隐藏键盘")
+    }
+}
+
+struct PhoneRecordView: View {
+    private enum Field { case title, description }
+    private struct Draft {
+        let original: Capture
+        let initialTitle: String
+        var title: String
+        var description: String
+        var showsTitleField = false
+        var editsDescription = false
+
+        init(record: Capture, heading: String) {
+            original = record
+            initialTitle = heading
+            title = heading
+            description = record.phoneBody
+        }
+
+        var titleChanged: Bool { title != initialTitle }
+        var descriptionChanged: Bool { description != original.phoneBody }
+    }
+
+    let id: UUID
+    @ObservedObject var store: CaptureStore
+    @ObservedObject var folderSync: CaptureFolderSync
+    let completionMotion: TaskCompletionMotion
+    @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
+    var onSaved: (Capture, Bool) -> Void = { _, _ in }
+    var onJournalLink: (String) -> Void = { _ in }
+
+    @State private var draft: Draft?
+    @StateObject private var attachments = PhoneAttachmentDraft()
+    @StateObject private var markdown = PhoneMarkdownSession()
+    @State private var editorID = UUID()
+    @State private var editConflict = false
+    @State private var clockID: UUID?
+    @State private var failure: String?
+    @State private var showingOptions = false
+    @State private var showingSchedule = false
+    @State private var confirmingDeletion = false
+    @State private var confirmingDiscard = false
+    @State private var feedback: PhoneSaveFeedback?
+    @State private var undoAttachmentUntil: Date?
+    @State private var pageTitle: String?
+    @State private var previousFocus: Field?
+    @State private var isSaving = false
+    @FocusState private var titleFocused: Bool
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.calendar) private var calendar
+
+    private var record: Capture? { store.records.first { $0.id == id } }
+    private var editing: Bool { draft != nil }
+    private var editingText: Bool { draft?.showsTitleField == true || draft?.editsDescription == true }
+    private var activeField: Field? {
+        if titleFocused { return .title }
+        return markdown.focused ? .description : nil
+    }
+    private var hasDraftChanges: Bool {
+        draft?.titleChanged == true || draft?.descriptionChanged == true || attachments.hasChanges
+    }
+
+    var body: some View {
+        Group {
+            if let record = record ?? draft?.original {
+                content(record)
+                    .allowsHitTesting(!isSaving)
+                    .navigationTitle(sectionName(record))
+                    .navigationBarTitleDisplayMode(.inline)
+                    .toolbarBackground(.automatic, for: .navigationBar)
+                    .navigationBarBackButtonHidden(editing)
+                    .toolbar { controls(record) }
+                    .onReceive(PhoneTodayActivity.shared.$trackedID.removeDuplicates()) { clockID = $0 }
+                    .background { if !isSaving { editorNotice(record)?.delivery } }
+                    .safeAreaInset(edge: .bottom, spacing: 0) { footer(record).disabled(isSaving) }
+                    .onChange(of: record.phonePreviewURL) { _, _ in pageTitle = nil }
+                    .simultaneousGesture(draftBackSwipe, including: editingText ? .all : .none)
+            } else {
+                ContentUnavailableView("这条记录已移除", systemImage: "tray")
+            }
+        }
+        .background(PhonePalette.surface.ignoresSafeArea())
+        .interactiveDismissDisabled(editing)
+        .task(id: feedback?.id) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(for: .seconds(4)) } catch { return }
+            feedback = nil
+        }
+        .task(id: undoAttachmentUntil) {
+            guard undoAttachmentUntil != nil else { return }
+            do { try await Task.sleep(for: .seconds(8)) } catch { return }
+            undoAttachmentUntil = nil
+        }
+        .sheet(isPresented: $showingSchedule, onDismiss: resumeEditing) {
+            if let record {
+                PhoneScheduleSheet(initial: TaskSchedule(record)) { next, previous in
+                    guard store.applySchedule(next, for: id, replacing: previous) else {
+                        store.clearError()
+                        return false
+                    }
+                    if let updated = self.record, next != previous {
+                        showSaved(updated, dateChanged: true)
+                    }
+                    return true
+                }
+            }
+        }
+        .sheet(isPresented: $showingOptions) {
+            if let record {
+                PhoneRecordOptions(record: record, store: store) { updated in
+                    showSaved(updated, dateChanged: updated.dueDate != record.dueDate)
+                }
+            }
+        }
+        .phoneDraftDiscardAlert(isPresented: $confirmingDiscard, discard: discardDraft, resume: resumeEditing)
+        .alert("无法自动合并修改", isPresented: $editConflict) {
+            Button("保留两份") { keepDraftCopy() }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("原记录已在另一端修改或移除。保留两份会把本机内容和附件另存到「笔记 · 待整理」，原记录保持不变。")
+        }
+        .alert("移入最近删除？", isPresented: $confirmingDeletion) {
+            Button("取消", role: .cancel) {}
+            Button("删除", role: .destructive) { if store.delete(id) { PhoneFeedback.confirm(); dismiss() } }
+        }
+    }
+
+    private func sectionName(_ record: Capture) -> String {
+        let catalog = folderSync.browseCatalog
+        let groups = catalog?.sections[record.category.rawValue] ?? []
+        let topic = catalog?.topicID(for: record)
+        return groups.lazy.flatMap(\.items).first { $0.id == topic }?.name ?? record.category.label
+    }
+
+    private func heading(_ record: Capture) -> String {
+        guard let url = record.phonePreviewURL, let pageTitle, !pageTitle.isEmpty,
+              record.phoneTitle == url.absoluteString || record.phoneTitle == url.host else { return record.phoneTitle }
+        return pageTitle
+    }
+
+    private var draftBackSwipe: some Gesture {
+        DragGesture(minimumDistance: 24).onEnded { drag in
+            guard editingText, drag.startLocation.x <= 16,
+                  drag.translation.width >= 55,
+                  drag.translation.width > abs(drag.translation.height) * 1.5 else { return }
+            returnToList()
+        }
+    }
+
+    private func returnToList() {
+        saveChanges(returningToList: true)
+    }
+
+    private func saveChanges(returningToList: Bool = false, then afterSave: (() -> Void)? = nil) {
+        guard !isSaving else { return }
+        let focus = activeField
+        isSaving = true
+        dismissKeyboard()
+        // Commit marked text before asking WebKit for the final Markdown.
+        Task { @MainActor in
+            await Task.yield()
+            let finish: (Bool) -> Void = { ready in
+                isSaving = false
+                guard ready else {
+                    failure = "正文尚未保存，请重试。草稿仍在此页。"
+                    restoreFocus(focus)
+                    return
+                }
+                if saveDraft() {
+                    if returningToList { dismiss() }
+                    afterSave?()
+                } else if !titleFocused && !editConflict {
+                    restoreFocus(focus)
+                }
+            }
+            if draft?.editsDescription == true || focus == .description {
+                markdown.flush(finish)
+            } else {
+                finish(true)
+            }
+        }
+    }
+
+    @ToolbarContentBuilder
+    private func controls(_ record: Capture) -> some ToolbarContent {
+        if editing {
+            ToolbarItem(placement: .topBarLeading) {
+                if editingText {
+                    Button(action: returnToList) {
+                        Label("返回列表", systemImage: "chevron.backward")
+                            .labelStyle(.iconOnly)
+                    }
+                    .tint(PhonePalette.ink)
+                    .accessibilityIdentifier("phoneSaveAndReturn")
+                } else {
+                    Button("取消", action: requestCancel)
+                }
+            }
+        }
+        ToolbarItem(placement: .primaryAction) {
+            if editingText {
+                if hasDraftChanges {
+                    Menu {
+                        Button("放弃修改", role: .destructive, action: requestCancel)
+                    } label: {
+                        Label("更多操作", systemImage: "ellipsis")
+                    }
+                    .tint(PhonePalette.ink)
+                }
+            } else if editing {
+                Button("保存") { saveChanges() }
+                    .fontWeight(.semibold)
+                    .disabled(attachments.isImporting || draft?.title.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == true)
+                    .accessibilityIdentifier("phoneSaveInlineEdit")
+            } else {
+                Menu {
+                    editorNotice(record)?.menu
+                    if record.kind == .task && !record.completed && record.archivedTaskStatus == nil {
+                        let active = clockID == record.id
+                        if active || (record.deadlinePrecision == .time && PhoneTodayActivity.canCountDown(record.dueDate)) {
+                            Button(active ? "停止倒计时" : "灵动岛倒计时", systemImage: active ? "timer.circle.fill" : "timer") {
+                                PhoneTodayActivity.shared.toggleCountdown(record)
+                            }
+                            .accessibilityIdentifier("phoneTaskCountdown")
+                        }
+                    }
+                    if record.attachment != nil {
+                        Button { startEditing(record) } label: { Label("管理附件", systemImage: "paperclip") }
+                    }
+                    if record.category == .task, let source = record.originalTaskInput {
+                        Button("复制原始输入", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }
+                    }
+                    Button { showingOptions = true } label: { Label("记录设置", systemImage: "slider.horizontal.3") }
+                    Button(role: .destructive) { confirmingDeletion = true } label: {
+                        Label("移入最近删除", systemImage: "trash")
+                    }
+                } label: {
+                    Label("更多操作", systemImage: "ellipsis")
+                }
+                .tint(PhonePalette.ink)
+                .accessibilityIdentifier("phoneDetailMore")
+            }
+        }
+    }
+
+    private func content(_ record: Capture) -> some View {
+        GeometryReader { geometry in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 8) {
+                    if record.kind == .task { taskStatus(record).padding(.leading, -13) }
+                    titleView(record)
+                    descriptionView(record)
+                    if let attachment = editing ? attachments.attachment : record.attachment {
+                        PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: folderSync,
+                                               editing: editing, busy: attachments.isImporting) {
+                            removeAttachment(at: $0, from: record)
+                        }
+                    }
+                    if let link = record.phonePreviewURL {
+                        PhoneWebArticle(url: link, savedTitle: heading(record),
+                                        height: max(180, geometry.size.height * 0.55), showsHeading: false) {
+                            pageTitle = $0
+                        }
+                        .id(link)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .frame(minHeight: max(0, geometry.size.height - 32), alignment: .topLeading)
+                .padding(.horizontal, 20)
+                .padding(.top, record.kind == .task ? 6 : 16)
+                .padding(.bottom, 16)
+            }
+            .scrollDismissesKeyboard(.interactively)
+        }
+    }
+
+    @ViewBuilder
+    private func titleView(_ record: Capture) -> some View {
+        if draft?.showsTitleField == true {
+            TextField("标题", text: Binding(get: { draft?.title ?? "" }, set: {
+                draft?.title = $0
+                failure = nil
+            }), axis: .vertical)
+                .font(.title2.bold())
+                .lineLimit(1...6)
+                .textFieldStyle(.plain)
+                .submitLabel(.done)
+                .focused($titleFocused)
+                .onSubmit { saveChanges() }
+                .frame(minHeight: 44)
+                .accessibilityIdentifier("phoneTitleInput")
+        } else {
+            Button {
+                startEditing(record)
+                draft?.showsTitleField = true
+                markdown.dismissKeyboard()
+                titleFocused = true
+            } label: {
+                Text(draft?.title ?? heading(record))
+                    .font(.title2.bold())
+                    .strikethrough(record.kind == .task && record.completed)
+                    .foregroundStyle(record.kind == .task && record.completed ? PhonePalette.finished : PhonePalette.ink)
+                    .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .multilineTextAlignment(.leading)
+            .accessibilityAddTraits(.isHeader)
+            .accessibilityHint("点按修改标题")
+            .accessibilityIdentifier("phoneEditTitle")
+        }
+    }
+
+    private func descriptionView(_ record: Capture) -> some View {
+        let fieldName = record.kind == .task ? "描述" : "备注"
+        let displayed = draft?.original ?? record
+        let preview = displayed.phoneBody == displayed.phonePreviewURL?.absoluteString ? "" : displayed.phoneBody
+        let generation = editorID
+        let currentText = {
+            if let draft, draft.editsDescription { return draft.description }
+            return preview
+        }
+        let text = Binding<String>(
+            get: currentText,
+            set: { value in
+                guard generation == editorID, currentText() != value else { return }
+                beginDescription(record)
+                draft?.description = value
+                failure = nil
+            }
+        )
+        return PhoneMarkdownEditor(text: text, session: markdown, isMemo: false, autoFocus: false,
+                                   placeholder: "添加" + fieldName + "…", onBeginEditing: {
+            guard generation == editorID else { return }
+            beginDescription(record)
+        }, onJournalLink: { day in
+            guard generation == editorID, DiaryBrowser.date(day) != nil else { return }
+            saveChanges { onJournalLink(day) }
+        })
+        .id(generation)
+        .frame(height: max(44, markdown.height))
+        .accessibilityLabel(fieldName)
+        .accessibilityHint("在当前页面编辑" + fieldName)
+        .accessibilityIdentifier(draft?.editsDescription == true ? "phoneDescriptionInput" : "phoneEditDescription")
+    }
+
+    private func beginDescription(_ record: Capture) {
+        guard draft?.editsDescription != true else { return }
+        startEditing(record)
+        draft?.editsDescription = true
+    }
+
+    private func taskStatus(_ record: Capture) -> some View {
+        HStack(spacing: 2) {
+            if let status = record.archivedTaskStatus {
+                Label(status.label, systemImage: "archivebox")
+                    .padding(.leading, 13)
+            } else {
+                Button { completionMotion.toggle(id, store: store, reduceMotion: reduceCompletionMotion) } label: {
+                    PhoneTaskMark(completed: record.completed)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel(record.completed ? "标为未完成" : "标为完成")
+            }
+            if record.archivedTaskStatus == nil && !record.completed {
+                Button {
+                    suspendEditing()
+                    showingSchedule = true
+                } label: {
+                    scheduleLabel(record, editable: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityLabel("设置日期")
+                .accessibilityValue(scheduleDescription(record))
+                .accessibilityIdentifier("phoneEditTaskDate")
+            } else if record.dueDate != nil {
+                scheduleLabel(record, editable: false)
+                    .accessibilityElement(children: .combine)
+                    .accessibilityLabel(scheduleDescription(record))
+            }
+        }
+        .font(.subheadline)
+        .foregroundStyle(PhonePalette.secondaryText)
+    }
+
+    private func scheduleDescription(_ record: Capture) -> String {
+        guard let date = record.dueDate else { return "未设置" }
+        let time = record.deadlineSuffix
+        let recurrence = record.taskRecurrence.map { "，" + $0.label } ?? ""
+        return Capture.exactDeadlineLabel(for: date) + time + recurrence
+    }
+
+    private func scheduleLabel(_ record: Capture, editable: Bool) -> some View {
+        let tone = !editable || record.dueDate == nil ? PhonePalette.icon :
+            record.deadlineIsOverdue ? PhonePalette.overdue : PhonePalette.accent
+        let deadline = HStack(spacing: 6) {
+            Image(systemName: "calendar").font(.system(size: 15))
+            if let day = record.dueDate {
+                let format: Date.FormatStyle = calendar.isDate(day, equalTo: .now, toGranularity: .year)
+                    ? .dateTime.month().day().weekday(.abbreviated)
+                    : .dateTime.year().month().day().weekday(.abbreviated)
+                let time = record.deadlineSuffix
+                Text(day.formatted(format.locale(Locale(identifier: "zh_Hans_CN"))) + time)
+                    .monospacedDigit()
+            } else {
+                Text("设置日期")
+            }
+        }
+        .foregroundStyle(tone)
+        return Group {
+            if let rule = record.taskRecurrence {
+                let repeatLabel = Label(rule.label, systemImage: "repeat")
+                    .font(.footnote)
+                    .foregroundStyle(PhonePalette.secondaryText)
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: 12) {
+                        deadline
+                        repeatLabel
+                    }
+                    .fixedSize()
+                    VStack(alignment: .leading, spacing: 4) {
+                        deadline
+                        repeatLabel
+                    }
+                    .fixedSize(horizontal: false, vertical: true)
+                }
+            } else {
+                deadline
+            }
+        }
+        .multilineTextAlignment(.leading)
+        .frame(minHeight: 44)
+        .contentShape(Rectangle())
+    }
+
+    private func editorNotice(_ record: Capture) -> PhoneIslandNotice? {
+        if let undo = store.attachmentRemovalUndo, undo.recordID == id, undo.removedAt == undoAttachmentUntil,
+           record.attachment == undo.remainingAttachment, !editing {
+            return .undo("attachment-\(undo.removedAt.timeIntervalSince1970)", "已移除附件", symbol: "paperclip") {
+                guard store.attachmentRemovalUndo?.removedAt == undo.removedAt else { return }
+                if store.undoAttachmentRemoval(in: id) {
+                    undoAttachmentUntil = nil
+                    PhoneFeedback.confirm()
+                }
+            }
+        } else if let notice = store.undoCompletion, notice.taskID == id {
+            return .undo("done-\(notice.offeredAt.timeIntervalSince1970)", "任务已完成") {
+                guard store.undoCompletion == notice else { return }
+                completionMotion.undo(notice, store: store, reduceMotion: reduceCompletionMotion)
+            }
+        } else if let feedback {
+            return .saved(feedback)
+        }
+        return nil
+    }
+
+    private func footer(_ record: Capture) -> some View {
+        VStack(spacing: 0) {
+            if let failure = failure ?? attachments.failure {
+                Text(failure).font(.footnote).foregroundStyle(PhonePalette.overdue)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.top, 8)
+                    .accessibilityIdentifier("phoneDraftSaveFailure")
+            }
+            HStack(spacing: 2) {
+                PhoneEditorTools(session: markdown, identifier: "phoneRecord") {
+                    beginDescription(record)
+                    titleFocused = false
+                }
+                PhoneAttachmentButton(draft: attachments, directory: store.localDirectory, iconOnly: true,
+                                      allowsCamera: true, prepare: {
+                    startEditing(record)
+                    suspendEditing()
+                }, resumeEditing: resumeEditing)
+                if activeField != nil {
+                    Divider().frame(height: 17).padding(.horizontal, 4)
+                    PhoneKeyboardDismissButton(action: dismissKeyboard)
+                }
+            }
+            .tint(.primary)
+            .padding(.horizontal, 8)
+            .padding(.vertical, 3)
+            .phoneEditorChrome(Capsule())
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity)
+        }
+    }
+
+    private func startEditing(_ record: Capture) {
+        guard draft == nil else { return }
+        failure = nil
+        feedback = nil
+        attachments.startEditing(record.attachment)
+        draft = Draft(record: record, heading: heading(record))
+    }
+
+    private func removeAttachment(at index: Int, from record: Capture) {
+        startEditing(record)
+        attachments.remove(at: index)
+    }
+
+    private func suspendEditing() {
+        previousFocus = activeField
+        dismissKeyboard()
+    }
+
+    private func resumeEditing() {
+        restoreFocus(previousFocus)
+        previousFocus = nil
+    }
+
+    private func dismissKeyboard() {
+        if titleFocused {
+            UIApplication.shared.sendAction(#selector(UIResponder.resignFirstResponder), to: nil, from: nil, for: nil)
+            titleFocused = false
+        }
+        markdown.dismissKeyboard()
+    }
+
+    private func restoreFocus(_ focus: Field?) {
+        guard editing else { return }
+        switch focus {
+        case .title: titleFocused = true
+        case .description: markdown.focus()
+        case nil: break
+        }
+    }
+
+    private func requestCancel() {
+        guard !isSaving else { return }
+        if hasDraftChanges || attachments.isImporting {
+            suspendEditing()
+            confirmingDiscard = true
+        } else {
+            discardDraft()
+        }
+    }
+
+    private func discardDraft() {
+        // Ignore previously queued WebKit events once the user discards this draft.
+        editorID = UUID()
+        endEditing()
+    }
+
+    private func endEditing() {
+        dismissKeyboard()
+        previousFocus = nil
+        attachments.discard()
+        draft = nil
+        failure = nil
+    }
+
+    private func keepDraftCopy() {
+        guard let draft else { return }
+        var local = draft.original
+        local.text = draft.title
+        if local.kind == .task {
+            local.taskMarkdown = draft.description
+        } else {
+            local.noteTitle = draft.title
+            local.noteMarkdown = draft.description
+        }
+        local.attachment = attachments.attachment
+        let copy = CaptureEdits.copy(of: local)
+        guard store.importRecords([copy]) == 1 else {
+            failure = "副本未能保存，草稿仍在此页，请重试。"
+            return
+        }
+        attachments.finish(keeping: copy.attachment)
+        endEditing()
+        onSaved(copy, false)
+        dismiss()
+    }
+
+    private func saveDraft() -> Bool {
+        guard let draft else { return true }
+        guard !attachments.isImporting else {
+            failure = "附件正在导入。完成后再返回，草稿会保留。"
+            return false
+        }
+        guard hasDraftChanges else { endEditing(); return true }
+        guard var updated = record else {
+            editConflict = true
+            return false
+        }
+        let title = draft.title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else {
+            failure = "标题不能为空，草稿已保留。"
+            titleFocused = true
+            return false
+        }
+        guard updated.category == draft.original.category,
+              !draft.titleChanged || updated.phoneTitle == draft.original.phoneTitle || updated.phoneTitle == title,
+              let body = CaptureEdits.text(base: draft.original.phoneBody, local: draft.description,
+                                           remote: updated.phoneBody) else {
+            editConflict = true
+            return false
+        }
+
+        let priorDeadline = updated.workspaceDeadline
+        if updated.kind == .task {
+            if draft.titleChanged { updated.text = title }
+            if draft.descriptionChanged { updated.taskMarkdown = body.isEmpty ? nil : body }
+        } else {
+            if draft.titleChanged {
+                if updated.noteMarkdown == nil { updated.noteMarkdown = updated.noteBody }
+                updated.text = title
+                updated.noteTitle = title
+            }
+            if draft.descriptionChanged { updated.noteMarkdown = body }
+        }
+        if attachments.hasChanges {
+            if updated.kind == .inbox && updated.category != .memo {
+                updated.kind = updated.category == .idea ? .thought : .article
+            }
+            if updated.kind != .task {
+                if updated.noteMarkdown == nil { updated.noteMarkdown = updated.noteBody }
+                if updated.noteTitle == nil { updated.noteTitle = updated.phoneTitle }
+            }
+            do {
+                updated.attachment = try CaptureEdits.files(base: draft.original.attachment,
+                                                            local: attachments.attachment, remote: updated.attachment)
+            } catch {
+                editConflict = true
+                return false
+            }
+        }
+        let canUndoRemoval = attachments.removedItem && !attachments.includesImports
+        let keepsDate = updated.kind == .task && draft.titleChanged
+        if keepsDate, let priorDeadline { updated.dueDate = priorDeadline.date; updated.manualPrecision = priorDeadline.precision }
+        guard store.update(updated, preserveDueDate: keepsDate ? true : nil,
+                           recordAttachmentRemoval: canUndoRemoval, preserveLink: true),
+              let saved = record else {
+            failure = (store.errorMessage ?? "修改暂未保存，请重试。") + "草稿仍在此页。"
+            store.clearError()
+            return false
+        }
+        attachments.finish(keeping: saved.attachment)
+        if canUndoRemoval { undoAttachmentUntil = store.attachmentRemovalUndo?.removedAt }
+        endEditing()
+        showSaved(saved, dateChanged: false)
+        return true
+    }
+
+    private func showSaved(_ record: Capture, dateChanged: Bool) {
+        feedback = PhoneSaveFeedback(recordID: record.id,
+                                     message: dateChanged ? PhoneSaveFeedback.dateMessage(record) : "修改已保存")
+        onSaved(record, dateChanged)
+    }
+}
+
+private struct PhoneRecordOptions: View {
+    @State private var record: Capture
+    @ObservedObject var store: CaptureStore
+    let saved: (Capture) -> Void
+    @State private var category: CaptureCategory
+    @State private var linkText: String
+    @State private var failure: String?
+    @State private var confirmingDiscard = false
+    @Environment(\.dismiss) private var dismiss
+
+    init(record: Capture, store: CaptureStore, saved: @escaping (Capture) -> Void) {
+        _record = State(initialValue: record)
+        self.store = store
+        self.saved = saved
+        _category = State(initialValue: record.category)
+        _linkText = State(initialValue: record.link?.absoluteString ?? "")
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Picker("类型", selection: $category) {
+                    ForEach(CaptureCategory.filingDestinations) { item in Text(item.label).tag(item) }
+                }
+                if category == .collection || record.link != nil {
+                    TextField("网页链接", text: $linkText)
+                        .keyboardType(.URL).autocorrectionDisabled()
+                }
+                if let failure { Text(failure).foregroundStyle(PhonePalette.overdue) }
+            }
+            .navigationTitle("记录设置")
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") {
+                        if hasChanges { confirmingDiscard = true } else { dismiss() }
+                    }
+                }
+                ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).disabled(!hasChanges) }
+            }
+        }
+        .interactiveDismissDisabled(hasChanges)
+        .phoneDraftDiscardAlert(isPresented: $confirmingDiscard, discard: { dismiss() }, resume: {})
+    }
+
+    private var hasChanges: Bool {
+        category != record.category || linkText != (record.link?.absoluteString ?? "")
+    }
+
+    private func save() {
+        guard var updated = store.records.first(where: { $0.id == record.id }) else {
+            failure = "这条记录已移除。"
+            return
+        }
+        let linkChanged = linkText != (record.link?.absoluteString ?? "")
+        guard updated.category == record.category, !linkChanged || updated.link == record.link else {
+            failure = "另一端已修改类型或链接，请返回后重新打开设置。"
+            return
+        }
+        if linkChanged {
+            let input = linkText.trimmingCharacters(in: .whitespacesAndNewlines)
+            let link = URL(string: input)
+            guard input.isEmpty || (link?.host != nil && ["http", "https"].contains(link?.scheme?.lowercased() ?? "")) else {
+                failure = "请输入以 http 或 https 开头的完整网址。"
+                return
+            }
+            updated.link = input.isEmpty ? nil : link
+        }
+        if category != updated.category {
+            updated.changeCategory(to: category)
+            updated.completed = false
+            updated.taskRecurrence = nil
+            updated.taskRecurrenceAnchor = nil
+        }
+        guard store.update(updated, preserveLink: true),
+              let latest = store.records.first(where: { $0.id == record.id }) else {
+            failure = store.errorMessage ?? "修改暂未保存，请重试。"
+            store.clearError()
+            return
+        }
+        dismiss()
+        saved(latest)
+    }
+}

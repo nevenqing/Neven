@@ -1,0 +1,693 @@
+import XCTest
+
+@MainActor final class WalkthroughUI: XCTestCase {
+  let app = XCUIApplication()
+  func start(_ scene: String) {
+    continueAfterFailure = false
+    app.launchEnvironment["SNAPSHOT_SCENE"] = scene
+    app.launchEnvironment["LOCAL_READER_FIXTURE"] = "__LOCAL_URL__"
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN"]
+    app.launch()
+    Thread.sleep(forTimeInterval: 0.85)
+  }
+  func node(_ id: String) -> XCUIElement { app.descendants(matching: .any)[id].firstMatch }
+  func touch(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+    let item = node(id)
+    if !item.exists { XCTAssertTrue(item.waitForExistence(timeout: 4), id, file: file, line: line) }
+    item.tap()
+  }
+
+  func verify(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
+    let item = node(id)
+    if !item.exists { XCTAssertTrue(item.waitForExistence(timeout: 4), id, file: file, line: line) }
+  }
+
+  // The fixture has no widget extension. Exercise the production menu actions.
+  func menuAction(_ id: String, _ label: String, via menu: String = "phoneMore",
+                  file: StaticString = #filePath, line: UInt = #line) {
+    touch(menu, file: file, line: line)
+    // Some system menus expose only the title. Look for both in the same query
+    // so a missing identifier never consumes the action's short lifetime.
+    let item = app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier == %@ OR label == %@", id, label)).firstMatch
+    guard item.exists || item.waitForExistence(timeout: 3) else {
+      add(XCTAttachment(screenshot: app.screenshot()))
+      XCTFail("Missing \(label) in \(menu)\n\(app.debugDescription)", file: file, line: line)
+      return
+    }
+    item.tap()
+  }
+
+  func row(containing text: String) -> XCUIElement {
+    app.buttons.matching(NSPredicate(format: "label CONTAINS %@", text)).firstMatch
+  }
+
+  @discardableResult
+  func verifyRow(_ text: String, file: StaticString = #filePath, line: UInt = #line) -> XCUIElement {
+    let item = row(containing: text)
+    XCTAssertTrue(item.exists || item.waitForExistence(timeout: 6), app.debugDescription, file: file, line: line)
+    return item
+  }
+
+  func typeInWeb(_ text: String) {
+    let web = app.webViews.firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 4))
+    Thread.sleep(forTimeInterval: 1.6)
+    web.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.08)).tap()
+    Thread.sleep(forTimeInterval: 0.4)
+    app.typeText(text)
+  }
+  func testModuleContinuity() {
+    start("journalTabs")
+    let tabs = ["idea", "collection", "task", "journal"]
+    verify("phoneTab-journal")
+    let frames = tabs.map { node("phoneTab-" + $0).frame }
+    XCTAssertEqual(frames.map(\.midX), frames.map(\.midX).sorted())
+    for page in ["task", "idea", "collection", "journal", "journal", "task"] {
+        touch("phoneTab-" + page)
+        XCTAssertTrue(node("phoneTab-" + page).wait(for: \.isSelected, toEqual: true, timeout: 6))
+        for (i, key) in tabs.enumerated() {
+            let tab = node("phoneTab-" + key)
+            XCTAssertEqual(tab.frame.midX, frames[i].midX, accuracy: 1)
+            XCTAssertEqual(tab.frame.midY, frames[i].midY, accuracy: 1)
+            XCTAssertEqual(tab.isSelected, key == page)
+        }
+    }
+    touch("phoneBrowseCategories")
+    verify("phoneDrawerTab-idea")
+    XCTAssertFalse(node("phoneTab-task").exists)
+    touch("phoneDrawerTab-idea")
+    verify("笔记主题")
+    touch("phoneDrawerTab-collection")
+    verify("收藏分类")
+    touch("phoneDrawerTab-journal")
+    verify("phoneDiarySearch")
+    touch("日记分类")
+    verify("phoneDrawerTab-journal")
+    XCTAssertFalse(node("phoneTab-journal").exists)
+    touch("phoneDrawerTab-task")
+    verify("phoneBrowseCategories")
+    verify("phoneTab-task")
+  }
+  func testModuleReorder() {
+    start("tasks")
+    verify("phoneTab-idea")
+    let note = node("phoneTab-idea")
+    let tasks = node("phoneTab-task")
+    XCTAssertTrue(tasks.isSelected)
+    let initial = tasks.frame.midX
+    note.press(forDuration: 0.48, thenDragTo: tasks, withVelocity: .slow, thenHoldForDuration: 0.2)
+    // The slot animation continues briefly after the finger lifts.
+    let deadline = Date().addingTimeInterval(2)
+    while abs(note.frame.midX - initial) > 2 && Date() < deadline {
+        Thread.sleep(forTimeInterval: 0.1)
+    }
+    XCTAssertEqual(note.frame.midX, initial, accuracy: 2, app.debugDescription)
+    XCTAssertTrue(tasks.isSelected, "Reordering should not select the dragged tab")
+    note.tap()
+    XCTAssertTrue(note.wait(for: \.isSelected, toEqual: true, timeout: 5))
+    touch("phoneBrowseCategories")
+    verify("phoneDrawerTab-idea")
+    XCTAssertLessThan(node("phoneDrawerTab-idea").frame.midX, node("phoneDrawerTab-task").frame.midX)
+  }
+  func testBasic() {
+    start("today")
+    touch("phoneBrowseCategories")
+    touch("phoneCategory-task.all")
+    XCTAssertTrue(app.navigationBars["全部待办"].waitForExistence(timeout: 4))
+    let tab = node("phoneTab-idea")
+    XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    tab.tap()
+    XCTAssertTrue(app.navigationBars["全部笔记"].waitForExistence(timeout: 4))
+    touch("phoneContextInsight")
+    touch("关闭")
+    touch("phoneNewRecord")
+    verify("phoneSaveNewRecord")
+    XCTAssertFalse(node("phoneMemoClassify").exists)
+    typeInWeb("Fieldnotes 47")
+    touch("phoneSaveNewRecord")
+    verifyRow("Fieldnotes 47")
+  }
+  func testIslandCategoryHint() {
+    start("tasks")
+    touch("phoneBrowseCategories")
+    touch("phoneCategory-task.today")
+    XCTAssertTrue(app.navigationBars["今天"].waitForExistence(timeout: 4))
+    let star = node("phoneContextInsight")
+    XCTAssertTrue(star.wait(for: \.label, toEqual: "Neven AI，排优先级", timeout: 2))
+    let hint = XCTAttachment(screenshot: app.screenshot())
+    hint.name = "island-inline-hint"
+    hint.lifetime = .keepAlways
+    add(hint)
+    XCTAssertTrue(star.wait(for: \.label, toEqual: "Neven AI", timeout: 4))
+    // Cover the old hint's delayed presentation as well as the initial frame.
+    let overlays = app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier == 'phoneIslandHint' OR identifier == 'phoneIslandAction'")).firstMatch
+    XCTAssertFalse(overlays.waitForExistence(timeout: 1.5))
+    touch("phoneContextInsight")
+    verify("今日优先级")
+    verify("已分析 3 条 · 仅建议，不修改任务")
+    touch("关闭")
+    XCTAssertTrue(app.navigationBars["今天"].waitForExistence(timeout: 4))
+  }
+
+  func testIslandTodaySettings() {
+    start("tasks")
+    menuAction("phoneIslandSettings", "今日灵动岛")
+    let settings = app.navigationBars["今日灵动岛"]
+    XCTAssertTrue(settings.waitForExistence(timeout: 4))
+    touch("完成")
+    XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
+    XCTAssertTrue(node("phoneMore").wait(for: \.isHittable, toEqual: true, timeout: 4))
+  }
+
+  func testEntryNoteLayout() { checkEntryLayout("notes", prompt: "写下笔记…") }
+  func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
+  func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
+
+  private func checkEntryLayout(_ scene: String, prompt: String) {
+    func snapshot(_ stage: String) {
+      let shot = XCTAttachment(screenshot: app.screenshot())
+      shot.name = "entry-\(scene)-\(stage)"
+      shot.lifetime = .keepAlways
+      add(shot)
+    }
+    start(scene)
+    // Target the center of the circular button. A hit outside the circle
+    // can select a row behind it, which also contains a WebView.
+    let plus = node("phoneNewRecord")
+    XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    plus.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    let web = app.webViews["phoneNewRecordText"].firstMatch
+    let save = node("phoneSaveNewRecord")
+    XCTAssertTrue(web.waitForExistence(timeout: 10), "Quick entry did not open")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    snapshot("empty")
+    let empty = web.frame
+    XCTAssertGreaterThan(empty.width, app.frame.width * 0.78)
+    XCTAssertEqual(empty.midX, app.frame.midX, accuracy: 6)
+    XCTAssertLessThan(empty.height, 100)
+    XCTAssertFalse(save.isEnabled)
+    XCTAssertFalse(plus.exists && plus.isHittable)
+
+    // WebKit can report local coordinates for both the text view and its placeholder.
+    let field = web.textViews.firstMatch
+    let hint = field.staticTexts[prompt].firstMatch
+    if field.exists && hint.exists {
+      let rect = field.frame, text = hint.frame
+      XCTAssertEqual(text.minX, rect.minX, accuracy: 6)
+      XCTAssertEqual(text.minY, rect.minY, accuracy: 14)
+      XCTAssertLessThanOrEqual(text.maxX, rect.maxX + 1)
+    }
+
+    // Type without tapping the editor again, exercising initial autofocus.
+    let lines = ["Alpha", "Beta", "Gamma", "Delta", "Epsilon"]
+    for (index, line) in lines.enumerated() {
+      if index > 0 {
+        // Wait for the new line to resize the sheet before synthesizing
+        // another keyboard event. Rapid input is covered in PhoneMarkdownEditor.
+        let oldHeight = web.frame.height
+        app.typeText("\n")
+        let resized = XCTNSPredicateExpectation(
+          predicate: NSPredicate { _, _ in web.frame.height > oldHeight + 4 }, object: web)
+        XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 4), .completed, line)
+      }
+      app.typeText(line)
+      XCTAssertTrue(web.staticTexts[line].firstMatch.waitForExistence(timeout: 4), line)
+    }
+    XCTAssertTrue(save.isEnabled)
+    let grows = NSPredicate { _, _ in web.frame.height > empty.height + 18 }
+    let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: grows, object: web)], timeout: 4)
+    snapshot("multiline")
+    XCTAssertEqual(result, .completed)
+    XCTAssertEqual(web.frame.width, empty.width, accuracy: 4)
+    XCTAssertTrue(save.isHittable)
+    let rendered = web.staticTexts.allElementsBoundByIndex.map(\.label)
+    XCTAssertTrue(lines.allSatisfy(rendered.contains), "Expected all five lines, got \(rendered)")
+  }
+
+  func testEntryDate() {
+    start("tasks")
+    touch("phoneNewRecord")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.typeText("tomorrow 15:00 Call client")
+    let date = node("phoneEntryDate")
+    // The date button is present even before the WebKit input has arrived.
+    let recognized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "15:00"), object: date)
+    XCTAssertEqual(XCTWaiter.wait(for: [recognized], timeout: 5), .completed, app.debugDescription)
+    touch("phoneSaveNewRecord")
+    let row = verifyRow("Call client")
+    XCTAssertFalse(row.label.lowercased().contains("tomorrow"))
+  }
+  func testEntryTable() {
+    start("notes")
+    touch("phoneNewRecord")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    touch("phoneNewRecordFormat")
+    touch("插入表格")
+    let save = node("phoneSaveNewRecord")
+    XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    let web = app.webViews.firstMatch
+    web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(forDuration: 0.7)
+    touch("删除表格")
+    XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 4), app.debugDescription)
+    app.typeText("After table")
+    touch("phoneSaveNewRecord")
+    verifyRow("After table")
+  }
+  func tapOutsideEntry() {
+    let save = node("phoneSaveNewRecord")
+    XCTAssertTrue(save.waitForExistence(timeout: 5))
+    XCTAssertFalse(node("phoneEntryMore").exists)
+    app.coordinate(withNormalizedOffset: CGVector(dx: 0.54, dy: 0.17)).tap()
+    XCTAssertTrue(save.waitForNonExistence(timeout: 4), app.debugDescription)
+    XCTAssertEqual(app.alerts.count, 0)
+  }
+
+  func expandEntry(_ editor: XCUIElement) {
+    XCTAssertTrue(editor.waitForExistence(timeout: 5))
+    let height = app.frame.height
+    XCTAssertGreaterThan(editor.frame.minY, height * 0.28)
+    let origin = editor.coordinate(withNormalizedOffset: CGVector(dx: 0.68, dy: 0.62))
+    origin.press(forDuration: 0.06, thenDragTo: origin.withOffset(CGVector(dx: 0, dy: -height * 0.32)))
+    let expanded = NSPredicate { _, _ in editor.frame.minY < height * 0.22 }
+    let wait = XCTNSPredicateExpectation(predicate: expanded, object: editor)
+    XCTAssertEqual(XCTWaiter.wait(for: [wait], timeout: 4), .completed, app.debugDescription)
+    XCTAssertTrue(node("phoneSaveNewRecord").isHittable)
+  }
+
+  func testEntryDraft() {
+    start("notes")
+    touch("phoneNewRecord")
+    typeInWeb("tomorrow 15:00 Fieldnotes")
+    XCTAssertFalse(node("phoneEntryDate").exists)
+    tapOutsideEntry()
+    XCTAssertFalse(app.debugDescription.contains("Fieldnotes"))
+    touch("phoneNewRecord")
+    let save = node("phoneSaveNewRecord")
+    XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    expandEntry(app.webViews.firstMatch)
+    XCTAssertTrue(app.debugDescription.contains("Fieldnotes"))
+    touch("phoneSaveNewRecord")
+    XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'tomorrow 15:00 Fieldnotes'")).firstMatch.waitForExistence(timeout: 6), app.debugDescription)
+  }
+
+  func testAttachmentDraft() {
+    start("entryAttachment")
+    verify("phoneRemoveAttachment-0")
+    tapOutsideEntry()
+    touch("phoneNewRecord")
+    let file = node("phoneRemoveAttachment-0")
+    XCTAssertTrue(file.waitForExistence(timeout: 6))
+    XCTAssertTrue(file.label.contains("entry-test.txt"))
+    file.tap()
+    XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: false, timeout: 4))
+    tapOutsideEntry()
+    touch("phoneNewRecord")
+    verify("phoneSaveNewRecord")
+    XCTAssertFalse(file.exists)
+  }
+
+  func testEmptyTaskGesture() {
+    start("tasks")
+    touch("phoneNewRecord")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    tapOutsideEntry()
+    touch("phoneNewRecord")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    expandEntry(app.webViews.firstMatch)
+    verify("phoneEntryDate")
+    XCTAssertFalse(node("phoneSaveNewRecord").isEnabled)
+  }
+
+  func testCaptureTask() {
+    start("tasks")
+    touch("phoneNewRecord")
+    typeInWeb("Plan sprint 57")
+    touch("phoneSaveNewRecord")
+    verifyRow("Plan sprint 57")
+    touch("phoneSearch")
+    node("phoneSearchInput").typeText("sprint")
+    verifyRow("Plan sprint 57")
+    touch("phoneSearch")
+    verify("phoneBrowseCategories")
+  }
+  func testCollection() {
+    start("collection")
+    touch("phoneNewRecord")
+    verify("phoneEntryPaste")
+    typeInWeb("Reference 52")
+    XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 5))
+    touch("phoneSaveNewRecord")
+    verifyRow("Reference 52")
+  }
+  func testEmptyAction() {
+    start("emptyNote")
+    touch("phoneEmptyAction")
+    verify("phoneSaveNewRecord")
+    XCTAssertFalse(node("phoneEntryDate").exists)
+    typeInWeb("A new beginning")
+    touch("phoneSaveNewRecord")
+    verifyRow("A new beginning")
+    XCTAssertFalse(node("phoneEmptyAction").exists)
+  }
+
+  func testFoldAndExpand() {
+    start("today")
+    let count = app.buttons.matching(NSPredicate(format: "label == '标为完成'"))
+    XCTAssertEqual(count.count, 3)
+    touch("phoneGroup-overdue")
+    XCTAssertEqual(count.count, 0)
+    touch("phoneGroup-overdue")
+    XCTAssertEqual(count.count, 3)
+  }
+
+  func testTaskComplete() {
+    start("today")
+    let first = verifyRow("整理周末徒步")
+    touch("标为完成")
+    XCTAssertTrue(first.waitForNonExistence(timeout: 3))
+    menuAction("phoneUndoFeedback", "撤销")
+    verifyRow("整理周末徒步")
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
+    touch("phonePostponeOverdue")
+    touch("移到明天")
+    verify("今天没有待办")
+    menuAction("phoneUndoFeedback", "撤销")
+    verify("phonePostponeOverdue")
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
+    touch("phoneListTaskDate")
+    touch("明天")
+    menuAction("phoneViewSavedRecord", "查看")
+    verify("phoneGroup-tomorrow")
+    verifyRow("整理周末徒步")
+  }
+  func testFiling() {
+    start("filing")
+    touch("确认整理 2 条")
+    touch("取消")
+    touch("确认整理 2 条")
+    touch("执行 2 项")
+    verify("一键撤销")
+    touch("一键撤销")
+    verify("返回列表")
+    touch("返回列表")
+  }
+  func testVoice() {
+    start("tasks")
+    let button = node("phoneNewRecord")
+    button.press(forDuration: 0.6)
+    XCTAssertFalse(node("phoneSaveNewRecord").exists)
+    button.press(forDuration: 1.25)
+    verify("语音录入")
+    touch("关闭")
+    touch("phoneNewRecord")
+    verify("phoneSaveNewRecord")
+  }
+  // Depending on the OS, the title button can include a localized menu suffix.
+  func openTitleMenu(_ name: String) {
+    let title = app.navigationBars.buttons.matching(NSPredicate(format: "label BEGINSWITH %@", name)).firstMatch
+    XCTAssertTrue(title.waitForExistence(timeout: 4))
+    title.tap()
+  }
+
+  func testDiary() {
+    start("journal")
+    for label in ["日历视图", "列表视图"] {
+      openTitleMenu("全部日记")
+      // Some system menu presentations keep the title but omit the identifier.
+      touch(node("phoneDiaryToggle").exists ? "phoneDiaryToggle" : label)
+    }
+    touch("日记分类")
+    touch("工作")
+    touch("phoneContextInsight")
+    verify("阶段回顾")
+    touch("关闭")
+    touch("补记日记")
+    verify("phoneSaveNewRecord")
+    tapOutsideEntry()
+  }
+  func testMoveTrash() {
+    start("notes")
+    let note = verifyRow("设计走查")
+    note.swipeLeft()
+    touch("删除")
+    XCTAssertTrue(note.waitForNonExistence(timeout: 3))
+    menuAction("phoneUndoFeedback", "撤销")
+    verifyRow("设计走查")
+  }
+
+  func testTrashPermanent() {
+    start("notes")
+    let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '设计走查'")).firstMatch
+    row.swipeLeft()
+    touch("删除")
+    touch("更多操作")
+    touch("最近删除")
+    verify("恢复")
+    Thread.sleep(forTimeInterval: 0.8)
+    do {
+      let pos = app.buttons["恢复"].firstMatch.frame.midY
+      let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+      origin.withOffset(CGVector(dx: 245, dy: pos)).press(
+        forDuration: 0.04, thenDragTo: origin.withOffset(CGVector(dx: 48, dy: pos)))
+    }
+    touch("彻底删除")
+    app.alerts.buttons["取消"].tap()
+    verify("恢复")
+    Thread.sleep(forTimeInterval: 0.8)
+    do {
+      let pos = app.buttons["恢复"].firstMatch.frame.midY
+      let origin = app.coordinate(withNormalizedOffset: CGVector(dx: 0, dy: 0))
+      origin.withOffset(CGVector(dx: 245, dy: pos)).press(
+        forDuration: 0.04, thenDragTo: origin.withOffset(CGVector(dx: 48, dy: pos)))
+    }
+    touch("彻底删除")
+    app.alerts.buttons["彻底删除"].tap()
+    verify("最近没有删除的记录")
+  }
+  func testTime() {
+    start("today")
+    touch("phoneListTaskDate")
+    let toggle = app.switches["phoneDueTime"]
+    XCTAssertTrue(toggle.exists)
+    toggle.coordinate(withNormalizedOffset: CGVector(dx: 0.84, dy: 0.50)).tap()
+    touch("phoneDueRepeat")
+    touch("每天")
+    touch("确定")
+    XCTAssertTrue(toggle.waitForNonExistence(timeout: 4))
+    touch("phoneListTaskDate")
+    verify("每天")
+    touch("清除日期和重复")
+    verify("清除日期会同时取消重复。")
+    app.sheets.buttons["清除日期和重复"].firstMatch.tap()
+    XCTAssertTrue(toggle.waitForNonExistence(timeout: 4))
+    XCTAssertTrue(row(containing: "整理周末徒步").waitForNonExistence(timeout: 4))
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 2)
+  }
+  func testScope() {
+    start("notes")
+    touch("phoneSearch")
+    openTitleMenu("全部记录")
+    touch("当前列表")
+    verify("phoneSearchInput")
+    touch("phoneSearch")
+    verify("全部笔记")
+    openTitleMenu("全部笔记")
+    if node("phoneTime-idea.yesterday").exists {
+      touch("phoneTime-idea.yesterday")
+    } else {
+      let candidates = app.buttons.matching(
+        NSPredicate(format: "label == '昨天' AND identifier != 'phoneGroup-昨天'"))
+      candidates.firstMatch.tap()
+    }
+    XCTAssertTrue(app.debugDescription.contains("花市随想"))
+    XCTAssertFalse(app.debugDescription.contains("设计走查"))
+  }
+  func testReorder() {
+    start("drawer")
+    let all = node("phoneCategory-task.all")
+    let today = node("phoneCategory-task.today")
+    verify("phoneCategory-task.today")
+    let old = all.frame.minY
+    let at = today.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.5))
+    let to = all.coordinate(withNormalizedOffset: CGVector(dx: 0.07, dy: 0.13))
+    at.press(forDuration: 0.24, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
+    XCTAssertLessThan(today.frame.minY, all.frame.minY)
+    XCTAssertEqual(today.frame.minY, old, accuracy: 4)
+  }
+
+  func testTopic() {
+    start("notes")
+    app.buttons.matching(NSPredicate(format: "label CONTAINS '花市随想'")).firstMatch.tap()
+    touch("phoneMemoClassify")
+    touch("移至主题")
+    touch("phoneMove-design")
+    touch("phoneMemoBrowse")
+    let moved = verifyRow("花市随想")
+    XCTAssertTrue(moved.label.contains("产品与设计"))
+  }
+  func testNoteThenNext() {
+    start("notes")
+    touch("phoneNewRecord")
+    typeInWeb("Alpha orchid")
+    XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
+    touch("phoneSaveNewRecord")
+    menuAction("phoneAddAnother", "继续添加")
+    verify("phoneSaveNewRecord")
+    typeInWeb("Beta violet")
+    XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
+    touch("phoneSaveNewRecord")
+    verifyRow("Alpha orchid")
+    verifyRow("Beta violet")
+  }
+  func testConcurrentTitle() {
+    start("overlap")
+    touch("phoneEditTitle")
+    let field = node("phoneTitleInput")
+    field.tap()
+    field.typeText("Mobile")
+    touch("phoneSaveAndReturn")
+    verify("保留两份")
+    touch("继续编辑")
+    XCTAssertTrue(String(describing: field.value).contains("Mobile"))
+    touch("phoneSaveAndReturn")
+    touch("保留两份")
+    verifyRow("Desktop revision")
+    touch("phoneTab-idea")
+    XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS '编辑副本'")).firstMatch.waitForExistence(timeout: 5))
+  }
+
+  func testConcurrentBodyAndTitle() {
+    start("parallel")
+    touch("phoneEditTitle")
+    let field = node("phoneTitleInput")
+    field.tap()
+    field.typeText("Mobile")
+    touch("phoneSaveAndReturn")
+    XCTAssertTrue(verifyRow("Mobile").label.contains("Desktop body"))
+  }
+
+  func testEditTitle() {
+    start("detail")
+    touch("phoneEditTitle")
+    let input = node("phoneTitleInput")
+    input.tap()
+    input.typeText("EDIT")
+    touch("phoneSaveAndReturn")
+    verifyRow("EDIT")
+  }
+
+  func testDiaryTask() {
+    start("journalDetail")
+    XCTAssertFalse(node("phoneTab-journal").exists)
+    touch("phoneDiaryTask")
+    verify("phoneSaveNewRecord")
+    Thread.sleep(forTimeInterval: 1.0)
+    touch("phoneSaveNewRecord")
+    menuAction("phoneViewSavedRecord", "查看", via: "phoneJournalTaskMenu")
+    verify("phoneEditTitle")
+    XCTAssertFalse(node("phoneTab-task").exists)
+    XCTAssertTrue(node("phoneEditTitle").label.contains("敲定了下周"))
+    let link = app.links.matching(NSPredicate(format: "label CONTAINS '日记'")).firstMatch
+    Thread.sleep(forTimeInterval: 1.5)
+    XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
+    link.tap()
+    XCTAssertTrue(node("phoneDiaryTask").waitForExistence(timeout: 15), app.debugDescription)
+  }
+  func testDiarySearch() {
+    start("journal")
+    touch("phoneDiarySearch")
+    verify("phoneJournalQuery")
+    let input = node("phoneJournalQuery")
+    input.tap()
+    input.typeText("09:30")
+    XCTAssertTrue(app.debugDescription.contains("飞书 1"))
+    XCTAssertFalse(app.debugDescription.contains("微信 1"))
+    input.typeText("xyz")
+    verify("没有找到相关日记")
+    touch("取消")
+    XCTAssertTrue(app.debugDescription.contains("微信 1"))
+  }
+  func testDiaryProtection() {
+    start("journal")
+    touch("补记日记")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    app.typeText("journal 77")
+    tapOutsideEntry()
+    XCTAssertFalse(app.debugDescription.contains("journal 77"))
+    touch("补记日记")
+    verify("phoneDiaryInput")
+    XCTAssertTrue(app.debugDescription.contains("journal 77"))
+    expandEntry(node("phoneDiaryInput"))
+  }
+  func testMemoClear() {
+    start("notes")
+    touch("phoneNewRecord")
+    typeInWeb("847")
+    let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS '847'")).firstMatch
+    touch("phoneSaveNewRecord")
+    XCTAssertTrue(entry.waitForExistence(timeout: 10), app.debugDescription)
+    entry.tap()
+    verify("phoneMemoBrowse")
+    let memo = node("phoneMemoInput")
+    let keyboard = app.buttons["隐藏键盘"]
+    for _ in 0..<4 {
+      memo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.055)).tap()
+      if keyboard.waitForExistence(timeout: 4) { break }
+    }
+    XCTAssertTrue(keyboard.exists, app.debugDescription)
+    app.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: 3))
+    touch("phoneMemoBrowse")
+    app.alerts.buttons["保留原文并返回"].tap()
+    XCTAssertTrue(entry.waitForExistence(timeout: 4))
+  }
+
+  func testMedia() {
+    start("media")
+    touch("phoneExpandImage")
+    touch("phoneCloseImage")
+    touch("phonePreviewAttachmentFile")
+    touch("phoneCloseAttachmentFile")
+    touch("phoneDetailMore")
+    touch("管理附件")
+    touch("phoneRemoveAttachment-0")
+    touch("phoneSaveInlineEdit")
+    XCTAssertTrue(node("phoneSaveInlineEdit").waitForNonExistence(timeout: 3))
+    XCTAssertFalse(node("phoneExpandImage").exists)
+    verify("phonePreviewAttachmentFile")
+    menuAction("phoneUndoFeedback", "撤销", via: "phoneDetailMore")
+    verify("phoneExpandImage")
+    verify("phonePreviewAttachmentFile")
+  }
+
+  func testVideo() throws {
+    try XCTSkipIf("__MOVIE__" != "ready", "ffmpeg unavailable")
+    start("video")
+    touch("phonePlayVideo")
+    verify("phoneVideoPlayer")
+    XCTAssertFalse(node("这个视频暂时无法播放").exists)
+    touch("关闭")
+    verify("phonePlayVideo")
+  }
+
+  func testWeb() {
+    start("web")
+    verify("Fixture article")
+    touch("phoneExpandWeb")
+    verify("Fixture article")
+    touch("收起")
+    verify("phoneExpandWeb")
+    verify("Fixture article")
+  }
+
+  func testWebFailure() {
+    start("webError")
+    verify("网页暂时无法预览")
+    touch("重试")
+    verify("网页暂时无法预览")
+    verify("打开原网页")
+    verify("phoneEditTitle")
+  }
+}

@@ -1,0 +1,533 @@
+import SwiftUI
+import WebKit
+
+@MainActor
+final class PhoneMarkdownSession: ObservableObject {
+    @Published fileprivate(set) var height: CGFloat = 44
+    @Published fileprivate(set) var focused = false
+    @Published fileprivate(set) var isSource = false
+    @Published fileprivate(set) var tableActions: [MarkdownTableAction] = []
+    @Published var tableMenu: [MarkdownTableAction] = []
+    fileprivate weak var coordinator: PhoneMarkdownEditor.Coordinator?
+
+    func focus() { coordinator?.focus() }
+    func dismissKeyboard() { coordinator?.dismissKeyboard() }
+    func apply(_ format: String) { coordinator?.apply(format) }
+    func insertPlainText(_ value: String) { coordinator?.insertPlainText(value) }
+    func flush(_ completion: @escaping (Bool) -> Void) {
+        guard let coordinator else { completion(true); return }
+        coordinator.flush(completion)
+    }
+}
+
+// Each Markdown editor has its own toolbar and a single editing surface.
+private final class PhoneEditorWebView: WKWebView, WKNavigationDelegate {
+    // Register the bridge before loading the page. A blank, unattached page
+    // has no session and its initial layout messages are intentionally ignored.
+    final class Bridge: NSObject, WKScriptMessageHandler {
+        weak var target: PhoneMarkdownEditor.Coordinator?
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            target?.userContentController(controller, didReceive: message)
+        }
+    }
+    let bridge = Bridge()
+    private(set) var prepared = false
+    var onFirstLayout: (() -> Void)?
+    private(set) var hasViewport = false
+    private var widthObservation: NSKeyValueObservation?
+    private var offsetObservation: NSKeyValueObservation?
+
+    func trackQuickEntryViewport() {
+        // WKWebView can report the full sheet width before its scroll view
+        // has replaced the narrow content size of the preloaded page.
+        widthObservation = scrollView.observe(\.contentSize, options: [.old, .new]) { [weak self] _, change in
+            guard change.oldValue?.width != change.newValue?.width else { return }
+            MainActor.assumeIsolated { self?.setNeedsLayout() }
+        }
+        // WebKit can restore a stale negative offset *after* layout. Ask
+        // for another pass rather than writing recursively inside KVO.
+        offsetObservation = scrollView.observe(\.contentOffset, options: [.new]) { [weak self] _, change in
+            guard let x = change.newValue?.x, x < 0 else { return }
+            MainActor.assumeIsolated { self?.setNeedsLayout() }
+        }
+    }
+    override var inputAccessoryView: UIView? { nil }
+    override func didMoveToWindow() {
+        super.didMoveToWindow()
+        hasViewport = false
+        if window != nil { setNeedsLayout() }
+    }
+
+    override func layoutSubviews() {
+        super.layoutSubviews()
+        guard window != nil, !bounds.isEmpty else { return }
+        if widthObservation != nil {
+            guard scrollView.contentSize.width >= bounds.width - 1 else { return }
+            if scrollView.zoomScale == 1, scrollView.contentOffset.x < 0 {
+                scrollView.contentOffset.x = 0
+            }
+        }
+        if !hasViewport {
+            hasViewport = true
+            onFirstLayout?()
+        }
+    }
+    func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) { prepared = true }
+    func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+        PhoneMarkdownEditor.discardBlankEditor()
+    }
+}
+
+/// The same Markdown and editable DOM as the Mac. The memo owns its scrolling;
+/// record details expand inside the existing SwiftUI scroll view.
+@MainActor
+struct PhoneMarkdownEditor: UIViewRepresentable {
+    @Binding var text: String
+    let session: PhoneMarkdownSession
+    let isMemo: Bool
+    let autoFocus: Bool
+    let placeholder: String
+    var compact = false
+    var deadlineToken: String?
+    var onDeadlineTap: (() -> Void)?
+    var onBeginEditing: () -> Void = {}
+    var onJournalLink: ((String) -> Void)?
+    @Environment(\.dynamicTypeSize) private var dynamicTypeSize
+    private var scrolls: Bool { isMemo || compact }
+
+    func makeCoordinator() -> Coordinator { Coordinator(self) }
+
+    // Keep at most one unused page. Never pool an editor that has held text,
+    // selections, the undo history, or callbacks from a previous record.
+    private static var blankEditor: PhoneEditorWebView?
+
+    static func prepareBlankEditor() {
+        guard blankEditor == nil, UIApplication.shared.applicationState == .active else { return }
+        let view = newEditor()
+        blankEditor = view
+        view.navigationDelegate = view
+        view.loadHTMLString(MarkdownEditorPage.editorPage, baseURL: nil)
+    }
+
+    static func discardBlankEditor() {
+        blankEditor?.stopLoading()
+        blankEditor = nil
+    }
+
+    private static func newEditor() -> PhoneEditorWebView {
+        let configuration = WKWebViewConfiguration()
+        configuration.websiteDataStore = .nonPersistent()
+        configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
+        configuration.userContentController.addUserScript(WKUserScript(
+            source: Self.phoneScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
+        let view = PhoneEditorWebView(frame: .zero, configuration: configuration)
+        configuration.userContentController.add(view.bridge, name: "taskMarkdown")
+        view.isOpaque = false
+        view.backgroundColor = .clear
+        view.scrollView.backgroundColor = .clear
+        view.scrollView.contentInsetAdjustmentBehavior = .never
+        view.scrollView.keyboardDismissMode = .interactive
+        return view
+    }
+
+    func makeUIView(context: Context) -> WKWebView {
+        let spare = compact ? Self.blankEditor : nil
+        if compact { Self.blankEditor = nil }
+        let view = spare ?? Self.newEditor()
+        view.navigationDelegate = context.coordinator
+        view.bridge.target = context.coordinator
+        view.scrollView.isScrollEnabled = scrolls
+        view.accessibilityIdentifier = compact ? "phoneNewRecordText" : isMemo ? "phoneMemoInput" : "phoneDescriptionInput"
+        view.accessibilityLabel = isMemo ? "笔记正文" : placeholder
+        context.coordinator.webView = view
+        session.coordinator = context.coordinator
+        if compact { view.trackQuickEntryViewport() }
+        view.onFirstLayout = { [weak coordinator = context.coordinator] in coordinator?.focusIfReady() }
+        context.coordinator.loaded = view.prepared
+        if spare == nil { view.loadHTMLString(MarkdownEditorPage.editorPage, baseURL: nil) }
+        else if view.prepared { context.coordinator.update() }
+        return view
+    }
+
+    func updateUIView(_ view: WKWebView, context: Context) {
+        context.coordinator.parent = self
+        context.coordinator.update()
+    }
+
+    static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.loaded = false
+        coordinator.webView = nil
+        (view as? PhoneEditorWebView)?.onFirstLayout = nil
+        view.configuration.userContentController.removeScriptMessageHandler(forName: "taskMarkdown")
+        view.navigationDelegate = nil
+        if coordinator.parent.session.coordinator === coordinator {
+            coordinator.parent.session.coordinator = nil
+        }
+    }
+
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+        var parent: PhoneMarkdownEditor
+        weak var webView: WKWebView?
+        var loaded = false
+        private var displayed: String?
+        private var highlighted: String?
+        private var typeSize: DynamicTypeSize?
+        private var focusRequested: Bool
+        private var queuedFormat: String?
+        private var caret: CGFloat?
+        private var session: PhoneMarkdownSession { parent.session }
+
+        init(_ parent: PhoneMarkdownEditor) {
+            self.parent = parent
+            focusRequested = parent.autoFocus
+        }
+
+        func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
+                     decisionHandler: @escaping (WKNavigationActionPolicy) -> Void) {
+            let initial = !loaded && action.targetFrame?.isMainFrame == true &&
+                action.navigationType == .other && action.request.url?.absoluteString == "about:blank"
+            decisionHandler(initial ? .allow : .cancel)
+        }
+
+        func webView(_ webView: WKWebView, didFinish navigation: WKNavigation!) {
+            loaded = true
+            session.focused = false
+            session.isSource = false
+            update()
+            if let queuedFormat {
+                self.queuedFormat = nil
+                apply(queuedFormat)
+            } else { focusIfReady() }
+        }
+
+        func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            loaded = false
+            displayed = nil
+            typeSize = nil
+            focusRequested = focusRequested || session.focused
+            webView.loadHTMLString(MarkdownEditorPage.editorPage, baseURL: nil)
+        }
+
+        func update() {
+            guard loaded, let webView else { return }
+            let value = parent.text
+            if typeSize != parent.dynamicTypeSize {
+                let replace = displayed != value
+                typeSize = parent.dynamicTypeSize
+                let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: webView.traitCollection)
+                displayed = value
+                highlighted = parent.deadlineToken
+                // One initial layout, with the draft and date highlight already in place.
+                webView.callAsyncJavaScript("""
+                    configurePhone(scrolls, hint, size, compact);
+                    if (replace) setMarkdown(value, memo, -1);
+                    if (compact) markDeadline(token);
+                    measurePhone();
+                    """, arguments: ["scrolls": parent.scrolls, "hint": parent.placeholder, "size": font.pointSize,
+                                     "value": value, "replace": replace, "memo": parent.isMemo,
+                                     "compact": parent.compact, "token": highlighted ?? ""],
+                    in: nil, in: .page, completionHandler: nil)
+                return
+            }
+            let replace = displayed != value
+            if replace {
+                displayed = value
+                webView.callAsyncJavaScript("setMarkdown(value, memo, -1); measurePhone()",
+                    arguments: ["value": value, "memo": parent.isMemo], in: nil, in: .page, completionHandler: nil)
+            }
+            if parent.compact && (replace || highlighted != parent.deadlineToken) {
+                highlighted = parent.deadlineToken
+                webView.callAsyncJavaScript("markDeadline(token)", arguments: ["token": highlighted ?? ""],
+                                           in: nil, in: .page, completionHandler: nil)
+            }
+        }
+
+        func focus() {
+            focusRequested = true
+            focusIfReady()
+        }
+
+        func focusIfReady() {
+            // A preloaded page can finish loading while its frame is still zero.
+            guard focusRequested, loaded, let webView = webView as? PhoneEditorWebView,
+                  webView.hasViewport, !webView.bounds.isEmpty else { return }
+            focusRequested = false
+            _ = webView.becomeFirstResponder()
+            webView.evaluateJavaScript("focusPhone()")
+        }
+
+        func dismissKeyboard() {
+            focusRequested = false
+            webView?.endEditing(true)
+            if loaded { webView?.evaluateJavaScript("document.activeElement.blur()") }
+        }
+
+        func apply(_ format: String) {
+            guard loaded, let webView else { queuedFormat = format; return }
+            update()
+            _ = webView.becomeFirstResponder()
+            webView.callAsyncJavaScript("applyMemoFormat(format); measurePhone()",
+                arguments: ["format": format], in: nil, in: .page, completionHandler: nil)
+        }
+
+        func insertPlainText(_ value: String) {
+            guard loaded, let webView, !value.isEmpty else { return }
+            focus()
+            webView.callAsyncJavaScript("""
+                focusPhone();
+                document.execCommand('insertText', false, value);
+                measurePhone();
+                """, arguments: ["value": value], in: nil, in: .page, completionHandler: nil)
+        }
+
+        private func publish(_ source: String) {
+            guard displayed != source else { return }
+            displayed = source
+            if parent.text != source { parent.text = source }
+        }
+
+        func flush(_ completion: @escaping (Bool) -> Void) {
+            // Before first load there is nothing newer than the Swift draft.
+            guard loaded, let webView else { completion(true); return }
+            webView.callAsyncJavaScript("return finishEditing()", arguments: [:], in: nil, in: .page) { [weak self] result in
+                guard let self, self.webView != nil, case let .success(source as String) = result else {
+                    completion(false)
+                    return
+                }
+                publish(source)
+                completion(true)
+            }
+        }
+
+        func userContentController(_ controller: WKUserContentController, didReceive message: WKScriptMessage) {
+            guard loaded, message.webView === webView, message.frameInfo.isMainFrame else { return }
+            if let source = message.body as? String { publish(source); return }
+            guard let body = message.body as? [String: Any], let action = body["action"] as? String else { return }
+            switch action {
+            case "tableSelection":
+                let actions = MarkdownTableAction.available(body)
+                if session.tableActions != actions { session.tableActions = actions }
+            case "tableMenu":
+                session.tableMenu = MarkdownTableAction.available(body)
+            case "deadline":
+                if let token = body["token"] as? String, token == parent.deadlineToken { parent.onDeadlineTap?() }
+            case "focus":
+                let active = body["focused"] as? Bool == true
+                if active && !session.focused { parent.onBeginEditing() }
+                if session.focused != active { session.focused = active }
+                if !active { caret = nil }
+            case "layout":
+                let raw = body["source"] as? Bool == true
+                if session.isSource != raw { session.isSource = raw }
+                if (!parent.scrolls || parent.compact), let height = body["height"] as? Double, height.isFinite {
+                    let next = max(44, ceil(height))
+                    if session.height != next { session.height = next }
+                }
+            case "caret":
+                guard !parent.scrolls, session.focused, let y = body["y"] as? Double, y.isFinite else { return }
+                caret = y
+                DispatchQueue.main.async { [weak self] in self?.revealCaret() }
+            case "openLink":
+                guard let address = body["url"] as? String else { return }
+                let prefix = "suishou-journal://day/"
+                if address.hasPrefix(prefix) {
+                    parent.onJournalLink?(String(address.dropFirst(prefix.count)))
+                    return
+                }
+                guard let url = URL(string: address),
+                      let scheme = url.scheme?.lowercased(), ["https", "http"].contains(scheme),
+                      url.host?.isEmpty == false, url.user == nil, url.password == nil else { return }
+                UIApplication.shared.open(url)
+            case "close": dismissKeyboard()
+            default: break
+            }
+        }
+
+        private func revealCaret() {
+            guard let webView, let caret else { return }
+            var view = webView.superview
+            while let current = view {
+                if let scroll = current as? UIScrollView {
+                    let rect = CGRect(x: 0, y: max(0, caret - 36), width: 1, height: 64)
+                    scroll.scrollRectToVisible(webView.convert(rect, to: scroll), animated: false)
+                    return
+                }
+                view = current.superview
+            }
+        }
+    }
+
+    private static let phoneScript = #"""
+    window.phoneMarkdown = true;
+    const phoneStyle = document.createElement("style");
+    phoneStyle.textContent = `
+      html, body { background:transparent; -webkit-text-size-adjust:100%; }
+      :root { --ink:#1c1d21; --muted:#70716d; --accent:#395ddd; line-height:1.55; }
+      @media (prefers-color-scheme:dark) {
+        :root { --ink:#f8f7f3; --muted:#aaa9a6; --accent:#93adff; }
+      }
+      #note { padding:3px 0 9px; caret-color:var(--accent); }
+      html.quick-entry { overflow-x:clip; }
+      .quick-entry #note { position:relative; width:100%; text-align:start; }
+      .quick-entry #note:is(:empty, [data-blank-line])::before {
+        content:attr(data-placeholder); position:absolute; inset:3px 0 auto;
+        pointer-events:none; color:var(--muted); opacity:.72;
+      }
+      #note[data-memo] { font-size:1rem; line-height:1.68; padding:8px 0 32px; }
+      #note[data-memo] h2 { font-size:1.12rem; }
+      #note[data-memo] blockquote { font-size:1rem; }
+      #note[data-memo] > :is(p, div:not(.md-table), h1):first-child { font-size:1.33rem; }
+      #note[data-memo] > p:first-child:has(> br:only-child):not(:has(+ *))::before { content:attr(data-placeholder); }
+      body.inline, body.inline #note { height:auto; min-height:44px; }
+      body.inline #raw { min-height:140px; overflow:hidden; }
+      #raw { font-size:max(16px,.94rem); padding:4px 0; background:transparent; vertical-align:top; }
+      #preview { display:none; }
+      #note::highlight(deadline) { color:var(--accent); background-color:rgba(66,128,255,.18); }
+      .md-table { font-size:max(14px,.85rem); line-height:1.5; overscroll-behavior-x:contain; }
+      th,td { padding:.6em .5em; min-width:5.3em; }
+      .markdown-check input { width:1.1rem; height:1.1rem; vertical-align:-.16rem; }
+      ul, ol { padding-inline-start:1.25em; }
+      blockquote { padding-right:0; }
+    `;
+    document.head.append(phoneStyle);
+
+    // Track only transitions into/out of a table or changes to available
+    // commands. Ordinary typing should not rebuild the SwiftUI toolbar.
+    let tableShape = "";
+    function reportTable() {
+      const cell = rawInput.hidden && selectedTableCell();
+      const lines = cell ? cell.closest("table").rows : null;
+      const rows = lines?.length || 0, columns = lines?.[0]?.cells.length || 0;
+      const shape = rows ? rows + "/" + columns : "";
+      if (tableShape === shape) return;
+      tableShape = shape;
+      window.webkit.messageHandlers.taskMarkdown.postMessage({action:"tableSelection", rows, columns});
+    }
+    document.addEventListener("selectionchange", reportTable);
+    let tableHold, holdPoint;
+    function cancelTableHold() { clearTimeout(tableHold); holdPoint = null; }
+    noteInput.addEventListener("touchstart", event => {
+      cancelTableHold();
+      const cell = event.target.closest("th,td");
+      if (!cell || event.touches.length !== 1) return;
+      const touch = event.touches[0];
+      holdPoint = {x:touch.clientX, y:touch.clientY};
+      tableHold = setTimeout(() => { cancelTableHold(); requestTableMenu(cell); }, 420);
+    }, {passive:true});
+    noteInput.addEventListener("touchmove", event => {
+      if (!holdPoint) return;
+      const touch = event.touches[0];
+      if (!touch || Math.hypot(touch.clientX-holdPoint.x, touch.clientY-holdPoint.y) > 10) cancelTableHold();
+    }, {passive:true});
+    for (const event of ["touchend","touchcancel","scroll"]) {
+      noteInput.addEventListener(event, cancelTableHold, {capture:true, passive:true});
+    }
+
+    // Paint a range without modifying the editable DOM, IME selection or Markdown.
+    let deadlineToken = "", deadlineRange = null, composingDate = false;
+    function markDeadline(token) {
+      deadlineToken = token;
+      deadlineRange = null;
+      CSS.highlights?.delete("deadline");
+      if (!token || composingDate || !rawInput.hidden) return;
+      const walker = document.createTreeWalker(noteInput, NodeFilter.SHOW_TEXT);
+      let content = "", nodes = [];
+      while (walker.nextNode()) {
+        const node = walker.currentNode;
+        if (node.parentElement.closest("code,pre,a")) continue;
+        nodes.push([node, content.length]);
+        content += node.data.replace(/\u00a0/g, " ");
+      }
+      const start = content.indexOf(token.replace(/\u00a0/g, " "));
+      if (start < 0) return;
+      const end = start + token.length;
+      const range = document.createRange();
+      for (const [node, offset] of nodes) {
+        if (start >= offset && start < offset + node.length) range.setStart(node, start - offset);
+        if (end > offset && end <= offset + node.length) {
+          range.setEnd(node, end - offset);
+          break;
+        }
+      }
+      deadlineRange = range;
+      if (CSS.highlights && window.Highlight) CSS.highlights.set("deadline", new Highlight(range));
+    }
+    noteInput.addEventListener("compositionstart", () => { composingDate = true; markDeadline(deadlineToken); });
+    noteInput.addEventListener("compositionend", () => { composingDate = false; markDeadline(deadlineToken); });
+    noteInput.addEventListener("input", () => { markDeadline(deadlineToken); measurePhone(); });
+    noteInput.addEventListener("click", event => {
+      if (!deadlineRange || composingDate || !getSelection()?.isCollapsed) return;
+      for (const rect of deadlineRange.getClientRects()) {
+        if (event.clientX >= rect.left && event.clientX <= rect.right &&
+            event.clientY >= rect.top && event.clientY <= rect.bottom) {
+          window.webkit.messageHandlers.taskMarkdown.postMessage({action:"deadline",token:deadlineToken});
+          break;
+        }
+      }
+    });
+    function configurePhone(scrolls, hint, size, compact) {
+      lastLayout = undefined;
+      document.documentElement.classList.toggle("quick-entry", compact);
+      document.body.classList.toggle("inline", !scrolls);
+      document.documentElement.style.fontSize = size + "px";
+      noteInput.dataset.placeholder = hint;
+      rawInput.placeholder = hint;
+    }
+    function focusPhone() {
+      if (!rawInput.hidden) rawInput.focus();
+      else if (document.documentElement.classList.contains("quick-entry") && noteInput.matches(":empty")) {
+        restoreCursor({scroll:0});
+      }
+      else if (!currentNoteSelection()) restoreCursor({});
+      else noteInput.focus({preventScroll:true});
+    }
+    let lastLayout;
+    function measurePhone() {
+      if (!innerWidth) return;
+      reportTable();
+      const raw = !rawInput.hidden;
+      // WebKit may leave a solitary BR after deleting the last character.
+      noteInput.toggleAttribute("data-blank-line", noteInput.childNodes.length === 1 &&
+          noteInput.firstChild.nodeName === "BR");
+      if (!raw && noteInput.firstElementChild?.matches("p:has(>br:only-child)")) {
+        noteInput.firstElementChild.dataset.placeholder = noteInput.dataset.placeholder;
+      }
+      if (raw && document.body.classList.contains("inline")) {
+        rawInput.style.height = "auto";
+        rawInput.style.height = rawInput.scrollHeight + "px";
+      }
+      let height = (raw ? rawInput : noteInput).getBoundingClientRect().height;
+      if (!raw && !document.body.classList.contains("inline")) {
+        const content = document.createRange();
+        content.selectNodeContents(noteInput);
+        height = Math.max(44, content.getBoundingClientRect().bottom - noteInput.getBoundingClientRect().top + 12);
+      }
+      if (deadlineToken && !raw && !deadlineRange) markDeadline(deadlineToken);
+      if (lastLayout?.source === raw && lastLayout?.height === height) return;
+      lastLayout = {action:"layout", source:raw, height};
+      window.webkit.messageHandlers.taskMarkdown.postMessage(lastLayout);
+    }
+    const phoneLayoutObserver = new ResizeObserver(measurePhone);
+    phoneLayoutObserver.observe(noteInput);
+    phoneLayoutObserver.observe(rawInput);
+    function reportCaret() {
+      if (!document.body.classList.contains("inline") || document.activeElement !== noteInput) return;
+      const selection = currentNoteSelection();
+      if (!selection?.isCollapsed) return;
+      const range = selection.getRangeAt(0);
+      const rect = range.getBoundingClientRect();
+      const y = rect.height ? rect.bottom : elementAt(selection.anchorNode)?.getBoundingClientRect().top;
+      if (Number.isFinite(y)) window.webkit.messageHandlers.taskMarkdown.postMessage({action:"caret", y});
+    }
+    document.addEventListener("selectionchange", reportCaret);
+    window.addEventListener("resize", reportCaret);
+    rawInput.addEventListener("input", measurePhone);
+    noteInput.addEventListener("beforeinput", event => {
+      if (event.inputType !== "insertParagraph" || event.isComposing || !event.cancelable) return;
+      if (tableKey({key:"Enter"}, currentNoteSelection())) {
+        event.preventDefault();
+        publishMarkdown();
+      }
+    });
+    """#
+}

@@ -1,0 +1,381 @@
+import SwiftUI
+import AppIntents
+import WatchKit
+import WidgetKit
+
+@main
+struct SuishouWatchApp: App {
+    @StateObject private var recorder = WatchVoiceRecorder.shared
+    @Environment(\.scenePhase) private var scenePhase
+
+    // A wrist raise or a permission sheet can cause inactive → active
+    // without a new launch. Consume each foreground request only once.
+    @State private var needsRecording = true
+
+    init() {
+        // Existing faces use a static timeline. Refresh it once after the artwork upgrade.
+        let key = "watch.nevenMonogramRefreshed"
+        if !UserDefaults.standard.bool(forKey: key) {
+            WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
+            UserDefaults.standard.set(true, forKey: key)
+        }
+    }
+
+    @MainActor private func startIfReady(_ phase: ScenePhase) {
+        guard phase == .active, needsRecording else { return }
+        needsRecording = false
+        recorder.begin()
+    }
+
+    var body: some Scene {
+        WindowGroup {
+            WatchVoiceView(recorder: recorder)
+                .onOpenURL { url in
+                    guard url.scheme == "suishou-watch", url.host == "record" else { return }
+                    needsRecording = true
+                    startIfReady(scenePhase)
+                }
+                .onChange(of: scenePhase, initial: true) { _, phase in
+                    if phase == .background { needsRecording = true }
+                    if phase == .active {
+                        startIfReady(phase)
+                        recorder.deliverPending()
+                    }
+                }
+        }
+        .backgroundTask(.appRefresh) { _ in
+            await recorder.retryAfterReconnect()
+        }
+        .backgroundTask(.watchConnectivity) {
+            await recorder.handleConnectivityWake()
+        }
+    }
+}
+
+private enum WatchPalette {
+    static let ink = Color(red: 0.98, green: 0.976, blue: 0.96)
+    static let action = Color(red: 0.25, green: 0.40, blue: 0.92)
+    static let glow = Color(red: 0.58, green: 0.68, blue: 1)
+    static let recording = Color(red: 1, green: 0.36, blue: 0.32)
+}
+
+private struct WatchVoiceView: View {
+    @ObservedObject var recorder: WatchVoiceRecorder
+
+    private var feedback: (title: String, icon: String, color: Color, hint: String) {
+        if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
+        switch recorder.status {
+        case .ready: return ("Neven", "waveform", WatchPalette.glow, "轻点开始录音")
+        case .waiting: return ("已录好", "checkmark.circle", WatchPalette.glow, "等待 iPhone 接收")
+        case .transcribing: return ("转写中", "waveform", WatchPalette.glow, "iPhone 正在处理")
+        case .needsAttention: return ("录音已保留", "exclamationmark.circle", .orange, "在手机「手表录音」重试")
+        case .discarded: return ("已放弃本次录音", "xmark.circle", .secondary, "轻点再录一条")
+        case .saved: return ("已存入笔记", "checkmark.circle.fill", .green, "轻点再录一条")
+        case .microphoneDenied: return ("麦克风未开启", "mic.slash.fill", .orange, "请在设置中允许录音")
+        case .failedToStart: return ("录音未启动", "exclamationmark.circle.fill", .orange, "轻点重试")
+        case .failedToSave: return ("录音未保存", "exclamationmark.circle.fill", .orange, "请重新录制")
+        case .cleanupPending: return ("已转写", "checkmark.circle.fill", .green, "录音待清理")
+        }
+    }
+
+    var body: some View {
+        if let start = recorder.startedAt {
+            RecordingPanel(recorder: recorder).id(start)
+        } else {
+            idle
+        }
+    }
+
+    private var idle: some View {
+        GeometryReader { bounds in
+            let diameter = min(82, max(54, bounds.size.height * 0.47))
+            VStack(spacing: max(4, bounds.size.height * 0.04)) {
+                HStack(spacing: 5) {
+                    if recorder.status == .ready && !recorder.isStarting {
+                        Image("NevenSignature").renderingMode(.original).resizable()
+                            .scaledToFit().frame(width: 23, height: 22).accessibilityHidden(true)
+                        Text(feedback.title).font(.system(.headline, design: .serif))
+                            .foregroundStyle(WatchPalette.ink)
+
+                    } else {
+                        Image(systemName: feedback.icon)
+                            .foregroundStyle(feedback.color)
+                            .accessibilityHidden(true)
+                        Text(feedback.title)
+                    }
+                }
+                .font(.headline)
+                .frame(height: min(46, bounds.size.height * 0.28))
+                Button {
+                    recorder.begin()
+                } label: {
+                    ZStack {
+                        if recorder.isStarting {
+                            Circle().fill(WatchPalette.action.opacity(0.22))
+                            ProgressView()
+                        } else {
+                            Circle().fill(WatchPalette.action)
+                            Image(systemName: "mic.fill")
+                                .font(.system(size: diameter * 0.44, weight: .medium))
+                                .foregroundStyle(.white)
+                        }
+                    }
+                    .frame(width: diameter, height: diameter)
+                    .contentShape(Circle())
+                }
+                .buttonStyle(VoiceControlStyle())
+                .disabled(recorder.isStarting)
+                .accessibilityIdentifier("voiceToggle")
+                .accessibilityLabel("开始录音")
+                Text(feedback.hint)
+                    .font(.footnote.weight(.medium))
+                    .foregroundStyle(.primary.opacity(0.76))
+            }
+            .lineLimit(1)
+            .minimumScaleFactor(0.65)
+            .padding(.horizontal, 5)
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+        }
+    }
+}
+
+private struct RecordingPanel: View {
+    @ObservedObject var recorder: WatchVoiceRecorder
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.scenePhase) private var phase
+    @ScaledMetric(relativeTo: .body) private var clockSize = 26
+    @ScaledMetric(relativeTo: .footnote) private var statusSize = 13
+    @State private var confirmDiscard = false
+    @State private var resumeOnCancel = false
+    @State private var failure: String?
+
+    private var paused: Bool { recorder.isPaused }
+
+    var body: some View {
+        GeometryReader { geometry in
+            let width = geometry.size.width
+            let height = geometry.size.height
+            let diameter = min(68, max(52, width * 0.34))
+            let inset = max(26, width * 0.16)
+            ZStack {
+                Color.black
+                if !dimmed {
+                    RadialGradient(colors: [WatchPalette.action.opacity(paused ? 0.08 : 0.14), .clear],
+                                   center: UnitPoint(x: 0.5, y: 0.55), startRadius: 0, endRadius: width * 0.64)
+                }
+
+                HStack(spacing: 5) {
+                    Circle().fill(paused ? WatchPalette.glow : WatchPalette.recording).frame(width: 6, height: 6)
+                    Text(paused ? "已暂停" : "录音中")
+                        .font(.system(size: min(statusSize, width * 0.077), weight: .semibold))
+                        .lineLimit(1)
+                        .minimumScaleFactor(0.75)
+                }
+                .frame(width: width * 0.36, alignment: .leading)
+                .position(x: width * 0.275, y: width < 172 ? height * 0.084 : height * 0.102)
+                .accessibilityElement(children: .combine)
+
+                Group {
+                    if paused {
+                        duration
+                    } else {
+                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in duration }
+                    }
+                }
+                .font(.system(size: min(clockSize, width * 0.16), weight: .medium, design: .default)
+                    .monospacedDigit())
+                .lineLimit(1)
+                .minimumScaleFactor(0.7)
+                .frame(width: width * 0.85)
+                .position(x: width / 2, y: height * 0.303)
+
+                ZStack {
+                    VoiceMeter(recorder: recorder, live: !paused && !dimmed && phase == .active,
+                               diameter: diameter)
+                        .frame(width: width * 0.91, height: diameter)
+                    Button {
+                        if paused { resume() } else { recorder.pause() }
+                    } label: {
+                        ZStack {
+                            VoiceDisc(primary: true)
+                            if paused {
+                                Image(systemName: "play.fill")
+                                    .font(.system(size: diameter * 0.37, weight: .medium))
+                                    .offset(x: diameter * 0.02)
+                            } else {
+                                Image(systemName: "pause.fill")
+                                    .font(.system(size: diameter * 0.37, weight: .medium))
+                            }
+                        }
+                        .frame(width: diameter, height: diameter)
+                        .contentShape(Circle())
+                    }
+                    .buttonStyle(VoiceControlStyle())
+                    .accessibilityIdentifier("voicePause")
+                    .accessibilityLabel(paused ? "继续录音" : "暂停录音")
+                    .accessibilityHint(paused ? "继续录入同一条笔记" : "暂停后仍可继续或保存")
+                }
+                .position(x: width / 2, y: height * 0.555)
+
+                HStack {
+                    Button {
+                        resumeOnCancel = !paused
+                        recorder.pause()
+                        confirmDiscard = true
+                    } label: {
+                        control("xmark", color: .white, width: width)
+                    }
+                    .accessibilityLabel("关闭录音")
+                    .accessibilityHint("先暂停，确认后放弃本次录音")
+                    .accessibilityIdentifier("voiceClose")
+                    Spacer()
+                    Button { recorder.stop() } label: {
+                        control("stop.fill", color: WatchPalette.recording, width: width)
+                    }
+                    .accessibilityLabel("结束并保存")
+                    .accessibilityIdentifier("voiceToggle")
+                }
+                .buttonStyle(VoiceControlStyle())
+                .padding(.horizontal, inset - 22)
+                .position(x: width / 2, y: height * 0.84)
+            }
+            .foregroundStyle(.white)
+        }
+        .ignoresSafeArea(.container)
+        .alert("放弃这段录音？", isPresented: $confirmDiscard) {
+            Button("放弃录音", role: .destructive) {
+                if !recorder.discard() { failure = "未能放弃，录音已保留" }
+            }
+            Button(resumeOnCancel ? "继续录音" : "保持暂停", role: .cancel) {
+                if resumeOnCancel { resume() }
+            }
+        }
+        .alert(failure ?? "", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("好", role: .cancel) {}
+        }
+    }
+
+    private func resume() {
+        if !recorder.resume() { failure = "未能继续，请重试或结束保存" }
+    }
+
+    private var duration: some View {
+        let total = Int(max(0, recorder.elapsed))
+        let time = total >= 3600
+            ? String(format: "%d:%02d:%02d", total / 3600, total / 60 % 60, total % 60)
+            : String(format: "%02d:%02d", total / 60, total % 60)
+        return Text(time).accessibilityLabel("录音时长").accessibilityValue(time)
+    }
+
+    private func control(_ symbol: String, color: Color, width: CGFloat) -> some View {
+        let size = min(40, max(32, width * 0.195))
+        return ZStack {
+            VoiceDisc().frame(width: size, height: size)
+            Image(systemName: symbol)
+                .foregroundStyle(color)
+                .font(.system(size: size * 0.43, weight: .bold))
+        }
+        .frame(width: 44, height: 44)
+        .contentShape(Circle())
+    }
+}
+
+private struct VoiceDisc: View {
+    var primary = false
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+    var body: some View {
+        Circle()
+            .fill(primary ? WatchPalette.action : (opaque ? Color(white: 0.18) : Color.white.opacity(0.12)))
+            .overlay {
+                Circle().strokeBorder(
+                    LinearGradient(colors: [.white.opacity(0.28), .white.opacity(0.05), .white.opacity(0.2)],
+                                   startPoint: .topLeading, endPoint: .bottomTrailing),
+                    lineWidth: 0.8)
+            }
+    }
+}
+
+private struct VoiceMeter: View {
+    let recorder: WatchVoiceRecorder
+    let live: Bool
+    let diameter: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var samples = Array(repeating: 0.0, count: 12)
+
+    var body: some View {
+        Canvas { context, size in
+            let half = size.width / 2
+            let gap = diameter / 2 + 4
+            let count = max(1, min(samples.count, Int((half - gap) / 6)))
+            let pitch = (half - gap) / CGFloat(count)
+            let barWidth = min(4, pitch * 0.55)
+            for index in 0..<count {
+                let strength = live && !reduceMotion ? samples[index] : 0
+                let fade = 1 - 0.36 * CGFloat(index) / CGFloat(count)
+                let height = barWidth + CGFloat(strength) * (diameter * 0.85 - barWidth) * fade
+                let offset = gap + pitch * (CGFloat(index) + 0.5)
+                for x in [half - offset, half + offset] {
+                    let rect = CGRect(x: x - barWidth / 2, y: (size.height - height) / 2,
+                                      width: barWidth, height: height)
+                    let bar = Path(roundedRect: rect, cornerRadius: barWidth / 2)
+                    let color = live ? WatchPalette.glow : WatchPalette.ink
+                    context.fill(bar, with: .color(color.opacity((live ? 0.55 : 0.32) + 0.44 * strength)))
+                }
+            }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task(id: live && !reduceMotion) {
+            samples = Array(repeating: 0, count: samples.count)
+            guard live && !reduceMotion else { return }
+            while !Task.isCancelled {
+                let level = max(recorder.level(), samples[0] * 0.62)
+                if level != 0 || samples.contains(where: { $0 != 0 }) {
+                    samples = [level > 0.015 ? level : 0] + samples.dropLast()
+                }
+                do { try await Task.sleep(for: .milliseconds(60)) } catch { break }
+            }
+        }
+    }
+}
+
+private struct VoiceControlStyle: ButtonStyle {
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func makeBody(configuration: Configuration) -> some View {
+        configuration.label
+            .scaleEffect(configuration.isPressed && !reduceMotion ? 0.93 : 1)
+            .opacity(configuration.isPressed ? 0.7 : 1)
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: configuration.isPressed)
+    }
+}
+
+@available(watchOS 26.0, *)
+struct ToggleWatchRecording: AppIntent {
+    static var title: LocalizedStringResource = "开始或结束录音"
+    static var supportedModes: IntentModes { .foreground(.dynamic) }
+
+    @MainActor
+    func perform() async throws -> some IntentResult {
+        let recorder = WatchVoiceRecorder.shared
+        // Decide before foregrounding. Foregrounding itself can auto-start recording.
+        if recorder.startedAt != nil {
+            recorder.stop()
+        } else if !recorder.isStarting {
+            if WKApplication.shared().applicationState != .active {
+                try await continueInForeground(alwaysConfirm: false)
+            }
+            recorder.begin()
+        }
+        return .result()
+    }
+}
+
+@available(watchOS 26.0, *)
+struct WatchRecordingShortcuts: AppShortcutsProvider {
+    static var appShortcuts: [AppShortcut] {
+        AppShortcut(intent: ToggleWatchRecording(),
+                    phrases: ["切换\(.applicationName)录音"],
+                    shortTitle: "速记开关", systemImageName: "waveform.circle")
+    }
+}

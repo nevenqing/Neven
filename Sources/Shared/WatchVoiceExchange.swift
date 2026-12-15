@@ -1,0 +1,139 @@
+import Foundation
+
+struct WatchVoiceRecording: Codable, Identifiable, Sendable {
+    let id: UUID
+    let startedAt: Date
+
+    var metadata: [String: Any] {
+        ["kind": "suishou.voice.v1", "id": id.uuidString, "startedAt": startedAt.timeIntervalSince1970]
+    }
+
+    init(id: UUID = UUID(), startedAt: Date = Date()) {
+        self.id = id
+        self.startedAt = startedAt
+    }
+
+    init?(metadata: [String: Any]?) {
+        guard metadata?["kind"] as? String == "suishou.voice.v1",
+              let rawID = metadata?["id"] as? String, let id = UUID(uuidString: rawID),
+              let timestamp = metadata?["startedAt"] as? Double, timestamp.isFinite else { return nil }
+        self.init(id: id, startedAt: Date(timeIntervalSince1970: timestamp))
+    }
+
+    var receipt: [String: Any] {
+        ["kind": "suishou.voice.saved.v1", "id": id.uuidString]
+    }
+
+    static func savedID(_ info: [String: Any]) -> UUID? {
+        guard info["kind"] as? String == "suishou.voice.saved.v1",
+              let rawID = info["id"] as? String else { return nil }
+        return UUID(uuidString: rawID)
+    }
+}
+
+/// Each recording stays in its own directory until the transcript is safely stored.
+struct WatchVoiceSpool: Sendable {
+    let root: URL
+
+    static let local = WatchVoiceSpool(root: URL.applicationSupportDirectory
+        .appendingPathComponent("SuishouWatchVoice", isDirectory: true))
+
+    private var files: FileManager { .default }
+
+    func makeRecording(_ recording: WatchVoiceRecording) throws -> URL {
+        let directory = directory(for: recording.id)
+        try createDirectory(directory)
+        try JSONEncoder().encode(recording).write(to: manifest(in: directory), options: .atomic)
+        return audio(in: directory)
+    }
+
+    func receive(_ recording: WatchVoiceRecording, from source: URL) throws {
+        let destination = directory(for: recording.id)
+        if files.fileExists(atPath: audio(in: destination).path) { return }
+        let staging = root.appendingPathComponent(".\(UUID())", isDirectory: true)
+        try createDirectory(staging)
+        defer { try? files.removeItem(at: staging) }
+        try files.copyItem(at: source, to: audio(in: staging))
+        try JSONEncoder().encode(recording).write(to: manifest(in: staging), options: .atomic)
+        try files.moveItem(at: staging, to: destination)
+    }
+
+    func pending() -> [WatchVoiceRecording] {
+        let directories = (try? files.contentsOfDirectory(at: root, includingPropertiesForKeys: nil,
+                                                           options: .skipsHiddenFiles)) ?? []
+        return directories.compactMap { directory -> WatchVoiceRecording? in
+            guard let data = try? Data(contentsOf: manifest(in: directory)),
+                  let recording = try? JSONDecoder().decode(WatchVoiceRecording.self, from: data),
+                  directory.lastPathComponent == recording.id.uuidString,
+                  (try? audio(in: directory).resourceValues(forKeys: [.fileSizeKey]).fileSize).map({ $0 > 0 }) == true
+            else { return nil }
+            return recording
+        }
+        .sorted { $0.startedAt < $1.startedAt }
+    }
+
+    func audio(for id: UUID) -> URL { audio(in: directory(for: id)) }
+
+    func remove(_ id: UUID) throws {
+        do { try files.removeItem(at: directory(for: id)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+    }
+
+    private func createDirectory(_ url: URL) throws {
+        try files.createDirectory(at: url, withIntermediateDirectories: true,
+                                  attributes: [.posixPermissions: 0o700])
+        // The parent is kept out of device backups because it contains only transient audio.
+        var directory = root
+        var values = URLResourceValues()
+        values.isExcludedFromBackup = true
+        try directory.setResourceValues(values)
+    }
+
+    private func directory(for id: UUID) -> URL { root.appendingPathComponent(id.uuidString, isDirectory: true) }
+    private func manifest(in directory: URL) -> URL { directory.appendingPathComponent("recording.json") }
+    private func audio(in directory: URL) -> URL { directory.appendingPathComponent("recording.m4a") }
+}
+
+/// Each direction publishes a bounded, replaceable snapshot. No audio or text
+/// travels in application context. The v1 per-recording receipt still works.
+struct WatchVoiceQuery: Codable, Sendable {
+    private static let key = "suishou.voice.query.v1"
+    let ids: [UUID]
+
+    init(ids: [UUID]) { self.ids = Array(ids.prefix(128)) }
+
+    var metadata: [String: Any] { [Self.key: ids.map(\.uuidString)] }
+
+    init?(metadata: [String: Any]) {
+        guard let strings = metadata[Self.key] as? [String], strings.count <= 128 else { return nil }
+        ids = strings.compactMap(UUID.init(uuidString:))
+    }
+}
+
+struct WatchVoiceFeedback: Codable, Sendable {
+    private static let key = "suishou.voice.feedback.v1"
+    let saved: [UUID]
+    let pending: [UUID]
+    let needsAttention: [UUID]
+    let transcribing: UUID?
+    let updatedAt: Date
+
+    init(saved: [UUID], pending: [UUID], needsAttention: [UUID], transcribing: UUID?, updatedAt: Date = Date()) {
+        self.saved = Array(saved.prefix(256))
+        self.pending = Array(pending.prefix(128))
+        self.needsAttention = Array(needsAttention.prefix(128))
+        self.transcribing = transcribing
+        self.updatedAt = updatedAt
+    }
+
+    var metadata: [String: Any] {
+        guard let data = try? JSONEncoder().encode(self) else { return [:] }
+        return [Self.key: data]
+    }
+
+    init?(metadata: [String: Any]) {
+        guard let data = metadata[Self.key] as? Data,
+              let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        self = decoded
+    }
+}

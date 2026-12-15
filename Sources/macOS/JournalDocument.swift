@@ -1,0 +1,519 @@
+import Combine
+import CryptoKit
+import Foundation
+
+private func journalSentence(text: String, title: String) -> String {
+    text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? title : text
+}
+
+enum JournalSection: String, Codable, CaseIterable, Identifiable {
+    case work = "工作"
+    case life = "生活"
+    var id: Self { self }
+}
+
+struct JournalSource: RawRepresentable, Codable, Hashable {
+    let rawValue: String
+    static let wechat = Self(rawValue: "微信")
+    static let feishu = Self(rawValue: "飞书")
+}
+
+struct JournalEvidence: Codable, Equatable {
+    struct Link: Codable, Equatable {
+        let title: String
+        let url: URL
+    }
+
+    let source: JournalSource
+    let title: String
+    let text: String
+    let links: [Link]
+    var context: String? = nil
+    var isGroup: Bool? = nil
+
+    var sentence: String { journalSentence(text: text, title: title) }
+
+    var key: String {
+        let input = [source.rawValue, title, text].joined(separator: "\n")
+        return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
+    }
+}
+
+enum JournalTimePeriod: String, Codable, CaseIterable {
+    case earlyMorning = "凌晨"
+    case morning = "上午"
+    case noon = "中午"
+    case afternoon = "下午"
+    case dusk = "傍晚"
+    case evening = "晚上"
+
+    var minutes: ClosedRange<Int> {
+        switch self {
+        case .earlyMorning: 0...359
+        case .morning: 360...719
+        case .noon: 690...839
+        case .afternoon: 720...1079
+        case .dusk: 1020...1199
+        case .evening: 1080...1439
+        }
+    }
+}
+
+struct JournalItem: Codable, Equatable, Identifiable {
+    var id = UUID()
+    var section: JournalSection
+    var title = ""
+    var text = ""
+    var evidence: [JournalEvidence] = []
+    var minuteOfDay: Int?
+    var timePeriod: JournalTimePeriod?
+
+    var sentence: String { journalSentence(text: text, title: title) }
+    var timeLabel: String? { minuteOfDay.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) } ?? timePeriod?.rawValue }
+    private var timeRange: ClosedRange<Int>? { minuteOfDay.map { $0...$0 } ?? timePeriod?.minutes }
+
+    private var timelineOrder: Int {
+        if let minuteOfDay { return minuteOfDay * 2 }
+        if let timePeriod { return timePeriod.minutes.upperBound * 2 + 1 }
+        return 2880
+    }
+
+    func agreesInTime(with item: Self) -> Bool {
+        guard let timeRange, let other = item.timeRange else { return true }
+        return timeRange.overlaps(other)
+    }
+
+    mutating func fillTime(from item: Self) {
+        guard minuteOfDay == nil else { return }
+        if let minute = item.minuteOfDay {
+            minuteOfDay = minute
+            timePeriod = nil
+        } else if timePeriod == nil {
+            timePeriod = item.timePeriod
+        }
+    }
+
+    static func chronological(_ items: [Self]) -> [Self] {
+        items.enumerated().sorted { lhs, rhs in
+            let first = lhs.element.timelineOrder
+            let second = rhs.element.timelineOrder
+            return first == second ? lhs.offset < rhs.offset : first < second
+        }.map(\.element)
+    }
+
+    func passages(for source: JournalSource) -> [JournalEvidence] {
+        evidence.filter { $0.source == source }
+    }
+}
+
+struct JournalDay: Codable, Equatable {
+    var items: [JournalItem] = []
+    var pending: [JournalItem] = []
+    var seenEvidence: Set<String> = []
+    var manuallyEdited = false
+    var coverage: [String: String] = [:]
+    var feishuRevision: String?
+    var directFeishuKeys: Set<String>?
+    var generation: CaptureBrowseCatalog.DiaryStatus?
+
+    var visibleStatus: CaptureBrowseCatalog.DiaryStatus? {
+        guard let generation else { return nil }
+        if generation.incomplete { return generation }
+        return items.isEmpty && pending.isEmpty && !manuallyEdited && seenEvidence.isEmpty ? generation : nil
+    }
+    // Keep the receipt on deletion so an offline phone cannot bring an old entry back.
+    var acceptedMobileEntries: Set<UUID>?
+
+    mutating func incorporate(_ incoming: [JournalItem], verifiedFeishu: Bool = false) {
+        for item in incoming {
+            guard let evidence = item.evidence.first else { continue }
+            if let existing = items.firstIndex(where: { $0.evidence.contains(where: { $0.key == evidence.key }) }) {
+                if let index = items[existing].evidence.firstIndex(where: { $0.key == evidence.key }) {
+                    var refreshed = evidence
+                    refreshed.context = refreshed.context ?? items[existing].evidence[index].context
+                    refreshed.isGroup = refreshed.isGroup ?? items[existing].evidence[index].isGroup
+                    items[existing].evidence[index] = refreshed
+                }
+                if !manuallyEdited || verifiedFeishu { items[existing].fillTime(from: item) }
+                seenEvidence.insert(evidence.key)
+                continue
+            }
+            if verifiedFeishu, item.timeLabel != nil,
+               let prior = pending.firstIndex(where: { $0.evidence.contains(where: { $0.key == evidence.key }) }) {
+                var promoted = pending.remove(at: prior)
+                promoted.fillTime(from: item)
+                promoted.evidence = item.evidence
+                items.append(promoted)
+                continue
+            }
+            guard seenEvidence.insert(evidence.key).inserted else { continue }
+            let text = Self.normalized(evidence.text)
+            // Collapse only content supported by both sources. Keep uncertain matches for review.
+            if !text.isEmpty, let index = items.firstIndex(where: { existing in
+                existing.agreesInTime(with: item) && existing.evidence.contains { $0.source != evidence.source && Self.normalized($0.text) == text }
+            }) {
+                items[index].evidence.append(evidence)
+                if !manuallyEdited || verifiedFeishu { items[index].fillTime(from: item) }
+            } else if manuallyEdited && !(verifiedFeishu && item.timeLabel != nil) {
+                pending.append(item)
+            } else {
+                items.append(item)
+            }
+        }
+    }
+
+    private static func normalized(_ text: String) -> String {
+        text.components(separatedBy: .whitespacesAndNewlines).joined()
+            .trimmingCharacters(in: .punctuationCharacters)
+    }
+}
+
+enum JournalInput {
+    private static let heading = try! NSRegularExpression(pattern: #"^#{1,6}\s+(.+?)\s*$"#)
+    private static let dateHeading = try! NSRegularExpression(pattern: #"^\d{4}-\d{2}-\d{2}$"#)
+    private static let bullet = try! NSRegularExpression(pattern: #"^(?:[-*+]\s+|\d+[.)]\s+)"#)
+    private static let link = try! NSRegularExpression(pattern: #"\[([^\]\n]+)\]\((https://[^)\s]+)\)"#)
+    private static let clockPrefix = try! NSRegularExpression(pattern: #"^([0-9]{1,2}[:：][0-9]{2})(?:[ \t]*[｜|—–-][ \t]*|[ \t]+)"#)
+
+    static func validDay(_ day: String) -> Bool {
+        guard dateHeading.firstMatch(in: day, range: NSRange(day.startIndex..., in: day)) != nil,
+              let date = date(from: day) else { return false }
+        return day == formatter.string(from: date)
+    }
+
+    static func date(from day: String) -> Date? { formatter.date(from: day) }
+
+    static func minuteOfDay(_ value: String) -> Int? {
+        let parts = value.trimmingCharacters(in: .whitespaces).split(omittingEmptySubsequences: false) { $0 == ":" || $0 == "：" }
+        guard parts.count == 2, (1...2).contains(parts[0].count), parts[1].count == 2,
+              parts.allSatisfy({ $0.utf8.allSatisfy { (48...57).contains($0) } }),
+              let hour = Int(parts[0]), (0..<24).contains(hour),
+              let minute = Int(parts[1]), (0..<60).contains(minute) else { return nil }
+        return hour * 60 + minute
+    }
+
+    private static func leadingTime(in value: String) -> (time: Int?, text: String) {
+        guard let match = clockPrefix.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)),
+              let clock = Range(match.range(at: 1), in: value),
+              let prefix = Range(match.range, in: value),
+              let time = minuteOfDay(String(value[clock])) else { return (nil, value) }
+        return (time, String(value[prefix.upperBound...]))
+    }
+
+    static func wechat(_ text: String, contexts: [String: String] = [:], groupFlags: [String: Bool] = [:]) -> [JournalItem] {
+        text.components(separatedBy: .newlines).compactMap {
+            let line = $0.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !line.isEmpty else { return nil }
+            for section in JournalSection.allCases {
+                let marker = "【\(section.rawValue)】"
+                guard line.hasPrefix(marker) else { continue }
+                let content = String(line.dropFirst(marker.count)).trimmingCharacters(in: .whitespaces)
+                let chunks = content.split(separator: "｜", maxSplits: 1)
+                let period = chunks.count == 2 && chunks[0].hasPrefix("~")
+                    ? JournalTimePeriod(rawValue: String(chunks[0].dropFirst())) : nil
+                let timed = leadingTime(in: period == nil ? content : String(chunks[1]))
+                let row = timed.text.split(separator: "｜", maxSplits: 1)
+                if row.count == 2 {
+                    return item(section, title: String(row[0]), text: String(row[1]), source: .wechat, time: timed.time,
+                                context: contexts[line], period: period, isGroup: groupFlags[line])
+                }
+                guard !timed.text.isEmpty else { return nil }
+                return item(section, title: "", text: timed.text, source: .wechat, time: timed.time,
+                            context: contexts[line], period: period, isGroup: groupFlags[line])
+            }
+            return item(.work, title: "", text: line, source: .wechat)
+        }
+    }
+
+    static func feishu(_ markdown: String, day: String, document: URL) throws -> (items: [JournalItem], coverage: String) {
+        var foundDay = false
+        var readingDay = false
+        var inCoverage = false
+        var section: JournalSection?
+        var items: [JournalItem] = []
+        var coverage: [String] = []
+        var paragraphs: [String] = []
+        var title = ""
+        func flush() {
+            defer { paragraphs.removeAll(); title = "" }
+            guard let section, !paragraphs.isEmpty else { return }
+            let raw = paragraphs.joined(separator: "\n")
+            let sourceLinks = link.matches(in: raw, range: NSRange(raw.startIndex..., in: raw)).compactMap { match -> JournalEvidence.Link? in
+                guard let label = Range(match.range(at: 1), in: raw), let address = Range(match.range(at: 2), in: raw),
+                      let url = URL(string: String(raw[address])), validFeishuURL(url) else { return nil }
+                return .init(title: String(raw[label]), url: url)
+            }
+            let body = link.stringByReplacingMatches(in: raw, range: NSRange(raw.startIndex..., in: raw), withTemplate: "")
+                .trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !body.isEmpty else { return }
+            let heading = leadingTime(in: title)
+            let content = title.isEmpty ? leadingTime(in: body) : (time: nil, text: body)
+            guard !content.text.isEmpty else { return }
+            items.append(item(section, title: heading.text, text: content.text, source: .feishu,
+                              links: sourceLinks.isEmpty ? [.init(title: "飞书日记原文", url: document)] : sourceLinks,
+                              time: heading.time ?? content.time))
+        }
+        for rawLine in markdown.components(separatedBy: .newlines) {
+            let line = rawLine.trimmingCharacters(in: .whitespacesAndNewlines)
+            let range = NSRange(line.startIndex..., in: line)
+            if let match = heading.firstMatch(in: line, range: range), let part = Range(match.range(at: 1), in: line) {
+                let label = String(line[part])
+                if validDay(label) {
+                    flush()
+                    if readingDay { break }
+                    readingDay = label == day
+                    foundDay = foundDay || readingDay
+                    inCoverage = false
+                    section = nil
+                    continue
+                }
+                guard readingDay else { continue }
+                flush()
+                if label == "来源覆盖" {
+                    inCoverage = true
+                    section = nil
+                } else if let next = JournalSection(rawValue: label), !inCoverage {
+                    section = next
+                } else if label == "日记" {
+                    section = .work
+                } else if inCoverage {
+                    coverage.append(label)
+                } else if section != nil {
+                    title = label
+                }
+                continue
+            }
+            guard readingDay, !line.isEmpty else {
+                if !paragraphs.isEmpty { flush() }
+                continue
+            }
+            if inCoverage { coverage.append(line); continue }
+            guard section != nil else { continue }
+            if bullet.firstMatch(in: line, range: range) != nil {
+                if !paragraphs.isEmpty { flush() }
+                paragraphs.append(bullet.stringByReplacingMatches(in: line, range: range, withTemplate: ""))
+            } else {
+                paragraphs.append(line)
+            }
+        }
+        flush()
+        guard foundDay else { throw IdeaSortFailure("飞书文档里还没有 \(day) 的日记。") }
+        return (items, coverage.joined(separator: "\n"))
+    }
+
+    static func validFeishuURL(_ url: URL) -> Bool {
+        guard let host = url.host?.lowercased(), url.scheme == "https", url.user == nil, url.password == nil else { return false }
+        return ["feishu.cn", "larksuite.com", "doubao.com"].contains { host == $0 || host.hasSuffix("." + $0) }
+    }
+
+    private static func item(_ section: JournalSection, title: String, text: String, source: JournalSource,
+                             links: [JournalEvidence.Link] = [], time: Int? = nil, context: String? = nil,
+                             period: JournalTimePeriod? = nil, isGroup: Bool? = nil) -> JournalItem {
+        .init(section: section, title: title, text: text,
+              evidence: [.init(source: source, title: title, text: text, links: links, context: context, isGroup: isGroup)], minuteOfDay: time, timePeriod: period)
+    }
+
+    private static let formatter: DateFormatter = {
+        let value = DateFormatter()
+        value.locale = Locale(identifier: "en_US_POSIX")
+        value.calendar = Calendar(identifier: .gregorian)
+        value.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        value.dateFormat = "yyyy-MM-dd"
+        return value
+    }()
+}
+
+@MainActor
+final class JournalDocumentStore: ObservableObject {
+    static let shared = JournalDocumentStore()
+    @Published private(set) var days: [String: JournalDay] = [:]
+    @Published private(set) var unsavedDays: Set<String> = []
+    private let directory: URL
+    private var unreadableDays: Set<String> = []
+
+    init(directory: URL? = nil) {
+        self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+            .appendingPathComponent("SuishouInbox/JournalPages", isDirectory: true)
+        for file in (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)) ?? [] {
+            let day = file.deletingPathExtension().lastPathComponent
+            guard file.pathExtension == "json", JournalInput.validDay(day) else { continue }
+            do { days[day] = try JSONDecoder().decode(JournalDay.self, from: Data(contentsOf: file)) }
+            catch { unreadableDays.insert(day) }
+        }
+    }
+
+    func importWeChat(_ entries: [WeChatJournalEntry]) {
+        for entry in entries where JournalInput.validDay(entry.day) {
+            update(entry.day) { $0.incorporate(JournalInput.wechat(entry.text, contexts: entry.contexts ?? [:], groupFlags: entry.groupFlags ?? [:])) }
+        }
+    }
+
+    @discardableResult
+    func recordRun(day: String, wechat: Bool, feishu: Bool, latest: Date?) -> Bool {
+        guard JournalInput.validDay(day), !unreadableDays.contains(day) else { return false }
+        update(day) {
+            $0.generation = .init(waitingForWeChat: !wechat, waitingForFeishu: !feishu,
+                                  latestWeChatDay: wechat ? nil : latest.map { WeChatJournalStore.dayKey(for: $0) })
+        }
+        if unsavedDays.contains(day) { save(day) }
+        return !unsavedDays.contains(day)
+    }
+
+    func importFeishu(_ markdown: String, day: String, document: URL) throws {
+        let result = try JournalInput.feishu(markdown, day: day, document: document)
+        try saveFeishu(result.items, coverage: result.coverage, day: day)
+    }
+
+    private var fetchingDays = Set<String>()
+
+    func refreshFeishu(day: String, document: URL) async throws {
+        guard fetchingDays.insert(day).inserted else { throw IdeaSortFailure("当天飞书记录正在读取。") }
+        defer { fetchingDays.remove(day) }
+        do {
+            try await loadFeishu(day: day, document: document)
+            if days[day]?.generation?.waitingForFeishu == true {
+                update(day) { $0.generation?.waitingForFeishu = false }
+            }
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            if !unsavedDays.contains(day) {
+                update(day) { $0.coverage["飞书"] = "读取未完成，定时任务将重试。" + error.localizedDescription }
+            }
+            throw error
+        }
+    }
+
+    private func loadFeishu(day: String, document: URL) async throws {
+        // Keep one source per day so a delayed document cannot duplicate a direct import.
+        // A zero-row fallback must not permanently mask a later daily document.
+        if days[day]?.directFeishuKeys?.isEmpty != false {
+            do {
+                let markdown = try await FeishuAccountChatClient.journalMarkdown(at: document)
+                let parsed = try JournalInput.feishu(markdown, day: day, document: document)
+                if !parsed.items.isEmpty {
+                    try await verifyDocument(parsed.items, coverage: parsed.coverage, day: day, document: document)
+                    return
+                }
+            } catch is CancellationError { throw CancellationError() }
+            catch {
+                if unsavedDays.contains(day) || days[day]?.feishuRevision != nil { throw error }
+            }
+        }
+        let source = try await FeishuDailySource.read(day: day)
+        let previous = days[day] ?? JournalDay()
+        let existing = previous.items + previous.pending
+        let links = Set(existing.flatMap { $0.evidence }.flatMap { $0.links }.map { $0.url.absoluteString })
+        let seen = previous.directFeishuKeys ?? []
+        let fresh = source.rows.filter { !seen.contains($0.key) && !links.contains($0.key) }
+        let facts = try await FeishuDailySource.summarize(fresh, existing: existing.filter {
+            $0.evidence.contains { $0.source == .feishu }
+        }.map(\.sentence))
+        try Task.checkCancellation()
+        update(day) {
+            $0.incorporate(facts, verifiedFeishu: true)
+            $0.directFeishuKeys = seen.union(source.rows.map(\.key))
+            $0.coverage["飞书"] = source.coverage
+        }
+        if unsavedDays.contains(day) { save(day) }
+        guard !unsavedDays.contains(day) else { throw IdeaSortFailure("飞书日记保存失败。") }
+    }
+
+    private func verifyDocument(_ items: [JournalItem], coverage: String, day: String, document: URL) async throws {
+        let parsed = (items: items, coverage: coverage)
+        let fingerprint = ["period-aware", document.absoluteString, parsed.coverage] + parsed.items.flatMap { item in
+            item.evidence.flatMap { row in [row.key] + row.links.map { $0.url.absoluteString + " " + $0.title } }
+        }
+        let revision = SHA256.hash(data: Data(fingerprint.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
+        if days[day]?.feishuRevision == revision, days[day]?.coverage["飞书"]?.hasPrefix("读取未完成") != true, !unsavedDays.contains(day) { return }
+        let checked = try await FeishuJournalVerification.check(parsed.items, day: day)
+        try Task.checkCancellation()
+        try saveFeishu(checked.items, coverage: parsed.coverage, day: day, verified: true,
+                       revision: checked.needsRetry ? nil : revision)
+        if checked.needsRetry { throw IdeaSortFailure("部分飞书原始记录暂未核验，将在下次重试。") }
+    }
+
+    private func saveFeishu(_ items: [JournalItem], coverage: String, day: String,
+                            verified: Bool = false, revision: String? = nil) throws {
+        update(day) {
+            $0.incorporate(items, verifiedFeishu: verified)
+            $0.coverage[JournalSource.feishu.rawValue] = coverage.isEmpty
+                ? (items.isEmpty ? "已读取，暂无可整理记录" : "已读取日记文档") : coverage
+            $0.feishuRevision = revision
+        }
+        guard !unsavedDays.contains(day) else { throw IdeaSortFailure("写入失败，已保留草稿，可重试保存。") }
+    }
+
+    func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String) -> Bool {
+        guard JournalInput.validDay(day), let category = JournalSection(rawValue: section),
+              minute.map({ (0..<1440).contains($0) }) ?? true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !unreadableDays.contains(day) else { return false }
+        if days[day]?.acceptedMobileEntries?.contains(id) == true {
+            if unsavedDays.contains(day) { save(day) }
+            return !unsavedDays.contains(day)
+        }
+        update(day) { page in
+            if page.acceptedMobileEntries == nil { page.acceptedMobileEntries = [] }
+            page.acceptedMobileEntries?.insert(id)
+            if !page.items.contains(where: { $0.id == id }) {
+                page.items.append(JournalItem(id: id, section: category, text: text, minuteOfDay: minute))
+            }
+        }
+        return !unsavedDays.contains(day)
+    }
+
+    func edit(_ day: String, _ change: (inout JournalDay) -> Void) {
+        update(day) {
+            change(&$0)
+            $0.manuallyEdited = true
+        }
+    }
+
+    private func update(_ day: String, _ change: (inout JournalDay) -> Void) {
+        var page = days[day] ?? JournalDay()
+        change(&page)
+        guard page != days[day] else { return }
+        days[day] = page
+        save(day)
+    }
+
+    func save(_ day: String) {
+        guard let page = days[day] else { return }
+        do {
+            guard !unreadableDays.contains(day) else { throw IdeaSortFailure("原日记文件无法读取。") }
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+            try JSONEncoder().encode(page).write(to: directory.appendingPathComponent(day + ".json"), options: .atomic)
+            unsavedDays.remove(day)
+        } catch {
+            unsavedDays.insert(day)
+        }
+    }
+}
+
+extension FeishuAccountChatClient {
+    static func journalMarkdown(at document: URL) async throws -> String {
+        struct Response: Decodable {
+            struct Payload: Decodable {
+                struct Document: Decodable { let content: String }
+                let document: Document
+            }
+            let ok: Bool
+            let data: Payload?
+        }
+        guard JournalInput.validFeishuURL(document), document.pathComponents.count >= 3,
+              ["docx", "wiki"].contains(document.pathComponents[1]) else {
+            throw IdeaSortFailure("请输入飞书云文档链接。")
+        }
+        guard let executable = findExecutable() else { throw FeishuFailure.accountToolMissing }
+        let output: Data
+        do {
+            output = try await request(executable, arguments: [
+                "docs", "+fetch", "--doc", document.absoluteString, "--doc-format", "markdown", "--as", "user", "--format", "json"
+            ])
+        } catch {
+            throw IdeaSortFailure("无法读取飞书日记文档。请检查现有飞书登录、文档权限和网络后重试。")
+        }
+        guard let response = try? JSONDecoder().decode(Response.self, from: output),
+              response.ok, let document = response.data?.document else { throw FeishuFailure.invalidResponse }
+        return document.content
+    }
+}

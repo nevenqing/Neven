@@ -1,0 +1,310 @@
+import CoreTransferable
+import PhotosUI
+import SwiftUI
+import UniformTypeIdentifiers
+import UIKit
+
+@MainActor
+final class PhoneAttachmentDraft: ObservableObject {
+    @Published private(set) var attachment: CaptureAttachment?
+    @Published private(set) var isImporting = false
+    @Published var failure: String?
+    private var selections: [RecordAttachmentPicker.Selection] = []
+    private var originalAttachment: CaptureAttachment?
+    private var revision = UUID()
+    private(set) var removedItem = false
+
+    init(_ attachment: CaptureAttachment? = nil) {
+        self.attachment = attachment
+        originalAttachment = attachment
+    }
+
+    var importIDs: [UUID] {
+        selections.compactMap { UUID(uuidString: $0.directory.lastPathComponent) }
+    }
+
+    func restore(_ saved: CaptureAttachment?, ids: [UUID], directory: URL) {
+        let root = directory.appendingPathComponent("Attachments", isDirectory: true)
+        if case .files(let urls) = saved {
+            attachment = .files(urls.map { CaptureFolderExchange.relocatedImportedFile(for: $0, localDirectory: directory) ?? $0 })
+        } else { attachment = saved }
+        selections = ids.map { .init(attachment: attachment ?? .files([]), directory: root.appendingPathComponent($0.uuidString)) }
+    }
+
+    var hasChanges: Bool { attachment != originalAttachment }
+    var includesImports: Bool { !selections.isEmpty }
+
+    var names: [String] {
+        switch attachment {
+        case .files(let urls): urls.map(\.lastPathComponent)
+        case .image: ["图片"]
+        case nil: []
+        }
+    }
+
+    func finish(keeping saved: CaptureAttachment?) {
+        selections.forEach { $0.finish(keeping: saved) }
+        selections.removeAll()
+        originalAttachment = saved
+        attachment = saved
+        removedItem = false
+    }
+
+    func startEditing(_ existing: CaptureAttachment?) {
+        guard !isImporting, selections.isEmpty else { return }
+        failure = nil
+        originalAttachment = existing
+        attachment = existing
+        removedItem = false
+    }
+
+    func remove(at index: Int) {
+        guard !isImporting, let attachment, (0..<attachment.count).contains(index) else { return }
+        removedItem = true
+        self.attachment = attachment.removingItem(at: index)
+    }
+
+    func discard() {
+        revision = UUID()
+        isImporting = false
+        selections.forEach { $0.discard() }
+        selections.removeAll()
+        attachment = originalAttachment
+        removedItem = false
+        failure = nil
+    }
+
+    func add(in directory: URL, from loadFiles: () async throws -> [URL]) async {
+        guard !isImporting else { return }
+        let revision = self.revision
+        isImporting = true
+        failure = nil
+        defer { if revision == self.revision { isImporting = false } }
+        do {
+            let files = try await loadFiles()
+            guard !files.isEmpty, revision == self.revision else { return }
+            let existing = attachment
+            let selection = try await Task.detached(priority: .userInitiated) {
+                try RecordAttachmentPicker.importFiles(files, addingTo: existing,
+                                                       directory: directory.appendingPathComponent("Attachments", isDirectory: true))
+            }.value
+            guard revision == self.revision else { selection.discard(); return }
+            attachment = selection.attachment
+            selections.append(selection)
+        } catch is CancellationError {
+        } catch {
+            guard revision == self.revision else { return }
+            failure = "无法添加附件。\(error.localizedDescription)"
+        }
+    }
+}
+
+struct PhoneEditorAttachments: View {
+    let attachment: CaptureAttachment
+    let directory: URL
+    @ObservedObject var sync: CaptureFolderSync
+    let editing: Bool
+    let busy: Bool
+    let remove: (Int) -> Void
+
+    var body: some View {
+        ScrollView(.horizontal) {
+            HStack(spacing: 8) {
+                switch attachment {
+                case .image(let data):
+                    tile(name: "图片", index: 0) {
+                        PhonePreviewImage(source: .data(data), height: 64, compact: true)
+                            .frame(width: 90, height: 64)
+                    }
+                case .files(let files):
+                    ForEach(Array(files.enumerated()), id: \.offset) { index, url in
+                        let kind = AttachmentFileKind(url)
+                        let visual = kind == .image || kind == .video
+                        tile(name: url.lastPathComponent, index: index) {
+                            PhonePreviewFile(url: url, height: 64, localDirectory: directory, sync: sync, compact: true)
+                                .frame(width: visual ? 90 : 136)
+                                .frame(minHeight: visual ? 64 : 44)
+                                .padding(.leading, visual ? 0 : 6)
+                                .padding(.trailing, visual || editing ? 0 : 6)
+                        }
+                        .id(url)
+                    }
+                }
+            }
+        }
+        .scrollIndicators(.hidden)
+        .accessibilityIdentifier("phoneAttachmentStrip")
+    }
+
+    private func tile<Content: View>(name: String, index: Int, @ViewBuilder content: () -> Content) -> some View {
+        HStack(spacing: 0) {
+            content()
+                .clipShape(.rect(cornerRadius: 9))
+                .contextMenu {
+                    Button(role: .destructive) { remove(index) } label: {
+                        Label("移除附件", systemImage: "minus.circle")
+                    }
+                    .disabled(busy)
+                }
+            if editing {
+                Button { remove(index) } label: {
+                    Image(systemName: "xmark.circle.fill")
+                        .symbolRenderingMode(.hierarchical)
+                        .font(.system(size: 20))
+                        .foregroundStyle(PhonePalette.icon)
+                        .frame(width: 44, height: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(busy)
+                .accessibilityLabel("移除附件 " + name)
+                .accessibilityIdentifier("phoneRemoveAttachment-\(index)")
+            }
+        }
+        .padding(4)
+        .background(PhonePalette.canvas, in: .rect(cornerRadius: 13))
+    }
+}
+
+struct PhoneAttachmentButton: View {
+    @ObservedObject var draft: PhoneAttachmentDraft
+    let directory: URL
+    var iconOnly = false
+    var allowsCamera = false
+    let prepare: () -> Void
+    let resumeEditing: () -> Void
+    @State private var choosingFiles = false
+    @State private var choosingPhotos = false
+    @State private var photos: [PhotosPickerItem] = []
+    @State private var showingCamera = false
+
+    var body: some View {
+        Menu {
+            Button {
+                prepare()
+                choosingPhotos = true
+            } label: { Label("照片或视频", systemImage: "photo.on.rectangle") }
+            if allowsCamera && UIImagePickerController.isSourceTypeAvailable(.camera) {
+                Button {
+                    prepare()
+                    showingCamera = true
+                } label: { Label("拍照", systemImage: "camera") }
+            }
+            Button {
+                prepare()
+                choosingFiles = true
+            } label: { Label("从文件选择", systemImage: "folder") }
+        } label: {
+            if draft.isImporting {
+                ProgressView().frame(width: 44, height: 44)
+            } else if iconOnly {
+                Image(systemName: "paperclip")
+                    .font(.system(size: 18))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            } else {
+                Label("添加附件", systemImage: "paperclip")
+                    .frame(minHeight: 44)
+            }
+        }
+        .accessibilityLabel("添加附件")
+        .accessibilityIdentifier("phoneAddAttachment")
+        .disabled(draft.isImporting)
+        .fileImporter(isPresented: $choosingFiles, allowedContentTypes: [.item], allowsMultipleSelection: true) { result in
+            Task { await draft.add(in: directory) { try result.get() } }
+        }
+        .photosPicker(isPresented: $choosingPhotos, selection: $photos, matching: .any(of: [.images, .videos]),
+                      preferredItemEncoding: .current)
+        .fullScreenCover(isPresented: $showingCamera, onDismiss: resumeEditing) {
+            PhoneAttachmentCamera { image in
+                showingCamera = false
+                guard let image else { return }
+                Task { await importPhoto(image) }
+            }
+            .ignoresSafeArea()
+        }
+        .onChange(of: choosingFiles) { wasPresented, presented in
+            if wasPresented && !presented { resumeEditing() }
+        }
+        .onChange(of: choosingPhotos) { wasPresented, presented in
+            if wasPresented && !presented { resumeEditing() }
+        }
+        .onChange(of: photos) { _, items in
+            guard !items.isEmpty else { return }
+            photos = []
+            Task {
+                var files: [URL] = []
+                defer {
+                    for url in files { try? FileManager.default.removeItem(at: url.deletingLastPathComponent()) }
+                }
+                await draft.add(in: directory) {
+                    for item in items {
+                        guard let file = try await item.loadTransferable(type: PickedPhotoFile.self) else {
+                            throw CocoaError(.fileReadUnknown)
+                        }
+                        files.append(file.url)
+                    }
+                    return files
+                }
+            }
+        }
+    }
+
+    private func importPhoto(_ image: UIImage) async {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        await draft.add(in: directory) {
+            guard let data = image.jpegData(compressionQuality: 0.9) else { throw CocoaError(.fileWriteUnknown) }
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let file = folder.appendingPathComponent("照片.jpg")
+            try data.write(to: file)
+            return [file]
+        }
+    }
+}
+
+private struct PhoneAttachmentCamera: UIViewControllerRepresentable {
+    let finish: (UIImage?) -> Void
+
+    func makeUIViewController(context: Context) -> UIImagePickerController {
+        let picker = UIImagePickerController()
+        picker.sourceType = .camera
+        picker.delegate = context.coordinator
+        return picker
+    }
+
+    func updateUIViewController(_ picker: UIImagePickerController, context: Context) {}
+    func makeCoordinator() -> Coordinator { Coordinator(finish: finish) }
+
+    final class Coordinator: NSObject, UIImagePickerControllerDelegate, UINavigationControllerDelegate {
+        let finish: (UIImage?) -> Void
+
+        init(finish: @escaping (UIImage?) -> Void) { self.finish = finish }
+
+        func imagePickerController(_ picker: UIImagePickerController,
+                                   didFinishPickingMediaWithInfo info: [UIImagePickerController.InfoKey: Any]) {
+            finish(info[.originalImage] as? UIImage)
+        }
+
+        func imagePickerControllerDidCancel(_ picker: UIImagePickerController) { finish(nil) }
+    }
+}
+
+private struct PickedPhotoFile: Transferable, Sendable {
+    let url: URL
+
+    static var transferRepresentation: some TransferRepresentation {
+        FileRepresentation(importedContentType: .image) { try copy($0) }
+        FileRepresentation(importedContentType: .movie) { try copy($0) }
+    }
+
+    private static func copy(_ file: ReceivedTransferredFile) throws -> PickedPhotoFile {
+        let manager = FileManager.default
+        let directory = manager.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
+        try manager.createDirectory(at: directory, withIntermediateDirectories: false)
+        let target = directory.appendingPathComponent(file.file.lastPathComponent)
+        do { try manager.copyItem(at: file.file, to: target) }
+        catch { try? manager.removeItem(at: directory); throw error }
+        return PickedPhotoFile(url: target)
+    }
+}

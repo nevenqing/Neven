@@ -1,0 +1,284 @@
+import Combine
+import Foundation
+
+@MainActor
+final class WeChatJournalSchedule: ObservableObject {
+    static let shared = WeChatJournalSchedule(defaults: .standard, store: .shared,
+                                              launchAgent: WeChatJournalLaunchAgent.forCurrentBundle(),
+                                              refreshFeishu: { day in
+        let value = UserDefaults.standard.string(forKey: "journal.feishu.document") ?? ""
+        guard !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return true }
+        guard let url = URL(string: value.trimmingCharacters(in: .whitespacesAndNewlines)) else { return false }
+        do {
+            try await JournalDocumentStore.shared.refreshFeishu(day: day, document: url)
+            return true
+        } catch { return false }
+    })
+
+    private struct Progress: Codable {
+        var session: UUID
+        let firstDay: Date
+        var nextDay: Date
+        var pending: [Date: Date]
+        var reviewDay: Date
+        var nextReviewAt: Date
+        var checksSourceCoverage: Bool?
+        var feishuChecked: [String: Date]?
+    }
+
+    @Published private(set) var enabled: Bool
+    @Published private(set) var wakeError = ""
+    @Published private(set) var minuteOfDay: Int
+    private let launchAgent: WeChatJournalLaunchAgent?
+    private var registration: Task<Void, Never>?
+    private var registrationRevision = 0
+    var supportsBackgroundLaunch: Bool { launchAgent != nil }
+    private let defaults: UserDefaults
+    private let store: WeChatJournalStore
+    private let refreshFeishu: @MainActor (String) async -> Bool
+    private let now: () -> Date
+    private let calendar: Calendar
+    private let dateParser: DateFormatter
+    private let settingsKey = "journal.wechat.dailySchedule.v1"
+    private static let timeKey = "journal.daily.startMinute"
+    private let reviewInterval: TimeInterval = 6 * 60 * 60
+    private var progress: Progress?
+    private var started = false
+    private var worker: Task<Void, Never>?
+    private var processingDay = false
+
+    init(defaults: UserDefaults, store: WeChatJournalStore,
+         launchAgent: WeChatJournalLaunchAgent? = nil, now: @escaping () -> Date = { .now },
+         refreshFeishu: @escaping @MainActor (String) async -> Bool = { _ in true }) {
+        self.defaults = defaults
+        self.store = store
+        self.now = now
+        self.launchAgent = launchAgent
+        self.refreshFeishu = refreshFeishu
+        let stored = defaults.object(forKey: Self.timeKey) as? Int
+        minuteOfDay = stored.flatMap { (0..<1440).contains($0) ? $0 : nil } ?? WeChatJournalLaunchAgent.defaultMinuteOfDay
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = WeChatJournalStore.timeZone
+        self.calendar = calendar
+        let parser = DateFormatter()
+        parser.locale = Locale(identifier: "en_US_POSIX")
+        parser.calendar = calendar
+        parser.timeZone = calendar.timeZone
+        parser.dateFormat = "yyyy-MM-dd"
+        dateParser = parser
+        progress = defaults.data(forKey: settingsKey).flatMap { try? JSONDecoder().decode(Progress.self, from: $0) }
+        enabled = progress != nil
+        // Earlier versions advanced past days outside an old snapshot without leaving a retry.
+        if var prior = progress, prior.checksSourceCoverage != true {
+            prior.nextDay = prior.firstDay
+            prior.checksSourceCoverage = true
+            save(prior)
+        }
+    }
+
+    func start() {
+        guard !started else { return }
+        started = true
+        store.documents?.importWeChat(store.entries)
+        // Old versions had no per-day status. Check outstanding dates on upgrade.
+        if var state = progress, let documents = store.documents {
+            let current = now()
+            for date in state.pending.keys where documents.days[dateParser.string(from: date)]?.generation == nil {
+                state.pending[date] = min(state.pending[date] ?? current, current)
+            }
+            save(state)
+        }
+        startWorkerIfNeeded()
+        refreshBackgroundLaunch()
+    }
+
+    func refreshBackgroundLaunch() {
+        wakeError = ""
+        guard let launchAgent else { return }
+        let previous = registration
+        let desired = enabled
+        let minute = minuteOfDay
+        registrationRevision += 1
+        let revision = registrationRevision
+        registration = Task {
+            await previous?.value
+            guard revision == registrationRevision else { return }
+            do { try await launchAgent.reconcile(enabled: desired, minuteOfDay: minute) }
+            catch {
+                guard revision == registrationRevision else { return }
+                wakeError = desired ? "后台启动未启用。" + error.localizedDescription
+                                    : "后台启动未能取消。" + error.localizedDescription
+            }
+            if revision == registrationRevision { registration = nil }
+        }
+    }
+
+    var runTime: Date {
+        Calendar.current.date(bySettingHour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0, of: now()) ?? now()
+    }
+
+    func setRunTime(_ time: Date) {
+        let parts = Calendar.current.dateComponents([.hour, .minute], from: time)
+        guard let hour = parts.hour, let minute = parts.minute else { return }
+        setStartMinute(hour * 60 + minute)
+    }
+
+    func setStartMinute(_ minute: Int) {
+        guard (0..<1440).contains(minute), minuteOfDay != minute else { return }
+        minuteOfDay = minute
+        defaults.set(minute, forKey: Self.timeKey)
+        if !processingDay {
+            worker?.cancel()
+            worker = nil
+            startWorkerIfNeeded()
+        }
+        if enabled { refreshBackgroundLaunch() }
+    }
+
+    func setEnabled(_ value: Bool) {
+        guard value != enabled else { return }
+        enabled = value
+        if value {
+            let current = now()
+            let yesterday = day(before: calendar.startOfDay(for: current))
+            save(Progress(session: UUID(), firstDay: yesterday, nextDay: yesterday, pending: [:],
+                          reviewDay: yesterday, nextReviewAt: current.addingTimeInterval(reviewInterval), checksSourceCoverage: true))
+            startWorkerIfNeeded()
+        } else {
+            worker?.cancel()
+            worker = nil
+            progress = nil
+            defaults.removeObject(forKey: settingsKey)
+        }
+        refreshBackgroundLaunch()
+    }
+
+    /// Called only after new messages have been written to the dated local source files.
+    func sourceDidChange(days: Set<String>) {
+        guard var state = progress else { return }
+        let current = now()
+        let today = calendar.startOfDay(for: current)
+        let previous = state.pending
+        for key in days {
+            guard let date = dateParser.date(from: key), dateParser.string(from: date) == key,
+                  state.firstDay <= date, date < today else { continue }
+            // Coalesce a burst of scrolling without postponing an already queued refresh.
+            if let queued = state.pending[date], queued > current, queued <= current.addingTimeInterval(120) { continue }
+            state.pending[date] = current.addingTimeInterval(120)
+        }
+        if state.pending != previous { save(state) }
+    }
+
+    func exportFolderDidChange() {
+        guard var state = progress else { return }
+        state.session = UUID()
+        state.feishuChecked = nil
+        state.nextDay = state.firstDay
+        save(state)
+    }
+
+    func resumeAfterWake() {
+        guard started, enabled, !processingDay else { return }
+        worker?.cancel()
+        worker = nil
+        startWorkerIfNeeded()
+    }
+
+    func retryDate(for day: String) -> Date? {
+        guard let date = dateParser.date(from: day) else { return nil }
+        return progress?.pending[date]
+    }
+
+    private func startWorkerIfNeeded() {
+        guard started, enabled, worker == nil else { return }
+        worker = Task {
+            while !Task.isCancelled {
+                _ = await processNextDay()
+                let current = now()
+                let nextWake = Calendar.current.nextDate(after: current, matching: wakeTime, matchingPolicy: .nextTime)
+                let due = lastDueDay(at: current)
+                let retry = progress?.pending.filter { $0.key <= due }.values.min()?.timeIntervalSince(current) ?? 120
+                let backlog = progress.map { $0.nextDay <= due } ?? false
+                let delay = min(max(0.2, nextWake?.timeIntervalSince(current) ?? 120),
+                                store.isWorking ? 10 : (backlog ? 2 : min(120, max(2, retry))))
+                do { try await Task.sleep(for: .seconds(delay)) }
+                catch { return }
+            }
+        }
+    }
+
+    private func lastDueDay(at current: Date) -> Date {
+        let lastWake = Calendar.current.nextDate(after: current.addingTimeInterval(0.001), matching: wakeTime,
+                                                 matchingPolicy: .nextTime, direction: .backward) ?? current
+        return day(before: calendar.startOfDay(for: lastWake))
+    }
+
+    @discardableResult
+    func processNextDay() async -> Bool {
+        guard var state = progress, !processingDay, !store.isWorking, !Task.isCancelled else { return false }
+        let current = now()
+        let yesterday = lastDueDay(at: current)
+        if state.nextReviewAt <= current {
+            // Revisit yesterday and rotate through earlier days in case an exported source was replaced.
+            if state.nextDay > yesterday, yesterday >= state.firstDay, state.pending[yesterday] == nil {
+                state.pending[yesterday] = current
+            }
+            if state.reviewDay < min(state.nextDay, yesterday) {
+                if state.pending[state.reviewDay] == nil { state.pending[state.reviewDay] = current }
+                let following = day(after: state.reviewDay)
+                state.reviewDay = following >= yesterday ? state.firstDay : following
+            }
+            state.nextReviewAt = current.addingTimeInterval(reviewInterval)
+            save(state)
+        }
+        let next: Date
+        if state.nextDay <= yesterday {
+            next = state.nextDay
+        } else if let queued = state.pending.filter({ $0.key <= yesterday && $0.value <= current })
+            .min(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
+            next = queued.key
+        } else { return false }
+
+        let pendingBeforeRead = state.pending[next]
+        processingDay = true
+        defer { processingDay = false }
+        let key = dateParser.string(from: next)
+        // A delayed export shouldn't cause full Feishu API scans every 15 minutes.
+        let checked = state.feishuChecked?[key]
+        let reuseFeishu = checked.map { current >= $0 && current.timeIntervalSince($0) < reviewInterval } == true
+            && store.documents?.days[key]?.generation?.waitingForFeishu == false
+        async let feishu = reuseFeishu ? true : refreshFeishu(key)
+        let wechatReady = await store.generate(for: next)
+        let latest = store.lastSourceDate
+        let feishuReady = await feishu
+        guard !Task.isCancelled, var updated = progress, updated.session == state.session else { return false }
+        let saved = store.documents?.recordRun(day: key, wechat: wechatReady, feishu: feishuReady, latest: latest) ?? true
+        let success = wechatReady && feishuReady && saved
+        if !wechatReady, feishuReady, !reuseFeishu, store.documents?.days[key]?.coverage["飞书"] != nil {
+            if updated.feishuChecked == nil { updated.feishuChecked = [:] }
+            updated.feishuChecked?[key] = current
+        } else if wechatReady || !feishuReady {
+            updated.feishuChecked?.removeValue(forKey: key)
+        }
+        if updated.nextDay == next { updated.nextDay = day(after: next) }
+        if !success {
+            if updated.pending[next] == pendingBeforeRead {
+                updated.pending[next] = now().addingTimeInterval(15 * 60)
+            }
+        } else if updated.pending[next] == pendingBeforeRead {
+            updated.pending.removeValue(forKey: next)
+        }
+        save(updated)
+        return success
+    }
+
+    private func day(before date: Date) -> Date { calendar.date(byAdding: .day, value: -1, to: date)! }
+    private func day(after date: Date) -> Date { calendar.date(byAdding: .day, value: 1, to: date)! }
+
+    private var wakeTime: DateComponents { DateComponents(hour: minuteOfDay / 60, minute: minuteOfDay % 60, second: 0) }
+
+    private func save(_ value: Progress) {
+        progress = value
+        if let data = try? JSONEncoder().encode(value) { defaults.set(data, forKey: settingsKey) }
+    }
+}

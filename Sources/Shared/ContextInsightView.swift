@@ -1,0 +1,396 @@
+import SwiftUI
+
+struct ContextInsightView: View {
+    let request: ContextInsightRequest
+    let sync: CaptureFolderSync
+    @ObservedObject var store: CaptureStore
+    var onOpenChat: (() -> Void)? = nil
+
+    @Environment(\.dismiss) private var dismiss
+    @State private var analysis: InsightAnalysis?
+    @State private var summary: String?
+    @State private var synthesizing = false
+    @State private var suggestions = [Int: FilingDecision]()
+    @State private var checked = Set<Int>()
+    @State private var confirming = false
+    @State private var message: String?
+    @State private var finished = false
+    @State private var error: String?
+    @State private var sources: InsightSourceList?
+    @State private var recommended = [Int: FilingDecision]()
+
+    private var receipt: FilingReceipt? {
+        guard request.mode == .organize, let category = request.category else { return nil }
+        return store.filingReceipts[category]
+    }
+    private var canvas: Color {
+        #if os(iOS)
+        Color(uiColor: .systemGroupedBackground)
+        #else
+        Color(nsColor: .windowBackgroundColor)
+        #endif
+    }
+    private var surface: Color {
+        #if os(iOS)
+        Color(uiColor: .secondarySystemGroupedBackground)
+        #else
+        Color(nsColor: .controlBackgroundColor)
+        #endif
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                Image(systemName: "sparkles").font(.title3).foregroundStyle(Color.accentColor)
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(request.mode.rawValue).font(.headline)
+                    Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                }
+                Spacer()
+                if let onOpenChat, !finished {
+                    Button(action: onOpenChat) { Label("打开 AI 对话", systemImage: "bubble.left") }
+                        .buttonStyle(.borderless)
+                }
+                Button { dismiss() } label: {
+                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
+            }.padding(.horizontal, 18).padding(.vertical, 12)
+            Divider()
+            if let analysis {
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 12) {
+                        if let receipt {
+                            HStack {
+                                Text("已整理 \(receipt.count) 条").font(.subheadline)
+                                Spacer()
+                                Button { undo(receipt) } label: { Label("一键撤销", systemImage: "arrow.uturn.backward") }
+                                    .buttonStyle(.borderless).controlSize(.large)
+                            }.padding(14).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
+                        }
+                        if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
+                        if finished {
+                            Button("返回列表") { dismiss() }.buttonStyle(.borderedProminent)
+                        } else if analysis.input.entries.isEmpty {
+                            VStack(spacing: 12) {
+                                Image(systemName: request.mode == .organize ? "tray" : "doc.text.magnifyingglass").font(.largeTitle)
+                                Text(request.mode == .organize ? "没有待整理的内容" : "当前范围内没有可分析的记录")
+                            }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 60)
+                        } else if request.mode == .organize {
+                            preview(analysis)
+                        } else {
+                            report(analysis)
+                        }
+                    }.padding(18)
+                }
+            } else {
+                ProgressView("正在分析当前列表…").frame(maxWidth: .infinity, maxHeight: .infinity)
+            }
+            if let error {
+                Text(error).font(.callout).foregroundStyle(.red).padding(.horizontal, 18).padding(.vertical, 8)
+            }
+            if request.mode == .organize, let analysis, !finished, !analysis.input.entries.isEmpty {
+                Divider()
+                HStack {
+                    if !checked.isEmpty {
+                        Button("清空选择") { checked.removeAll() }.buttonStyle(.borderless)
+                    } else if !defaults(analysis).isEmpty {
+                        Button("选中推荐") {
+                            checked = defaults(analysis)
+                            for id in checked { suggestions[id] = recommended[id] }
+                        }.buttonStyle(.borderless)
+                    } else {
+                        Text("逐条选择处理方式").font(.footnote).foregroundStyle(.secondary)
+                    }
+                    Spacer()
+                    Button("确认整理 \(checked.count) 条") { confirming = true }
+                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(checked.isEmpty)
+                }.padding(16)
+                .alert("确认整理这批记录？", isPresented: $confirming) {
+                    Button("执行 \(checked.count) 项", role: trashCount > 0 ? .destructive : nil) { apply(analysis) }
+                    Button("取消", role: .cancel) {}
+                } message: { Text(confirmationText) }
+            }
+        }
+        .background(canvas)
+        #if os(macOS)
+        .frame(width: 500, height: 550)
+        #else
+        .presentationDetents([.large])
+        #endif
+        .sheet(item: $sources) { list in
+            VStack(alignment: .leading, spacing: 0) {
+                HStack {
+                    Text(list.title).font(.headline).lineLimit(2)
+                    Spacer()
+                    Button("完成") { sources = nil }.keyboardShortcut(.cancelAction)
+                }.padding(18)
+                Divider()
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 14) {
+                        ForEach(list.entries) { entry in
+                            Text([entry.day, entry.topic, entry.due].filter { !$0.isEmpty }.joined(separator: " · "))
+                                .foregroundStyle(.secondary).font(.caption)
+                            if let record = analysis?.records[entry.id] {
+                                let text = sourceText(record)
+                                if record.category == .task || !text.hasPrefix(entry.title) {
+                                    Text(record.category == .task ? record.taskDisplayTitle : entry.title)
+                                        .font(.headline).textSelection(.enabled)
+                                }
+                                if !text.isEmpty { Text(text).textSelection(.enabled) }
+                                if let attachment = record.attachment {
+                                    Label(attachment.title, systemImage: "paperclip").font(.subheadline).foregroundStyle(.secondary)
+                                }
+                                if let link = record.link, ["http","https"].contains(link.scheme?.lowercased() ?? "") {
+                                    Link("打开原网页", destination: link)
+                                }
+                            } else {
+                                Text(entry.title + entry.body).textSelection(.enabled)
+                            }
+                            Divider()
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                }
+            }
+            #if os(macOS)
+            .frame(width: 450, height: 430)
+            #endif
+        }
+        .task(id: request.id) { await load() }
+    }
+
+    private func sourceText(_ record: Capture) -> String {
+        if record.category == .task { return record.taskMarkdown ?? "" }
+        if record.category == .idea { return record.unifiedNoteText }
+        var seen = Set<String>()
+        return [record.text, record.collectionNote, record.noteMarkdown].compactMap { $0 }
+            .filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: "\n")
+    }
+
+    private func load() async {
+        let catalog = sync.insightCatalog
+        let examples = request.mode == .organize ? store.records : []
+        let input = request
+        #if NEVEN_PHONE
+        let progress = PhoneLiveSession(.insights)
+        let count = request.records.count
+        let label = request.mode == .organize ? "正在整理 \(count) 条内容" :
+                    request.category == nil ? "正在回顾日记" : "正在分析 \(count) 条内容"
+        progress.beginWork(label)
+        defer { progress.cancel() }
+        #endif
+        let result = await Task.detached(priority: .userInitiated) {
+            InsightAnalysis.build(input, catalog: catalog, examples: examples)
+        }.value
+        guard !Task.isCancelled else { return }
+        for choice in result.output.choices where choice.duplicate < 0 {
+            if choice.actionable {
+                suggestions[choice.entry] = .task
+            } else if result.targets.indices.contains(choice.topic) {
+                suggestions[choice.entry] = .topic(result.targets[choice.topic])
+            }
+        }
+        recommended = suggestions
+        checked = defaults(result)
+        analysis = result
+        if !result.output.sections.isEmpty {
+            synthesizing = true
+            summary = await InsightSynthesis.summary(result)
+            synthesizing = false
+        }
+        #if NEVEN_PHONE
+        if !Task.isCancelled {
+            progress.finish(request.mode == .organize ? "有 \(suggestions.count) 条建议待查看" : "分析已就绪")
+        }
+        #endif
+    }
+
+    private func defaults(_ result: InsightAnalysis) -> Set<Int> {
+        Set(result.output.choices.compactMap { choice in
+            guard choice.confident, choice.duplicate < 0, !choice.actionable, result.targets.indices.contains(choice.topic),
+                  recommended[choice.entry] == .topic(result.targets[choice.topic]) else { return nil }
+            return choice.entry
+        })
+    }
+
+    @ViewBuilder private func report(_ result: InsightAnalysis) -> some View {
+        Text("已分析 \(result.input.entries.count) 条 · " + (request.mode == .priority ? "仅建议，不修改任务" : "按当前范围提取要点"))
+            .font(.footnote).foregroundStyle(.secondary)
+        if let summary, !summary.isEmpty {
+            VStack(alignment: .leading, spacing: 8) {
+                Text("Apple 设备端摘要").font(.caption).foregroundStyle(Color.accentColor)
+                Text(summary).lineSpacing(4).textSelection(.enabled)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
+                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
+        } else if synthesizing {
+            ProgressView("正在生成摘要…").controlSize(.small)
+        }
+        ForEach(Array(result.output.sections.enumerated()), id: \.offset) { index, section in
+            let references = section.references.compactMap { id in
+                result.input.entries.indices.contains(id) ? result.input.entries[id] : nil
+            }
+            VStack(alignment: .leading, spacing: 9) {
+                HStack(alignment: .firstTextBaseline) {
+                    if request.mode == .priority {
+                        Text(String(index + 1)).font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
+                    }
+                    Text(section.heading).font(.headline).textSelection(.enabled)
+                }
+                Text(section.detail).font(.body).lineSpacing(4).textSelection(.enabled)
+                if !references.isEmpty {
+                    Button {
+                        sources = InsightSourceList(title: section.heading, entries: references)
+                    } label: {
+                        Label("查看 \(references.count) 条依据", systemImage: "doc.text.magnifyingglass").font(.footnote)
+                    }.buttonStyle(.borderless)
+                }
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(15).background(surface, in: RoundedRectangle(cornerRadius: 14))
+        }
+        if !synthesizing {
+            Label(summary == nil ? "本机分析 · 根据原文和日期提取" : "摘要由 Apple 设备端模型生成，可查看原文核对。", systemImage: "lock")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+    }
+
+    private func groupKey(_ choice: InsightChoice) -> Int {
+        if choice.duplicate >= 0 { return -3 }
+        if choice.actionable { return -2 }
+        return choice.topic
+    }
+
+    @ViewBuilder private func preview(_ result: InsightAnalysis) -> some View {
+        let groups = Dictionary(grouping: result.output.choices, by: groupKey)
+        let keys = result.input.topics.map(\.id) + [-2, -3, -1]
+        Text("本机分析了 \(result.input.entries.count) 条。只预选匹配明确的分类，未选内容留在待整理。")
+            .font(.subheadline).foregroundStyle(.secondary)
+        if result.targets.isEmpty {
+            Text("尚无可用分类。可在 Mac 新建分类并同步后再整理。").font(.footnote).foregroundStyle(.secondary)
+        }
+        ForEach(keys, id: \.self) { key in
+            if let choices = groups[key] {
+                let label = key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "待判断" : result.input.topics[key].name
+                HStack {
+                    Text(label).font(.headline)
+                    Spacer()
+                    Text(String(choices.count)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
+                }.padding(.top, 5)
+                ForEach(choices, id: \.entry) { choice in
+                    choiceRow(choice, result)
+                }
+            }
+        }
+    }
+
+    private func choiceRow(_ choice: InsightChoice, _ result: InsightAnalysis) -> some View {
+        let index = choice.entry
+        let entry = result.input.entries[index]
+        let duplicate = result.records[choice.duplicate]
+        let exact = duplicate.map { other in result.records[index]?.sameFilingContent(as: other) == true } ?? false
+        let picked = suggestions[index]
+        return HStack(alignment: .top, spacing: 8) {
+            Button {
+                if !checked.insert(index).inserted { checked.remove(index) }
+            } label: {
+                Image(systemName: checked.contains(index) ? "checkmark.circle.fill" : "circle")
+                    .font(.title3).foregroundStyle(checked.contains(index) ? Color.accentColor : Color.secondary)
+                    .frame(width: 44, height: 44).contentShape(Rectangle())
+            }.buttonStyle(.plain).disabled(picked == nil)
+                .accessibilityLabel((checked.contains(index) ? "取消选择，" : "选择，") + entry.title)
+                .accessibilityValue(destination(picked, result))
+            VStack(alignment: .leading, spacing: 6) {
+                Button {
+                    var entries = [entry]
+                    if duplicate != nil { entries.append(result.input.entries[choice.duplicate]) }
+                    sources = InsightSourceList(title: duplicate == nil ? "查看原文" : "对照记录 · 下方为保留项", entries: entries)
+                } label: {
+                    Text(entry.title).font(.body.weight(.medium)).lineLimit(3)
+                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                }.buttonStyle(.plain)
+                    .accessibilityHint(duplicate == nil ? "查看原文" : "对照两条记录")
+                Text(duplicate == nil ? (choice.actionable ? "包含行动提示，转任务需勾选" : choice.reason)
+                    : (exact ? "文字相同，点标题对照保留项" : "摘要相似，全文或附件不同，仅供对照"))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
+                Menu {
+                    Button("暂不处理") { suggestions[index] = nil; checked.remove(index) }
+                    ForEach(result.input.topics) { topic in
+                        Button(topic.name) { suggestions[index] = .topic(result.targets[topic.id]); checked.insert(index) }
+                    }
+                    Divider()
+                    Button("转为任务") { suggestions[index] = .task; checked.insert(index) }
+                    if exact, let duplicate {
+                        Button("将此条移至最近删除", role: .destructive) {
+                            suggestions[index] = .trash(keeping: duplicate.id)
+                            checked.insert(index)
+                        }
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        Text(destination(picked, result)).lineLimit(1)
+                        Image(systemName: "chevron.down").font(.caption2)
+                    }.font(.subheadline).frame(minHeight: 30)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+            }.padding(.vertical, 6)
+        }.padding(9).background(surface, in: RoundedRectangle(cornerRadius: 13))
+    }
+
+    private func destination(_ action: FilingDecision?, _ result: InsightAnalysis) -> String {
+        switch action {
+        case .topic(let key):
+            return result.targets.firstIndex(of: key).map { result.input.topics[$0].name } ?? "选择分类"
+        case .task: return "转为任务"
+        case .trash: return "移至最近删除"
+        case nil: return "选择处理方式"
+        }
+    }
+
+    private var trashCount: Int { checked.filter { if case .trash = suggestions[$0] { return true }; return false }.count }
+    private var confirmationText: String {
+        let converted = checked.filter { suggestions[$0] == .task }.count
+        return "归类 \(checked.count - converted - trashCount) 条，转为任务 \(converted) 条，移至最近删除 \(trashCount) 条。可在本设备撤销最近一批。"
+    }
+
+    private func apply(_ result: InsightAnalysis) {
+        guard let category = request.category, !finished else { return }
+        let snapshot = Dictionary(uniqueKeysWithValues: result.records.values.map { ($0.id, $0) })
+        var actions = [UUID: FilingDecision]()
+        for id in checked {
+            guard let record = result.records[id], let action = suggestions[id] else { return }
+            actions[record.id] = action
+        }
+        let catalog = sync.insightCatalog
+        for action in actions.values {
+            if case .topic(let key) = action, let i = result.targets.firstIndex(of: key) {
+                let current = catalog.sections[category.rawValue]?.flatMap(\.items).first { $0.id == key }
+                guard let current, result.input.topics[i].name == current.name || result.input.topics[i].name.hasSuffix(" / " + current.name) else {
+                    error = "分类已变更，请关闭后重新预览。"
+                    return
+                }
+            }
+        }
+        guard store.filePreview(actions, category: category, preview: snapshot, catalog: catalog) else {
+            error = store.errorMessage ?? "保存失败，未执行本次整理。"
+            store.clearError()
+            return
+        }
+        finished = true
+        error = sync.publishFiling() ? nil : "已在本机保存，分类索引将在同步时重试。"
+        message = "退出应用前，可从待整理的星光入口撤销最近一批。"
+    }
+
+    private func undo(_ receipt: FilingReceipt) {
+        guard store.undoFiling(receipt, catalog: sync.insightCatalog) else {
+            error = store.errorMessage ?? "这批记录已变更，无法撤销。"
+            store.clearError()
+            return
+        }
+        error = sync.publishFiling() ? nil : "已在本机撤销，分类索引将在同步时重试。"
+        message = "已撤销，原记录已恢复到待整理。"
+        finished = true
+    }
+}
+
+private struct InsightSourceList: Identifiable {
+    let id = UUID()
+    let title: String
+    let entries: [InsightEntry]
+}

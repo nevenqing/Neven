@@ -1,0 +1,5 @@
+module FlomoArchive [system] {
+    header "FlomoArchive.h"
+    link "archive"
+    export *
+}

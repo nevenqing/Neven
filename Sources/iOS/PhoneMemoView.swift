@@ -1,0 +1,581 @@
+import SwiftUI
+
+private struct PhoneMemo: Codable, Identifiable {
+    var id = UUID()
+    var createdAt = Date()
+    var updatedAt = Date()
+    var text = ""
+    var attachment: CaptureAttachment?
+    var conversionID: UUID?
+    var initialTopic: String?
+    // Revision at the start of the edit, independent of the phone's clock.
+    var baseRevision: Date?
+    var recoveryID: UUID?
+    private var storesMarkdown: Bool? = true
+
+    init(id: UUID = UUID()) { self.id = id }
+
+    init(_ record: Capture) {
+        id = record.id
+        createdAt = record.createdAt
+        updatedAt = record.updatedAt
+        text = record.unifiedNoteText
+        baseRevision = record.updatedAt
+        attachment = record.attachment
+    }
+
+    func capture(in directory: URL) -> Capture {
+        let link = CaptureClassifier.classify(text, capturedAt: createdAt).link
+        var resolved = attachment
+        if case .files(let files) = attachment {
+            resolved = .files(files.map { CaptureFolderExchange.relocatedImportedFile(for: $0, localDirectory: directory) ?? $0 })
+        }
+        let split = CaptureMarkdown.titleAndBody(text)
+        let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        let title = split?.title ?? (plain.isEmpty ? attachment?.title : plain)
+        return Capture(id: id, text: title ?? "未命名笔记", kind: .inbox, link: link, createdAt: createdAt,
+                       dueDate: nil, completed: false, updatedAt: updatedAt, attachment: resolved,
+                       noteTitle: title, noteMarkdown: split?.markdown ?? "", topicAssignment: initialTopic.map { .init(category: .idea, topicID: $0, changedAt: updatedAt) },
+                       quickMemoText: text, origin: .phoneInput)
+    }
+
+    var isEmpty: Bool { attachment == nil && text.allSatisfy(\.isWhitespace) }
+
+    // Only old local journals used display glyphs as list markers. Synced records
+    // and new drafts are Markdown already, including any literal glyphs.
+    mutating func migrateLegacyLists() {
+        guard storesMarkdown != true else { return }
+        storesMarkdown = true
+        let markers: [Character: String] = ["•": "-", "☐": "- [ ]", "☑": "- [x]"]
+        var fence: Substring?
+        var result = ""
+        for line in text.split(omittingEmptySubsequences: false, whereSeparator: \.isNewline) {
+            let indent = line.prefix(while: { $0 == " " })
+            let body = line.dropFirst(indent.count)
+            if indent.count < 4, fence == nil, let first = body.first, let marker = markers[first],
+               body.dropFirst().first?.isWhitespace == true {
+                result += indent + marker + body.dropFirst()
+            } else {
+                result += line
+            }
+            if line.endIndex < text.endIndex { result.append(text[line.endIndex]) }
+
+            if let open = fence {
+                if indent.count < 4, body.hasPrefix(open), body.drop(while: { $0 == open.first }).allSatisfy(\.isWhitespace) {
+                    fence = nil
+                }
+            } else if indent.count < 4 {
+                let content = body.replacingOccurrences(of: #"^(?:[-+*•☐☑]|[0-9]{1,9}[.)])[ \t]+"#,
+                                                       with: "", options: .regularExpression)
+                if let first = content.first, first == "`" || first == "~" {
+                    let delimiter = content.prefix(while: { $0 == first })
+                    if delimiter.count >= 3 { fence = delimiter }
+                }
+            }
+        }
+        text = result
+    }
+}
+
+@MainActor
+final class PhoneMemoArchive: ObservableObject {
+    private var entries: [UUID: PhoneMemo] = [:]
+    private let directory: URL
+
+    init(store: CaptureStore) {
+        directory = store.localDirectory.appendingPathComponent("QuickMemos", isDirectory: true)
+        do {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            let files = try FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+            for file in files where file.pathExtension == "json" {
+                do {
+                    var memo = try JSONDecoder().decode(PhoneMemo.self, from: Data(contentsOf: file))
+                    if let recordID = memo.conversionID, store.records.contains(where: { $0.id == recordID }) {
+                        try FileManager.default.removeItem(at: file)
+                    } else {
+                        memo.conversionID = nil
+                        memo.migrateLegacyLists()
+                        if !memo.isEmpty { entries[memo.id] = memo }
+                    }
+                } catch {
+                    // A damaged journal file is left in place for recovery.
+                }
+            }
+        } catch {
+            // Saving can retry after storage becomes available.
+        }
+    }
+
+    func migrate(to store: CaptureStore) {
+        let processed = store.processedIDs
+        let pending = entries.values.filter { !processed.contains($0.id) }
+        let records = pending.map { $0.capture(in: store.localDirectory) }
+        guard store.importRecords(records) != nil else { return }
+        for memo in pending { try? remove(memo) }
+        for memo in Array(entries.values) {
+            let current = store.records.first { $0.id == memo.id }
+            if let current, current.category == .idea,
+               current.unifiedNoteText == memo.text && current.attachment == memo.attachment {
+                try? remove(memo)
+                continue
+            }
+            if let base = memo.baseRevision, current?.updatedAt != base || current?.category != .idea {
+                // A restarted phone must not replace a newer edit or revive a deleted ID.
+                if saveCopy(memo, in: store) != nil { try? remove(memo) }
+            } else if let current, current.category == .idea,
+                      memo.updatedAt > current.updatedAt, store.saveQuickMemo(memo.capture(in: store.localDirectory)) {
+                try? remove(memo)
+            }
+        }
+    }
+
+    fileprivate func saveCopy(_ memo: PhoneMemo, in store: CaptureStore) -> Capture? {
+        guard !memo.isEmpty else { return nil }
+        var copy = memo
+        copy.id = memo.recoveryID ?? UUID()
+        copy.createdAt = Date()
+        copy.updatedAt = copy.createdAt
+        copy.baseRevision = nil
+        copy.initialTopic = nil
+        guard store.saveQuickMemo(copy.capture(in: store.localDirectory)) else { return nil }
+        return store.records.first { $0.id == copy.id }
+    }
+
+    fileprivate func resume(_ id: UUID, from store: CaptureStore) -> PhoneMemo {
+        if let record = store.records.first(where: { $0.id == id && $0.category == .idea }) {
+            if let local = entries[id], local.updatedAt > record.updatedAt { return local }
+            return PhoneMemo(record)
+        }
+        if store.wasDeleted(id) { return entries[id] ?? PhoneMemo(id: id) }
+        return entries[id] ?? PhoneMemo(id: store.hasProcessed(id) ? UUID() : id)
+    }
+
+    fileprivate func save(_ memo: PhoneMemo) throws {
+        if memo.isEmpty {
+            try remove(memo)
+        } else {
+            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true)
+            try JSONEncoder().encode(memo).write(to: file(for: memo.id), options: .atomic)
+            entries[memo.id] = memo
+        }
+    }
+
+    fileprivate func remove(_ memo: PhoneMemo) throws {
+        // Once conversion succeeds, its original is already hidden even if file cleanup needs a retry.
+        do { try FileManager.default.removeItem(at: file(for: memo.id)) }
+        catch let error as CocoaError where error.code == .fileNoSuchFile { }
+        entries.removeValue(forKey: memo.id)
+    }
+
+    private func file(for id: UUID) -> URL {
+        directory.appendingPathComponent(id.uuidString).appendingPathExtension("json")
+    }
+}
+
+struct PhoneMemoView: View {
+    @ObservedObject var store: CaptureStore
+    @ObservedObject var sync: CaptureFolderSync
+    @ObservedObject var archive: PhoneMemoArchive
+    let close: (Bool) -> Void
+    let remember: (UUID) -> Void
+    let onSaved: (Capture, String) -> Void
+    let initialTopic: String?
+    @State private var moveTarget: Capture?
+    @State private var lastEdit: UUID?
+    @State private var lastMessage = "笔记已保存"
+    @State private var conflict = false
+    @State private var confirmEmpty = false
+
+    @State private var memo: PhoneMemo
+    @StateObject private var attachments: PhoneAttachmentDraft
+    @StateObject private var input = PhoneMarkdownSession()
+    @State private var autoFocus: Bool
+    @State private var saving = false
+    @State private var published: PhoneMemo?
+    @State private var closed = false
+    @Environment(\.scenePhase) private var scenePhase
+    @State private var failure: String?
+    @State private var savedConversion: Conversion?
+
+    private struct Conversion {
+        let original: Capture
+        let record: Capture
+    }
+
+    init(id: UUID, store: CaptureStore, sync: CaptureFolderSync, archive: PhoneMemoArchive, initialTopic: String?,
+         close: @escaping (Bool) -> Void, remember: @escaping (UUID) -> Void,
+         onSaved: @escaping (Capture, String) -> Void) {
+        self.onSaved = onSaved
+        self.initialTopic = initialTopic
+        self.store = store
+        self.sync = sync
+        self.archive = archive
+        self.close = close
+        self.remember = remember
+        var draft = archive.resume(id, from: store)
+        if draft.isEmpty && !store.hasProcessed(id) { draft.initialTopic = initialTopic }
+        _memo = State(initialValue: draft)
+        _published = State(initialValue: store.records.first { $0.id == draft.id }.map(PhoneMemo.init))
+        _autoFocus = State(initialValue: draft.isEmpty && !store.hasProcessed(draft.id))
+        _attachments = StateObject(wrappedValue: PhoneAttachmentDraft(draft.attachment))
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header.disabled(saving)
+            PhoneMarkdownEditor(
+                text: Binding(
+                    get: { memo.text },
+                    set: { [id = memo.id] value in
+                        guard !closed, memo.id == id, memo.text != value else { return }
+                        memo.text = value
+                        memo.updatedAt = Date()
+                        _ = persist()
+                    }
+                ),
+                session: input, isMemo: true, autoFocus: autoFocus, placeholder: "写点什么…"
+            )
+            .id(memo.id)
+            .padding(.horizontal, 20)
+            .padding(.top, 6)
+
+            if let attachment = attachments.attachment {
+                PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
+                                       editing: true, busy: saving || attachments.isImporting) {
+                    attachments.remove(at: $0)
+                }
+                .padding(.horizontal, 16)
+                .padding(.vertical, 4)
+            }
+            if let failure = failure ?? attachments.failure {
+                Text(failure).font(.footnote).foregroundStyle(PhonePalette.overdue)
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.vertical, 4)
+                    .accessibilityIdentifier("phoneMemoError")
+            }
+            if let conversion = savedConversion {
+                HStack {
+                    Text("已归入" + conversion.record.category.label).font(.subheadline)
+                    Spacer()
+                    Button("撤销", systemImage: "arrow.uturn.backward") { saveAndPerform(undoConversion) }
+                        .disabled(saving || attachments.isImporting)
+                        .font(.subheadline.weight(.semibold))
+                        .frame(minHeight: 44)
+                        .accessibilityIdentifier("phoneMemoUndo")
+                }
+                .padding(.horizontal, 14)
+                .background(PhonePalette.selection, in: .rect(cornerRadius: 12))
+                .padding(.horizontal, 12)
+                .padding(.bottom, 4)
+            }
+            toolbar.disabled(saving)
+        }
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
+        .background(PhonePalette.surface, ignoresSafeAreaEdges: .all)
+        .sheet(item: $moveTarget) { record in
+            PhoneMoveSheet(record: record, catalog: sync.browseCatalog) { id in
+                guard store.moveToTopic(record.id, category: .idea, topicID: id, catalog: sync.browseCatalog) else {
+                    store.clearError()
+                    return false
+                }
+                lastEdit = record.id
+                lastMessage = id == nil ? "已移到待整理" : "已移至所选主题"
+                return true
+            }
+        }
+        .alert("这篇笔记已经清空", isPresented: $confirmEmpty) {
+            Button("继续编辑", role: .cancel) { input.focus() }
+            Button("保留原文并返回") { finishLeaving(toMemoList: false) }
+            Button("移到最近删除", role: .destructive) { deleteEmptyMemo() }
+        } message: {
+            Text("保留原文会恢复到上次保存的内容。")
+        }
+        .alert("这条笔记已在另一端修改", isPresented: $conflict) {
+            Button("保留两份") {
+                guard let copy = archive.saveCopy(memo, in: store) else {
+                    failure = "副本未能保存，草稿仍保留在本机。"
+                    return
+                }
+                try? archive.remove(memo)
+                closed = true
+                close(false)
+                onSaved(copy, "已将本次修改另存为笔记")
+            }
+            Button("继续编辑", role: .cancel) {}
+        } message: {
+            Text("保留两份会把当前修改另存到待整理，另一端的内容保持原样。")
+        }
+        .onChange(of: attachments.attachment) { _, attachment in
+            guard !closed, memo.attachment != attachment else { return }
+            _ = persist()
+        }
+        .onChange(of: memo.id, initial: true) { _, id in remember(id) }
+        .onChange(of: store.wasDeleted(memo.id) && !attachments.isImporting, initial: true) { _, deleted in
+            if deleted && !closed { saveAndPerform { leave(toMemoList: true) } }
+        }
+        .task(id: memo.updatedAt) {
+            do { try await Task.sleep(for: .milliseconds(1000)) } catch { return }
+            if !closed && !saving && !store.wasDeleted(memo.id) && !memo.isEmpty { _ = publishMemo() }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase != .active { saveAndPerform {} }
+        }
+    }
+
+    private var header: some View {
+        HStack {
+            Button {
+                saveAndPerform { leave(toMemoList: false) }
+            } label: {
+                Image(systemName: "chevron.backward")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .phoneEditorChrome(Circle())
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("返回列表")
+            .accessibilityIdentifier("phoneMemoBrowse")
+            .disabled(attachments.isImporting)
+            Spacer()
+            ViewThatFits(in: .horizontal) {
+                Text(memo.updatedAt, format: .dateTime.year().month().day().hour().minute()).fixedSize()
+                Text(memo.updatedAt, format: .dateTime.month().day().hour().minute()).fixedSize()
+                Text(memo.updatedAt, format: .dateTime.month().day()).lineLimit(1)
+            }
+            .font(.footnote)
+            .monospacedDigit()
+            .foregroundStyle(PhonePalette.secondaryText)
+            .accessibilityElement(children: .ignore)
+            .accessibilityLabel("笔记修改时间")
+            .accessibilityValue(Text(memo.updatedAt, format: .dateTime.year().month().day().hour().minute()))
+            Spacer()
+            Button {
+                saveAndPerform {
+                    var next = PhoneMemo()
+                    next.initialTopic = initialTopic
+                    load(next)
+                    savedConversion = nil
+                }
+            } label: {
+                Image(systemName: "square.and.pencil")
+                    .font(.system(size: 18))
+                    .frame(width: 44, height: 44)
+                    .phoneEditorChrome(Circle())
+                    .contentShape(Circle())
+            }
+            .accessibilityLabel("保存并新建笔记")
+            .accessibilityIdentifier("phoneMemoNext")
+            .disabled(attachments.isImporting || memo.isEmpty)
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(.primary)
+        .padding(.horizontal, 16)
+        .padding(.vertical, 4)
+    }
+
+    private var toolbar: some View {
+        HStack(spacing: 2) {
+            PhoneEditorTools(session: input, identifier: "phoneMemo", prepare: {})
+                .tint(.primary)
+            PhoneAttachmentButton(draft: attachments, directory: store.localDirectory, iconOnly: true, allowsCamera: true,
+                                  prepare: { input.dismissKeyboard() }, resumeEditing: { input.focus() })
+                .tint(.primary)
+            Spacer(minLength: 2)
+            Menu {
+                Button("移至主题", systemImage: "folder") {
+                    saveAndPerform {
+                        input.dismissKeyboard()
+                        moveTarget = store.records.first { $0.id == memo.id && $0.category == .idea }
+                    }
+                }
+                Divider()
+                ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { category in
+                    Button {
+                        saveAndPerform { classify(as: category) }
+                    } label: { category.moduleGlyph.label("转为" + category.label) }
+                }
+            } label: {
+                Image(systemName: "ellipsis")
+                    .font(.system(size: 18, weight: .medium))
+                    .frame(width: 44, height: 44)
+                    .contentShape(Rectangle())
+            }
+            .disabled(memo.isEmpty || attachments.isImporting)
+            .accessibilityLabel("更多操作")
+            .accessibilityIdentifier("phoneMemoClassify")
+            if input.focused {
+                PhoneKeyboardDismissButton(action: input.dismissKeyboard)
+            }
+        }
+        .padding(.horizontal, 7)
+        .padding(.vertical, 3)
+        .phoneEditorChrome(Capsule())
+        .padding(.horizontal, 12)
+        .padding(.vertical, 6)
+    }
+
+    private func load(_ entry: PhoneMemo) {
+        published = store.records.first { $0.id == entry.id }.map(PhoneMemo.init)
+        memo = entry
+        autoFocus = entry.isEmpty && !store.hasProcessed(entry.id)
+        attachments.finish(keeping: entry.attachment)
+        attachments.failure = nil
+        failure = nil
+    }
+
+    @discardableResult
+    private func persist() -> Bool {
+        if memo.attachment != attachments.attachment {
+            memo.attachment = attachments.attachment
+            memo.updatedAt = Date()
+        }
+        if memo.recoveryID == nil { memo.recoveryID = UUID() }
+        do {
+            try archive.save(memo)
+            if attachments.includesImports, attachments.attachment == memo.attachment { attachments.finish(keeping: memo.attachment) }
+            failure = nil
+            return true
+        } catch {
+            failure = "笔记未能保存，内容仍在此页。请稍后重试。"
+            return false
+        }
+    }
+
+    private func publishMemo(canPrompt: Bool = false) -> Bool {
+        let changed = published?.text != memo.text || published?.attachment != attachments.attachment
+        if !changed, !store.wasDeleted(memo.id) {
+            try? archive.remove(memo)
+            return true
+        }
+        guard persist() else { return false }
+        guard !memo.isEmpty else { return true }
+        if store.wasDeleted(memo.id) {
+            let base = published ?? store.recentlyDeleted.first { $0.id == memo.id }.map { PhoneMemo($0.record) }
+            let unchanged = base.map { $0.text == memo.text && $0.attachment == memo.attachment } ?? false
+            if !unchanged {
+                // Never overwrite a tombstone. Only retire the draft after its replacement commits.
+                guard let copy = archive.saveCopy(memo, in: store) else {
+                    failure = "新笔记保存失败，草稿已保留，请重试。"
+                    return false
+                }
+                onSaved(copy, "原笔记已删除，修改已另存")
+            }
+            try? archive.remove(memo)
+            closed = true
+            input.dismissKeyboard()
+            close(true)
+            return false
+        }
+        var candidate = memo
+        if let base = published, let current = store.records.first(where: { $0.id == memo.id }) {
+            do {
+                // A recovered draft may predate the version loaded on reopening.
+                guard current.category == .idea, memo.baseRevision == nil || memo.baseRevision == base.baseRevision,
+                      let text = CaptureEdits.text(base: base.text, local: memo.text, remote: current.unifiedNoteText)
+                else { throw CaptureEdits.Conflict.overlappingEdits }
+                candidate.text = text
+                candidate.attachment = try CaptureEdits.files(base: base.attachment, local: memo.attachment, remote: current.attachment)
+                candidate.updatedAt = max(candidate.updatedAt, current.updatedAt.addingTimeInterval(0.001))
+            } catch {
+                failure = "两端的修改无法自动合并，草稿已保留。返回时可保留两份。"
+                if canPrompt { conflict = true }
+                return false
+            }
+        }
+        if let base = memo.baseRevision {
+            candidate.updatedAt = max(candidate.updatedAt, base.addingTimeInterval(0.001))
+        }
+        guard store.saveQuickMemo(candidate.capture(in: store.localDirectory)) else {
+            failure = store.errorMessage ?? "这条笔记已在另一端更改，当前草稿已保留在本机。"
+            store.clearError()
+            return false
+        }
+        memo = candidate
+        attachments.finish(keeping: candidate.attachment)
+        memo.baseRevision = store.records.first { $0.id == memo.id }?.updatedAt
+        lastEdit = memo.id
+        lastMessage = published == nil ? "已添加笔记" : "修改已保存"
+        published = memo
+        try? archive.remove(memo)
+        return true
+    }
+
+    private func saveAndPerform(_ action: @escaping () -> Void) {
+        guard !closed, !saving, !attachments.isImporting else { return }
+        saving = true
+        input.flush { [id = memo.id] ready in
+            defer { saving = false }
+            guard !closed, id == memo.id, !attachments.isImporting else { return }
+            guard ready else {
+                failure = "编辑内容暂未保存，请重试。"
+                return
+            }
+            guard publishMemo(canPrompt: scenePhase == .active) else { return }
+            action()
+        }
+    }
+
+    private func leave(toMemoList: Bool) {
+        if memo.isEmpty, let published, !published.isEmpty, !store.wasDeleted(memo.id) {
+            input.dismissKeyboard()
+            confirmEmpty = true
+            return
+        }
+        finishLeaving(toMemoList: toMemoList)
+    }
+
+    private func deleteEmptyMemo() {
+        guard memo.isEmpty, let record = store.records.first(where: { $0.id == memo.id }),
+              record.category == .idea, record.updatedAt == published?.baseRevision,
+              record.unifiedNoteText == published?.text, record.attachment == published?.attachment else {
+            failure = "另一端已修改这篇笔记，未删除。请返回列表查看最新内容。"
+            return
+        }
+        guard store.delete(memo.id) else {
+            failure = store.errorMessage ?? "无法删除，请重试。"
+            store.clearError()
+            return
+        }
+        PhoneFeedback.confirm()
+        finishLeaving(toMemoList: false)
+    }
+
+    private func finishLeaving(toMemoList: Bool) {
+        closed = true
+        input.dismissKeyboard()
+        close(toMemoList)
+        if let lastEdit, let result = store.records.first(where: { $0.id == lastEdit }) {
+            onSaved(result, lastMessage)
+        }
+    }
+
+    private func classify(as category: CaptureCategory) {
+        guard !memo.isEmpty,
+              let original = store.records.first(where: { $0.id == memo.id && $0.category == .idea }) else { return }
+        guard store.setCategory(category, for: original.id),
+              let record = store.records.first(where: { $0.id == original.id && $0.category == category }) else {
+            failure = store.errorMessage ?? "未能归类，请重试。"
+            store.clearError()
+            return
+        }
+        lastEdit = record.id
+        lastMessage = "已转为" + record.category.label
+        var next = PhoneMemo()
+        next.initialTopic = initialTopic
+        load(next)
+        savedConversion = Conversion(original: original, record: record)
+    }
+
+    private func undoConversion() {
+        guard let conversion = savedConversion else { return }
+        guard store.undoMemoConversion(conversion.original, converted: conversion.record),
+              let restored = store.records.first(where: { $0.id == conversion.original.id }) else {
+            failure = store.errorMessage ?? "未能撤销归类。"
+            store.clearError()
+            return
+        }
+        savedConversion = nil
+        lastEdit = restored.id
+        lastMessage = "已恢复为笔记"
+        load(PhoneMemo(restored))
+    }
+}

@@ -1,0 +1,405 @@
+import SwiftUI
+
+struct WorkspaceAIPanel: View {
+    @ObservedObject var chat: WorkspaceAIChat
+    let scope: WorkspaceAIScope
+    let scopeTitle: String?
+    let module: WorkspaceAIScope
+    let sections: [InboxClassificationSection]
+    let currentRecord: WorkspaceAIScope?
+    let currentList: WorkspaceAIScope
+    let noteSelection: WorkspaceAIScope?
+    let selectScope: (WorkspaceAIScope) -> Void
+    let close: () -> Void
+    let send: () -> Void
+    let apply: () -> Void
+    let previewCleanup: () -> Void
+    let applyCleanup: () -> Void
+    let undoCleanup: () -> Void
+    let openReference: (WorkspaceAIItem) -> Void
+    @FocusState private var composerFocused: Bool
+
+    private var selectedCount: Int { chat.proposals.filter(\.selected).count }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            header
+            Divider()
+            ScrollViewReader { scroll in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 16) {
+                        if chat.messages.isEmpty && chat.pendingQuestion == nil && chat.cleanupPlan == nil && chat.appliedMessage == nil {
+                            suggestions
+                        }
+                        ForEach(chat.messages) { message in
+                            VStack(alignment: .leading, spacing: 8) {
+                                question(message.question)
+                                Text(verbatim: message.answer).textSelection(.enabled)
+                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                Text(message.coverage).font(.caption).foregroundStyle(SuishouTheme.muted)
+                                if !message.references.isEmpty { references(message.references) }
+                            }
+                        }
+                        if let pending = chat.pendingQuestion { question(pending) }
+                        if let progress = chat.progress {
+                            HStack(spacing: 8) {
+                                ProgressView().controlSize(.small)
+                                Text(progress).foregroundStyle(SuishouTheme.muted)
+                            }
+                        }
+                        if !chat.proposals.isEmpty { review }
+                        if let plan = Binding($chat.cleanupPlan) {
+                            TaskPartitionCleanupReview(plan: plan)
+                                .disabled(chat.progress != nil)
+                                .id("workspaceAICleanupPreview")
+                        }
+                        if let result = chat.appliedMessage {
+                            Label(result, systemImage: "checkmark.circle").foregroundStyle(SuishouTheme.accent)
+                        }
+                        if chat.cleanupReceipt != nil {
+                            Button("撤销本次整理", action: undoCleanup)
+                                .buttonStyle(.link)
+                                .disabled(chat.progress != nil)
+                                .accessibilityIdentifier("workspaceAIUndoCleanup")
+                        }
+                        if let error = chat.error {
+                            Text(error).textSelection(.enabled).foregroundStyle(SuishouTheme.overdue)
+                        }
+                        Color.clear.frame(height: 1).id("workspaceAIEnd")
+                    }
+                    .padding(14)
+                }
+                .onChange(of: chat.messages.count) { _, _ in scroll.scrollTo("workspaceAIEnd", anchor: .bottom) }
+                .onChange(of: chat.pendingQuestion) { _, _ in scroll.scrollTo("workspaceAIEnd", anchor: .bottom) }
+                .onChange(of: chat.cleanupPlan != nil) { _, showing in
+                    scroll.scrollTo(showing ? "workspaceAICleanupPreview" : "workspaceAIEnd", anchor: showing ? .top : .bottom)
+                }
+            }
+            Divider()
+            if let plan = chat.cleanupPlan {
+                cleanupFooter(plan)
+            } else if !chat.proposals.isEmpty {
+                reviewFooter
+            }
+            composer
+        }
+        .font(.system(size: 13))
+        .foregroundStyle(SuishouTheme.ink)
+        .background(SuishouTheme.paper)
+        .clipShape(RoundedRectangle(cornerRadius: 13))
+        .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.17), radius: 15, y: 4)
+        .onAppear { composerFocused = true }
+        .accessibilityIdentifier("workspaceAIPanel")
+    }
+
+    private var header: some View {
+        HStack(spacing: 8) {
+            Image(systemName: "sparkles").foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+            Text("Neven AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Spacer()
+            if chat.canPreviewCleanup {
+                Button("整理当前分区", action: previewCleanup)
+                    .buttonStyle(.borderless)
+                    .disabled(chat.progress != nil || scopeTitle == nil)
+                    .accessibilityIdentifier("workspaceAIPreviewCleanup")
+            }
+            Button(action: close) {
+                Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(Rectangle())
+            }
+            .buttonStyle(WorkspaceControlStyle())
+            .help("关闭 AI 助手")
+            .accessibilityLabel("关闭 AI 助手")
+        }
+        .padding(.horizontal, 14)
+        .frame(height: 43)
+    }
+
+    private var suggestions: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Text("想怎么整理？").font(.system(size: 15, weight: .semibold))
+            ForEach(examples, id: \.self) { example in
+                Button {
+                    chat.input = example
+                    composerFocused = true
+                } label: {
+                    HStack {
+                        Text(example).multilineTextAlignment(.leading)
+                        Spacer()
+                        Image(systemName: "arrow.up.left").font(.caption).foregroundStyle(SuishouTheme.workspaceUpcoming)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 10)
+                    .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspaceControlStyle())
+            }
+        }
+    }
+
+    private var examples: [String] {
+        switch scope.category {
+        case .task: ["找出本周未完成的任务", "汇总需要跟进的任务"]
+        case .memo: ["汇总最近的速记"]
+        case .idea: ["找出主题相近的笔记", "为这些笔记建议分类"]
+        case .collection: ["找出可能重复的收藏", "按主题整理这些收藏"]
+        case nil:
+            switch scope {
+            case .clipboard: ["找出可能重复的剪贴板记录"]
+            case .trash: ["帮我查看最近删除的记录"]
+            default: ["找出本周未完成的任务", "为待整理的笔记建议主题", "找出可能重复的收藏"]
+            }
+        }
+    }
+
+    private func question(_ value: String) -> some View {
+        Text(verbatim: value)
+            .textSelection(.enabled)
+            .padding(.horizontal, 10)
+            .padding(.vertical, 8)
+            .background(SuishouTheme.accentWash, in: RoundedRectangle(cornerRadius: 8))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private func references(_ items: [WorkspaceAIItem]) -> some View {
+        DisclosureGroup("相关记录（\(items.count)）") {
+            ForEach(items, id: \.id) { item in
+                Button { openReference(item) } label: {
+                    Label(item.title, systemImage: "arrow.up.right")
+                        .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
+                }
+                .buttonStyle(.link)
+                .help(item.title)
+            }
+        }
+        .font(.caption)
+    }
+
+    private var review: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            HStack {
+                Text("待确认变更").fontWeight(.semibold)
+                Spacer()
+                Button(selectedCount == chat.proposals.count ? "取消全选" : "全选") {
+                    let select = selectedCount < chat.proposals.count
+                    for index in chat.proposals.indices { chat.proposals[index].selected = select }
+                }
+                .buttonStyle(.link)
+                .disabled(chat.applying)
+            }
+            LazyVStack(alignment: .leading, spacing: 4) {
+                ForEach($chat.proposals) { $proposal in
+                    Toggle(isOn: $proposal.selected) {
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(proposal.change.action.title + " · " + proposal.title)
+                                .fontWeight(.medium)
+                            if !proposal.detail.isEmpty {
+                                Text(verbatim: proposal.detail)
+                                    .foregroundStyle(SuishouTheme.muted)
+                                    .textSelection(.enabled)
+                            }
+                        }
+                    }
+                    .toggleStyle(.checkbox)
+                    .padding(6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 6))
+                    .disabled(chat.applying)
+                }
+            }
+        }
+    }
+
+    private var reviewFooter: some View {
+        HStack {
+            let deleting = chat.proposals.filter { $0.selected && $0.change.action == .delete }.count
+            if deleting > 0 {
+                Text("含 \(deleting) 项可恢复删除").font(.caption).foregroundStyle(SuishouTheme.muted)
+            }
+            Spacer()
+            Button("执行 \(selectedCount) 项", action: apply)
+                .buttonStyle(.borderedProminent)
+                .disabled(selectedCount == 0 || chat.progress != nil)
+                .accessibilityIdentifier("workspaceAIApply")
+        }
+        .padding(.horizontal, 12)
+        .padding(.top, 9)
+    }
+
+    private func cleanupFooter(_ plan: TaskPartitionCleanup) -> some View {
+        let merges = plan.mergeMoves.count
+        let deletes = plan.taskDeletes.count
+        return HStack {
+            Button("关闭预览") { chat.cleanupPlan = nil }.buttonStyle(.link).disabled(chat.progress != nil)
+            Spacer()
+            Text("合并 \(merges)  ·  删除 \(deletes)").font(.caption).foregroundStyle(SuishouTheme.muted)
+            Button("确认执行", action: applyCleanup)
+                .buttonStyle(.borderedProminent)
+                .disabled(chat.progress != nil || (merges == 0 && deletes == 0))
+                .accessibilityIdentifier("workspaceAIApplyCleanup")
+        }
+        .padding(.horizontal, 12).padding(.top, 9)
+    }
+
+    private var composer: some View {
+        VStack(spacing: 7) {
+            HStack(spacing: 8) {
+                scopeMenu
+                Text("匹配的文本将交给 Codex").font(.caption2).foregroundStyle(SuishouTheme.muted)
+                    .lineLimit(1).fixedSize()
+                Spacer(minLength: 0)
+            }
+            HStack(alignment: .bottom, spacing: 8) {
+                TextField("询问、归类或清理记录…", text: $chat.input, axis: .vertical)
+                    .textFieldStyle(.plain)
+                    .lineLimit(1...4)
+                    .padding(8)
+                    .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 7))
+                    .focused($composerFocused)
+                    .disabled(chat.progress != nil)
+                    .accessibilityIdentifier("workspaceAIInput")
+                if chat.progress != nil && !chat.applying {
+                    Button("停止", action: chat.cancel).buttonStyle(.bordered)
+                } else {
+                    Button(action: send) {
+                        Image(systemName: "arrow.up").frame(width: 15, height: 15)
+                    }
+                    .buttonStyle(.borderedProminent)
+                    .disabled(scopeTitle == nil || chat.progress != nil || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .keyboardShortcut(.return, modifiers: .command)
+                    .accessibilityLabel("发送给 Neven AI")
+                    .accessibilityIdentifier("workspaceAISend")
+                }
+            }
+        }
+        .padding(12)
+    }
+
+    private var scopeMenu: some View {
+        Menu {
+            if module != .trash {
+                scopeOption("当前列表", currentList)
+                if let noteSelection { scopeOption("已选笔记", noteSelection) }
+                Divider()
+            }
+            if let category = module.category {
+                scopeOption("全部" + category.label, module)
+                ForEach(sections) { section in
+                    Menu(section.name) {
+                        scopeOption("整个分区", .section(category, section.id))
+                        if !section.items.isEmpty { Divider() }
+                        ForEach(section.items) { item in
+                            scopeOption(item.name, .classification(category, item.id))
+                        }
+                    }
+                }
+            } else if module == .trash {
+                scopeOption("最近删除", .trash)
+            } else {
+                scopeOption("全部记录", .all)
+                scopeOption("剪贴板历史", .clipboard)
+                scopeOption("最近删除", .trash)
+            }
+            if let currentRecord {
+                Divider()
+                scopeOption("选中记录", currentRecord)
+            }
+        } label: {
+            Label(scopeTitle ?? "请选择读取范围", systemImage: "folder")
+                .lineLimit(1).truncationMode(.middle)
+        }
+        .accessibilityLabel("读取范围")
+        .accessibilityValue(scopeTitle ?? "未选择")
+        .accessibilityIdentifier("workspaceAIScope")
+        .help(scopeTitle ?? "请选择分区或分类")
+        .disabled(chat.progress != nil)
+    }
+
+    private func scopeOption(_ title: String, _ option: WorkspaceAIScope) -> some View {
+        Button {
+            selectScope(option)
+        } label: {
+            if scope == option { Label(title, systemImage: "checkmark") }
+            else { Text(title) }
+        }
+    }
+}
+
+private struct TaskPartitionCleanupReview: View {
+    @Binding var plan: TaskPartitionCleanup
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            Text("整理预览 · " + plan.section.name).font(.system(size: 15, weight: .semibold))
+            Text("已扫描分区内 \(plan.taskCount) 条任务").font(.caption).foregroundStyle(SuishouTheme.muted)
+            Text("合并分类").fontWeight(.semibold)
+            if plan.merges.isEmpty { muted("未发现可合并的分类。") }
+            if plan.classificationAnalysisUnavailable { muted("同类分类分析未完成，仍可核对本地结果。") }
+            ForEach($plan.merges) { $merge in
+                Toggle(isOn: $merge.selected) {
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(merge.source + " → " + merge.target)
+                        muted("\(merge.taskCount) 条在用任务 · \(merge.reason)")
+                    }
+                }
+                .toggleStyle(.checkbox)
+            }
+            Divider()
+            Text("任务去重").fontWeight(.semibold)
+            if plan.duplicates.isEmpty { muted("未发现完全重复的任务。") }
+            ForEach($plan.duplicates) { $group in
+                duplicateGroup($group)
+            }
+            if !plan.review.isEmpty {
+                Divider()
+                Text("待核对任务").fontWeight(.semibold)
+                muted("请核对差异并选出要保留的记录。")
+                ForEach($plan.review) { $group in
+                    duplicateGroup($group)
+                }
+            }
+        }
+    }
+
+    private func duplicateGroup(_ group: Binding<TaskPartitionCleanup.Duplicates>) -> some View {
+        let value = group.wrappedValue
+        return VStack(alignment: .leading, spacing: 6) {
+            DisclosureGroup {
+                VStack(alignment: .leading, spacing: 8) {
+                    if value.canSelect {
+                        Picker("保留哪条", selection: group.keep) {
+                            ForEach(Array(value.entries.enumerated()), id: \.element.id) { index, entry in
+                                Text("\(index + 1). " + entry.details).tag(entry.id)
+                            }
+                        }
+                    }
+                    ForEach(Array(value.entries.enumerated()), id: \.element.id) { index, entry in
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text("\(index + 1). " + entry.title).fontWeight(.medium)
+                            muted(entry.details + (value.canSelect && value.selected ? (entry.id == value.keep ? " · 保留" : " · 待删除") : ""))
+                            if !entry.body.isEmpty { Text(verbatim: entry.body).lineLimit(5).textSelection(.enabled) }
+                        }
+                    }
+                }
+                .padding(.top, 6)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(value.entries.first?.title ?? "重复任务").lineLimit(2)
+                    muted("\(value.entries.count) 条 · \(value.reason)")
+                }
+            }
+            if value.canSelect {
+                Toggle("保留选中任务，其余移入最近删除", isOn: group.selected)
+                    .toggleStyle(.checkbox)
+                    .font(.caption)
+            }
+        }
+        .padding(8)
+        .frame(maxWidth: .infinity, alignment: .leading)
+        .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 7))
+    }
+
+    private func muted(_ text: String) -> some View {
+        Text(verbatim: text).font(.caption).foregroundStyle(SuishouTheme.muted)
+    }
+}

@@ -1,0 +1,64 @@
+#!/bin/zsh
+set -euo pipefail
+
+project_dir=${0:A:h:h}
+output_dir=${1:-"$project_dir/build"}
+mkdir -p "$output_dir"
+output_dir=${output_dir:A}
+
+info_plist="$project_dir/macOS/Info.plist"
+display_name=$(plutil -extract CFBundleDisplayName raw "$info_plist")
+app="$output_dir/$display_name.app"
+mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCache"
+cp "$info_plist" "$app/Contents/Info.plist"
+if [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
+    preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
+    plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"
+    plutil -insert SuishouFeishuInboxEnabledAt -string "$preset_start" "$app/Contents/Info.plist"
+fi
+
+icon="$project_dir/macOS/AppIcon.icns"
+if [[ -f "$icon" ]]; then
+    cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+else
+    plutil -remove CFBundleIconFile "$app/Contents/Info.plist"
+fi
+mkdir -p "$app/Contents/Resources/Brand"
+cp "$project_dir"/macOS/Brand/*.png "$app/Contents/Resources/Brand/"
+cp "$project_dir/macOS/AppMark.png" "$app/Contents/Resources/AppMark.png"
+cp "$project_dir/ThirdParty/markdown-it/markdown-it.min.js" "$project_dir/macOS/MarkdownDocument.js" "$app/Contents/Resources/"
+cp "$project_dir/ThirdParty/markdown-it/LICENSE" "$app/Contents/Resources/markdown-it-LICENSE.txt"
+
+mkdir -p "$app/Contents/Resources/ContextFlow"
+cp "$project_dir"/macOS/ContextFlow/*.icns "$app/Contents/Resources/ContextFlow/"
+
+sdk_path=$(xcrun --sdk macosx --show-sdk-path)
+zstd_flags=()
+for library in /opt/homebrew/lib/libzstd.a /usr/local/lib/libzstd.a; do
+    if [[ -f "$library" ]] && lipo "$library" -verify_arch "$(uname -m)" 2>/dev/null; then
+        zstd_flags=(-D WECHAT_ZSTD "$library")
+        break
+    fi
+done
+xcrun --sdk macosx swiftc \
+    "${zstd_flags[@]}" \
+    -I "$project_dir/Sources/FlomoArchive" \
+    -swift-version 5 \
+    -parse-as-library \
+    -O \
+    -target "$(uname -m)-apple-macosx14.0" \
+    -sdk "$sdk_path" \
+    -module-cache-path "$output_dir/ModuleCache" \
+    "$project_dir"/Sources/Shared/*.swift \
+    "$project_dir"/Sources/ContextFlow/*.swift \
+    "$project_dir"/Sources/macOS/*.swift \
+    -o "$app/Contents/MacOS/SuishouInbox"
+
+zsh "$project_dir/scripts/build-journal-sqlcipher.zsh" "$app" "$output_dir"
+xcrun --sdk macosx swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
+    -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
+    "$project_dir/Sources/JournalDailyOpen/main.swift" -o "$app/Contents/Helpers/journal-daily-open"
+codesign --force --sign - "$app/Contents/Helpers/journal-daily-open"
+codesign --force --sign - "$app"
+codesign --verify --strict "$app"
+print -r -- "$app"
