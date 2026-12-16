@@ -1,4 +1,5 @@
 import AVFoundation
+import Darwin
 import Foundation
 import SwiftUI
 import WatchConnectivity
@@ -27,6 +28,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var recentTransfers: [UUID: Date] = [:]
     private var lastWake: [UUID: Date] = [:]
     private var lastFeedback: WatchVoiceFeedback?
+    private var reconciledIDs = Set<UUID>()
     private var cleanupIDs = Set<UUID>()
     private var progressTimeout: Task<Void, Never>?
 
@@ -208,6 +210,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             receive(feedback)
         }
         let all = spool.pending().filter { $0.id != recording?.id }
+        // A local recording discovered again must be eligible for a fresh receipt.
+        reconciledIDs.subtract(all.lazy.map(\.id))
         if connection.activationState == .activated {
             let query = WatchVoiceQuery(ids: all.reversed().map(\.id))
             let previous = WatchVoiceQuery(metadata: connection.applicationContext)?.ids ?? []
@@ -332,7 +336,12 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ feedback: WatchVoiceFeedback) {
         if let lastFeedback, feedback.updatedAt <= lastFeedback.updatedAt { return }
         lastFeedback = feedback
-        for id in feedback.saved { receiveSaved(id) }
+        // Progress updates repeat up to 256 historical receipts. Remember only
+        // confirmed absences in this snapshot. Active takes and errors retry.
+        reconciledIDs.formIntersection(feedback.saved)
+        for id in feedback.saved where !reconciledIDs.contains(id) {
+            if receiveSaved(id) { reconciledIDs.insert(id) }
+        }
         guard let id = latestStoppedID, recording == nil, !isStarting,
               status != .saved, status != .cleanupPending else { return }
         if feedback.transcribing == id {
@@ -349,8 +358,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    private func receiveSaved(_ id: UUID) {
-        guard recording?.id != id, FileManager.default.fileExists(atPath: spool.audio(for: id).path) else { return }
+    @discardableResult
+    private func receiveSaved(_ id: UUID) -> Bool {
+        guard recording?.id != id else { return false }
+        // fileExists also reports false while protected files are inaccessible.
+        guard access(spool.audio(for: id).path, F_OK) == 0 else {
+            return errno == ENOENT && !cleanupIDs.contains(id)
+        }
         for transfer in connection.outstandingUserInfoTransfers
         where WatchVoiceRecording(metadata: transfer.userInfo)?.id == id { transfer.cancel() }
         for transfer in connection.outstandingFileTransfers
@@ -364,9 +378,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             lastWake.removeValue(forKey: id)
             if preferredWakeID == id { preferredWakeID = nil }
             if current { status = .saved }
+            return true
         } catch {
             cleanupIDs.insert(id)
             if current { status = .cleanupPending }
+            return false
         }
     }
 }

@@ -183,6 +183,54 @@ struct Cases {
         try await Task.sleep(for: .milliseconds(15))
     }
 
+    static func verifyReceiptProbes() async throws {
+        let history = (0..<256).map { _ in UUID() }
+        let current = try await start()
+        recorder.stop()
+        func update(_ saved: [UUID], transcribing: UUID? = nil) async throws {
+            let feedback = WatchVoiceFeedback(saved: saved, pending: [], needsAttention: [], transcribing: transcribing)
+            try await deliver(feedback.metadata)
+        }
+        let before = Fixture.probes
+        try await noQueueWork {
+            try await update(history)
+            precondition(Fixture.probes - before == 256)
+            try await update(history.reversed(), transcribing: current.id)
+            precondition(recorder.status == .transcribing && Fixture.probes - before == 256)
+            let next = [current.id] + history.dropLast()
+            Fixture.inaccessible = current.id
+            try await update(next)
+            precondition(Fixture.probes - before == 257)
+            Fixture.inaccessible = nil
+            Fixture.refuseDelete = current.id
+            try await update(next)
+            precondition(recorder.status == .cleanupPending && Fixture.probes - before == 258)
+            Fixture.refuseDelete = nil
+            try await update(next)
+            try await update(next)
+            precondition(recorder.status == .saved && Fixture.probes - before == 259)
+        }
+        precondition(ids.isEmpty)
+        // A later queue scan may discover a file that was absent at first.
+        // Never use the old snapshot to delete it before a new confirmation.
+        let recovered = WatchVoiceRecording(id: history[0])
+        try Data([1]).write(to: spool.makeRecording(recovered))
+        recorder.deliverPending()
+        precondition(ids == [recovered.id])
+        try await update([recovered.id])
+        precondition(ids.isEmpty)
+        let paused = try await start()
+        recorder.pause()
+        try await update([paused.id])
+        precondition(recorder.isPaused && ids == [paused.id])
+        recorder.stop()
+        precondition(ids == [paused.id])
+        try await update([paused.id])
+        precondition(recorder.status == .saved && ids.isEmpty)
+        session.receivedApplicationContext = [:]
+        print("256 historical receipts, zero repeat probes, one per new or failed ID, active take protected OK")
+    }
+
     static func verifyFeedback() async throws {
         let first = try await start()
         recorder.stop()
@@ -391,6 +439,7 @@ struct Cases {
         try await verifyOrdering()
         try await verifyFailures()
         try await verifyInterruption()
+        try await verifyReceiptProbes()
         try await verifyFeedback()
         try await verifyActiveAndDiscarded()
         try await verifyTimeoutAndCleanup()

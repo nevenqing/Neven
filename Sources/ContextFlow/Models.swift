@@ -82,7 +82,6 @@ let flowBlackGlass = mat(col(0x080b10), 0.18, 0.14)
 let flowKeys = mat(col(0x141923), 0.22, 0.32)
 let flowBand = mat(col(0x223251), 0.11, 0.51)
 let flowChrome = mat(col(0xfcfdff), 0.91, 0.14)
-let flowDeep = mat(col(0x193e99), 0.32, 0.42)
 
 final class FlowModels {
     let scene = SCNScene()

@@ -28,6 +28,19 @@ struct CaptureEntryFlow {
             let entry = check.add(raw, kindOverride: kind)!
             precondition(entry.text == raw && entry.dueDate == nil && entry.originalTaskInput == nil)
         }
+        let inline = URL(string: "https://example.org/body")!
+        let supplied = URL(string: "https://example.org/source")!
+        let withLink = raw + "\n" + inline.absoluteString
+        let note = check.add(withLink, link: file, kindOverride: .thought)!
+        precondition(note.link == inline && note.dueDate == nil && note.kind == .thought)
+        let article = check.add(withLink, link: supplied, attachment: .files([file]))!
+        precondition(article.link == supplied && article.kind == .article && article.dueDate == nil)
+        let smart = check.add(raw)!
+        precondition(smart.kind == .task && smart.originalTaskInput == raw && smart.taskDisplayTitle == task.taskDisplayTitle)
+        let selected = Calendar.current.date(byAdding: .day, value: 6, to: Date())!
+        let timed = check.add("任务 09:30 去开会", fallbackDueDate: selected)!
+        precondition(timed.kind == .task && Calendar.current.isDate(timed.dueDate!, inSameDayAs: selected))
+        precondition(Calendar.current.component(.hour, from: timed.dueDate!) == 9)
         precondition(CaptureClassifier.detectedDeadline(in: "\u{60}明天\u{60} https://example.org/tomorrow") == nil)
         print("PASS typed dates, recurrence, source retention and literal inputs")
         }

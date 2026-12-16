@@ -25,7 +25,7 @@ private struct PhoneMemo: Codable, Identifiable {
     }
 
     func capture(in directory: URL) -> Capture {
-        let link = CaptureClassifier.classify(text, capturedAt: createdAt).link
+        let link = CaptureClassifier.foundLink(in: text)
         var resolved = attachment
         if case .files(let files) = attachment {
             resolved = .files(files.map { CaptureFolderExchange.relocatedImportedFile(for: $0, localDirectory: directory) ?? $0 })
@@ -107,10 +107,11 @@ final class PhoneMemoArchive: ObservableObject {
     }
 
     func migrate(to store: CaptureStore) {
+        guard !entries.isEmpty else { return }
         let processed = store.processedIDs
         let pending = entries.values.filter { !processed.contains($0.id) }
         let records = pending.map { $0.capture(in: store.localDirectory) }
-        guard store.importRecords(records) != nil else { return }
+        guard records.isEmpty || store.importRecords(records) != nil else { return }
         for memo in pending { try? remove(memo) }
         for memo in Array(entries.values) {
             let current = store.records.first { $0.id == memo.id }

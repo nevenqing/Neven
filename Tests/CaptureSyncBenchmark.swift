@@ -41,9 +41,47 @@ import UniformTypeIdentifiers
         return d as Data
     }
     static func main() async throws {
+        browsing()
         try exchange()
         try await notifications()
     }
+    static func browsing() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 12))!
+        let tasks = (0..<6000).map { index in
+            let date = now.addingTimeInterval(-Double(index) * 3600)
+            let due = now.addingTimeInterval(Double(index % 31 - 14) * 86400)
+            return Capture(id: UUID(), text: "条目", kind: .task, createdAt: date,
+                           dueDate: due, completed: false, updatedAt: date)
+        }
+        let notes = tasks.map { item in
+            var copy = item
+            copy.kind = .thought
+            copy.dueDate = nil
+            return copy
+        }
+        func count(_ records: [Capture], _ filters: [InboxSmartFilter]) -> Int {
+            let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
+            var count = 0
+            for record in records {
+                for filter in filters where filter.matches(record, hasTopic: false, dates: dates) { count += 1 }
+            }
+            return count
+        }
+        let taskCount = measure("task date counts") {
+            count(tasks, [.taskToday, .taskOverdue, .taskTomorrow, .taskNextSeven])
+        }
+        let noteCount = measure("note date counts") {
+            count(notes, [.ideaToday, .ideaYesterday, .memoWeek, .memoMonth])
+        }
+        let groups = measure("note grouping") {
+            QuickMemoPeriod.groups(notes, now: now, calendar: calendar, separatesToday: true, separatesYesterday: true)
+        }
+        precondition(groups.flatMap(\.records).map(\.id) == notes.map(\.id))
+        print("6000 rows per category; totals", taskCount, noteCount, groups.count)
+    }
+
     static func exchange() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         let deviceA = root.appendingPathComponent("A")
@@ -53,6 +91,15 @@ import UniformTypeIdentifiers
             try FileManager.default.createDirectory(at: dir, withIntermediateDirectories: true)
         }
         defer { try? FileManager.default.removeItem(at: root) }
+        // Include the atomic write. Start with an empty store each time so
+        // growing JSON does not obscure the cost of parsing a long capture.
+        let longText = String(repeating: "今天讨论产品设计，明天跟进每一项调整。\n", count: 1000)
+            + "https://example.org/notes"
+        measure("explicit long note") {
+            let newFile = root.appendingPathComponent(UUID().uuidString)
+            let note = CaptureStore(fileURL: newFile).add(longText, kindOverride: .thought)!
+            precondition(note.text == longText && note.dueDate == nil && note.link?.host == "example.org")
+        }
         let file = deviceA.appendingPathComponent("captures.json")
         let now = Date()
         var doc = CaptureDocument()
@@ -71,6 +118,11 @@ import UniformTypeIdentifiers
         try original.write(to: file)
         print("original bytes", original.count)
         let store = measure("load legacy", runs: 3) { CaptureStore(fileURL: file) }
+        let receipts = doc.records.suffix(96).map(\.id) + doc.deletions.suffix(96).map(\.id)
+            + (0..<64).map { _ in UUID() }
+        measure("check 256 receipts") {
+            precondition(receipts.filter { store.hasProcessed($0) }.count == 192)
+        }
         let id = doc.records[980].id
         measure("first commit", runs: 1) { store.toggleCompleted(id) }
         precondition(store.errorMessage == nil && store.records[980].completed)
@@ -89,8 +141,9 @@ import UniformTypeIdentifiers
         let exB = CaptureFolderExchange(folder: folder, localDirectory: deviceB, deviceID: UUID())
         let b = CaptureStore(fileURL: deviceB.appendingPathComponent("captures.json"))
         func sync(_ ex: CaptureFolderExchange, _ s: CaptureStore) throws {
-            let r = try ex.exchange(s.folderSyncDocument!, localBrowseCatalog: nil)
-            let applied = try s.applyFolderSync(r.document)
+            let base = s.folderSyncDocument!
+            let r = try ex.exchange(base, localBrowseCatalog: nil)
+            let applied = try s.applyFolderSync(r.document, since: base)
             precondition(applied)
         }
         try measure("first A to B", runs: 1) {

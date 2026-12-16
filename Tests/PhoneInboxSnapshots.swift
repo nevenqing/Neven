@@ -114,9 +114,40 @@ struct PhoneInboxSnapshots: App {
         precondition(store.records.first(where: { $0.id != task.id })?.taskRecurrence == task.taskRecurrence)
     }
 
+    private static func verifyListCache() {
+        let calendar = Calendar.current
+        let now = Date()
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: now)!
+        var first = Capture(id: UUID(), text: "走查", kind: .thought, createdAt: now, completed: false,
+                            updatedAt: now, noteTitle: "走查", noteMarkdown: "# 走查\r\n\n- [ ] 检查布局\n后续内容")
+        precondition(first.phoneListText.title == "走查" && first.phoneListText.summary == "检查布局")
+        first.noteMarkdown = "\n### 滴答清单迁移\n迁移信息"
+        precondition(first.phoneListText.summary == nil)
+        let link = Capture(id: UUID(), text: "https://example.com/guide", kind: .article, createdAt: now,
+                           completed: false, updatedAt: now)
+        precondition(link.phoneListText.title == "example.com" && link.phoneListText.summary == "/guide")
+        let cache = PhoneListCache()
+        let records = [first, link]
+        func scope(_ page: PhonePage, day: Date, catalog: CaptureBrowseCatalog? = nil) -> PhoneBrowseScope {
+            PhoneBrowseScope(page: page, catalog: catalog, selection: nil, now: day, calendar: calendar)
+        }
+        let notes = scope(.idea, day: now)
+        precondition(cache.counts(records, revision: 1, scope: notes)["idea.today"] == 1)
+        precondition(cache.counts(records, revision: 1, scope: scope(.collection, day: now))["collection.web"] == 1)
+        var filtered = notes
+        filtered.time = .ideaYesterday
+        precondition(cache.counts(records, revision: 1, scope: filtered)["idea.today"] == 1)
+        precondition(cache.counts(records, revision: 1, scope: scope(.idea, day: tomorrow))["idea.yesterday"] == 1)
+        let catalog = CaptureBrowseCatalog(memberships: ["idea": [first.id.uuidString: "design"]])
+        let assigned = scope(.idea, day: tomorrow, catalog: catalog)
+        precondition(cache.counts(records, revision: 1, scope: assigned)["design"] == 1)
+        precondition(cache.counts([link], revision: 2, scope: assigned).isEmpty)
+    }
+
     init() {
         Self.verifyPress()
         Self.verifyTodayIsland()
+        Self.verifyListCache()
         let prefs = UserDefaults.standard
         let scene = Self.scene
         prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
@@ -373,7 +404,7 @@ private extension PhoneInboxView {
         if scene == "completeDemo", await PhoneInboxSnapshots.waitForDemo() {
             for title in ["给阳台的迷迭香浇水", "准备生日礼物"] {
                 try? await Task.sleep(for: .milliseconds(950))
-                if let task = store.records.first(where: { $0.phoneListTitle == title }) {
+                if let task = store.records.first(where: { $0.phoneListText.title == title }) {
                     completionMotion.toggle(task.id, store: store, reduceMotion: reduceMotion)
                 }
             }

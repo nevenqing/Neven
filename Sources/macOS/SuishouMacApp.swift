@@ -105,7 +105,7 @@ struct SuishouMacApp: App {
                     clipboardShelf.start(shortcut: NativeShortcutAction.clipboard.saved)
                     selectionCapture.start()
                     feishuInbox.start()
-                    store.sync()
+                    store.removeExpiredSnapshotsIfNeeded()
                     if let batch = classifications.latestIdeaSort, batch.pendingAudio == true {
                         if store.applyIdeaSortAudio(batch.audio) {
                             classifications.finishIdeaSort(batch)
@@ -119,7 +119,7 @@ struct SuishouMacApp: App {
                 .onReceive(classifications.objectWillChange) { _ in folderSync.schedule() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
                     classifications.sync()
-                    store.sync()
+                    store.removeExpiredSnapshotsIfNeeded()
                     folderSync.syncNow()
                     audioTranscription.resumeAfterPermissionChange()
                 }

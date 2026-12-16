@@ -12,7 +12,7 @@ extension CaptureDocument {
                             since base: CaptureDocument?) throws -> CaptureDocument {
         if local == remote { return remote }
         var result = try reconcile([remote, local])
-        guard let base else { return result }
+        guard let base, !local.records.isEmpty, base.records != local.records else { return result }
         let originals = Dictionary(base.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let changed = local.records.filter { item in
             guard let old = originals[item.id] else { return false }
@@ -94,6 +94,7 @@ extension CaptureDocument {
             for deletion in document.deletions {
                 var winner = deletion
                 if let old = deletions[deletion.id] {
+                    if old == deletion { continue }
                     if old.updatedAt > deletion.updatedAt { winner = old }
                     winner.collection = [old.collection, deletion.collection].compactMap { $0 }.min {
                         ($0.date, $0.origin.source, $0.origin.method) < ($1.date, $1.origin.source, $1.origin.method)
@@ -303,7 +304,19 @@ struct CaptureFolderExchange {
             localMedia[portable] = source
             return portable
         }
-        let remote = try CaptureDocument.reconcile(snapshots)
+        // A validated snapshot has unique, disjoint record and deletion IDs.
+        // Our own writer also sorts by ID and keeps only applicable assignments.
+        // Reuse that representation for the common two-device case. Older,
+        // noncanonical snapshots and multiple peers still take the full merge.
+        let remote: CaptureDocument
+        if snapshots.count == 1, let peer = snapshots.first,
+           peer.records.indices.dropFirst().allSatisfy({ peer.records[$0 - 1].id < peer.records[$0].id }),
+           peer.deletions.indices.dropFirst().allSatisfy({ peer.deletions[$0 - 1].id < peer.deletions[$0].id }),
+           peer.records.allSatisfy({ $0.topicAssignment == nil || $0.topicAssignment?.category == $0.category }) {
+            remote = peer
+        } else {
+            remote = try CaptureDocument.reconcile(snapshots)
+        }
         // Both devices may have written their own snapshots before iCloud
         // delivers either of them. Use the older base only if BOTH branches
         // identify it as their parent, never for an ordinary sequential edit.
@@ -478,18 +491,20 @@ struct CaptureFolderExchange {
     }
 
     private func replacingFiles(in document: CaptureDocument, _ convert: (URL) throws -> URL) throws -> CaptureDocument {
-        let records = try document.records.map { original in
-            var record = original
-            if case .files(let urls) = record.attachment { record.attachment = .files(try urls.map(convert)) }
-            if var receipt = record.feishuMedia {
+        var records = document.records
+        for i in records.indices {
+            if case .files(let urls) = records[i].attachment {
+                let converted = try urls.map(convert)
+                if converted != urls { records[i].attachment = .files(converted) }
+            }
+            if var receipt = records[i].feishuMedia {
                 for index in receipt.items.indices {
                     if let local = receipt.items[index].localURL {
                         receipt.items[index].localURL = try convert(local)
                     }
                 }
-                record.feishuMedia = receipt
+                if receipt != records[i].feishuMedia { records[i].feishuMedia = receipt }
             }
-            return record
         }
         return CaptureDocument(records: records, deletions: document.deletions)
     }
@@ -816,12 +831,6 @@ final class CaptureFolderSync: ObservableObject {
             guard let active = job else { return }
             await active.value
         }
-    }
-
-    // A running exchange may have captured its snapshot before the new memo.
-    func flushVoiceMemo() async {
-        syncNow()
-        await flushPendingChanges()
     }
 
     func syncNow() {

@@ -1,9 +1,17 @@
+import Darwin
 import Foundation
 
 enum Fixture {
     static let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
         .appendingPathComponent("data-" + UUID().uuidString, isDirectory: true)
     static var queueScans = 0
+    static var probes = 0
+    static var inaccessible: UUID?
+    static func probe(_ url: URL, id: UUID) -> Int32 {
+        probes += 1
+        if id == inaccessible { errno = EACCES; return -1 }
+        return access(url.path, F_OK)
+    }
     static var microphone = true
     static var mayRecord = true
     static var refuseDelete: UUID?

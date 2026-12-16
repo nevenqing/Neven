@@ -3,26 +3,6 @@ import SwiftUI
 import UniformTypeIdentifiers
 import WebKit
 
-struct RecordCategoryPicker: View {
-    @Binding var selection: CaptureCategory
-
-    var body: some View {
-        Picker("分类", selection: $selection) {
-            ForEach(CaptureCategory.filingDestinations) { category in Text(category.label).tag(category) }
-        }
-        .labelsHidden()
-        .pickerStyle(.menu)
-        .buttonStyle(.borderless)
-        .controlSize(.small)
-        .tint(Color(nsColor: .secondaryLabelColor))
-        .foregroundStyle(.secondary)
-        .fixedSize()
-        .frame(minHeight: 24)
-        .help("更改分类")
-        .accessibilityIdentifier("recordCategory")
-    }
-}
-
 /// Keep the field editor active while arrow keys navigate matches. Marked text belongs to the IME.
 struct InboxSearchField: NSViewRepresentable {
     @Binding var text: String

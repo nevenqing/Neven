@@ -415,11 +415,12 @@ final class InboxClassificationStore: ObservableObject {
 
     func counts(for records: [Capture], in category: CaptureCategory, now: Date = Date(), calendar: Calendar = .current) -> [String: Int] {
         let filters = InboxSmartFilter.allCases.filter { $0.category == category && hasItem($0.rawValue, in: category) }
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         var counts: [String: Int] = [:]
         for record in records where record.category == category {
             let topic = topicID(for: record)
             if let topic { counts[topic, default: 0] += 1 }
-            for filter in filters where filter.matches(record, hasTopic: topic != nil, now: now, calendar: calendar) {
+            for filter in filters where filter.matches(record, hasTopic: topic != nil, dates: dates) {
                 counts[filter.rawValue, default: 0] += 1
             }
         }
@@ -439,7 +440,8 @@ final class InboxClassificationStore: ObservableObject {
     func includes(_ record: Capture, in category: CaptureCategory, selection: String?,
                   now: Date = Date(), calendar: Calendar = .current) -> Bool {
         let id = effectiveSelection(in: category, selection: selection)
-        return includes(record, in: category, resolvedID: id, smart: InboxSmartFilter(rawValue: id), now: now, calendar: calendar)
+        return includes(record, in: category, resolvedID: id, smart: InboxSmartFilter(rawValue: id),
+                        dates: .init(now: now, calendar: calendar))
     }
 
     // Resolve the selection once per list, not for every record in the store.
@@ -447,18 +449,19 @@ final class InboxClassificationStore: ObservableObject {
                  now: Date, calendar: Calendar) -> [Capture] {
         let id = effectiveSelection(in: category, selection: selection)
         let smart = InboxSmartFilter(rawValue: id)
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         return records.filter {
-            includes($0, in: category, resolvedID: id, smart: smart, now: now, calendar: calendar)
+            includes($0, in: category, resolvedID: id, smart: smart, dates: dates)
         }
     }
 
     private func includes(_ record: Capture, in category: CaptureCategory, resolvedID id: String,
-                          smart: InboxSmartFilter?, now: Date, calendar: Calendar) -> Bool {
+                          smart: InboxSmartFilter?, dates: InboxSmartFilter.DateRanges) -> Bool {
         guard record.category == category else { return false }
         if id == Self.allRecordsID { return true }
         if let smart {
             let hasTopic = (smart == .ideaUnsorted || smart == .collectionUnsorted) && topicID(for: record) != nil
-            return smart.category == category && smart.matches(record, hasTopic: hasTopic, now: now, calendar: calendar)
+            return smart.category == category && smart.matches(record, hasTopic: hasTopic, dates: dates)
         }
         return topicID(for: record) == id
     }

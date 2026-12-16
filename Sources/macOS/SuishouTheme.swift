@@ -33,8 +33,6 @@ enum SuishouTheme {
     static let quote = adaptive(0x6b6b6b, 0xadadb2)
     static let thought = adaptive(0x6b6b6b, 0xadadb2)
     static let article = accent
-    static let completedFill = adaptive(0xe7e7e7, 0x3b3c42)
-    static let completedMark = adaptive(0x656565, 0xd4d4d8)
     static let overdue = adaptive(0xd23731, 0xff918b)
 
     static let workspaceCategorySelection = adaptive(0xeaeae5, 0x313133)

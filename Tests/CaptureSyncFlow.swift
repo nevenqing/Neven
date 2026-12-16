@@ -228,6 +228,7 @@ struct CaptureSyncFlow {
             try filing(root.appendingPathComponent("filing-" + category.rawValue), category: category)
         }
         let inputs = Device(root.appendingPathComponent("unfiled"), "test").store
+        let dates = InboxSmartFilter.DateRanges(now: .now, calendar: .current)
         let origins: [CaptureOrigin] = [.watchVoice, .phoneShare, .phoneInput, .phoneClipboard, .macClipboard, .macQuick]
         for origin in origins {
             for kind in [CaptureKind.thought, .article] where origin != .watchVoice || kind == .thought {
@@ -235,13 +236,14 @@ struct CaptureSyncFlow {
                                       quickMemoText: origin == .watchVoice ? "测试录音" : nil, origin: origin)!
                 let filter: InboxSmartFilter = kind == .thought ? .ideaUnsorted : .collectionUnsorted
                 precondition(item.category == filter.category && item.topicAssignment?.topicID == nil)
-                precondition(filter.matches(item, hasTopic: false, now: .now, calendar: .current))
-                precondition(!filter.matches(item, hasTopic: true, now: .now, calendar: .current))
+                precondition(filter.matches(item, hasTopic: false, dates: dates))
+                precondition(!filter.matches(item, hasTopic: true, dates: dates))
             }
         }
         print("PASS unfiled capture inputs")
 
         try edits(root.appendingPathComponent("edits"))
+        try receiptIndex(root.appendingPathComponent("receipts"))
         try markdown(root.appendingPathComponent("markdown"))
         try postpone(root.appendingPathComponent("postpone"))
         try purgeLifetime(root.appendingPathComponent("purge"))
@@ -249,6 +251,35 @@ struct CaptureSyncFlow {
         try images(root.appendingPathComponent("images"))
         try await background(root.appendingPathComponent("background"))
         print("CaptureSyncFlow passed")
+    }
+
+    static func receiptIndex(_ root: URL) throws {
+        let mac = Device(root, "mac"), phone = Device(root, "phone")
+        let id = UUID()
+        precondition(!phone.store.hasProcessed(id) && !phone.store.wasDeleted(id))
+        let voice = phone.store.add("表端录入", id: id, kindOverride: .thought, origin: .watchVoice)!
+        precondition(phone.store.hasProcessed(id) && !phone.store.wasDeleted(id))
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.hasProcessed(id) && !mac.store.wasDeleted(id))
+        precondition(mac.store.delete(id))
+        precondition(mac.store.hasProcessed(id) && mac.store.wasDeleted(id))
+        try mac.sync()
+        try phone.sync()
+        precondition(phone.store.hasProcessed(id) && phone.store.wasDeleted(id))
+        precondition(phone.store.importRecords([voice]) == 0)
+        let other = mac.store.add("另一条", kindOverride: .thought)!
+        precondition(mac.store.restoreDeleted(id) && mac.store.delete(other.id))
+        // The active and deleted counts stay the same, but membership changes.
+        try mac.sync()
+        try phone.sync()
+        precondition(phone.store.wasDeleted(other.id) && !phone.store.wasDeleted(id))
+        precondition(phone.store.processedIDs == [id, other.id])
+        precondition(phone.store.records.map(\.id) == [id])
+        let revision = phone.store.recordsRevision
+        try phone.sync()
+        precondition(phone.store.recordsRevision == revision)
+        print("PASS saved receipt membership, deletion, same-size swap, undo and idle replay")
     }
 
     static func filing(_ root: URL, category: CaptureCategory) throws {
@@ -444,17 +475,18 @@ struct CaptureSyncFlow {
             return Capture(id: UUID(), text: "test", kind: .task, link: nil, createdAt: day,
                            dueDate: day, completed: false, updatedAt: now)
         }
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         let rows = [0,-1,-6,-7,-29,-30].map(row)
         let groups = QuickMemoPeriod.groups(rows.reversed(), now: now, calendar: calendar,
                                              separatesToday: true, separatesYesterday: true)
         precondition(groups.map { $0.records.count } == [1,1,1,2,1])
         precondition(groups.flatMap { $0.records } == rows)
         for (offset, expected) in [(-1,RecordTimeGroup.overdue),(0,.today),(1,.tomorrow),(2,.upcoming),(7,.upcoming),(8,.later)] {
-            precondition(RecordTimeGroup.task(row(offset), now: now, calendar: calendar) == expected)
-            precondition(InboxSmartFilter.taskNextSeven.matches(row(offset), hasTopic: false, now: now, calendar: calendar) == (1...7).contains(offset))
+            precondition(RecordTimeGroup.task(row(offset), dates: dates) == expected)
+            precondition(InboxSmartFilter.taskNextSeven.matches(row(offset), hasTopic: false, dates: dates) == (1...7).contains(offset))
         }
         let week = InboxSmartFilter.timeOptions(for: .idea, selection: "product").first { $0 == .memoWeek }!
-        precondition(rows.filter { week.matches($0, hasTopic: true, now: now, calendar: calendar) }.count == 3)
+        precondition(rows.filter { week.matches($0, hasTopic: true, dates: dates) }.count == 3)
         precondition(InboxSmartFilter.timeOptions(for: .collection, selection: "collection.web").contains(.collectionWeek))
         let catalog = CaptureBrowseCatalog().unifiedNotes
         precondition(catalog.unifiedNotes == catalog)
@@ -611,7 +643,7 @@ struct CaptureSyncFlow {
         let catalog = CaptureBrowseCatalog(sections: ["memo": [section]], memberships: ["memo": [note.id.uuidString: "old"]]).unifiedNotes
         precondition(catalog.unifiedNotes == catalog && catalog.topicID(for: note) == "old")
         precondition(received.category == .idea && received.origin == .watchVoice && catalog.topicID(for: received) == nil)
-        precondition(InboxSmartFilter.ideaUnsorted.matches(received, hasTopic: false, now: Date(), calendar: .current))
+        precondition(InboxSmartFilter.ideaUnsorted.matches(received, hasTopic: false, dates: .init(now: .now, calendar: .current)))
         print("PASS Markdown table, task list, memo filing and two-store sync")
     }
 
@@ -803,7 +835,7 @@ struct CaptureSyncFlow {
         try b.sync()
         precondition(b.store.records.first?.completed == true)
         let memo = a.store.add("手表速记", kindOverride: .inbox, quickMemoText: "手表速记")!
-        await sync.flushVoiceMemo()
+        await sync.flushPendingChanges()
         try b.sync()
         precondition(b.store.records.first { $0.id == memo.id }?.quickMemoText == "手表速记")
         b.store.toggleCompleted(first.id)

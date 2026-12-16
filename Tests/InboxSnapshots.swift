@@ -455,7 +455,49 @@ enum InboxSnapshots {
         print("PASS inline focus, Esc, draft recovery and save", name)
     }
 
+    static func calendarFilters() {
+        var calendar = Calendar(identifier: .gregorian)
+        calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
+        for (month, day) in [(3, 8), (11, 1), (1, 1)] {
+            let now = calendar.date(from: .init(year: 2026, month: month, day: day, hour: 12))!
+            let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
+            var notes = [Capture]()
+            for offset in [-400, -365, -95, -90, -30, -29, -7, -6, -1, 0, 1, 2, 7, 8] {
+                let date = calendar.date(byAdding: .day, value: offset, to: now)!
+                let start = calendar.startOfDay(for: date)
+                let end = calendar.date(byAdding: .day, value: 1, to: start)!
+                for time in [start, end.addingTimeInterval(-1)] {
+                    var row = Capture(id: UUID(), text: "测试", kind: .task, link: nil, createdAt: time,
+                                      dueDate: time, completed: false, updatedAt: time)
+                    precondition(InboxSmartFilter.taskToday.matches(row, hasTopic: false, dates: dates) == (offset <= 0))
+                    precondition(InboxSmartFilter.taskTomorrow.matches(row, hasTopic: false, dates: dates) == (offset == 1))
+                    precondition(InboxSmartFilter.taskNextSeven.matches(row, hasTopic: false, dates: dates) == (1...7).contains(offset))
+                    row.kind = .thought
+                    for window in [HistoryWindow.today, .yesterday, .week, .month] {
+                        let expected = window.contains(time, now: now, calendar: calendar)
+                        precondition(window.glyphFilter.matches(row, hasTopic: false, dates: dates) == expected)
+                    }
+                    if offset <= 0 { notes.append(row) }
+                }
+            }
+            let groups = QuickMemoPeriod.groups(notes, now: now, calendar: calendar,
+                                                 separatesToday: true, separatesYesterday: true)
+            precondition(groups.flatMap(\.records).map(\.id) == notes.reversed().map(\.id))
+            for group in groups {
+                for row in group.records {
+                    let date = row.createdAt
+                    let expected: QuickMemoPeriod = calendar.isDate(date, inSameDayAs: now) ? .today :
+                        HistoryWindow.yesterday.contains(date, now: now, calendar: calendar) ? .yesterday :
+                        .containing(date, now: now, calendar: calendar)
+                    precondition(group.period == expected)
+                }
+            }
+        }
+        print("PASS local date filters, daylight saving transitions and month/year grouping")
+    }
+
     static func snapshot() async throws {
+        calendarFilters()
         try await inlineDrafts()
         try imageCopy()
         let store = CaptureStore(fileURL: temp.appendingPathComponent("captures.json"))

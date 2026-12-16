@@ -19,6 +19,9 @@ s='import Combine\n'+s
 s=s.replace('URL.cachesDirectory','Fixture.root').replace('URL.applicationSupportDirectory','Fixture.root')
 # Shorten only the UI progress timeout so its expiry and cancellation can be tested.
 s=s.replace('Task.sleep(for: .seconds(90))', 'Task.sleep(for: .milliseconds(250))')
+# Count per-receipt file probes and allow one protected recording to be inaccessible.
+s=s.replace('access(spool.audio(for: id).path, F_OK)', 'Fixture.probe(spool.audio(for: id), id: id)')
+assert 'Fixture.probe' in s
 Path('Recorder.swift').write_text(s)
 p=(root / 'Shared/WatchVoiceExchange.swift').read_text()
 assert 'URL.applicationSupportDirectory' in p

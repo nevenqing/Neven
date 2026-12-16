@@ -8,8 +8,9 @@ enum TodayIslandMode: String, CaseIterable {
 extension TodayAttributes {
     static func snapshot(_ records: [Capture], showTitles: Bool, now: Date,
                          calendar: Calendar = .current) -> ContentState {
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         let relevant = records.filter {
-            $0.category == .task && InboxSmartFilter.taskToday.matches($0, hasTopic: false, now: now, calendar: calendar)
+            $0.category == .task && InboxSmartFilter.taskToday.matches($0, hasTopic: false, dates: dates)
         }
         var items = [Item]()
         if showTitles {

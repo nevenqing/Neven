@@ -356,7 +356,7 @@ struct AttachmentRemovalUndo {
 struct CaptureDocument: Codable, Equatable, Sendable {
     var records: [Capture] = []
     var deletions: [CaptureDeletion] = []
-    // These snapshots stay on this device. CloudKit exchanges only records and tombstones.
+    // The folder exchange carries records and tombstones, never the local trash snapshots.
     var recentDeletions: [DeletedCapture]?
 
     mutating func retainCollectionHistory() {
@@ -393,14 +393,18 @@ final class CaptureStore: ObservableObject {
     var recurringTaskTopic: ((Capture) -> String?)?
     var localDirectory: URL { fileURL.deletingLastPathComponent() }
 
-    private var document = CaptureDocument()
+    // Build membership indexes only for consumers that need them (e.g. a batch
+    // of Watch receipts). Always invalidate on replacement, even at equal count.
+    private var processedIDCache: Set<UUID>?
+    private var deletedIDCache: Set<UUID>?
+    private var document = CaptureDocument() {
+        didSet {
+            processedIDCache = nil
+            deletedIDCache = nil
+        }
+    }
     private let fileURL: URL
     private var canWrite = false
-    #if CAPTURE_CLOUDKIT
-    private var cloud: CaptureCloud?
-    private var syncTask: Task<Void, Never>?
-    private var changesWhileSyncing = false
-    #endif
 
     init(fileURL: URL? = nil) {
         let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
@@ -408,13 +412,6 @@ final class CaptureStore: ObservableObject {
             .appendingPathComponent("SuishouInbox", isDirectory: true)
             .appendingPathComponent("captures.json", isDirectory: false)
         load()
-        #if CAPTURE_CLOUDKIT
-        if fileURL == nil,
-           let identifier = Bundle.main.object(forInfoDictionaryKey: "CaptureCloudKitContainer") as? String,
-           !identifier.isEmpty, !identifier.hasPrefix("$(") {
-            cloud = CaptureCloud(containerIdentifier: identifier)
-        }
-        #endif
     }
 
     @discardableResult
@@ -439,21 +436,36 @@ final class CaptureStore: ObservableObject {
             return existing
         }
         let trimmed = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let validLink = webLink(link)
+        let validLink = CaptureClassifier.validWebURL(link)
         let content = trimmed.isEmpty ? (validLink?.absoluteString ?? attachment?.title ?? "") : text
         guard !content.isEmpty else { return nil }
         guard !document.deletions.contains(where: { $0.id == id }) else { return nil }
-        let result = CaptureClassifier.classify(content, link: validLink, capturedAt: capturedAt)
-        let kind = kindOverride ?? (attachment == nil ? result.kind : .article)
-        let match = kind == .task && inferDueDate
-            ? CaptureClassifier.detectedDeadline(in: content, capturedAt: capturedAt, defaultDay: fallbackDueDate) : nil
+        // Explicit capture already knows the destination. Only smart capture
+        // needs language normalization, intent detection and classification.
+        let kind: CaptureKind
+        let source: URL?
+        let match: CaptureClassifier.DeadlineMatch?
+        func deadline() -> CaptureClassifier.DeadlineMatch? {
+            CaptureClassifier.detectedDeadline(in: content, capturedAt: capturedAt, defaultDay: fallbackDueDate)
+        }
+        if let preset = kindOverride ?? (attachment == nil ? nil : .article) {
+            kind = preset
+            source = validLink ?? CaptureClassifier.foundLink(in: content)
+            match = preset == .task && inferDueDate ? deadline() : nil
+        } else {
+            let inferred = CaptureClassifier.classify(content, link: validLink, capturedAt: capturedAt)
+            kind = inferred.kind
+            source = inferred.link
+            // A bare clock is relative to the selected day, if there is one.
+            match = kind == .task && inferDueDate ? (fallbackDueDate == nil ? inferred.deadline : deadline()) : nil
+        }
         let detected = match?.date
         let dueDate = kind == .task ? detected ?? fallbackDueDate.map {
             (fallbackPrecision ?? .allDay).date(on: $0, clock: $0)
         } : nil
         let recurrence = dueDate == nil ? nil : (taskRecurrence ?? match?.recurrence(in: content))
         let capture = Capture(
-            id: id, text: formattedBody?.title ?? content, kind: kind, link: webLink(result.link),
+            id: id, text: formattedBody?.title ?? content, kind: kind, link: source,
             createdAt: capturedAt, dueDate: dueDate, completed: false, updatedAt: Date(), attachment: attachment,
             dueDateIsManual: kind == .task && (!inferDueDate || (detected == nil && fallbackDueDate != nil)) ? true : nil,
             manualPrecision: dueDate != nil && detected == nil ? fallbackPrecision : nil,
@@ -491,16 +503,25 @@ final class CaptureStore: ObservableObject {
         return commit(next)
     }
 
-    /// An outbox item may have been committed before the app could remove its file.
     var collectionDeletions: [CaptureDeletion] { document.deletions }
-    func wasDeleted(_ id: UUID) -> Bool { document.deletions.contains { $0.id == id } }
 
-    func hasProcessed(_ id: UUID) -> Bool {
-        records.contains(where: { $0.id == id }) || document.deletions.contains(where: { $0.id == id })
+    func wasDeleted(_ id: UUID) -> Bool {
+        if let deletedIDCache { return deletedIDCache.contains(id) }
+        let ids = Set(document.deletions.lazy.map(\.id))
+        deletedIDCache = ids
+        return ids.contains(id)
     }
 
+    /// An outbox item may have been committed before the app could remove its file.
+    func hasProcessed(_ id: UUID) -> Bool { processedIDs.contains(id) }
+
     var processedIDs: Set<UUID> {
-        Set(document.records.map(\.id)).union(document.deletions.map(\.id))
+        if let processedIDCache { return processedIDCache }
+        var ids = Set<UUID>(minimumCapacity: document.records.count + document.deletions.count)
+        ids.formUnion(document.records.lazy.map(\.id))
+        ids.formUnion(document.deletions.lazy.map(\.id))
+        processedIDCache = ids
+        return ids
     }
 
     func importRecords(_ incoming: [Capture]) -> Int? {
@@ -511,10 +532,6 @@ final class CaptureStore: ObservableObject {
         var next = document
         next.records.append(contentsOf: newRecords)
         return commit(next) ? newRecords.count : nil
-    }
-
-    func setKind(_ kind: CaptureKind, for id: UUID) {
-        mutate(id) { Self.changeKind(of: &$0, to: kind) }
     }
 
     @discardableResult
@@ -591,7 +608,7 @@ final class CaptureStore: ObservableObject {
         guard let previous = records.first(where: { $0.id == revised.id }) else { return false }
         let trimmed = revised.text.trimmingCharacters(in: .whitespacesAndNewlines)
         let link = preserveLink || (revised.kind != previous.kind && revised.link == previous.link)
-            ? webLink(revised.link) : editedLink(revised, previous: previous)
+            ? CaptureClassifier.validWebURL(revised.link) : editedLink(revised, previous: previous)
         guard revised.category == .idea || !trimmed.isEmpty || link != nil || revised.attachment != nil
                 || revised.noteTitle?.isEmpty == false || revised.noteMarkdown?.isEmpty == false else { return false }
         let deadline = editedDeadline(revised, previous: previous, preserveDueDate: preserveDueDate)
@@ -719,10 +736,10 @@ final class CaptureStore: ObservableObject {
     }
 
     private func editedLink(_ revised: Capture, previous: Capture) -> URL? {
-        if revised.link != previous.link { return webLink(revised.link) }
-        guard revised.text != previous.text else { return webLink(previous.link) }
+        if revised.link != previous.link { return CaptureClassifier.validWebURL(revised.link) }
+        guard revised.text != previous.text else { return CaptureClassifier.validWebURL(previous.link) }
         if let detected = CaptureClassifier.foundLink(in: revised.text) { return detected }
-        return CaptureClassifier.foundLink(in: previous.text) == previous.link ? nil : webLink(previous.link)
+        return CaptureClassifier.foundLink(in: previous.text) == previous.link ? nil : CaptureClassifier.validWebURL(previous.link)
     }
 
     private func editedDeadline(
@@ -1043,13 +1060,13 @@ final class CaptureStore: ObservableObject {
         guard let current = folderSyncDocument else { return false }
         if incoming.records == current.records, incoming.deletions == current.deletions { return true }
         let byID = Dictionary(current.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        let prior = Set(current.deletions.map(\.identity))
         // Records in the local store can be in a different order. Avoid hashing entire
         // bodies and attachments on the main thread just to compare two snapshots.
         func sameRecords(_ candidates: [Capture]) -> Bool {
             candidates.count == byID.count && byID.count == current.records.count &&
                 candidates.allSatisfy { byID[$0.id] == $0 }
         }
+        if base != nil, incoming.deletions == current.deletions, sameRecords(incoming.records) { return true }
         // Keep newer local edits made while the sync files were being read.
         let receivedDates = Dictionary(incoming.records.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: max)
         let newer = CaptureDocument(
@@ -1059,18 +1076,24 @@ final class CaptureStore: ObservableObject {
         // The same content timestamp can have a newer local filing decision from a swipe during sync.
         // Keep the incoming file paths, which the folder exchange has resolved for this device.
         var incoming = incoming
-        let localAssignments = Dictionary(uniqueKeysWithValues: current.records.compactMap { record in
-            record.topicAssignment.map { (record.id, $0) }
-        })
         for index in incoming.records.indices {
             let record = incoming.records[index]
-            if record.origin == nil { incoming.records[index].origin = byID[record.id]?.origin }
-            if let assignment = localAssignments[record.id], assignment.category.unified == record.category,
+            guard let original = byID[record.id] else { continue }
+            if record.origin == nil, let origin = original.origin { incoming.records[index].origin = origin }
+            if let assignment = original.topicAssignment, assignment.category.unified == record.category,
                assignment.supersedes(record.topicAssignment) {
                 incoming.records[index].topicAssignment = assignment
             }
         }
         var next = try CaptureDocument.integrating(newer, with: incoming, since: base)
+        // A pure edit cannot change local recovery snapshots. Do not rebuild
+        // two sets of the entire deletion history in that case.
+        if next.deletions == current.deletions {
+            if sameRecords(next.records) { return true }
+            next.recentDeletions = document.recentDeletions
+            return commit(next, requestSync: false)
+        }
+        let prior = Set(current.deletions.map(\.identity))
         let latest = Set(next.deletions.map(\.identity))
         let kept = (document.recentDeletions ?? []).filter {
             latest.contains(CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt))
@@ -1090,41 +1113,6 @@ final class CaptureStore: ObservableObject {
 
     func clearError() {
         errorMessage = nil
-    }
-
-    func sync() {
-        removeExpiredSnapshotsIfNeeded()
-        #if CAPTURE_CLOUDKIT
-        guard canWrite, let cloud, syncTask == nil else { return }
-        let snapshot = document
-        syncTask = Task {
-            do {
-                let merged = try await cloud.exchange(snapshot)
-                // A local save may have landed while the network roundtrip was in flight.
-                var latest = CaptureCloud.merge(document, with: merged)
-                // Keep a recoverable copy when another device deletes a record we still have locally.
-                let localRecords = Dictionary(document.records.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-                let remoteDeletes = latest.deletions.compactMap { deletion in
-                    localRecords[deletion.id].map { DeletedCapture(record: $0, deletedAt: deletion.updatedAt) }
-                }
-                let tombstones = Set(latest.deletions.map(\.identity))
-                let kept = (document.recentDeletions ?? []).filter {
-                    tombstones.contains(CaptureDeletion(id: $0.id, updatedAt: $0.deletedAt))
-                } + remoteDeletes
-                latest.recentDeletions = kept.isEmpty ? nil : kept
-                if latest != document {
-                    commit(latest, requestSync: false)
-                }
-            } catch {
-                // Local reads and writes continue while the account or network is unavailable.
-            }
-            syncTask = nil
-            if changesWhileSyncing {
-                changesWhileSyncing = false
-                sync()
-            }
-        }
-        #endif
     }
 
     @discardableResult
@@ -1276,15 +1264,6 @@ final class CaptureStore: ObservableObject {
                 errorMessage = "记录已彻底删除，但部分本地附件未能清理。"
             }
             if requestSync { onLocalSyncChange?() }
-            #if CAPTURE_CLOUDKIT
-            if requestSync {
-                if syncTask == nil {
-                    sync()
-                } else {
-                    changesWhileSyncing = true
-                }
-            }
-            #endif
             return true
         } catch {
             errorMessage = "这次更改未保存到设备，请稍后再试。"
@@ -1343,13 +1322,6 @@ final class CaptureStore: ObservableObject {
             }
             return $0.createdAt > $1.createdAt
         }
-    }
-
-    private func webLink(_ url: URL?) -> URL? {
-        guard let url, let scheme = url.scheme?.lowercased(),
-              ["https", "http"].contains(scheme), let host = url.host, !host.isEmpty
-        else { return nil }
-        return url
     }
 }
 
@@ -1608,7 +1580,7 @@ enum CaptureEdits {
                 result.noteTitle = result.text
                 result.noteMarkdown = split?.markdown ?? ""
                 result.quickMemoText = source
-                result.link = CaptureClassifier.classify(source, capturedAt: base.createdAt).link
+                result.link = CaptureClassifier.foundLink(in: source)
             }
         } else {
             apply(\.text)

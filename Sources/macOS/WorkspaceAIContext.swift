@@ -35,19 +35,17 @@ extension WorkspaceAIScope {
             return records.first { $0.category == category && $0.id == id }.map { [$0] }
         case .classification(let category, let id):
             guard classifications.hasItem(id, in: category) else { return nil }
-            let now = Date()
-            return records.filter { classifications.includes($0, in: category, selection: id, now: now) }
+            return classifications.records(records, in: category, selection: id, now: Date(), calendar: .current)
         case .section(let category, let id):
             guard let section = classifications.sections(in: category).first(where: { $0.id == id }) else { return nil }
             let topics = Set(section.items.filter { $0.smart == nil }.map(\.id))
             let filters = section.items.compactMap(\.smart)
-            let now = Date()
-            let calendar = Calendar.current
+            let dates = InboxSmartFilter.DateRanges(now: Date(), calendar: .current)
             return records.filter { record in
                 guard record.category == category else { return false }
                 let topic = classifications.topicID(for: record)
                 return topic.map(topics.contains) == true || filters.contains {
-                    $0.category == category && $0.matches(record, hasTopic: topic != nil, now: now, calendar: calendar)
+                    $0.category == category && $0.matches(record, hasTopic: topic != nil, dates: dates)
                 }
             }
         case .clipboard, .trash: return []

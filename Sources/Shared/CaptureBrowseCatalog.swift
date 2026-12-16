@@ -74,31 +74,46 @@ enum InboxSmartFilter: String, CaseIterable {
         }
     }
 
-    static func isOverdue(_ record: Capture, now: Date = Date(), calendar: Calendar = .current) -> Bool {
-        record.kind == .task && !record.completed && record.archivedTaskStatus == nil &&
-            record.dueDate.map { calendar.compare($0, to: now, toGranularity: .day) == .orderedAscending } == true
+    // One set of calendar boundaries per list pass. Use local calendar days
+    // rather than seconds so that the ranges also cover 23- and 25-hour days.
+    struct DateRanges {
+        let today, tomorrow, afterTomorrow, nextSevenEnd: Date
+        let yesterday, pastSevenStart, pastThirtyStart: Date
+
+        init(now: Date, calendar: Calendar) {
+            func start(_ offset: Int) -> Date {
+                calendar.startOfDay(for: calendar.date(byAdding: .day, value: offset, to: now) ?? now)
+            }
+            today = calendar.startOfDay(for: now)
+            tomorrow = start(1)
+            afterTomorrow = start(2)
+            nextSevenEnd = start(8)
+            yesterday = start(-1)
+            pastSevenStart = start(-6)
+            pastThirtyStart = start(-29)
+        }
     }
 
-    func matches(_ record: Capture, hasTopic: Bool, now: Date, calendar: Calendar) -> Bool {
+    func matches(_ record: Capture, hasTopic: Bool, dates: DateRanges) -> Bool {
         if category == .task && record.archivedTaskStatus != nil { return false }
         switch self {
         case .taskAll: return !record.completed
         case .taskCompleted: return record.completed
         case .taskUndated: return !record.completed && record.dueDate == nil
-        case .taskToday:
-            return !record.completed && record.dueDate.map {
-                calendar.compare($0, to: now, toGranularity: .day) != .orderedDescending
-            } == true
-        case .taskOverdue: return Self.isOverdue(record, now: now, calendar: calendar)
+        case .taskToday: return !record.completed && record.dueDate.map { $0 < dates.tomorrow } == true
+        case .taskOverdue:
+            return record.kind == .task && !record.completed && record.dueDate.map { $0 < dates.today } == true
         case .taskTomorrow, .taskNextSeven:
             guard !record.completed, let due = record.dueDate else { return false }
-            let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
-            return self == .taskTomorrow ? delta == 1 : (1...7).contains(delta)
+            return due >= dates.tomorrow && due < (self == .taskTomorrow ? dates.afterTomorrow : dates.nextSevenEnd)
         case .ideaAll, .collectionAll, .memoAll: return true
-        case .ideaToday, .collectionToday: return calendar.isDate(record.createdAt, inSameDayAs: now)
-        case .ideaYesterday, .collectionYesterday: return HistoryWindow.yesterday.contains(record.createdAt, now: now, calendar: calendar)
-        case .memoWeek, .collectionWeek: return HistoryWindow.week.contains(record.createdAt, now: now, calendar: calendar)
-        case .memoMonth, .collectionMonth: return HistoryWindow.month.contains(record.createdAt, now: now, calendar: calendar)
+        case .ideaToday, .collectionToday:
+            return record.createdAt >= dates.today && record.createdAt < dates.tomorrow
+        case .ideaYesterday, .collectionYesterday:
+            return record.createdAt >= dates.yesterday && record.createdAt < dates.today
+        case .memoWeek, .collectionWeek, .memoMonth, .collectionMonth:
+            let start = self == .memoWeek || self == .collectionWeek ? dates.pastSevenStart : dates.pastThirtyStart
+            return record.createdAt >= start && record.createdAt < dates.tomorrow
         case .ideaUnsorted, .collectionUnsorted: return !hasTopic
         case .collectionWeb: return record.link != nil
         case .collectionImage, .collectionFile:
@@ -347,16 +362,33 @@ enum QuickMemoPeriod: Hashable {
         let ordered = records.sorted {
             $0.createdAt == $1.createdAt ? $0.id.uuidString < $1.id.uuidString : $0.createdAt > $1.createdAt
         }
+        guard !ordered.isEmpty else { return [] }
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         var result: [Group] = []
+        // Input is newest first. Once an older month/year is identified, all
+        // records down to its lower boundary belong to that same group.
+        var olderStart: Date?
         for record in ordered {
+            let date = record.createdAt
             let period: Self
-            if separatesToday && calendar.isDate(record.createdAt, inSameDayAs: now) {
+            if let olderStart, date >= olderStart {
+                result[result.count - 1].records.append(record)
+                continue
+            } else if separatesToday && date >= dates.today && date < dates.tomorrow {
                 period = .today
-            } else if separatesYesterday, let yesterday = calendar.date(byAdding: .day, value: -1, to: now),
-                      calendar.isDate(record.createdAt, inSameDayAs: yesterday) {
+            } else if separatesYesterday && date >= dates.yesterday && date < dates.today {
                 period = .yesterday
+            } else if date >= dates.pastSevenStart {
+                period = .week
+            } else if date >= dates.pastThirtyStart {
+                period = .recentMonth
             } else {
-                period = containing(record.createdAt, now: now, calendar: calendar)
+                period = containing(date, now: now, calendar: calendar)
+                switch period {
+                case .month(let start): olderStart = start
+                case .year: olderStart = calendar.dateInterval(of: .year, for: date)?.start
+                default: olderStart = nil
+                }
             }
             if result.last?.period == period {
                 result[result.count - 1].records.append(record)
@@ -440,18 +472,14 @@ enum RecordTimeGroup: String, CaseIterable, Identifiable {
         }
     }
 
-    static func task(_ record: Capture, now: Date, calendar: Calendar) -> Self {
+    static func task(_ record: Capture, dates: InboxSmartFilter.DateRanges) -> Self {
         if record.archivedTaskStatus != nil { return .archived }
         if record.completed { return .completed }
         guard let due = record.dueDate else { return .undated }
-        let delta = calendar.dateComponents([.day], from: calendar.startOfDay(for: now), to: calendar.startOfDay(for: due)).day ?? 0
-        switch delta {
-        case ..<0: return .overdue
-        case 0: return .today
-        case 1: return .tomorrow
-        case 2...7: return .upcoming
-        default: return .later
-        }
+        if due < dates.today { return .overdue }
+        if due < dates.tomorrow { return .today }
+        if due < dates.afterTomorrow { return .tomorrow }
+        return due < dates.nextSevenEnd ? .upcoming : .later
     }
 }
 

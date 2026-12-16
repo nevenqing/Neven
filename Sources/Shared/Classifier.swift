@@ -75,7 +75,7 @@ enum CaptureCategory: String, Codable, CaseIterable, Identifiable, Sendable {
 enum CaptureClassifier {
     struct Classification: Sendable {
         let kind: CaptureKind
-        let dueDate: Date?
+        let deadline: DeadlineMatch?
         let link: URL?
     }
 
@@ -125,7 +125,7 @@ enum CaptureClassifier {
     private static let taskSeparator = expression(#"^(?:\s|之前|以前|前|[,，:：\-])+"#)
 
     static func classify(_ text: String, link: URL? = nil, capturedAt: Date = Date()) -> Classification {
-        let source = link.flatMap(validWebURL) ?? foundLink(in: text)
+        let source = validWebURL(link) ?? foundLink(in: text)
         let normalized = normalizedText(removingLinks(from: text))
         let deadline = detectedDeadline(in: text, capturedAt: capturedAt)
         var kind: CaptureKind = .inbox
@@ -150,7 +150,7 @@ enum CaptureClassifier {
 
         return Classification(
             kind: kind,
-            dueDate: kind == .task ? deadline?.date : nil,
+            deadline: kind == .task ? deadline : nil,
             link: source
         )
     }
@@ -190,7 +190,7 @@ enum CaptureClassifier {
     static func collectionKind(in text: String, link: URL?) -> CaptureKind {
         let normalized = normalizedText(removingLinks(from: text))
         if matches(explicitQuote, in: normalized) || matches(framedQuote, in: normalized) { return .quote }
-        return (link.flatMap(validWebURL) ?? foundLink(in: text)) == nil ? .quote : .article
+        return (validWebURL(link) ?? foundLink(in: text)) == nil ? .quote : .article
     }
 
     static func dueDate(in text: String, capturedAt: Date = Date(), defaultDay: Date? = nil) -> Date? {
@@ -501,8 +501,8 @@ enum CaptureClassifier {
         return nil
     }
 
-    private static func validWebURL(_ url: URL) -> URL? {
-        guard let scheme = url.scheme?.lowercased(),
+    static func validWebURL(_ url: URL?) -> URL? {
+        guard let url, let scheme = url.scheme?.lowercased(),
               ["http", "https"].contains(scheme),
               let host = url.host, !host.isEmpty
         else { return nil }

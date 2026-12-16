@@ -148,7 +148,7 @@ struct MacMemoEditor: View {
         let title = split?.title ?? (plain.isEmpty ? (files?.title ?? "新笔记") : plain)
         let created = current?.createdAt ?? initialDate
         let draft = Capture(id: id, text: title, kind: .inbox,
-                            link: CaptureClassifier.classify(merged, capturedAt: created).link, createdAt: created,
+                            link: CaptureClassifier.foundLink(in: merged), createdAt: created,
                             dueDate: nil, completed: false,
                             updatedAt: max(Date(), current?.updatedAt.addingTimeInterval(0.001) ?? created),
                             attachment: files, noteTitle: title, noteMarkdown: split?.markdown ?? "",

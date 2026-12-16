@@ -131,13 +131,19 @@ enum MacEditorSwitchTest {
         let first = try await ready(a)
         // Include a warm switch as well as the rapid switches below.
         try await Task.sleep(for: .milliseconds(450))
-        // Simulate an IME posting its final Chinese characters a few frames after
-        // blur. The input event hasn't yet published the new value to Swift.
+        // Offscreen WebKit can change activeElement without delivering a DOM
+        // blur event. Simulate the IME only after the real editor calls blur()
+        // and actually gives up focus. Never end composition on a timer alone.
         let updated = try await first.evaluateJavaScript("""
             noteInput.focus();
-            noteInput.addEventListener('blur', () => setTimeout(() => {
-                noteInput.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
-            }, 32), {once:true});
+            noteInput.blur = function () {
+                delete this.blur;
+                this.blur();
+                if (document.activeElement === this) return;
+                setTimeout(() => {
+                    this.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
+                }, 32);
+            };
             noteInput.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
             noteInput.querySelector('td').textContent = '苏州与上海';
             noteInput.dispatchEvent(new InputEvent('input', {bubbles:true,isComposing:true}));

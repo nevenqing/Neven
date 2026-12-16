@@ -26,8 +26,7 @@ private enum PhonePage: String, Codable, Identifiable {
 
 private typealias PhoneListGroup = RecordTimeGroup
 
-private struct PhoneBrowseScope: Identifiable, Equatable {
-    var id: PhonePage { page }
+private struct PhoneBrowseScope: Equatable {
     let page: PhonePage
     let catalog: CaptureBrowseCatalog?
     let selection: String?
@@ -47,8 +46,10 @@ private struct PhoneBrowseScope: Identifiable, Equatable {
         self.calendar = calendar
     }
 
-    func group(_ record: Capture) -> PhoneListGroup {
-        page == .task ? .task(record, now: now, calendar: calendar) : .recent
+    var dates: InboxSmartFilter.DateRanges { .init(now: now, calendar: calendar) }
+
+    func group(_ record: Capture, dates: InboxSmartFilter.DateRanges) -> PhoneListGroup {
+        page == .task ? .task(record, dates: dates) : .recent
     }
 
     var sections: [InboxClassificationSection] {
@@ -61,7 +62,7 @@ private struct PhoneBrowseScope: Identifiable, Equatable {
 
     var item: InboxClassificationItem? {
         guard let category = page.category else { return nil }
-        let items = sections.flatMap(\.items)
+        let items = sections.lazy.flatMap(\.items)
         return items.first { $0.id == selection }
             ?? items.first { $0.smart == .initial(for: category) }
     }
@@ -77,35 +78,38 @@ private struct PhoneBrowseScope: Identifiable, Equatable {
         return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
     }
 
-    func insightRequest(records: [Capture], terms: [String]) -> ContextInsightRequest? {
+    func insightRequest(records: [Capture], terms: [String], preview: Bool = false) -> ContextInsightRequest? {
         guard let category = page.category else { return nil }
         let selected = item
         let smart = selected?.smart
         let unfiled = smart == .ideaUnsorted || smart == .collectionUnsorted
         let filter = unfiled ? smart : time ?? smart
-        let scoped = records.filter {
+        let dates = dates
+        let eligible = records.lazy.filter {
             $0.archivedTaskStatus == nil && (smart != .taskAll || !$0.completed)
-                && matches($0, in: selected, forList: true) && matchesSearch($0, terms: terms)
+                && matches($0, in: selected, dates: dates) && matchesSearch($0, terms: terms)
         }
+        // The toolbar only needs the action name and whether any record qualifies.
+        let scoped = preview ? eligible.first.map { [$0] } ?? [] : Array(eligible)
         let name = displayTitle + (terms.isEmpty ? "" : " · 搜索结果")
         // Rank only the selected overdue items, never the entire Today list.
         return ContextInsightRequest(title: name, category: category, filter: filter == .taskOverdue ? .taskToday : filter, records: scoped)
     }
 
-    func matches(_ record: Capture, in selected: InboxClassificationItem?, forList: Bool = false) -> Bool {
+    func matches(_ record: Capture, in selected: InboxClassificationItem?, dates: InboxSmartFilter.DateRanges) -> Bool {
         guard let category = page.category else { return true }
         guard record.category == category else { return false }
-        if forList, let time, !time.matches(record, hasTopic: false, now: now, calendar: calendar) { return false }
+        if let time, !time.matches(record, hasTopic: false, dates: dates) { return false }
         guard let selected else { return true }
         guard let smart = selected.smart else { return catalog?.topicID(for: record) == selected.id }
-        if forList, smart == .taskAll { return record.archivedTaskStatus == nil }
+        if smart == .taskAll { return record.archivedTaskStatus == nil }
         let topic = (smart == .ideaUnsorted || smart == .collectionUnsorted) ? catalog?.topicID(for: record) : nil
-        return matches(smart, record: record, topic: topic)
+        return matches(smart, record: record, topic: topic, dates: dates)
     }
 
-    private func matches(_ filter: InboxSmartFilter, record: Capture, topic: String?) -> Bool {
+    private func matches(_ filter: InboxSmartFilter, record: Capture, topic: String?, dates: InboxSmartFilter.DateRanges) -> Bool {
         if filter == .collectionWeb { return record.phonePreviewURL != nil }
-        return filter.matches(record, hasTopic: topic != nil, now: now, calendar: calendar)
+        return filter.matches(record, hasTopic: topic != nil, dates: dates)
     }
 
     func counts(for records: [Capture]) -> [String: Int] {
@@ -113,13 +117,15 @@ private struct PhoneBrowseScope: Identifiable, Equatable {
         let items = sections.flatMap(\.items)
         let smartFilters = items.compactMap(\.smart)
         let historyTopics = Set(sections.filter { $0.id == "task.importedHistory" }.flatMap(\.items).map(\.id))
+        let dates = dates
+        let category = page.category
         var totals: [String: Int] = [:]
-        for record in records where record.category == page.category {
+        for record in records where record.category == category {
             let topic = catalog?.topicID(for: record)
             if let topic, page != .task || historyTopics.contains(topic) || (!record.completed && record.archivedTaskStatus == nil) {
                 totals[topic, default: 0] += 1
             }
-            for filter in smartFilters where matches(filter, record: record, topic: topic) {
+            for filter in smartFilters where matches(filter, record: record, topic: topic, dates: dates) {
                 totals[filter.rawValue, default: 0] += 1
             }
         }
@@ -132,8 +138,10 @@ private struct PhoneBrowseScope: Identifiable, Equatable {
 private final class PhoneListCache {
     private var listKey: (UInt64, PhoneBrowseScope, [String], TaskCompletionPlacement)?
     private var current: PhoneListContent?
-    private var drawerKey: (UInt64, PhoneBrowseScope)?
-    private var totals: [String: Int] = [:]
+    // Counts depend on the day and catalog, never on the selected row or filter.
+    // Keep only small totals per module, not another copy of each module's list.
+    private var drawerKey: (UInt64, Date, Calendar, CaptureBrowseCatalog?)?
+    private var totals: [PhonePage: [String: Int]] = [:]
 
     func list(_ records: [Capture], revision: UInt64, scope: PhoneBrowseScope, terms: [String],
               placement: TaskCompletionPlacement) -> PhoneListContent {
@@ -146,11 +154,16 @@ private final class PhoneListCache {
     }
 
     func counts(_ records: [Capture], revision: UInt64, scope: PhoneBrowseScope) -> [String: Int] {
-        let key = (revision, scope)
-        if let drawerKey, drawerKey == key { return totals }
-        totals = scope.counts(for: records)
-        drawerKey = key
-        return totals
+        let key = (revision, scope.calendar.startOfDay(for: scope.now), scope.calendar, scope.catalog)
+        if let drawerKey, drawerKey == key {
+            if let counts = totals[scope.page] { return counts }
+        } else {
+            totals.removeAll(keepingCapacity: true)
+            drawerKey = key
+        }
+        let counts = scope.counts(for: records)
+        totals[scope.page] = counts
+        return counts
     }
 }
 
@@ -177,8 +190,9 @@ private final class PhoneListContent {
             Dictionary(groups.flatMap(\.items).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]
         let names = topicNames
+        let dates = scope.dates
         let matches = records.lazy.filter { record in
-            guard scope.matches(record, in: selected, forList: true) else { return false }
+            guard scope.matches(record, in: selected, dates: dates) else { return false }
             guard !terms.isEmpty else { return true }
             let topic = scope.catalog?.topicID(for: record).flatMap { names[record.category.rawValue]?[$0] }
             return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
@@ -189,7 +203,7 @@ private final class PhoneListContent {
             groups = [:]
         } else {
             memos = []
-            groups = Dictionary(grouping: matches, by: scope.group)
+            groups = Dictionary(grouping: matches) { scope.group($0, dates: dates) }
         }
     }
 
@@ -764,7 +778,7 @@ struct PhoneInboxView: View {
                     if page.category != nil {
                         PhoneInsightButton(cueKey: !searching && !showingCategories && canRouteToday ? hintKey : nil,
                                            pageTitle: scope.displayTitle, cue: {
-                            scope.insightRequest(records: store.records, terms: terms).flatMap(PhoneInsightCue.label)
+                            scope.insightRequest(records: store.records, terms: terms, preview: true).flatMap(PhoneInsightCue.label)
                         }) {
                             analyze(scope, terms: terms)
                         }
@@ -893,14 +907,16 @@ struct PhoneInboxView: View {
     private func showSaved(_ record: Capture, message: String, another: Bool = false) {
         postponed = nil
         PhoneFeedback.confirm()
-        let visible = scope.matches(record, in: scope.item, forList: true) && scope.matchesSearch(record, terms: searchTerms)
+        let scope = scope
+        let visible = scope.matches(record, in: scope.item, dates: scope.dates) && scope.matchesSearch(record, terms: searchTerms)
         feedback = PhoneSaveFeedback(recordID: record.id, message: message, offersView: !visible, offersAnother: another)
         reveal = nil
         if visible { revealRecord(record) }
     }
 
     private func revealRecord(_ record: Capture) {
-        groupVisibility[scope.group(record)] = true
+        let scope = scope
+        groupVisibility[scope.group(record, dates: scope.dates)] = true
         reveal = PhoneListReveal(recordID: record.id)
     }
 
@@ -914,7 +930,7 @@ struct PhoneInboxView: View {
                                      selection: topic ?? defaultFilter.rawValue, now: now, calendar: calendar)
         clearSearch()
         groupVisibility = [:]
-        if target.matches(record, in: target.item, forList: true) {
+        if target.matches(record, in: target.item, dates: target.dates) {
             page = targetPage
             selections[targetPage] = target.selection
             timeByScope[target.key] = nil
@@ -1856,6 +1872,7 @@ private struct PhoneRecordRow: View {
     private var dated: Bool { displayedDate != nil }
 
     var body: some View {
+        let text = record.phoneListText
         HStack(alignment: .top, spacing: 0) {
             if canComplete {
                 Button(action: complete) {
@@ -1865,7 +1882,7 @@ private struct PhoneRecordRow: View {
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel(record.completed ? "标为未完成" : "标为完成")
-                .accessibilityHint(record.phoneListTitle)
+                .accessibilityHint(text.title)
             }
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: open) {
@@ -1876,14 +1893,14 @@ private struct PhoneRecordRow: View {
                                 .accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(record.phoneListTitle)
+                            Text(text.title)
                                 .font(.system(size: titleSize)).lineSpacing(2)
                                 .foregroundStyle(muted ? PhonePalette.finished : PhonePalette.ink)
                                 .strikethrough(record.kind == .task && record.completed)
                                 .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                                 .fixedSize(horizontal: false, vertical: true)
-                            if let summary = record.phoneListSummary {
+                            if let summary = text.summary {
                                 Text(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                             }
@@ -2605,7 +2622,6 @@ enum PhonePalette {
     static let selection = adaptive(light: 0xeceef6, dark: 0x30384f)
     static let line = adaptive(light: 0xe7e6e2, dark: 0x39393b)
     static let accent = adaptive(light: 0x395ddd, dark: 0x93adff)
-    static let onAccent = adaptive(light: 0xffffff, dark: 0x101d35)
     static let action = adaptive(light: 0x4c74fa, dark: 0x476cec)
     static let overdue = adaptive(light: 0xc54e3a, dark: 0xff9780)
     static let icon = adaptive(light: 0x646560, dark: 0xbfbfbb)
@@ -2626,18 +2642,6 @@ enum PhonePalette {
 }
 
 private extension Capture {
-    private var phoneBareLink: URL? {
-        let title = phoneTitle
-        guard !title.contains(where: \.isWhitespace), let url = URL(string: title), url.host != nil,
-              ["https", "http"].contains(url.scheme?.lowercased() ?? "") else { return nil }
-        return url
-    }
-
-    var phoneListTitle: String {
-        if let host = phoneBareLink?.host { return host }
-        return phoneTitle.split(whereSeparator: \.isNewline).joined(separator: " ")
-    }
-
     var phoneListDate: Date? {
         guard category == .task, archivedTaskStatus == nil else { return nil }
         return completed ? taskCompletedAt ?? dueDate : dueDate
@@ -2660,18 +2664,36 @@ private extension Capture {
         return nil
     }
 
-    var phoneListSummary: String? {
-        if let status = archivedTaskStatus { return status.label }
-        if let bareLink = phoneBareLink, bareLink.path.count > 1 { return bareLink.path }
-        let title = phoneListTitle
-        let titlePrefix = title.hasSuffix("…") ? String(title.dropLast()) : title
-        let summary = phoneBody.split(whereSeparator: \.isNewline).lazy
-            .prefix { $0.trimmingCharacters(in: .whitespaces) != "### 滴答清单迁移" }
-            .map { $0.trimmingCharacters(in: .whitespaces).replacingOccurrences(of: #"^(?:#{1,6}|[-*+>])\s+(?:\[[ xX]\]\s+)?"#, with: "", options: .regularExpression) }
-            .first { !$0.isEmpty && !$0.hasPrefix(titlePrefix) }
+    // Share deadline parsing between the title, accessibility hint and summary.
+    var phoneListText: (title: String, summary: String?) {
+        let raw = phoneTitle
+        let title: String
+        let path: String?
+        if !raw.contains(where: \.isWhitespace), let url = URL(string: raw), let host = url.host,
+           ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
+            title = host
+            path = url.path.count > 1 ? url.path : nil
+        } else {
+            title = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
+            path = nil
+        }
+        if let summary = archivedTaskStatus?.label ?? path { return (title, summary) }
+
+        // Look only as far as the first usable preview line, even for long notes.
+        let prefix = title.hasSuffix("…") ? String(title.dropLast()) : title
+        var rest = phoneBody[...]
+        while !rest.isEmpty {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
+            if line == "### 滴答清单迁移" { break }
+            let summary = line.replacingOccurrences(of: #"^(?:#{1,6}|[-*+>])\s+(?:\[[ xX]\]\s+)?"#, with: "", options: .regularExpression)
+            if !summary.isEmpty && !summary.hasPrefix(prefix) { return (title, summary) }
+            rest = rest[end...].dropFirst()
+        }
         let host = link?.host ?? (category == .collection ? phonePreviewURL?.host : nil)
-        return summary ?? (host == title ? nil : host)
-            ?? (attachment?.title == title ? nil : attachment?.title)
+        if let host, host != title { return (title, host) }
+        let attachmentTitle = attachment?.title
+        return (title, attachmentTitle == title ? nil : attachmentTitle)
     }
 }
 
@@ -3226,7 +3248,7 @@ private struct PhoneNewEntry: View {
         return CaptureClassifier.detectedDeadline(in: text, defaultDay: date)
     }
 
-    private var proposed: TaskSchedule {
+    private func proposal(_ match: CaptureClassifier.DeadlineMatch?) -> TaskSchedule {
         if let match {
             return TaskSchedule(date: match.date, precision: match.precision, recurrence: match.recurrence(in: text))
         }
@@ -3247,11 +3269,6 @@ private struct PhoneNewEntry: View {
 
     @State private var initialized = false
 
-    private var extraHeight: CGFloat {
-        (files.attachment == nil ? 0 : 76) + (link == nil ? 0 : 60) +
-        (files.failure == nil && !draftError ? 0 : 44)
-    }
-
     private var prompt: String {
         switch category {
         case .task: "准备做什么？"
@@ -3270,6 +3287,7 @@ private struct PhoneNewEntry: View {
     }
 
     private var destination: some View {
+        let topics = topics
         let selected = topics.first { $0.id == topicID }
         return Menu {
             Picker("保存位置", selection: $topicID) {
@@ -3287,9 +3305,8 @@ private struct PhoneNewEntry: View {
             .accessibilityIdentifier("phoneEntryTopic")
     }
 
-    @ViewBuilder private var entryTools: some View {
+    @ViewBuilder private func entryTools(_ suggested: TaskSchedule) -> some View {
         if category == .task {
-            let suggested = proposed
             Button { markdown.dismissKeyboard(); scheduling = true } label: {
                 HStack(spacing: 7) {
                     Image(systemName: suggested.recurrence == nil ? "calendar" : "repeat")
@@ -3339,12 +3356,20 @@ private struct PhoneNewEntry: View {
     }
 
     var body: some View {
+        // Use a single parse of this text snapshot for the highlight, schedule
+        // button and countdown eligibility. Commit still reads the flushed text.
+        let match = match
+        let token = match.map { String(text[$0.range]) }
+        let proposed = proposal(match)
+        let link = link
+        let extraHeight: CGFloat = (files.attachment == nil ? 0 : 76) + (link == nil ? 0 : 60) +
+            (files.failure == nil && !draftError ? 0 : 44)
         PhoneEntryPanel(saveLabel: "保存" + category.label, canSave: hasContent && !files.isImporting,
                         save: save, contentHeight: text.isEmpty ? 44 : markdown.height, extraHeight: extraHeight,
                         closeInline: close == nil ? nil : closeKeepingDraft) {
             PhoneMarkdownEditor(text: $text, session: markdown, isMemo: false,
                                 autoFocus: true, placeholder: prompt, compact: true,
-                                deadlineToken: match.map { String(text[$0.range]) },
+                                deadlineToken: token,
                                 onDeadlineTap: { showToken = true })
                 .accessibilityLabel(category.label + "内容")
                 .accessibilityIdentifier("phoneNewRecordText")
@@ -3359,7 +3384,7 @@ private struct PhoneNewEntry: View {
                     .frame(height: 72)
             }
         } tools: {
-            entryTools
+            entryTools(proposed)
         }
         .disabled(saving)
         .onChange(of: proposed.date) { _, date in

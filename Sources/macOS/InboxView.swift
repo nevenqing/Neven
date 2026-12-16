@@ -211,7 +211,10 @@ private final class InboxListIndex {
         let source = bucket.records
         let query = (terms, terms.isEmpty ? 0 : linkRevision, time)
         if let search = bucket.search, search == query, let results = bucket.results { return results }
-        let timed = time.map { filter in source.filter { filter.matches($0, hasTopic: false, now: day, calendar: calendar) } } ?? source
+        let timed = time.map { filter in
+            let dates = InboxSmartFilter.DateRanges(now: day, calendar: calendar)
+            return source.filter { filter.matches($0, hasTopic: false, dates: dates) }
+        } ?? source
         let filtered = terms.isEmpty ? timed : timed.filter { matches($0, terms) }
         let next = InboxListResults(records: model.orderedRecords(filtered, in: order), day: day, calendar: calendar)
         bucket.search = query
@@ -235,9 +238,10 @@ private final class InboxListResults {
     lazy var memoGroups = QuickMemoPeriod.groups(records, now: day, calendar: calendar,
                                                 separatesToday: true, separatesYesterday: true)
     lazy var memoIDs = memoGroups.flatMap { $0.records.map(\.id) }
-    lazy var taskGroups = Dictionary(grouping: records) {
-        RecordTimeGroup.task($0, now: self.day, calendar: self.calendar)
-    }
+    lazy var taskGroups: [RecordTimeGroup: [Capture]] = {
+        let dates = InboxSmartFilter.DateRanges(now: day, calendar: calendar)
+        return Dictionary(grouping: records) { RecordTimeGroup.task($0, dates: dates) }
+    }()
     lazy var taskIDs = RecordTimeGroup.allCases.flatMap { self.taskGroups[$0] ?? [] }.map(\.id)
 
 }
@@ -1098,6 +1102,7 @@ struct InboxView: View {
 
     private var memoList: some View {
         let groups = memoGroups
+        let selectedNotes = activeNoteSelection
         let selectionID = searching ? selectedResult ?? selectedID : selectedID
         let showsFolder = searchAll || selection == InboxSmartFilter.ideaAll.rawValue ||
             selection == InboxClassificationStore.allRecordsID
@@ -1107,12 +1112,15 @@ struct InboxView: View {
                     ForEach(groups) { group in
                         periodHeader(group.period.title, count: group.records.count)
                         if !periodFolded(group.period.title) || searching {
-                        ForEach(Array(group.records.enumerated()), id: \.element.id) { index, record in
-                            let next = group.records.indices.contains(index + 1) ? group.records[index + 1].id : nil
-                            memoListButton(record, selected: (activeNoteSelection.isEmpty ? selectionID == record.id : activeNoteSelection.contains(record.id)), showsFolder: showsFolder,
-                                           separator: next != nil && next != selectionID && record.id != selectionID)
-                                .id(record.id)
-                        }
+                            let rows = group.records
+                            let selectedIndex = selectionID.flatMap { id in rows.firstIndex { $0.id == id } }
+                            let precedingID = selectedIndex.flatMap { $0 > 0 ? rows[$0 - 1].id : nil }
+                            ForEach(rows) { record in
+                                let selected = selectedNotes.isEmpty ? selectionID == record.id : selectedNotes.contains(record.id)
+                                let separator = record.id != rows.last?.id && record.id != precedingID && record.id != selectionID
+                                memoListButton(record, selected: selected, showsFolder: showsFolder, separator: separator)
+                                    .id(record.id)
+                            }
                         }
                     }
                 }
@@ -1241,13 +1249,6 @@ struct InboxView: View {
         }
     }
 
-    private func memoGroupHeading(_ text: String) -> some View {
-        Text(text)
-            .font(.system(size: 14, weight: .semibold))
-            .padding(.top, 16).padding(.bottom, 6).padding(.leading, 10)
-            .accessibilityAddTraits(.isHeader)
-    }
-
     private func memoRow(title: String, date: Date, summary: String?, folder: String?, selected: Bool, hovered: Bool = false) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(InboxSearchMatch.highlight(title, terms: searchTerms))
@@ -1301,7 +1302,8 @@ struct InboxView: View {
     }
 
     private func calendarWorkspace(width: CGFloat) -> some View {
-        let records = filtered
+        let results = listResults
+        let records = results.records
         let record = selectedRecord
         let detailWidth = min(380, max(310, width / 3))
         let dockDetail = width - detailWidth >= 640
@@ -1311,7 +1313,7 @@ struct InboxView: View {
                 TaskCalendarToolbar(
                     categoryTitle: allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
                     selectedDay: $calendarDay, period: $calendarPeriod, undated: records.filter { $0.dueDate == nil },
-                    overdue: todaySelection ? records.filter { InboxSmartFilter.isOverdue($0) } : [],
+                    overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
                     onOpen: openRecord, onList: { showTaskList() },
                     onSearch: { showTaskList(search: true) }
                 ) {
@@ -1508,7 +1510,7 @@ struct InboxView: View {
             endSearch()
             module = target
             categoriesOpen = false
-            if showingTrash { store.sync() }
+            if showingTrash { store.removeExpiredSnapshotsIfNeeded() }
             chooseFirst()
         }
     }
@@ -2546,15 +2548,6 @@ struct InboxView: View {
                 }
                 .id(record.id)
         }
-    }
-
-    private func recordGroupHeading(_ title: String, tint: Color, topPadding: CGFloat) -> some View {
-        Text(title)
-            .font(.system(size: 12, weight: .semibold))
-            .foregroundStyle(tint)
-            .padding(.leading, RecordListInset.insideRow)
-            .padding(.top, topPadding).padding(.bottom, 4)
-            .accessibilityAddTraits(.isHeader)
     }
 
     private func captureRow(_ record: Capture, group: Int, hovered: Bool) -> some View {
