@@ -165,6 +165,23 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  func testEntryReopen() {
+    start("tasks")
+    let plus = node("phoneNewRecord")
+    XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    let initial = plus.frame
+    for _ in 0..<3 {
+      _ = openEntryFromCenter()
+      XCTAssertTrue(app.webViews["phoneNewRecordText"].firstMatch.waitForExistence(timeout: 6))
+      XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+      XCTAssertFalse(plus.exists && plus.isHittable)
+      tapOutsideEntry()
+      XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 2))
+      XCTAssertEqual(plus.frame.midY, initial.midY, accuracy: 1)
+      XCTAssertEqual(plus.frame.midX, initial.midX, accuracy: 1)
+    }
+  }
+
   private func openEntryFromCenter() -> XCUIElement {
     // A hit outside the circular button can select a row that also contains a WebView.
     let plus = node("phoneNewRecord")

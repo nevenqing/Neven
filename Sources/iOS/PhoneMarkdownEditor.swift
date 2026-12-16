@@ -102,9 +102,13 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     // selections, the undo history, or callbacks from a previous record.
     private static var blankEditor: PhoneEditorWebView?
 
-    static func prepareBlankEditor() {
+    static func prepareBlankEditor(inset: CGFloat) {
         guard blankEditor == nil, UIApplication.shared.applicationState == .active else { return }
-        let view = newEditor()
+        // Give the unattached document a useful viewport before its first
+        // layout. The live view still checks the actual width on attachment.
+        let window = UIApplication.shared.connectedScenes.compactMap { ($0 as? UIWindowScene)?.keyWindow }.first
+        let width = max(0, (window?.bounds.width ?? 0) - 2 * inset)
+        let view = newEditor(frame: CGRect(x: 0, y: 0, width: width, height: 44))
         blankEditor = view
         view.navigationDelegate = view
         view.loadHTMLString(MarkdownEditorPage.editorPage, baseURL: nil)
@@ -115,13 +119,13 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         blankEditor = nil
     }
 
-    private static func newEditor() -> PhoneEditorWebView {
+    private static func newEditor(frame: CGRect = .zero) -> PhoneEditorWebView {
         let configuration = WKWebViewConfiguration()
         configuration.websiteDataStore = .nonPersistent()
         configuration.preferences.javaScriptCanOpenWindowsAutomatically = false
         configuration.userContentController.addUserScript(WKUserScript(
             source: Self.phoneScript, injectionTime: .atDocumentEnd, forMainFrameOnly: true))
-        let view = PhoneEditorWebView(frame: .zero, configuration: configuration)
+        let view = PhoneEditorWebView(frame: frame, configuration: configuration)
         configuration.userContentController.add(view.bridge, name: "taskMarkdown")
         view.isOpaque = false
         view.backgroundColor = .clear

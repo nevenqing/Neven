@@ -262,7 +262,13 @@ struct PhoneInboxView: View {
     @AppStorage("phone.workspace.memoEditor") private var editorID = ""
     @State private var listCache = PhoneListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
-    @State private var creation: PhoneBrowseScope?
+    // Reopening during a fade-out must not inherit the previous editor's
+    // focus, undo history or finished flag, even in the same category.
+    private struct EntryRequest: Identifiable {
+        let id = UUID()
+        let scope: PhoneBrowseScope
+    }
+    @State private var creation: EntryRequest?
     @State private var linkedJournalDay: String?
     @State private var diaryDetail: String?
     @State private var diaryDrawer = false
@@ -289,7 +295,7 @@ struct PhoneInboxView: View {
     @State private var showingHome = false
     @State private var insight: ContextInsightRequest?
     @State private var showingPhoneVoice = false
-    @State private var capturePress = PhoneCapturePress()
+    @State private var voiceHoldStart: ContinuousClock.Instant?
     @State private var rowAction: PhoneRowAction?
     @State private var searching = false
     @State private var searchOrigin: PhonePage?
@@ -331,7 +337,7 @@ struct PhoneInboxView: View {
             browseLayout
                 .overlay {
                     // Keep the countdown in the visible workspace, away from the thumb and the footer.
-                    PhoneVoiceHoldIndicator(press: $capturePress)
+                    PhoneVoiceHoldIndicator(start: voiceHoldStart)
                         .allowsHitTesting(false)
                         .accessibilityHidden(true)
                 }
@@ -342,8 +348,21 @@ struct PhoneInboxView: View {
             // A sibling of both navigation stacks. SwiftUI recreates overlays
             // on a replaced stack, which interrupts the in-flight indicator.
             if showsModuleBar && !showingMemo {
-                moduleBar.padding(.bottom, 4)
-                    .transition(.opacity)
+                VStack(spacing: 0) {
+                    if page != .journal && !searching {
+                        addButton
+                            .padding(.trailing, 20)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.bottom, 18)
+                            // The keycaps are translucent. Fade the fixed
+                            // button with the scrim, before the keyboard moves.
+                            .opacity(creation == nil ? 1 : 0)
+                            .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: creation != nil)
+                    }
+                    moduleBar
+                }
+                .padding(.bottom, 4)
+                .transition(.opacity)
             }
 
             if let id = UUID(uuidString: editorID) {
@@ -356,6 +375,9 @@ struct PhoneInboxView: View {
                     .zIndex(1)
             }
         }
+        // Keep the list stationary through both edges of quick capture, even
+        // during the last keyboard frame after the editor has gone away.
+        .ignoresSafeArea(.keyboard, edges: showsModuleBar && !showingMemo && page != .journal ? .bottom : [])
         .tint(PhonePalette.accent)
     }
 
@@ -382,8 +404,8 @@ struct PhoneInboxView: View {
             diaryDrawer = false
             switch request.target {
             case .note:
-                creation = PhoneBrowseScope(page: .idea, catalog: folderSync.browseCatalog,
-                                            selection: InboxSmartFilter.ideaUnsorted.rawValue, now: Date(), calendar: calendar)
+                creation = EntryRequest(scope: PhoneBrowseScope(page: .idea, catalog: folderSync.browseCatalog,
+                                        selection: InboxSmartFilter.ideaUnsorted.rawValue, now: Date(), calendar: calendar))
             case .voice: showingPhoneVoice = true
             case .clipboard: break
             }
@@ -442,7 +464,21 @@ struct PhoneInboxView: View {
     }
 
     var body: some View {
-        islandWorkspace
+        ZStack(alignment: .bottom) {
+            islandWorkspace
+                .allowsHitTesting(creation == nil)
+                .accessibilityHidden(creation != nil)
+            if let request = creation {
+                PhoneNewEntry(target: request.scope, store: store, sync: folderSync, close: {
+                    if creation?.id == request.id { creation = nil }
+                }) { record in
+                    showSaved(record, message: "已保存" + record.category.label, another: true)
+                }
+                .id(request.id)
+                .zIndex(1)
+                .transition(.opacity.animation(reduceMotion ? nil : .easeOut(duration: 0.14)))
+            }
+        }
         .onAppear {
             guard !didRestoreWorkspace else { return }
             didRestoreWorkspace = true
@@ -460,11 +496,6 @@ struct PhoneInboxView: View {
             }
         }
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
-        .sheet(item: $creation) { target in
-            PhoneNewEntry(target: target, store: store, sync: folderSync) { record in
-                showSaved(record, message: "已保存" + record.category.label, another: true)
-            }
-        }
         .sheet(isPresented: $showingTrash) { PhoneTrashView(store: store) }
         .sheet(item: $insight) { request in
             ContextInsightView(request: request, sync: folderSync, store: store)
@@ -806,7 +837,7 @@ struct PhoneInboxView: View {
             search = ""
             searchFocused = true
         case .endSearch: clearSearch()
-        case .create: creation = scope
+        case .create: creation = EntryRequest(scope: scope)
         case .clearTime, .showAll:
             reveal = nil
             groupVisibility = [:]
@@ -950,7 +981,7 @@ struct PhoneInboxView: View {
     @ViewBuilder
     private var listIsland: some View {
         if page != .journal && canRouteToday && !showingCategories && scenePhase != .background &&
-            !searchFocused && capturePress.start == nil {
+            !searchFocused && voiceHoldStart == nil {
             if let notice {
                 notice.delivery
             } else {
@@ -986,7 +1017,7 @@ struct PhoneInboxView: View {
             }, another: {
                 guard self.feedback?.id == feedback.id else { return }
                 self.feedback = nil
-                creation = scope
+                creation = EntryRequest(scope: scope)
             })
         } else if let receipt = filingNotice {
             return .undo(receipt.id.uuidString, "已整理 \(receipt.count) 条", symbol: "sparkles") {
@@ -1003,12 +1034,9 @@ struct PhoneInboxView: View {
     private var footer: some View {
         VStack(spacing: 0) {
             if !searchFocused && !searching {
-                addButton.padding(.trailing, 20)
-                    .frame(maxWidth: .infinity, alignment: .trailing)
-                    .padding(.bottom, 18)
-                    .opacity(creation == nil ? 1 : 0)
-                    .allowsHitTesting(creation == nil)
-                    .accessibilityHidden(creation != nil)
+                // Reserve scroll clearance without anchoring the actual plus
+                // to a navigation stack's keyboard-adjusted safe area.
+                Color.clear.frame(height: 78).allowsHitTesting(false).accessibilityHidden(true)
             }
             if !searchFocused { PhoneModuleBar.clearance }
         }
@@ -1016,7 +1044,7 @@ struct PhoneInboxView: View {
     }
 
     private var addButton: some View {
-        PhoneCaptureButton(category: page.category ?? .idea, press: $capturePress,
+        PhoneCaptureButton(category: page.category ?? .idea, holdStart: $voiceHoldStart,
                            available: path.isEmpty && !showingMemo && !showingHome && !showingCategories && !showingPhoneVoice &&
                                creation == nil && rowAction == nil && insight == nil && !showingSync && !showingTrash && !showingWatchVoice,
                            record: { showingPhoneVoice = true }) {
@@ -1024,7 +1052,7 @@ struct PhoneInboxView: View {
             case .journal: break
             case .memo, .idea, .all, .task, .collection:
                 searchFocused = false
-                creation = scope
+                creation = EntryRequest(scope: scope)
             }
         }
         .id(page)
@@ -1082,11 +1110,11 @@ private struct PhoneCapturePress {
 
 /// Only this overlay and the pressed button animate. Neither participates in list layout.
 private struct PhoneVoiceHoldIndicator: View {
-    @Binding var press: PhoneCapturePress
+    let start: ContinuousClock.Instant?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        if let start = press.start {
+        if let start {
             TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
                 indicator(elapsed: start.duration(to: .now))
             }
@@ -1144,7 +1172,7 @@ private struct PhoneVoiceHoldIndicator: View {
 
 private struct PhoneCaptureButton: View {
     let category: CaptureCategory
-    @Binding var press: PhoneCapturePress
+    @Binding var holdStart: ContinuousClock.Instant?
     let available: Bool
     let record: () -> Void
     let create: () -> Void
@@ -1153,13 +1181,14 @@ private struct PhoneCaptureButton: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("phone.capture.holdHintSeen") private var hintSeen = false
     @State private var showTip = false
+    @State private var press = PhoneCapturePress()
     @GestureState private var touching = false
 
     private var enabled: Bool { available && scene == .active }
 
     var body: some View {
         ZStack {
-            if let start = press.start {
+            if let start = holdStart {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
                     appearance(elapsed: start.duration(to: .now), tip: false)
                 }
@@ -1193,25 +1222,34 @@ private struct PhoneCaptureButton: View {
                 }
             })
         .onChange(of: touching) { _, down in
-            if !down { press = PhoneCapturePress() }
+            if !down { resetPress() }
         }
         .onChange(of: enabled) { _, active in
             if !active { showTip = false; press.cancel() }
-            else if !touching { press = PhoneCapturePress() }
+            else if !touching { resetPress() }
         }
-        .onDisappear { press = PhoneCapturePress(); showTip = false }
+        .onDisappear { resetPress(); showTip = false }
         #if PHONE_INBOX_SNAPSHOTS
         .task {
             guard PhoneInboxSnapshots.scene == "holdDemo",
                   await PhoneInboxSnapshots.waitForDemo() else { return }
-            press.track(distance: 0)
+            holdStart = .now
             do { try await Task.sleep(for: PhoneCapturePress.holdTime) } catch { return }
-            press = PhoneCapturePress()
+            resetPress()
             PhoneInboxSnapshots.finishDemo()
         }
         #endif
         .task(id: press.start) {
-            guard let start = press.start else { return }
+            guard let start = press.start else {
+                if holdStart != nil { holdStart = nil }
+                return
+            }
+            // Keep a tap local. Neither the list nor the voice timelines need
+            // to run until this touch has crossed the hold threshold.
+            do { try await Task.sleep(until: start + PhoneCapturePress.tapLimit, clock: .continuous) }
+            catch { return }
+            guard enabled, touching, press.start == start, !Task.isCancelled else { return }
+            holdStart = start
             do { try await Task.sleep(until: start + PhoneCapturePress.holdTime, clock: .continuous) }
             catch { return }
             guard enabled, touching, press.start == start, !Task.isCancelled else { return }
@@ -1223,7 +1261,7 @@ private struct PhoneCaptureButton: View {
             // Let navigation draw first. Tapping never waits for this task.
             do { try await Task.sleep(for: .milliseconds(160)) } catch { return }
             guard !touching, !Task.isCancelled else { return }
-            PhoneMarkdownEditor.prepareBlankEditor()
+            PhoneMarkdownEditor.prepareBlankEditor(inset: PhoneEditorLayout.inset)
         }
         .task(id: enabled) {
             guard enabled, !hintSeen else { return }
@@ -1243,6 +1281,11 @@ private struct PhoneCaptureButton: View {
         .accessibilityAction(named: Text("语音录入")) { if enabled { beginVoice() } }
     }
 
+    private func resetPress() {
+        press = PhoneCapturePress()
+        if holdStart != nil { holdStart = nil }
+    }
+
     private func beginVoice() {
         hintSeen = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
@@ -1254,7 +1297,7 @@ private struct PhoneCaptureButton: View {
         let progress = min(1, max(0, elapsedTime / PhoneCapturePress.holdTime))
         let holding = elapsedTime >= PhoneCapturePress.tapLimit
         let morph = reduceMotion ? (holding ? 1.0 : 0.0) : min(1, max(0, (progress - 0.22) / 0.18))
-        let scale = reduceMotion ? 1 : 1 - 0.06 * min(1, progress * 9) + 0.13 * morph
+        let scale = reduceMotion ? 1 : (touching || holding ? 0.94 : 1) + 0.13 * morph
         return ZStack {
             Circle().fill(LinearGradient(colors: [PhonePalette.action, Color(red: 0.24, green: 0.38, blue: 0.91)],
                                          startPoint: .top, endPoint: .bottom))
@@ -2942,14 +2985,15 @@ private struct PhoneEntryDraftFile {
     }
 }
 
-/// Native sheet gestures keep the same live editor, insertion point and
-/// keyboard when switching between quick capture and full-height editing.
+/// Quick capture and diary sheets share one panel. Resizing keeps the same
+/// live editor, insertion point and keyboard.
 private struct PhoneEntryPanel<Content: View, Tools: View>: View {
     let saveLabel: String
     let canSave: Bool
     let save: () -> Void
     var contentHeight: CGFloat = 56
     var extraHeight: CGFloat = 0
+    var closeInline: (() -> Void)? = nil
     @ViewBuilder let content: () -> Content
     @ViewBuilder let tools: () -> Tools
     @State private var expanded = false
@@ -2958,11 +3002,11 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
     @ScaledMetric(relativeTo: .body) private var minimumHeight: CGFloat = 44
 
     // Reserve the handle's entire hit area above the first line of editable text.
-    private var topInset: CGFloat { typeSize.isAccessibilitySize ? 18 : 32 }
+    private var topInset: CGFloat { typeSize.isAccessibilitySize && closeInline == nil ? 18 : 32 }
 
-    private var compact: PresentationDetent {
+    private var compactHeight: CGFloat {
         let controls = topInset + 4 + 44 + 2
-        return .height(max(minimumHeight, min(192, contentHeight)) + controls + extraHeight)
+        return max(minimumHeight, min(192, contentHeight)) + controls + extraHeight
     }
 
     private func resize(_ full: Bool) {
@@ -2976,26 +3020,32 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
             .frame(maxWidth: .infinity)
             .frame(height: topInset)
             .contentShape(Rectangle())
-            .onTapGesture { resize(!expanded) }
+            .onTapGesture {
+                if typeSize.isAccessibilitySize { closeInline?() } else { resize(!expanded) }
+            }
             // Only a pull from the handle requests a collapse. A downward
             // scroll in the editor should still let the user review earlier lines.
             .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global).onEnded { drag in
                 let delta = drag.translation
-                if delta.height > 28, delta.height > abs(delta.width) * 1.4 { resize(false) }
+                if delta.height > 28, delta.height > abs(delta.width) * 1.4 {
+                    if expanded { resize(false) } else { closeInline?() }
+                }
             })
             .accessibilityElement()
-            .accessibilityLabel("输入区域")
+            .accessibilityLabel(typeSize.isAccessibilitySize ? "收起输入框" : "输入区域")
             .accessibilityIdentifier("phoneEntryHandle")
             .accessibilityValue(expanded ? "全屏" : "紧凑")
             .accessibilityAddTraits(.isButton)
-            .accessibilityAction { resize(!expanded) }
+            .accessibilityAction {
+                if typeSize.isAccessibilitySize { closeInline?() } else { resize(!expanded) }
+            }
             .accessibilityAdjustableAction { resize($0 == .increment) }
     }
 
     var body: some View {
-        let small = compact
+        let small = PresentationDetent.height(compactHeight)
         let fullSize = typeSize.isAccessibilitySize
-        VStack(spacing: 4) {
+        let panel = VStack(spacing: 4) {
             content()
             HStack(spacing: 0) {
                 ScrollView(.horizontal, showsIndicators: false) {
@@ -3024,27 +3074,44 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
             .padding(.leading, -10)
             .padding(.trailing, -5)
         }
-        .padding(.horizontal, 20)
+        .padding(.horizontal, PhoneEditorLayout.inset)
         .padding(.top, topInset)
         .padding(.bottom, 2)
         .overlay(alignment: .top) {
-            if !fullSize { handle }
+            if !fullSize || closeInline != nil { handle }
         }
         .contentShape(Rectangle())
         .simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .global).onEnded { gesture in
             let delta = gesture.translation
             if delta.height < -42, -delta.height > abs(delta.width) * 1.4 { resize(true) }
         })
-        .presentationContentInteraction(.scrolls)
-        .presentationDragIndicator(.hidden)
-        .presentationCornerRadius(22)
-        // Offering .large before the first swipe lets the keyboard automatically
-        // fill the screen on focus. Enable native downward resizing once expanded.
-        .presentationDetents(fullSize ? [.large] : expanded ? [small, .large] : [small], selection: Binding(
-            get: { fullSize || expanded ? .large : small },
-            set: { if !fullSize { expanded = $0 == .large } }
-        ))
-        .presentationBackground(PhonePalette.surface)
+        if let closeInline {
+            // Mount in the existing window. WebKit can focus on its first
+            // layout, without waiting for a presentation controller.
+            ZStack(alignment: .bottom) {
+                Color.black.opacity(0.18).ignoresSafeArea()
+                    .onTapGesture(perform: closeInline)
+                    .accessibilityHidden(true)
+                panel
+                    .frame(maxWidth: .infinity, maxHeight: expanded || fullSize ? .infinity : compactHeight)
+                    .background {
+                        UnevenRoundedRectangle(topLeadingRadius: 22, topTrailingRadius: 22)
+                            .fill(PhonePalette.surface).ignoresSafeArea(.container, edges: .bottom)
+                    }
+                    .padding(.top, 6)
+            }
+            .accessibilityAction(.escape, closeInline)
+        } else {
+            panel
+                .presentationContentInteraction(.scrolls)
+                .presentationDragIndicator(.hidden)
+                .presentationCornerRadius(22)
+                .presentationDetents(fullSize ? [.large] : expanded ? [small, .large] : [small], selection: Binding(
+                    get: { fullSize || expanded ? .large : small },
+                    set: { if !fullSize { expanded = $0 == .large } }
+                ))
+                .presentationBackground(PhonePalette.surface)
+        }
     }
 }
 
@@ -3053,14 +3120,16 @@ private struct PhoneNewEntry: View {
     let store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     let journal: JournalTaskDraft?
+    let close: (() -> Void)?
     let onSaved: (Capture) -> Void
 
     init(target: PhoneBrowseScope, store: CaptureStore, sync: CaptureFolderSync, journal: JournalTaskDraft? = nil,
-         onSaved: @escaping (Capture) -> Void) {
+         close: (() -> Void)? = nil, onSaved: @escaping (Capture) -> Void) {
         self.target = target
         self.store = store
         self.sync = sync
         self.journal = journal
+        self.close = close
         self.onSaved = onSaved
         // "明天" in last week's journal is not a deadline relative to today.
         _automatic = State(initialValue: journal == nil)
@@ -3077,6 +3146,7 @@ private struct PhoneNewEntry: View {
     @State private var showToken = false
     @State private var finished = false
     @State private var draftError = false
+    @State private var persistedDraft: Draft?
     @Environment(\.scenePhase) private var phase
 
     private struct Draft: Codable, Equatable {
@@ -3103,13 +3173,18 @@ private struct PhoneNewEntry: View {
 
     private func persist() {
         guard initialized, !finished, !files.isImporting else { return }
+        // Debounce, focus loss and sheet dismissal can all observe the same
+        // edit. Never repeat a successful disk write during the transition.
+        let pending = hasContent ? draft : nil
+        guard draftError || pending != persistedDraft || (pending == nil && files.includesImports) else { return }
         do {
-            if hasContent {
-                try draftFile.write(draft)
+            if let pending {
+                try draftFile.write(pending)
             } else {
                 try draftFile.clear()
                 if files.includesImports { files.discard() }
             }
+            persistedDraft = pending
             draftError = false
         } catch { draftError = true }
     }
@@ -3238,7 +3313,8 @@ private struct PhoneNewEntry: View {
 
     var body: some View {
         PhoneEntryPanel(saveLabel: "保存" + category.label, canSave: hasContent && !files.isImporting,
-                        save: save, contentHeight: text.isEmpty ? 44 : markdown.height, extraHeight: extraHeight) {
+                        save: save, contentHeight: text.isEmpty ? 44 : markdown.height, extraHeight: extraHeight,
+                        closeInline: close == nil ? nil : closeKeepingDraft) {
             PhoneMarkdownEditor(text: $text, session: markdown, isMemo: false,
                                 autoFocus: true, placeholder: prompt, compact: true,
                                 deadlineToken: match.map { String(text[$0.range]) },
@@ -3267,7 +3343,8 @@ private struct PhoneNewEntry: View {
             guard !initialized else { return }
             initialized = true
             topicID = target.item.flatMap { $0.smart == nil ? $0.id : nil }
-            if let saved = draftFile.load(Draft.self), !store.hasProcessed(saved.id) {
+            persistedDraft = draftFile.load(Draft.self)
+            if let saved = persistedDraft, !store.hasProcessed(saved.id) {
                 entryID = saved.id
                 text = saved.text
                 topicID = topics.first { $0.id == saved.topic }?.id
@@ -3289,6 +3366,13 @@ private struct PhoneNewEntry: View {
             do { try await Task.sleep(for: .milliseconds(280)) } catch { return }
             persist()
         }
+        // Never compete with first focus or active typing for the main thread.
+        .task(id: markdown.focused && phase == .active ? draft : nil) {
+            guard markdown.focused, phase == .active else { return }
+            do { try await Task.sleep(for: .milliseconds(500)) } catch { return }
+            guard !finished, !saving, !Task.isCancelled else { return }
+            PhoneMarkdownEditor.prepareBlankEditor(inset: PhoneEditorLayout.inset)
+        }
         .onChange(of: phase) { _, next in if next != .active { persist() } }
         .onChange(of: markdown.focused) { _, focused in if !focused { persist() } }
         .onDisappear { persist() }
@@ -3306,6 +3390,20 @@ private struct PhoneNewEntry: View {
             }
         }
         .alert("保存失败，内容已保留，请重试", isPresented: $failed) { Button("好") {} }
+    }
+
+    private func closeKeepingDraft() {
+        guard let close, !saving, !finished, !files.isImporting else { return }
+        saving = true
+        markdown.flush { ready in
+            saving = false
+            guard ready else { failed = true; return }
+            persist()
+            guard !draftError else { return }
+            finished = true
+            markdown.dismissKeyboard()
+            close()
+        }
     }
 
     private func save() {
@@ -3339,7 +3437,12 @@ private struct PhoneNewEntry: View {
         }
         files.finish(keeping: record.attachment)
         onSaved(record)
-        dismiss()
+        if let close {
+            markdown.dismissKeyboard()
+            close()
+        } else {
+            dismiss()
+        }
     }
 }
 

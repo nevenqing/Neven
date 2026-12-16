@@ -340,10 +340,10 @@ private extension PhoneInboxView {
             insight = scope.insightRequest(records: store.records, terms: [])
             try? await Task.sleep(for: .milliseconds(800))
         case "drawer": setCategories(open: true)
-        case "new", "quickNote", "quickTask", "quickCollection": creation = scope
+        case "new", "quickNote", "quickTask", "quickCollection": creation = EntryRequest(scope: scope)
         case "entryAttachment":
             try! PhoneNewEntry.seedAttachmentDraft(directory: store.localDirectory, scope: scope.key)
-            creation = scope
+            creation = EntryRequest(scope: scope)
         case "search": toggleSearch()
         case "schedule":
             if let first = store.records.first(where: { $0.category == .task && $0.taskRecurrence != nil }) {
