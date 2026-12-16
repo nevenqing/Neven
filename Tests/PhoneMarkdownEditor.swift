@@ -194,6 +194,33 @@ private struct TestEditor: View {
             }
             session.dismissKeyboard()
             try await wait("Keyboard dismissal") { !session.focused && !hasFocus(web) }
+            if mode == "compact" {
+                // Simulate a page that cannot accept the first focus request.
+                // There must be no second tap, even with an existing draft.
+                let draft = text
+                keyboardShown = false
+                func missFirstRequest() async throws {
+                    try await js("note.inert = true; window.missedFocus = false; note.focus = () => { window.missedFocus = true; };")
+                    session.focus()
+                    try await wait("No focus attempt") { try await js("return String(window.missedFocus)") == "true" }
+                }
+                try await missFirstRequest()
+                try await js("delete note.focus; note.inert = false")
+                try await wait("Missed request left quick entry without input") {
+                    session.focused && hasFocus(web) && (!keyboardOnLaunch || keyboardShown)
+                }
+                try await js("check(document.activeElement === note, 'focus recovery not exercised')")
+                try await flush(draft)
+                session.dismissKeyboard()
+                try await wait("Dismiss after recovery") { !session.focused && !hasFocus(web) }
+
+                // Closing while the page is unavailable must cancel the retry.
+                try await missFirstRequest()
+                session.dismissKeyboard()
+                try await js("delete note.focus; note.inert = false")
+                try await Task.sleep(for: .milliseconds(550))
+                if session.focused || hasFocus(web) { throw Failure(message: "Cancelled focus reopened keyboard") }
+            }
             session.focus()
             try await wait("Refocus") { session.focused && hasFocus(web) }
             return "PASS \(mode) \(size), autofocus, keyboardDidShow=\(keyboardOnLaunch), paste, dismiss and refocus"

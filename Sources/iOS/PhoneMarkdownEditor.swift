@@ -53,6 +53,24 @@ private final class PhoneEditorWebView: WKWebView, WKNavigationDelegate {
         }
     }
     override var inputAccessoryView: UIView? { nil }
+    var readyForInput: Bool {
+        guard let window, window.isKeyWindow, window.windowScene?.activationState == .foregroundActive else { return false }
+        return hasViewport && !bounds.isEmpty
+    }
+
+    var hasInputFocus: Bool {
+        // WebKit can put its content view, rather than the outer view, in the responder chain.
+        func focused(_ view: UIView) -> Bool {
+            view.isFirstResponder || view.subviews.contains(where: focused)
+        }
+        return focused(self)
+    }
+
+    func requestInput(focusDocument: Bool) {
+        _ = becomeFirstResponder()
+        if focusDocument { evaluateJavaScript("if (!composing.active) focusPhone()") }
+    }
+
     override func didMoveToWindow() {
         super.didMoveToWindow()
         hasViewport = false
@@ -160,6 +178,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     }
 
     static func dismantleUIView(_ view: WKWebView, coordinator: Coordinator) {
+        coordinator.cancelPendingFocus()
         coordinator.loaded = false
         coordinator.webView = nil
         (view as? PhoneEditorWebView)?.onFirstLayout = nil
@@ -178,6 +197,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         private var highlighted: String?
         private var typeSize: DynamicTypeSize?
         private var focusRequested: Bool
+        private var focusRecovery: Task<Void, Never>?
         private var queuedFormat: String?
         private var caret: CGFloat?
         private var session: PhoneMarkdownSession { parent.session }
@@ -185,6 +205,12 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         init(_ parent: PhoneMarkdownEditor) {
             self.parent = parent
             focusRequested = parent.autoFocus
+            super.init()
+            if parent.compact {
+                for name in [UIWindow.didBecomeKeyNotification, UIScene.didActivateNotification] {
+                    NotificationCenter.default.addObserver(self, selector: #selector(windowReady(_:)), name: name, object: nil)
+                }
+            }
         }
 
         func webView(_ webView: WKWebView, decidePolicyFor action: WKNavigationAction,
@@ -206,6 +232,8 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         }
 
         func webViewWebContentProcessDidTerminate(_ webView: WKWebView) {
+            focusRecovery?.cancel()
+            focusRecovery = nil
             loaded = false
             displayed = nil
             typeSize = nil
@@ -253,17 +281,41 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
             focusIfReady()
         }
 
+        @objc private func windowReady(_ notification: Notification) {
+            focusIfReady()
+        }
+
         func focusIfReady() {
             // A preloaded page can finish loading while its frame is still zero.
             guard focusRequested, loaded, let webView = webView as? PhoneEditorWebView,
                   webView.hasViewport, !webView.bounds.isEmpty else { return }
-            focusRequested = false
-            _ = webView.becomeFirstResponder()
-            webView.evaluateJavaScript("focusPhone()")
+            guard parent.compact else {
+                focusRequested = false
+                webView.requestInput(focusDocument: true)
+                return
+            }
+            guard webView.readyForInput, focusRecovery == nil else { return }
+            // Leave the layout pass before requesting the keyboard. A successful
+            // native request alone doesn't mean the editable DOM took focus.
+            focusRecovery = Task { @MainActor [weak self, weak webView] in
+                defer { if !Task.isCancelled { self?.focusRecovery = nil } }
+                for delay in [0, 100, 240] {
+                    if delay > 0 {
+                        do { try await Task.sleep(for: .milliseconds(delay)) } catch { return }
+                    }
+                    guard !Task.isCancelled, let self, let webView, self.focusRequested,
+                          self.loaded, self.webView === webView, webView.readyForInput else { return }
+                    if self.session.focused && webView.hasInputFocus { break }
+                    webView.requestInput(focusDocument: !self.session.focused)
+                }
+                self?.focusRequested = false
+            }
         }
 
         func cancelPendingFocus() {
             focusRequested = false
+            focusRecovery?.cancel()
+            focusRecovery = nil
         }
 
         func dismissKeyboard() {
@@ -323,6 +375,9 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
                 if let token = body["token"] as? String, token == parent.deadlineToken { parent.onDeadlineTap?() }
             case "focus":
                 let active = body["focused"] as? Bool == true
+                if parent.compact && (!active || (webView as? PhoneEditorWebView)?.hasInputFocus == true) {
+                    cancelPendingFocus()
+                }
                 if active && !session.focused { parent.onBeginEditing() }
                 if session.focused != active { session.focused = active }
                 if !active { caret = nil }

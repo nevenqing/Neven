@@ -182,6 +182,26 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  func testEntryAfterForeground() {
+    start("notes")
+    let keyboard = app.keyboards.firstMatch
+    _ = openEntryFromCenter()
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+    tapOutsideEntry()
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4))
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+    app.activate()
+    _ = openEntryFromCenter()
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
+    // Never tap the text area. The first keystroke must reach the new editor.
+    app.typeText("7")
+    let input = app.webViews["phoneNewRecordText"].firstMatch
+    XCTAssertTrue(input.staticTexts["7"].firstMatch.waitForExistence(timeout: 4))
+    tapOutsideEntry()
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4))
+  }
+
   func testEntryReopen() {
     start("tasks")
     let plus = node("phoneNewRecord")

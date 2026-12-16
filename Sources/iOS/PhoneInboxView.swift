@@ -3446,6 +3446,7 @@ private struct PhoneNewEntry: View {
 
     private func closeKeepingDraft() {
         guard let close, !saving, !finished, !files.isImporting else { return }
+        markdown.cancelPendingFocus()
         saving = true
         markdown.flush { ready in
             saving = false
@@ -3460,6 +3461,7 @@ private struct PhoneNewEntry: View {
 
     private func save() {
         guard !saving else { return }
+        markdown.cancelPendingFocus()
         saving = true
         markdown.flush { ready in
             saving = false
