@@ -177,6 +177,11 @@ private struct TestEditor: View {
         if autoFocus {
             try await js(#"""
                 check(document.activeElement === note && !currentMarkdown(), 'autofocus lost');
+                if (memo) {
+                    const title = getComputedStyle(note.firstElementChild);
+                    check(title.fontWeight === '600' && !title.fontFamily.includes('Songti') &&
+                          title.fontSize === title.getPropertyValue('--title-size').trim(), 'memo title style');
+                }
                 const paste = new Event('paste', {bubbles:true, cancelable:true});
                 Object.defineProperty(paste, 'clipboardData', {value: {getData: () => fixture}});
                 note.dispatchEvent(paste);
@@ -197,6 +202,9 @@ private struct TestEditor: View {
         let saved = try await js(#"""
             check(currentMarkdown() === fixture, 'initial source changed');
             check(matchMedia('(prefers-color-scheme: dark)').matches === !memo, 'wrong appearance');
+            const css = getComputedStyle(note);
+            const em = parseFloat(getComputedStyle(document.documentElement).fontSize);
+            check(Math.abs(parseFloat(css.lineHeight) / em - 1.55) < .01, 'inconsistent body line height');
             const cell = verify(note, '点击直接录音');
             note.focus();
             getSelection().selectAllChildren(cell);

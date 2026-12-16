@@ -518,11 +518,43 @@ import XCTest
     XCTAssertEqual(today.frame.minY, old, accuracy: 4)
   }
 
+  func testUnifiedEditorBar() {
+    var positions: [CGFloat] = []
+    for scene in ["detail", "memo", "bookmarkDetail"] {
+      start(scene)
+      let prefix = scene == "memo" ? "phoneMemo" : "phoneRecord"
+      let ids = [prefix + "Format", prefix + "List", prefix + "Table", "phoneAddAttachment", "phoneEditorTopic"]
+      verify(scene == "detail" ? "phoneEditTaskDate" : "phoneEditorTimestamp")
+      for id in ids { verify(id) }
+      let centers = ids.map { node($0).frame.midX }
+      XCTAssertEqual(centers.sorted(), centers)
+      if positions.isEmpty { positions = centers }
+      for index in 0..<4 {
+        XCTAssertEqual(positions[index], centers[index], accuracy: 2, scene)
+        XCTAssertGreaterThanOrEqual(node(ids[index]).frame.height, 43)
+      }
+      touch(prefix + "Table")
+      XCTAssertTrue(app.webViews.firstMatch.descendants(matching: .any)
+                    .matching(NSPredicate(format: "label CONTAINS '列 1'")).firstMatch.waitForExistence(timeout: 5), scene)
+      XCTAssertTrue(node("phoneEditorTopic").isHittable)
+      app.terminate()
+    }
+  }
+
+  func testDetailTopic() {
+    start("detail")
+    touch("phoneEditorTopic")
+    touch("phoneMove-work")
+    XCTAssertTrue(node("phoneEditorTopic").wait(for: \.isHittable, toEqual: true, timeout: 4))
+    XCTAssertTrue(String(describing: node("phoneEditorTopic").value).contains("工作"))
+    touch("phoneEditTaskDate")
+    verify("phoneDueTime")
+  }
+
   func testTopic() {
     start("notes")
     app.buttons.matching(NSPredicate(format: "label CONTAINS '花市随想'")).firstMatch.tap()
-    touch("phoneMemoClassify")
-    touch("移至主题")
+    touch("phoneEditorTopic")
     touch("phoneMove-design")
     touch("phoneMemoBrowse")
     let moved = verifyRow("花市随想")

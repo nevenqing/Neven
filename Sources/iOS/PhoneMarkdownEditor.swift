@@ -215,15 +215,16 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
                 let replace = displayed != value
                 typeSize = parent.dynamicTypeSize
                 let font = UIFont.preferredFont(forTextStyle: .body, compatibleWith: webView.traitCollection)
+                let title = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: webView.traitCollection)
                 displayed = value
                 highlighted = parent.deadlineToken
                 // One initial layout, with the draft and date highlight already in place.
                 webView.callAsyncJavaScript("""
-                    configurePhone(scrolls, hint, size, compact);
+                    configurePhone(scrolls, hint, size, compact, titleSize);
                     if (replace) setMarkdown(value, memo, -1);
                     if (compact) markDeadline(token);
                     measurePhone();
-                    """, arguments: ["scrolls": parent.scrolls, "hint": parent.placeholder, "size": font.pointSize,
+                    """, arguments: ["scrolls": parent.scrolls, "hint": parent.placeholder, "size": font.pointSize, "titleSize": title.pointSize,
                                      "value": value, "replace": replace, "memo": parent.isMemo,
                                      "compact": parent.compact, "token": highlighted ?? ""],
                     in: nil, in: .page, completionHandler: nil)
@@ -373,10 +374,12 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         content:attr(data-placeholder); position:absolute; inset:3px 0 auto;
         pointer-events:none; color:var(--muted); opacity:.72;
       }
-      #note[data-memo] { font-size:1rem; line-height:1.68; padding:8px 0 32px; }
-      #note[data-memo] h2 { font-size:1.12rem; }
-      #note[data-memo] blockquote { font-size:1rem; }
-      #note[data-memo] > :is(p, div:not(.md-table), h1):first-child { font-size:1.33rem; }
+      #note[data-memo] { padding:0 0 32px; }
+      #note[data-memo] > :is(p, div:not(.md-table), h1):first-child {
+        font:600 var(--title-size, 1.29rem)/1.22 -apple-system, BlinkMacSystemFont, sans-serif;
+        padding:8px 0;
+        margin:0 0 11px;
+      }
       #note[data-memo] > p:first-child:has(> br:only-child):not(:has(+ *))::before { content:attr(data-placeholder); }
       body.inline, body.inline #note { height:auto; min-height:44px; }
       body.inline #raw { min-height:140px; overflow:hidden; }
@@ -465,11 +468,12 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         }
       }
     });
-    function configurePhone(scrolls, hint, size, compact) {
+    function configurePhone(scrolls, hint, size, compact, titleSize) {
       lastLayout = undefined;
       document.documentElement.classList.toggle("quick-entry", compact);
       document.body.classList.toggle("inline", !scrolls);
       document.documentElement.style.fontSize = size + "px";
+      document.documentElement.style.setProperty("--title-size", titleSize + "px");
       noteInput.dataset.placeholder = hint;
       rawInput.placeholder = hint;
     }

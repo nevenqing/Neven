@@ -40,21 +40,8 @@ enum MarkdownEditorPage {
         }
         """
     #else
-    private static let documentStyles = """
-        #note[data-memo] { font-size: 16px; line-height: 1.82; letter-spacing: .01em; }
-        #note[data-memo] > p {margin-bottom: .95em}
-        #note[data-memo] h2 { font-size: 18px; font-weight: 600; margin: 1.25em 0 .36em }
-        #note[data-memo] ul {margin:5px 0 13px}
-        #note[data-memo] li {padding-left:3px; margin:2px 0}
-        #note[data-memo] li::marker {color:var(--muted);font-size:13px}
-        #note[data-memo] blockquote {border-left:2px solid var(--accent); margin:1.35em 0;padding:0 16px;color:var(--muted);font-family:Georgia,"Songti SC",serif;font-size:17px}
-        #note[data-memo] > :is(p, div:not(.md-table), h1):first-child {
-          font-family:Georgia,"Songti SC",serif; font-size: 29px;letter-spacing:0;
-          line-height: 1.3;
-          font-weight: 650;
-          margin-bottom: .76em;
-        }
-        """
+    // The phone bridge injects Dynamic Type metrics for its native title style.
+    private static let documentStyles = ""
     #endif
 
     static let editorPage = #"""

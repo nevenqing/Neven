@@ -113,7 +113,7 @@ struct PhoneInboxSnapshots: App {
         let prefs = UserDefaults.standard
         let scene = Self.scene
         prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
-        let page: CaptureCategory = ["notes", "emptyNote", "memo", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
+        let page: CaptureCategory = ["notes", "emptyNote", "memo", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "bookmarkDetail", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
         prefs.set(page.rawValue, forKey: "phone.workspace.page")
         if scene == "journalTabs" {
             prefs.set("idea,collection,task,journal", forKey: "phone.workspace.moduleOrder")
@@ -200,7 +200,8 @@ struct PhoneInboxSnapshots: App {
             precondition(store.importRecords([note]) == 1)
             if scene == "memo" && i == 2 { prefs.set(note.id.uuidString, forKey: "phone.workspace.detail") }
         }
-        _ = store.add("周末阅读", kindOverride: .article, formattedBody: ("城市建筑手绘地图", "周末沿着河边慢慢走"))
+        let bookmark = store.add("周末阅读", kindOverride: .article, formattedBody: ("城市建筑手绘地图", "周末沿着河边慢慢走"))
+        if scene == "bookmarkDetail" { prefs.set(bookmark?.id.uuidString, forKey: "phone.workspace.detail") }
         _ = store.add("灵感", kindOverride: .article, formattedBody: ("色彩与版式", "用层级与留白组织信息"))
         _ = store.add("阅读", link: URL(string: "https://example.org/reading"), kindOverride: .article,
                       formattedBody: ("本月书单", "设计、旅行与摄影"))
@@ -330,7 +331,7 @@ private extension PhoneInboxView {
             }
         default: break
         }
-        if ["memo", "detail", "new", "quickNote", "quickTask", "quickCollection"].contains(scene) {
+        if ["memo", "detail", "bookmarkDetail", "new", "quickNote", "quickTask", "quickCollection"].contains(scene) {
             // Cold WebKit startup on the simulator can take several seconds.
             for _ in 0..<80 {
                 let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)

@@ -2,7 +2,7 @@
 set -euo pipefail
 cd "${0:A:h:h}"
 device=${1:?Pass the UDID of a test iPhone simulator}
-out=build/phone-md/qa
+out="${SNAPSHOT_OUT:-build/phone-md/qa}"
 app="$out/PhoneMarkdownTest.app"
 bundle="org.suishouji.tests.markdown-$(uuidgen)"
 mkdir -p "$app" "$out/ModuleCache"

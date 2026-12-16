@@ -56,7 +56,7 @@ PY
 for style in "${styles[@]}"; do
     for scene in "${scenes[@]}"; do
         case "$scene" in
-            (journal|journalCalendar|journalDetail|journalDrawer|journalFilter|journalComposer|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|new|quickNote|quickTask|quickCollection|detail|memo|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
+            (journal|journalCalendar|journalDetail|journalDrawer|journalFilter|journalComposer|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
         if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then

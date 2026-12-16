@@ -221,8 +221,22 @@ struct PhoneMemoView: View {
     }
 
     var body: some View {
+        NavigationStack {
+            editor
+                .navigationTitle("笔记")
+                .navigationBarTitleDisplayMode(.inline)
+                .toolbar { header }
+                .safeAreaInset(edge: .bottom, spacing: 0) { toolbar.disabled(saving) }
+        }
+        .simultaneousGesture(DragGesture(minimumDistance: 24).onEnded { drag in
+            guard drag.startLocation.x <= 16, drag.translation.width >= 55,
+                  drag.translation.width > abs(drag.translation.height) * 1.5 else { return }
+            saveAndPerform { leave(toMemoList: false) }
+        })
+    }
+
+    private var editor: some View {
         VStack(spacing: 0) {
-            header.disabled(saving)
             PhoneMarkdownEditor(
                 text: Binding(
                     get: { memo.text },
@@ -236,15 +250,15 @@ struct PhoneMemoView: View {
                 session: input, isMemo: true, autoFocus: autoFocus, placeholder: "写点什么…"
             )
             .id(memo.id)
-            .padding(.horizontal, 20)
-            .padding(.top, 6)
+            .padding(.horizontal, PhoneEditorLayout.inset)
+            .padding(.top, PhoneEditorLayout.top)
 
             if let attachment = attachments.attachment {
                 PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
                                        editing: true, busy: saving || attachments.isImporting) {
                     attachments.remove(at: $0)
                 }
-                .padding(.horizontal, 16)
+                .padding(.horizontal, PhoneEditorLayout.inset)
                 .padding(.vertical, 4)
             }
             if let failure = failure ?? attachments.failure {
@@ -267,7 +281,6 @@ struct PhoneMemoView: View {
                 .padding(.horizontal, 12)
                 .padding(.bottom, 4)
             }
-            toolbar.disabled(saving)
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(PhonePalette.surface, ignoresSafeAreaEdges: .all)
@@ -321,72 +334,32 @@ struct PhoneMemoView: View {
         }
     }
 
-    private var header: some View {
-        HStack {
+    @ToolbarContentBuilder
+    private var header: some ToolbarContent {
+        ToolbarItem(placement: .topBarLeading) {
             Button {
                 saveAndPerform { leave(toMemoList: false) }
             } label: {
-                Image(systemName: "chevron.backward")
-                    .font(.system(size: 18, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .phoneEditorChrome(Circle())
-                    .contentShape(Circle())
+                Label("返回列表", systemImage: "chevron.backward").labelStyle(.iconOnly)
             }
-            .accessibilityLabel("返回列表")
+            .tint(PhonePalette.ink)
             .accessibilityIdentifier("phoneMemoBrowse")
-            .disabled(attachments.isImporting)
-            Spacer()
-            ViewThatFits(in: .horizontal) {
-                Text(memo.updatedAt, format: .dateTime.year().month().day().hour().minute()).fixedSize()
-                Text(memo.updatedAt, format: .dateTime.month().day().hour().minute()).fixedSize()
-                Text(memo.updatedAt, format: .dateTime.month().day()).lineLimit(1)
-            }
-            .font(.footnote)
-            .monospacedDigit()
-            .foregroundStyle(PhonePalette.secondaryText)
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel("笔记修改时间")
-            .accessibilityValue(Text(memo.updatedAt, format: .dateTime.year().month().day().hour().minute()))
-            Spacer()
-            Button {
-                saveAndPerform {
-                    var next = PhoneMemo()
-                    next.initialTopic = initialTopic
-                    load(next)
-                    savedConversion = nil
-                }
-            } label: {
-                Image(systemName: "square.and.pencil")
-                    .font(.system(size: 18))
-                    .frame(width: 44, height: 44)
-                    .phoneEditorChrome(Circle())
-                    .contentShape(Circle())
-            }
-            .accessibilityLabel("保存并新建笔记")
-            .accessibilityIdentifier("phoneMemoNext")
-            .disabled(attachments.isImporting || memo.isEmpty)
+            .disabled(saving || attachments.isImporting)
         }
-        .buttonStyle(.plain)
-        .foregroundStyle(.primary)
-        .padding(.horizontal, 16)
-        .padding(.vertical, 4)
-    }
-
-    private var toolbar: some View {
-        HStack(spacing: 2) {
-            PhoneEditorTools(session: input, identifier: "phoneMemo", prepare: {})
-                .tint(.primary)
-            PhoneAttachmentButton(draft: attachments, directory: store.localDirectory, iconOnly: true, allowsCamera: true,
-                                  prepare: { input.dismissKeyboard() }, resumeEditing: { input.focus() })
-                .tint(.primary)
-            Spacer(minLength: 2)
+        ToolbarItem(placement: .principal) {
+            PhoneEditorTimestamp(date: memo.updatedAt)
+        }
+        ToolbarItem(placement: .primaryAction) {
             Menu {
-                Button("移至主题", systemImage: "folder") {
+                Button("保存并新建笔记", systemImage: "square.and.pencil") {
                     saveAndPerform {
-                        input.dismissKeyboard()
-                        moveTarget = store.records.first { $0.id == memo.id && $0.category == .idea }
+                        var next = PhoneMemo()
+                        next.initialTopic = initialTopic
+                        load(next)
+                        savedConversion = nil
                     }
                 }
+                .accessibilityIdentifier("phoneMemoNext")
                 Divider()
                 ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { category in
                     Button {
@@ -394,23 +367,25 @@ struct PhoneMemoView: View {
                     } label: { category.moduleGlyph.label("转为" + category.label) }
                 }
             } label: {
-                Image(systemName: "ellipsis")
-                    .font(.system(size: 18, weight: .medium))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                Label("更多操作", systemImage: "ellipsis")
             }
-            .disabled(memo.isEmpty || attachments.isImporting)
-            .accessibilityLabel("更多操作")
+            .tint(PhonePalette.ink)
+            .disabled(saving || attachments.isImporting || memo.isEmpty)
             .accessibilityIdentifier("phoneMemoClassify")
-            if input.focused {
-                PhoneKeyboardDismissButton(action: input.dismissKeyboard)
-            }
         }
-        .padding(.horizontal, 7)
-        .padding(.vertical, 3)
-        .phoneEditorChrome(Capsule())
-        .padding(.horizontal, 12)
-        .padding(.vertical, 6)
+    }
+
+    private var toolbar: some View {
+        PhoneEditorBar(session: input, attachments: attachments, directory: store.localDirectory,
+                       category: .idea, record: store.records.first { $0.id == memo.id },
+                       catalog: sync.browseCatalog, initialTopic: memo.initialTopic, canMove: !memo.isEmpty,
+                       prepareFormat: {}, prepareAttachment: input.dismissKeyboard, resume: input.focus,
+                       move: {
+            saveAndPerform {
+                input.dismissKeyboard()
+                moveTarget = store.records.first { $0.id == memo.id && $0.category == .idea }
+            }
+        }, dismissKeyboard: input.dismissKeyboard)
     }
 
     private func load(_ entry: PhoneMemo) {
