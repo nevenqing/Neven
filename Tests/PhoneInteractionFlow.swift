@@ -204,6 +204,47 @@ import XCTest
     tapOutsideEntry()
   }
 
+  func testEntryReopenPasteHeldDelete() {
+    let sample = String(repeating: "今天天气不错我们一起去公园散步吧", count: 3)
+    app.launchEnvironment["ENTRY_PASTE_SAMPLE"] = sample
+    start("notes")
+    let keyboard = app.keyboards.firstMatch
+    let web = app.webViews["phoneNewRecordText"].firstMatch
+    let field = web.textViews.firstMatch
+    let save = node("phoneSaveNewRecord")
+    let key = keyboard.keys["delete"].firstMatch
+
+    _ = openEntryFromCenter()
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 8))
+    tapOutsideEntry()
+    XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
+    _ = openEntryFromCenter()
+    XCTAssertTrue(key.waitForExistence(timeout: 8))
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    XCTAssertFalse(save.isEnabled)
+
+    // Paste is the first edit in the reopened editor. Do not send a single
+    // backspace or tap the caret before testing the physical key hold.
+    web.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.32)).press(forDuration: 0.9)
+    let paste = app.descendants(matching: .any).matching(NSPredicate(
+      format: "identifier == 'com.apple.menu.standard-paste' OR label == '粘贴' OR label == 'Paste'"
+    )).firstMatch
+    XCTAssertTrue(paste.waitForExistence(timeout: 4), app.debugDescription)
+    paste.tap()
+
+    for source in ["paste", "type"] {
+      if source == "type" { app.typeText(sample) }
+      let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", sample), object: field)
+      XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed, source)
+      XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 3))
+      key.press(forDuration: 4.8)
+      XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 3),
+                    "\(source) left \(String(describing: field.value))")
+      XCTAssertTrue(keyboard.exists, source)
+    }
+    tapOutsideEntry()
+  }
+
   func testEntryAfterForeground() {
     start("notes")
     let keyboard = app.keyboards.firstMatch

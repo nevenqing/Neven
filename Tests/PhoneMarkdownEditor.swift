@@ -157,6 +157,23 @@ private struct TestEditor: View {
         if mode == "compact" {
             try await js("document.execCommand('selectAll'); document.execCommand('delete')")
             try await wait("date highlight not cleared") { try await js("return String(!CSS.highlights.has('deadline'))") == "true" }
+            try await js(#"""
+                const sample = "明天一起去公园散步。";
+                check(plainPhonePaste(sample, renderMarkdown(sample)), 'plain paragraph routed through HTML');
+                for (const special of ["**强调**", "正文\n换行", "## 标题", "- 列表", "https://example.com", "\x60代码\x60"]) {
+                  check(!plainPhonePaste(special, renderMarkdown(special)), 'Markdown formatting dropped: ' + special);
+                }
+                const paste = new Event('paste', {bubbles:true, cancelable:true});
+                Object.defineProperty(paste, 'clipboardData', {value:{
+                  types:['text/plain','text/html'], files:[],
+                  getData:type => type === 'text/plain' ? sample : '<b>其他内容</b>'
+                }});
+                note.dispatchEvent(paste);
+                check(paste.defaultPrevented && currentMarkdown() === sample, 'mixed paste changed plain text');
+                const cursor = currentNoteSelection();
+                check(cursor?.isCollapsed && cursor.anchorOffset === sample.length, 'paste moved insertion point');
+                check(document.execCommand('undo') && !currentMarkdown(), 'paste undo lost');
+                """#)
             // Use WebKit's edit commands so the input bridge receives every
             // character in one burst, independently of simulator key timing.
             let rapid = try await js("""
@@ -186,6 +203,23 @@ private struct TestEditor: View {
                 }
                 const repeat = {key:"Backspace", repeat:true};
                 check(canRepeatBackspace(repeat), "prose cannot accelerate");
+                const character = "deleteContentBackward", word = "deleteWordBackward";
+                check(deleteStep(null, character, 0) === "native", "single tap accelerated");
+                let press;
+                for (let i = 1; i <= 20; i++) {
+                  press = nextBackspace(press, i * 100);
+                  check(deleteStep(press, character, i * 100) === "native", "premature acceleration");
+                }
+                press = nextBackspace(press, 2100);
+                check(deleteStep(press, character, 2100) === "chunk", "character-only repeat failed");
+                check(deleteStep(nextBackspace(press, 2900), character, 2900) === "native", "stale repeat");
+                check(deleteStep(press, word, 2101) === "chunk", "word repeat failed");
+                press.handled = word; press.at = 2101;
+                check(deleteStep(press, word, 2102) === "twin", "duplicate word deletion");
+                check(deleteStep(press, word, 2300) === "native", "later native word deletion blocked");
+                heldBackspace = press;
+                note.dispatchEvent(new KeyboardEvent("keyup",{key:"Backspace"}));
+                check(heldBackspace === null, "repeat survived key up");
                 for (const flag of [{repeat:false}, {altKey:true}, {metaKey:true}, {isComposing:true}]) {
                   check(!canRepeatBackspace({...repeat,...flag}), "normal key accelerated");
                 }

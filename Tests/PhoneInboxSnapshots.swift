@@ -374,6 +374,12 @@ private extension PhoneInboxView {
         if scene == "recap" { selections = [.idea: InboxSmartFilter.memoWeek.rawValue] }
         if scene == "priority" { selections = [.task: InboxSmartFilter.taskToday.rawValue] }
         try? await Task.sleep(for: .milliseconds(250))
+        // Seed only the simulator's local pasteboard. The UI test must still
+        // long-press and use the system Paste menu on the empty editor.
+        if let sample = ProcessInfo.processInfo.environment["ENTRY_PASTE_SAMPLE"] {
+            UIPasteboard.general.setItems([["public.utf8-plain-text": sample]],
+                                          options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
+        }
         switch scene {
         case "filing", "recap", "priority", "knowledge":
             insight = scope.insightRequest(records: store.records, terms: [])

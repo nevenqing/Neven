@@ -542,33 +542,48 @@ enum MarkdownEditorPage {
       event.clipboardData.setData("text/plain", markdown);
       event.preventDefault();
     });
+    // Keep an ordinary phone paste in the keyboard's own editing transaction.
+    // A clipboard may also contain rich content, even when it looks like text.
+    // Never let WebKit import that markup into the note.
+    function plainPhonePaste(text, blocks) {
+      if (!window.phoneMarkdown || /[\r\n]/.test(text) || blocks?.childNodes.length !== 1) return false;
+      const p = blocks.firstChild;
+      return p.nodeName === "P" && !p.childElementCount && p.textContent === text;
+    }
     noteInput.addEventListener("paste", event => {
-      event.preventDefault();
       if (!window.phoneMarkdown && event.isTrusted && event.clipboardData?.files.length) {
+        event.preventDefault();
         window.webkit.messageHandlers.taskMarkdown.postMessage({action: "paste"});
         return;
       }
       const text = event.clipboardData?.getData("text/plain") ?? "";
-      if (text) {
-        const selection = currentNoteSelection();
-        const target = elementAt(selection?.anchorNode);
-        const inside = selector => {
-          const start = target?.closest(selector);
-          return start && start === elementAt(selection?.focusNode)?.closest(selector);
-        };
-        if (inside("pre,code")) document.execCommand("insertText", false, text);
-        else if (inside("td,th")) insertNoteMarkup(markdownInline(text));
-        else {
-          const empty = !noteInput.textContent && !noteInput.querySelector("table,hr,pre,li");
-          let blocks;
-          try { blocks = renderMarkdown(text, noteInput.hasAttribute("data-memo") && empty); }
-          catch { /* Retain pasted text verbatim if parsing fails. */ }
-          if (!blocks?.childNodes.length) document.execCommand("insertText", false, text);
-          else if (!/[\r\n]/.test(text) && blocks.firstChild?.matches("p")) insertNoteMarkup(markdownInline(text));
-          else insertNoteMarkup(blocks);
+      if (!text) { event.preventDefault(); return; }
+      const selection = currentNoteSelection();
+      const target = elementAt(selection?.anchorNode);
+      const inside = selector => {
+        const start = target?.closest(selector);
+        return start && start === elementAt(selection?.focusNode)?.closest(selector);
+      };
+      const code = inside("pre,code"), cell = !code && inside("td,th");
+      let blocks;
+      if (!code && !cell) {
+        const empty = !noteInput.textContent && !noteInput.querySelector("table,hr,pre,li");
+        try { blocks = renderMarkdown(text, noteInput.hasAttribute("data-memo") && empty); }
+        catch { /* Retain pasted text verbatim if parsing fails. */ }
+        if (plainPhonePaste(text, blocks) && event.isTrusted && !composing.active && selection?.isCollapsed &&
+            event.clipboardData.types.length === 1 && event.clipboardData.types[0] === "text/plain" &&
+            !event.clipboardData.files.length) {
+          return; // The native insertFromPaste input event publishes the edit.
         }
-        publishMarkdown();
       }
+      event.preventDefault();
+      // Rich clipboard items use the existing sanitized markup transaction.
+      // Using insertText for them can merge Undo with a preceding deletion.
+      if (cell) insertNoteMarkup(markdownInline(text));
+      else if (!blocks?.childNodes.length) document.execCommand("insertText", false, text);
+      else if (!/[\r\n]/.test(text) && blocks.firstChild?.matches("p")) insertNoteMarkup(markdownInline(text));
+      else insertNoteMarkup(blocks);
+      publishMarkdown();
     });
     noteInput.addEventListener("dragover", event => {
       if (event.dataTransfer?.types.includes("Files")) event.preventDefault();

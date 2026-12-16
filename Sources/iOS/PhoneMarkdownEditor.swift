@@ -527,13 +527,14 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     noteInput.addEventListener("compositionend", () => { composingDate = false; markDeadline(deadlineToken); });
     noteInput.addEventListener("input", () => { markDeadline(deadlineToken); measurePhone(); });
 
-    // Only accelerate a real repeating Backspace once iOS itself starts
-    // deleting words. Quick taps, marked text and Option-Delete stay native.
+    // Consume at most one chunk per real repeating key. Never synthesize
+    // deletion from a timer: a tap, an IME edit or a lost key-up must be safe.
     let heldBackspace = null;
     function endBackspace() { heldBackspace = null; }
-    for (const type of ["keyup", "blur", "compositionstart", "touchstart"]) {
+    for (const type of ["keyup", "blur", "compositionstart", "touchstart", "paste"]) {
       noteInput.addEventListener(type, endBackspace);
     }
+    document.addEventListener("visibilitychange", endBackspace);
     function canRepeatBackspace(event) {
       if (!event.repeat || event.key !== "Backspace" || event.defaultPrevented ||
           event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
@@ -543,9 +544,29 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       const block = elementAt(selection.anchorNode);
       return block === noteInput || (block.parentElement === noteInput && block.matches("p,div:not(.md-table)"));
     }
+    function nextBackspace(previous, time) {
+      const continuing = previous && time >= previous.time && time - previous.time < 350;
+      return {time, count: continuing ? previous.count + 1 : 1, handled: false};
+    }
     noteInput.addEventListener("keydown", event => {
-      heldBackspace = event.isTrusted && canRepeatBackspace(event) ? {handled:false} : null;
+      heldBackspace = event.isTrusted && canRepeatBackspace(event)
+        ? nextBackspace(heldBackspace, event.timeStamp) : null;
     });
+
+    function deleteStep(press, type, time) {
+      if (!press || time < press.time) return "native";
+      // Some keyboards keep sending character deletions for the entire
+      // hold. Allow the first 20 repeats to delete individual characters.
+      const word = type === "deleteWordBackward";
+      if (!word && type !== "deleteContentBackward") return "native";
+      if (press.handled) {
+        // Suppress only the twin word event. Never swallow later native
+        // repeats on keyboards that do not pair every input with a keydown.
+        return word && press.handled === type && time - press.at < 30 ? "twin" : "native";
+      }
+      if (time - press.time > 100 || (!word && press.count <= 20)) return "native";
+      return "chunk";
+    }
 
     let graphemes;
     function sentenceStart(text, end) {
@@ -576,13 +597,13 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       return start;
     }
     noteInput.addEventListener("beforeinput", event => {
-      if (!heldBackspace || event.inputType !== "deleteWordBackward" || !event.isTrusted ||
+      if (!heldBackspace || !event.isTrusted ||
           !event.cancelable || event.defaultPrevented || event.isComposing || composing.active) return;
-      // iOS may emit two word deletions for one key repeat. Never take
-      // two sentences, or a sentence and the start of the previous paragraph.
-      if (heldBackspace.handled) { event.preventDefault(); return; }
-      // If the first event falls back to native editing, leave its pair native too.
-      heldBackspace = null;
+      const step = deleteStep(heldBackspace, event.inputType, event.timeStamp);
+      if (step === "native") return;
+      if (step === "twin") { event.preventDefault(); return; }
+      const press = heldBackspace;
+      heldBackspace = null; // Fall back to native editing for an unsupported range.
       const selection = currentNoteSelection();
       if (!selection?.isCollapsed || document.activeElement !== noteInput || !Intl.Segmenter) return;
       const node = selection.anchorNode, end = selection.anchorOffset;
@@ -595,7 +616,9 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
           target.endOffset !== end || target.startContainer !== node)) return;
       const start = join ? end : sentenceStart(node.data, end);
       if (!join && start === end) return;
-      heldBackspace = {handled:true};
+      press.handled = event.inputType;
+      press.at = event.timeStamp;
+      heldBackspace = press;
       event.preventDefault();
       // At a paragraph boundary one ordinary Backspace joins the lines.
       if (!join) selection.setBaseAndExtent(node, start, node, end);
