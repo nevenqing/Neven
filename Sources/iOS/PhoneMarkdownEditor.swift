@@ -526,6 +526,84 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     noteInput.addEventListener("compositionstart", () => { composingDate = true; markDeadline(deadlineToken); });
     noteInput.addEventListener("compositionend", () => { composingDate = false; markDeadline(deadlineToken); });
     noteInput.addEventListener("input", () => { markDeadline(deadlineToken); measurePhone(); });
+
+    // Only accelerate a real repeating Backspace once iOS itself starts
+    // deleting words. Quick taps, marked text and Option-Delete stay native.
+    let heldBackspace = null;
+    function endBackspace() { heldBackspace = null; }
+    for (const type of ["keyup", "blur", "compositionstart", "touchstart"]) {
+      noteInput.addEventListener(type, endBackspace);
+    }
+    function canRepeatBackspace(event) {
+      if (!event.repeat || event.key !== "Backspace" || event.defaultPrevented ||
+          event.metaKey || event.altKey || event.ctrlKey || event.shiftKey ||
+          event.isComposing || composing.active || document.activeElement !== noteInput) return false;
+      const selection = currentNoteSelection();
+      if (!selection?.isCollapsed) return false;
+      const block = elementAt(selection.anchorNode);
+      return block === noteInput || (block.parentElement === noteInput && block.matches("p,div:not(.md-table)"));
+    }
+    noteInput.addEventListener("keydown", event => {
+      heldBackspace = event.isTrusted && canRepeatBackspace(event) ? {handled:false} : null;
+    });
+
+    let graphemes;
+    function sentenceStart(text, end) {
+      // Walk only the current text run, never through another paragraph,
+      // a line break, or an inline Markdown boundary.
+      graphemes ??= new Intl.Segmenter("zh", {granularity:"grapheme"});
+      const parts = graphemes.segment(text);
+      const closing = /[”’」』）》】"']/u;
+      let start = end, hasText = false;
+      for (let count = 0; count < 24 && start > 0; count++) {
+        const {segment, index} = parts.containing(start - 1);
+        if (index + segment.length !== start || /[\r\n\u2028\u2029]/u.test(segment)) break;
+        const punctuation = /[。！？!?；;…]/u.test(segment) ||
+          (segment === "." && !(/\d/.test(text[index - 1]) && /\d/.test(text[index + 1])));
+        if (hasText && punctuation) {
+          // Keep a quoted sentence's closing marks with that sentence.
+          while (start < end && closing.test(text[start])) start++;
+          break;
+        }
+        if (!punctuation && !closing.test(segment) && segment.trim()) hasText = true;
+        start = index;
+      }
+      // Avoid stopping halfway through an English word at the size limit.
+      if (start && /[a-z]/i.test(text[start - 1]) && /[a-z]/i.test(text[start])) {
+        const next = text.slice(start, end).search(/\s/);
+        if (next > 0) start += next;
+      }
+      return start;
+    }
+    noteInput.addEventListener("beforeinput", event => {
+      if (!heldBackspace || event.inputType !== "deleteWordBackward" || !event.isTrusted ||
+          !event.cancelable || event.defaultPrevented || event.isComposing || composing.active) return;
+      // iOS may emit two word deletions for one key repeat. Never take
+      // two sentences, or a sentence and the start of the previous paragraph.
+      if (heldBackspace.handled) { event.preventDefault(); return; }
+      // If the first event falls back to native editing, leave its pair native too.
+      heldBackspace = null;
+      const selection = currentNoteSelection();
+      if (!selection?.isCollapsed || document.activeElement !== noteInput || !Intl.Segmenter) return;
+      const node = selection.anchorNode, end = selection.anchorOffset;
+      const block = elementAt(node);
+      const target = event.getTargetRanges()[0];
+      if (!target) return;
+      const join = !end && block !== noteInput && !block.contains(target.startContainer) &&
+        block.contains(target.endContainer);
+      if (!join && (node.nodeType !== Node.TEXT_NODE || !end || target.endContainer !== node ||
+          target.endOffset !== end || target.startContainer !== node)) return;
+      const start = join ? end : sentenceStart(node.data, end);
+      if (!join && start === end) return;
+      heldBackspace = {handled:true};
+      event.preventDefault();
+      // At a paragraph boundary one ordinary Backspace joins the lines.
+      if (!join) selection.setBaseAndExtent(node, start, node, end);
+      // An editing command preserves WebKit's undo stack and the input bridge.
+      if (!document.execCommand("delete") && node.isConnected) {
+        selection.collapse(node, end);
+      }
+    });
     noteInput.addEventListener("click", event => {
       if (!deadlineRange || composingDate || !getSelection()?.isCollapsed) return;
       for (const rect of deadlineRange.getClientRects()) {

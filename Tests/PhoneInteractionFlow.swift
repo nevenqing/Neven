@@ -182,6 +182,28 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  func testEntryHeldDelete() {
+    start("entryDelete")
+    let field = app.webViews["phoneNewRecordText"].firstMatch.textViews.firstMatch
+    let key = app.keyboards.keys["delete"].firstMatch
+    XCTAssertTrue(key.waitForExistence(timeout: 8))
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    let original = field.value as? String ?? ""
+    XCTAssertTrue(original.hasSuffix("尾"))
+    key.tap()
+    let once = String(original.dropLast())
+    let single = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", once), object: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [single], timeout: 3), .completed)
+    key.press(forDuration: 4.8)
+    let remaining = field.value as? String ?? ""
+    XCTAssertTrue(remaining.hasPrefix("保留开头") && once.hasPrefix(remaining))
+    XCTAssertTrue(remaining.trimmingCharacters(in: .whitespacesAndNewlines).hasSuffix("。"), remaining)
+    XCTAssertGreaterThan(once.count - remaining.count, 48)
+    Thread.sleep(forTimeInterval: 0.6)
+    XCTAssertEqual(field.value as? String, remaining)
+    tapOutsideEntry()
+  }
+
   func testEntryAfterForeground() {
     start("notes")
     let keyboard = app.keyboards.firstMatch

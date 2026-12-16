@@ -344,6 +344,14 @@ private struct PhoneVoiceCapture: View {
 // Appended to a test-only copy of PhoneInboxView so no preview switches or launch
 // arguments are shipped in the production application.
 private extension PhoneNewEntry {
+    static func seedDeleteDraft(directory: URL, scope: String) throws {
+        let paragraph = String(repeating: "先检查文字，再决定是否保留。", count: 4)
+        let text = (["保留开头"] + Array(repeating: paragraph, count: 4)).joined(separator: "\n\n") + "尾"
+        let draft = Draft(id: UUID(), text: text, topic: nil, date: nil, automatic: false,
+                          precision: .allDay, recurrence: nil, attachment: nil, folders: [])
+        try PhoneEntryDraftFile(directory: directory, scope: scope).write(draft)
+    }
+
     static func seedAttachmentDraft(directory: URL, scope: String) throws {
         let input = directory.appendingPathComponent("entry-test.txt")
         try Data("Fixture".utf8).write(to: input)
@@ -372,6 +380,9 @@ private extension PhoneInboxView {
             try? await Task.sleep(for: .milliseconds(800))
         case "drawer": setCategories(open: true)
         case "new", "quickNote", "quickTask", "quickCollection": creation = EntryRequest(scope: scope)
+        case "entryDelete":
+            try! PhoneNewEntry.seedDeleteDraft(directory: store.localDirectory, scope: scope.key)
+            creation = EntryRequest(scope: scope)
         case "entryAttachment":
             try! PhoneNewEntry.seedAttachmentDraft(directory: store.localDirectory, scope: scope.key)
             creation = EntryRequest(scope: scope)

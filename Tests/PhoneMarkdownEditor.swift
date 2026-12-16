@@ -171,6 +171,30 @@ private struct TestEditor: View {
                 """)
             try await wait("Rapid input not published") { text == rapid }
             try await flush(rapid)
+            try await js(#"""
+                function leftAfterStep(s, end = s.length) { return s.slice(0, sentenceStart(s, end)) + s.slice(end); }
+                check(leftAfterStep("第一句。第二句！") === "第一句。", "deleted past sentence");
+                check(leftAfterStep("上段\n短段") === "上段\n", "deleted past line");
+                check(leftAfterStep("保留。价格是3.14元。") === "保留。", "decimal split");
+                check(leftAfterStep("保留.12月交付。") === "保留.", "number after full stop");
+                check(leftAfterStep("他说“好的。”继续跟进。") === "他说“好的。”", "removed closing quote");
+                check(leftAfterStep("保留。他说“好的。”") === "保留。", "split quoted sentence");
+                check(leftAfterStep("保留。删去后面", 5) === "保留。后面", "deleted after caret");
+                for (const cluster of ["👩🏽‍💻", "🇨🇳", "e\u0301"]) {
+                  check(leftAfterStep("甲" + cluster + "文".repeat(23)) === "甲", "split grapheme");
+                  check(leftAfterStep(cluster + "文".repeat(24)) === cluster, "exceeded chunk limit");
+                }
+                const repeat = {key:"Backspace", repeat:true};
+                check(canRepeatBackspace(repeat), "prose cannot accelerate");
+                for (const flag of [{repeat:false}, {altKey:true}, {metaKey:true}, {isComposing:true}]) {
+                  check(!canRepeatBackspace({...repeat,...flag}), "normal key accelerated");
+                }
+                note.dispatchEvent(new CompositionEvent("compositionstart", {bubbles:true}));
+                check(!canRepeatBackspace(repeat), "marked text accelerated");
+                note.dispatchEvent(new CompositionEvent("compositionend", {bubbles:true}));
+                getSelection().selectAllChildren(note);
+                check(!canRepeatBackspace(repeat), "selection accelerated");
+                """#)
             try await js("document.execCommand('selectAll'); document.execCommand('delete')")
             try await wait("Rapid input not cleared") { text.isEmpty }
         }
@@ -189,6 +213,13 @@ private struct TestEditor: View {
                 """#)
             try await fit()
             try await flush(try await js("return currentMarkdown()"))
+            if mode == "compact" {
+                try await js("""
+                    const cell = note.querySelector("td");
+                    getSelection().collapse(cell.firstChild, 0);
+                    check(!canRepeatBackspace({key:"Backspace", repeat:true}), "table accelerated");
+                    """)
+            }
             if !web.scrollView.isScrollEnabled || !text.contains("表盘一键录音") {
                 throw Failure(message: "Pasted content unavailable")
             }
