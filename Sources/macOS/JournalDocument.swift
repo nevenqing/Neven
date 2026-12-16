@@ -330,8 +330,11 @@ final class JournalDocumentStore: ObservableObject {
     @Published private(set) var unsavedDays: Set<String> = []
     private let directory: URL
     private var unreadableDays: Set<String> = []
+    typealias FeishuReader = (String) async throws -> (rows: [FeishuDailySource.Row], coverage: String)
+    private let readFeishu: FeishuReader
 
-    init(directory: URL? = nil) {
+    init(directory: URL? = nil, readFeishu: @escaping FeishuReader = FeishuDailySource.read) {
+        self.readFeishu = readFeishu
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("SuishouInbox/JournalPages", isDirectory: true)
         for file in (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)) ?? [] {
@@ -366,7 +369,8 @@ final class JournalDocumentStore: ObservableObject {
 
     private var fetchingDays = Set<String>()
 
-    func refreshFeishu(day: String, document: URL) async throws {
+    func refreshFeishu(day: String, document: URL?) async throws {
+        try Task.checkCancellation()
         guard fetchingDays.insert(day).inserted else { throw IdeaSortFailure("当天飞书记录正在读取。") }
         defer { fetchingDays.remove(day) }
         do {
@@ -376,6 +380,7 @@ final class JournalDocumentStore: ObservableObject {
             }
         } catch is CancellationError { throw CancellationError() }
         catch {
+            try Task.checkCancellation()
             if !unsavedDays.contains(day) {
                 update(day) { $0.coverage["飞书"] = "读取未完成，定时任务将重试。" + error.localizedDescription }
             }
@@ -383,12 +388,13 @@ final class JournalDocumentStore: ObservableObject {
         }
     }
 
-    private func loadFeishu(day: String, document: URL) async throws {
+    private func loadFeishu(day: String, document: URL?) async throws {
         // Keep one source per day so a delayed document cannot duplicate a direct import.
         // A zero-row fallback must not permanently mask a later daily document.
-        if days[day]?.directFeishuKeys?.isEmpty != false {
+        if let document, days[day]?.directFeishuKeys?.isEmpty != false {
             do {
                 let markdown = try await FeishuAccountChatClient.journalMarkdown(at: document)
+                try Task.checkCancellation()
                 let parsed = try JournalInput.feishu(markdown, day: day, document: document)
                 if !parsed.items.isEmpty {
                     try await verifyDocument(parsed.items, coverage: parsed.coverage, day: day, document: document)
@@ -399,7 +405,9 @@ final class JournalDocumentStore: ObservableObject {
                 if unsavedDays.contains(day) || days[day]?.feishuRevision != nil { throw error }
             }
         }
-        let source = try await FeishuDailySource.read(day: day)
+        try Task.checkCancellation()
+        let source = try await readFeishu(day)
+        try Task.checkCancellation()
         let previous = days[day] ?? JournalDay()
         let existing = previous.items + previous.pending
         let links = Set(existing.flatMap { $0.evidence }.flatMap { $0.links }.map { $0.url.absoluteString })

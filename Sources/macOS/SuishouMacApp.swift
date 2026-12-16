@@ -147,6 +147,8 @@ struct SuishouMacApp: App {
                     .tabItem { Label("同步", systemImage: "icloud") }
                 FeishuSettingsView(inbox: feishuInbox)
                     .tabItem { Label("飞书", systemImage: "bubble.left.and.bubble.right") }
+                JournalConnectionSettings()
+                    .tabItem { Label("日记", systemImage: "book.closed") }
                 NativeShortcutSettingsView(quick: quickCapture, clipboard: clipboardShelf, selection: selectionCapture)
                     .tabItem { Label("快捷键", systemImage: "keyboard") }
             }

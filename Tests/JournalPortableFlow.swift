@@ -15,6 +15,7 @@ struct JournalPortableFlowTest {
         let suite = "JournalPortableFlowTest." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
+        defaults.set("https://example.feishu.cn/docx/example", forKey: "journal.feishu.document")
         let journals = root.appendingPathComponent("Library/Application Support/SuishouInbox/Journals")
         let dates = ISO8601DateFormatter()
         func date(_ stamp: String) -> Date { dates.date(from: stamp)! }
@@ -107,8 +108,10 @@ struct JournalPortableFlowTest {
         """])
         precondition(reopened.entries.last?.contexts?.values.first == "同事")
         precondition(feishuFetches == fetches)
-        let resumed = WeChatJournalSchedule(defaults: defaults, store: reopened, now: { now })
-        precondition(resumed.enabled && resumed.minuteOfDay == 10 * 60 + 15)
+        defaults.removeObject(forKey: "journal.daily.sources") // Simulate a pre-selection schedule.
+        let resumed = WeChatJournalSchedule(defaults: defaults, store: reopened, now: { now },
+                                           refreshFeishu: { _ in true })
+        precondition(resumed.enabled && resumed.sources == .both && resumed.minuteOfDay == 10 * 60 + 15)
         _ = await resumed.processNextDay()
         precondition(summaries.count == 2 && reopened.entries == store.entries)
         let weekend = date("2026-12-13T08:00:00+08:00")
@@ -132,5 +135,93 @@ struct JournalPortableFlowTest {
         precondition(queued.retryDate(for: "2026-12-12") == nil)
         precondition(documents.days["2026-12-14"] == nil)
         print("通过：无窗口发布、来源延迟、周末漏日补跑、空日核对、同日去重、准点运行、重启恢复。")
+        try await checkSourceSelection(root: root.appendingPathComponent("Selection"))
+    }
+
+    @MainActor
+    private static func checkSourceSelection(root: URL) async throws {
+        let suite = "JournalSources." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let pages = root.appendingPathComponent("JournalPages")
+        let day = "2024-09-10"
+        var now = ISO8601DateFormatter().date(from: "2024-09-11T00:29:59+08:00")!
+        var wechatReads = [String]()
+        var feishuReads = [String]()
+        var feishuReady = false
+        // An optional document must not let an unavailable account count as a completed day.
+        let documents = JournalDocumentStore(directory: pages) { key in
+            feishuReads.append(key)
+            guard feishuReady else { throw CocoaError(.fileReadNoPermission) }
+            return ([], "已核对")
+        }
+        let store = WeChatJournalStore(directory: root.appendingPathComponent("Journals"), documents: documents) { date in
+            wechatReads.append(WeChatJournalStore.dayKey(for: date))
+            return .init(messages: [], latest: nil, coverage: "完整")
+        } writeFacts: { _ in preconditionFailure("空导出不应请求摘要") }
+        func scheduler() -> WeChatJournalSchedule {
+            WeChatJournalSchedule(defaults: defaults, store: store, now: { now })
+        }
+
+        let initial = scheduler()
+        precondition(!initial.enabled && initial.sources == .wechat)
+        initial.setEnabled(true)
+        precondition(scheduler().sources == .wechat, "未配置飞书时不能自动增加访问渠道")
+        initial.setStartMinute(30)
+        initial.setSources(.feishu)
+        let schedule = scheduler()
+        precondition(schedule.enabled && schedule.sources == .feishu && schedule.minuteOfDay == 30)
+        var success = await schedule.processNextDay()
+        precondition(!success && wechatReads.isEmpty && feishuReads.isEmpty)
+        now.addTimeInterval(1)
+        success = await schedule.processNextDay()
+        precondition(!success && wechatReads.isEmpty && feishuReads == [day])
+        precondition(documents.days[day]?.visibleStatus?.label == "飞书待补全")
+        precondition(schedule.retryDate(for: day) == now.addingTimeInterval(900))
+        feishuReady = true
+        now.addTimeInterval(900)
+        success = await schedule.processNextDay()
+        precondition(success && wechatReads.isEmpty && feishuReads == [day, day])
+        precondition(documents.days[day]?.generation?.incomplete == false)
+        schedule.sourceDidChange(days: [day])
+        precondition(schedule.retryDate(for: day) == nil, "仅选飞书时，微信更新不应重新排队")
+
+        // Changing the sources may revisit yesterday, but must not erase previously saved entries.
+        try documents.importFeishu("# \(day)\n## 工作\n- 确认了送货时间。", day: day,
+                                   document: URL(string: "https://example.feishu.cn/docx/example")!)
+        documents.edit(day) { $0.items[0].text = "改到下午送货。" }
+        let previous = documents.days[day]!.items
+        schedule.setSources(.wechat)
+        feishuReady = false
+        success = await schedule.processNextDay()
+        precondition(success && wechatReads == [day] && feishuReads.count == 2)
+        precondition(documents.days[day]?.generation?.incomplete == false && schedule.retryDate(for: day) == nil)
+        precondition(JournalDocumentStore(directory: pages).days[day]?.items == previous)
+
+        schedule.setSources(.feishu)
+        schedule.setEnabled(false)
+        let reopened = scheduler()
+        precondition(!reopened.enabled && reopened.sources == .feishu && reopened.minuteOfDay == 30)
+        success = await reopened.processNextDay()
+        precondition(!success && wechatReads.count == 1 && feishuReads.count == 2)
+        reopened.setEnabled(true)
+        precondition(reopened.sources == .feishu && reopened.minuteOfDay == 30)
+        reopened.setSources(.both)
+        feishuReady = true
+        success = await reopened.processNextDay()
+        precondition(success && wechatReads == [day, day] && feishuReads == [day, day, day])
+
+        // A retry created before the change must not fetch a source the user has since excluded.
+        feishuReady = false
+        reopened.sourceDidChange(days: [day])
+        now.addTimeInterval(120)
+        success = await reopened.processNextDay()
+        precondition(!success && reopened.retryDate(for: day) != nil && feishuReads.count == 4)
+        reopened.setSources(.wechat)
+        now.addTimeInterval(900)
+        _ = await reopened.processNextDay()
+        precondition(feishuReads.count == 4 && reopened.retryDate(for: day) == nil)
+        precondition(documents.days[day]?.generation?.incomplete == false && documents.days[day]?.items == previous)
+        print("通过：定时来源单选与双选、准点和重试、切换补读、历史编辑保护、关闭及重新开启。")
     }
 }

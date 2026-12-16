@@ -2,7 +2,6 @@ import SwiftUI
 
 @MainActor
 struct WeChatJournalView: View {
-    @ObservedObject var store: WeChatJournalStore
     @ObservedObject var documents: JournalDocumentStore
     let taskTopics: [InboxClassificationItem]
     let createTask: (JournalTaskDraft, String, String?, Date?) -> UUID?
@@ -11,42 +10,19 @@ struct WeChatJournalView: View {
     @Binding var sourceFilter: String
     @Binding var categoryFilter: String
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
-    @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
-    @AppStorage("journal.feishu.document") private var feishuDocument = ""
     @State private var taskDraft: JournalTaskDraft?
     @State private var createdTask: UUID?
-    @State private var importingFeishu = false
-    @State private var feishuStatus: [String: String] = [:]
     @State private var openSupplements: Set<String> = []
     @State private var revealItem: UUID?
     @State private var hoveredDay: String?
     @State private var showsCalendar = false
-    @State private var showsSources = false
     @State private var showsSchedule = false
-    @State private var exportFolder: URL?
-    @State private var sourceLabel = ""
-    @State private var showsDatabaseOptions = false
-    @State private var showsDatabaseFeedback = false
-    @State private var readMatchesSource = true
-
     private static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = WeChatJournalStore.timeZone
         return calendar
     }()
 
-    private static func dateFormatter(_ pattern: String) -> DateFormatter {
-        let formatter = DateFormatter()
-        formatter.locale = Locale(identifier: "zh_CN")
-        formatter.calendar = calendar
-        formatter.timeZone = calendar.timeZone
-        formatter.dateFormat = pattern
-        return formatter
-    }
-
-    private static let heading = dateFormatter("yyyy年M月d日")
-    private static let weekday = dateFormatter("EEEE")
-    private static let timestamp = dateFormatter("yyyy年M月d日 HH:mm")
     private var selectedDay: Date { JournalInput.date(from: dayKey) ?? Date() }
     private var today: String { WeChatJournalStore.dayKey(for: .now) }
     private var yesterday: String { WeChatJournalStore.dayKey(for: Self.calendar.date(byAdding: .day, value: -1, to: .now) ?? .now) }
@@ -240,7 +216,7 @@ struct WeChatJournalView: View {
                     }
                     if narrow {
                         HStack {
-                            settingsControls
+                            scheduleButton
                             Spacer()
                             Button("补记今天") { sourceFilter = ""; windowFilter = .all; selectDate(today); addEntry(in: activeCategory ?? .life) }
                         }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 8)
@@ -261,7 +237,7 @@ struct WeChatJournalView: View {
                         }
                         Text("时间线").font(.system(size:13,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         Spacer(minLength: 0)
-                        settingsControls
+                        scheduleButton
                         Menu {
                             ForEach(JournalSection.allCases) { section in
                                 Button("补记" + section.rawValue) { addEntry(in: section) }
@@ -328,21 +304,6 @@ struct WeChatJournalView: View {
                 return true
             }
         }
-        .onChange(of: store.isWorking) { _, working in
-            if showsSources { refreshSource() }
-            if working { readMatchesSource = true }
-        }
-    }
-
-    @ViewBuilder private var settingsControls: some View {
-        Button { showSources() } label: {
-            Image(systemName: "square.stack").frame(width: 28, height: 28)
-        }
-        .help("来源设置").accessibilityLabel("来源设置").accessibilityIdentifier("journalSourceSettings")
-        .popover(isPresented: $showsSources, arrowEdge: .bottom) {
-            ScrollView { sourceSettings }.frame(width: 385).frame(idealHeight: 460, maxHeight: 570)
-        }
-        scheduleButton
     }
 
     private var filterPanel: some View {
@@ -587,8 +548,10 @@ struct WeChatJournalView: View {
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     HStack(spacing: 10) {
                         if status.incomplete {
-                            if schedule.enabled { Text("来源更新后自动补录").foregroundStyle(.secondary) }
-                            Button("查看来源") { showSources() }.buttonStyle(.link)
+                            if let retry = schedule.retryDate(for: day) {
+                                Text(retry > .now ? "下次补读约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动补读")
+                                    .foregroundStyle(.secondary)
+                            }
                         }
                         if items.isEmpty && pending.isEmpty {
                             Button("补记") { addEntry(in: .life) }.buttonStyle(.link)
@@ -669,12 +632,6 @@ struct WeChatJournalView: View {
         revealItem = item.id
     }
 
-    private func showSources() {
-        refreshSource()
-        showsDatabaseFeedback = false
-        showsSources.toggle()
-    }
-
     private var datePickerButton: some View {
         Button { showsCalendar.toggle() } label: {
             HStack(spacing: 4) {
@@ -713,14 +670,16 @@ struct WeChatJournalView: View {
 
     private var scheduleButton: some View {
         Button { showsSchedule.toggle() } label: {
-            Label("定时", systemImage: schedule.enabled ? "clock.fill" : "clock")
+            Label("自动生成", systemImage: schedule.enabled ? "clock.fill" : "clock")
                 .fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
         }
         .help("自动生成日记设置")
         .accessibilityLabel("定时生成日记")
         .accessibilityValue(schedule.enabled ? "已开启" : "已关闭")
         .accessibilityIdentifier("journalScheduleSettings")
-        .popover(isPresented: $showsSchedule, arrowEdge: .bottom) { scheduleSettings }
+        .popover(isPresented: $showsSchedule, arrowEdge: .bottom) {
+            JournalScheduleSettings(schedule: schedule)
+        }
     }
 
     private func pendingRecords(_ items: [JournalItem], day: String) -> some View {
@@ -748,184 +707,4 @@ struct WeChatJournalView: View {
         .frame(maxWidth: .infinity, alignment: .leading)
         .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 7))
     }
-
-    private var sourceSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Text(Self.heading.string(from: selectedDay)).font(.headline)
-            VStack(alignment: .leading, spacing: 6) {
-                Text("飞书日记").font(.headline)
-                Text("文档缺少当天内容时，自动读取本人发送、提及我的飞书消息和日程，由 Codex 整理。").font(.caption).foregroundStyle(.secondary)
-                TextField("粘贴豆包生成的飞书文档链接", text: $feishuDocument)
-                    .accessibilityIdentifier("journalFeishuDocument")
-                    .onSubmit { importFeishu() }
-                Button(importingFeishu ? "正在读取…" : "读取当天飞书日记") { importFeishu() }
-                    .disabled(importingFeishu || feishuDocument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                if let state = feishuStatus[dayKey] {
-                    Text(state).font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                }
-                if let coverage = page.coverage[JournalSource.feishu.rawValue] {
-                    DisclosureGroup("查看飞书来源覆盖") {
-                        Text(verbatim: coverage).font(.caption).textSelection(.enabled)
-                    }
-                }
-            }
-            Divider()
-            VStack(alignment: .leading, spacing: 4) {
-                Text("当前微信来源")
-                    .font(.caption)
-                    .foregroundStyle(.secondary)
-                Text(verbatim: sourceLabel)
-                    .font(.headline)
-                    .fixedSize(horizontal: false, vertical: true)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("activeWeChatJournalSource")
-            }
-            HStack {
-                Button(exportFolder == nil ? "选择导出文件夹…" : "更换导出文件夹…") {
-                    if WeChatJournalSource.chooseFolder() {
-                        exportSelectionChanged()
-                    }
-                }
-                .accessibilityIdentifier("chooseWeChatJournalExport")
-                if exportFolder != nil {
-                    Button("移除") {
-                        WeChatJournalSource.clearFolder()
-                        exportSelectionChanged()
-                    }
-                    .help("从日记来源中移除这个文件夹")
-                }
-            }
-            Text("选择一次导出根目录，即可读取按日存放的 messages.json、已发布的微信快照或 JSON、JSONL 聊天导出。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-            DisclosureGroup("使用其他数据库", isExpanded: $showsDatabaseOptions) {
-                VStack(alignment: .leading, spacing: 8) {
-                    if let name = database.sourceName {
-                        Text(verbatim: name)
-                            .lineLimit(2)
-                            .truncationMode(.middle)
-                            .textSelection(.enabled)
-                    }
-                    HStack {
-                        Button(database.sourceName == nil ? "选择数据库…" : "更换数据库…") {
-                            refreshAfterDatabaseAction(changed: database.chooseSource())
-                        }
-                        .accessibilityIdentifier("chooseWeChatJournalDatabase")
-                        if database.sourceName != nil {
-                            Button("移除数据库") {
-                                refreshAfterDatabaseAction(changed: database.forgetSource())
-                            }
-                        }
-                    }
-                    if showsDatabaseFeedback && !database.status.isEmpty {
-                        Text(verbatim: database.status)
-                            .font(.callout)
-                            .foregroundStyle(.secondary)
-                            .textSelection(.enabled)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                .padding(.vertical, 4)
-            }
-            HStack {
-                if store.isWorking { ProgressView().controlSize(.small) }
-                Button("生成当天微信日记") {
-                    let day = selectedDay
-                    Task { await store.generate(for: day) }
-                }
-                .disabled(store.isWorking)
-                .accessibilityIdentifier("generateWeChatJournal")
-            }
-            if readMatchesSource && !store.status.isEmpty && (store.statusDay == nil || store.statusDay == dayKey) {
-                Text(verbatim: store.status).font(.caption).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    .textSelection(.enabled)
-                    .accessibilityIdentifier("journalSourceStatus")
-            }
-            if readMatchesSource, let last = store.lastSourceDate {
-                Text("最新可读微信消息 · " + Self.timestamp.string(from: last))
-                    .font(.caption).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-            }
-        }
-        .padding(16)
-        .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private var scheduleSettings: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle("每天自动生成昨天的日记", isOn: Binding(
-                get: { schedule.enabled },
-                set: { schedule.setEnabled($0) }
-            ))
-            .toggleStyle(.switch)
-            .accessibilityIdentifier("enableAutomaticWeChatJournal")
-            DatePicker("每天开始时间", selection: Binding(
-                get: { schedule.runTime },
-                set: { schedule.setRunTime($0) }
-            ), displayedComponents: .hourAndMinute)
-            .datePickerStyle(.stepperField)
-            .environment(\.locale, Locale(identifier: "zh_CN"))
-            .accessibilityIdentifier("journalDailyStartTime")
-            Text(schedule.supportsBackgroundLaunch
-                    ? "按 Mac 本机时间运行，整理昨天的微信和飞书记录。错过后会在唤醒或下次登录时补跑。"
-                    : "按 Mac 本机时间运行。安装版支持退出后在后台自动启动。")
-                .font(.callout)
-                .foregroundStyle(.secondary)
-            if schedule.enabled, let status = page.visibleStatus, status.incomplete {
-                Divider()
-                Text(dayKey + " · " + status.label).font(.callout)
-                if let retry = schedule.retryDate(for: dayKey), retry > .now {
-                    Text("下次补读约 " + Self.timestamp.string(from: retry)).font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            if !schedule.wakeError.isEmpty {
-                Text(verbatim: schedule.wakeError)
-                    .font(.callout)
-                    .foregroundStyle(.secondary)
-                Button("重试后台设置") { schedule.refreshBackgroundLaunch() }
-                    .controlSize(.small)
-            }
-        }
-        .padding(16)
-        .frame(width: 300, alignment: .leading)
-    }
-
-    private func refreshSource() {
-        let current = WeChatJournalSource.currentSourceLabel
-        if !sourceLabel.isEmpty && current != sourceLabel { readMatchesSource = false }
-        sourceLabel = current
-        exportFolder = WeChatJournalSource.customFolderURL
-    }
-
-    private func exportSelectionChanged() {
-        readMatchesSource = false
-        showsDatabaseFeedback = false
-        showsDatabaseOptions = false
-        refreshSource()
-        schedule.exportFolderDidChange()
-    }
-
-    private func refreshAfterDatabaseAction(changed: Bool) {
-        if changed { readMatchesSource = false }
-        showsDatabaseFeedback = !database.status.isEmpty
-        refreshSource()
-    }
-
-    private func importFeishu() {
-        guard !importingFeishu, let url = URL(string: feishuDocument.trimmingCharacters(in: .whitespacesAndNewlines)) else { return }
-        let day = dayKey
-        importingFeishu = true
-        feishuStatus[day] = nil
-        Task {
-            defer { importingFeishu = false }
-            do {
-                try await documents.refreshFeishu(day: day, document: url)
-                feishuStatus[day] = "已读取当天飞书记录。"
-            } catch {
-                feishuStatus[day] = error.localizedDescription
-            }
-        }
-    }
-
 }

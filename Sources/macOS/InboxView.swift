@@ -298,7 +298,6 @@ struct InboxView: View {
     @StateObject private var rowHighlights = InboxRowHighlights()
     @StateObject private var listCache = InboxListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
-    @StateObject private var journalStore = WeChatJournalStore.shared
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @SceneStorage("journal.selectedDay") private var journalDay = ""
     @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
@@ -835,7 +834,7 @@ struct InboxView: View {
                 .frame(width: Self.railDividerWidth)
                 .background(SuishouTheme.line, ignoresSafeAreaEdges: .vertical)
             if showingJournal {
-                WeChatJournalView(store: journalStore, documents: journalDocuments,
+                WeChatJournalView(documents: journalDocuments,
                                   taskTopics: classifications.topics(in: .task),
                                   createTask: { draft, title, topic, date in
                     let category = topic.flatMap { requested in
