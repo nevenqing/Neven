@@ -255,7 +255,7 @@ struct PhoneMemoView: View {
 
             if let attachment = attachments.attachment {
                 PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
-                                       editing: true, busy: saving || attachments.isImporting) {
+                                       editing: true, busy: saving || attachments.isImporting, compact: input.focused) {
                     attachments.remove(at: $0)
                 }
                 .padding(.horizontal, PhoneEditorLayout.inset)

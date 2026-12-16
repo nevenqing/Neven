@@ -165,6 +165,14 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  private func openEntryFromCenter() -> XCUIElement {
+    // A hit outside the circular button can select a row that also contains a WebView.
+    let plus = node("phoneNewRecord")
+    XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 10))
+    plus.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    return plus
+  }
+
   private func checkEntryLayout(_ scene: String, prompt: String) {
     func snapshot(_ stage: String) {
       let shot = XCTAttachment(screenshot: app.screenshot())
@@ -173,11 +181,7 @@ import XCTest
       add(shot)
     }
     start(scene)
-    // Target the center of the circular button. A hit outside the circle
-    // can select a row behind it, which also contains a WebView.
-    let plus = node("phoneNewRecord")
-    XCTAssertTrue(plus.wait(for: \.isHittable, toEqual: true, timeout: 10))
-    plus.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    let plus = openEntryFromCenter()
     let web = app.webViews["phoneNewRecordText"].firstMatch
     let save = node("phoneSaveNewRecord")
     XCTAssertTrue(web.waitForExistence(timeout: 10), "Quick entry did not open")
@@ -278,17 +282,23 @@ import XCTest
 
   func testEntryDraft() {
     start("notes")
-    touch("phoneNewRecord")
-    typeInWeb("tomorrow 15:00 Fieldnotes")
+    _ = openEntryFromCenter()
+    let editor = app.webViews["phoneNewRecordText"].firstMatch
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
+    let content = "tomorrow 15:00 Fieldnotes"
+    app.typeText(content)
+    XCTAssertTrue(editor.staticTexts[content].waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertFalse(node("phoneEntryDate").exists)
     tapOutsideEntry()
     XCTAssertFalse(app.debugDescription.contains("Fieldnotes"))
-    touch("phoneNewRecord")
+    _ = openEntryFromCenter()
     let save = node("phoneSaveNewRecord")
     XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-    expandEntry(app.webViews.firstMatch)
-    XCTAssertTrue(app.debugDescription.contains("Fieldnotes"))
+    XCTAssertTrue(editor.staticTexts[content].waitForExistence(timeout: 5), app.debugDescription)
+    expandEntry(editor)
+    XCTAssertTrue(editor.staticTexts[content].exists, app.debugDescription)
     touch("phoneSaveNewRecord")
     XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'tomorrow 15:00 Fieldnotes'")).firstMatch.waitForExistence(timeout: 6), app.debugDescription)
   }
@@ -319,6 +329,42 @@ import XCTest
     expandEntry(app.webViews.firstMatch)
     verify("phoneEntryDate")
     XCTAssertFalse(node("phoneSaveNewRecord").isEnabled)
+  }
+
+  func testEntryHandle() {
+    start("notes")
+    _ = openEntryFromCenter()
+    let editor = app.webViews["phoneNewRecordText"].firstMatch
+    let keyboard = app.keyboards.firstMatch
+    let handle = node("phoneEntryHandle")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10))
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+    XCTAssertEqual(handle.value as? String, "紧凑")
+    app.typeText("731")
+    XCTAssertTrue(editor.staticTexts["731"].waitForExistence(timeout: 5))
+    let height = app.frame.height
+    XCTAssertGreaterThan(editor.frame.minY, height * 0.28)
+    for (step, expanded) in [true, false, true, false].enumerated() {
+      if step == 3 {
+        let grip = handle.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        grip.press(forDuration: 0.08, thenDragTo: grip.withOffset(CGVector(dx: 0, dy: 95)))
+      } else {
+        handle.tap()
+      }
+      let moved = NSPredicate { _, _ in
+        guard editor.exists else { return false }
+        return expanded ? editor.frame.minY < height * 0.22 : editor.frame.minY > height * 0.28
+      }
+      XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: moved, object: editor)],
+                                    timeout: 5), .completed)
+      XCTAssertEqual(handle.value as? String, expanded ? "全屏" : "紧凑")
+      XCTAssertTrue(keyboard.exists)
+      XCTAssertTrue(editor.staticTexts["731"].exists)
+      XCTAssertTrue(node("phoneSaveNewRecord").isHittable)
+    }
+    app.typeText("2")
+    touch("phoneSaveNewRecord")
+    verifyRow("7312")
   }
 
   func testCaptureTask() {
@@ -539,6 +585,99 @@ import XCTest
       XCTAssertTrue(node("phoneEditorTopic").isHittable)
       app.terminate()
     }
+  }
+
+  func testTaskEditorTarget() throws {
+    try checkEditorTarget("detail", title: "整理周末徒步的路线和集合地点，确认两条路线分别需要多长时间",
+                          body: "先看天气预报，再把路线和集合时间发到群里，提醒大家带好雨具。")
+  }
+
+  func testBookmarkEditorTarget() throws {
+    try checkEditorTarget("bookmarkDetail", title: "城市建筑手绘地图", body: "周末沿着河边慢慢走")
+  }
+
+  func testKeyboardHandoff() {
+    // XCUI typeText temporarily switches the input method on a Chinese
+    // keyboard. Isolate the actual touches from synthetic keyboard changes.
+    app.launchEnvironment["CHECK_KEYBOARD_HANDOFF"] = "1"
+    start("detail")
+    let web = app.webViews.firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 8))
+    touch("phoneEditTitle")
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+    XCTAssertFalse(node("fixtureKeyboardDismissed").exists, "opening title")
+    tapBodySpace(below: web, above: keyboard)
+    verify("phoneDescriptionInput")
+    verify("phoneRecordFormat")
+    XCTAssertTrue(keyboard.exists)
+    XCTAssertFalse(node("fixtureKeyboardDismissed").exists, "title to body")
+    touch("phoneEditTitle")
+    verify("phoneTitleInput")
+    XCTAssertTrue(keyboard.exists)
+    XCTAssertFalse(node("fixtureKeyboardDismissed").exists, "body to title")
+    touch("隐藏键盘")
+    XCTAssertTrue(node("fixtureKeyboardDismissed").waitForExistence(timeout: 5))
+  }
+
+  private func checkEditorTarget(_ scene: String, title: String, body: String) throws {
+    start(scene)
+    let heading = node("phoneEditTitle")
+    let web = app.webViews.firstMatch
+    XCTAssertTrue(heading.waitForExistence(timeout: 8))
+    XCTAssertTrue(web.staticTexts[body].waitForExistence(timeout: 8))
+    // Tap about two glyphs into the first line. Calling field.tap() or
+    // field.typeText() afterwards could move the insertion point again.
+    heading.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.28)).tap()
+    let field = node("phoneTitleInput")
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    let keyboard = app.keyboards.firstMatch
+    XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
+    let tools = ["phoneRecordFormat", "phoneRecordList", "phoneRecordTable"]
+    for tool in tools { XCTAssertFalse(node(tool).exists, tool) }
+    let date = node("phoneTitleSchedule")
+    if scene == "detail" {
+      XCTAssertTrue(date.isHittable)
+    } else {
+      XCTAssertFalse(date.exists)
+    }
+    XCTAssertTrue(node("phoneAddAttachment").isHittable)
+    XCTAssertTrue(node("phoneEditorTopic").isHittable)
+    app.typeText("9")
+    let changed = try XCTUnwrap(field.value as? String)
+    XCTAssertEqual(changed.replacingOccurrences(of: "9", with: ""), title)
+    XCTAssertEqual(changed.count, title.count + 1)
+    let index = try XCTUnwrap(changed.firstIndex(of: "9"))
+    XCTAssertTrue((1...3).contains(changed.distance(from: changed.startIndex, to: index)), changed)
+
+    tapBodySpace(below: web, above: keyboard)
+    XCTAssertTrue(node("phoneDescriptionInput").waitForExistence(timeout: 5))
+    for tool in tools { XCTAssertTrue(node(tool).wait(for: \.isHittable, toEqual: true, timeout: 5), tool) }
+    XCTAssertFalse(date.exists)
+    XCTAssertTrue(keyboard.exists)
+    app.typeText("8")
+    XCTAssertTrue(web.staticTexts[body + "8"].waitForExistence(timeout: 5))
+    touch("phoneSaveAndReturn")
+    XCTAssertTrue(verifyRow(changed).label.contains(body + "8"))
+  }
+
+  private func tapBodySpace(below web: XCUIElement, above keyboard: XCUIElement) {
+    let attachment = node("phoneAddAttachment")
+    // Keyboard existence can precede its final frame, particularly on a
+    // cold launch. Tap only once the toolbar is actually above it.
+    let settled = NSPredicate { _, _ in
+      keyboard.frame.height > 100 && attachment.frame.maxY <= keyboard.frame.minY + 2
+    }
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: settled, object: keyboard)],
+                                  timeout: 5), .completed)
+    // The web surface includes whitespace below the fixture's 1–2 text lines.
+    let bodyBottom = web.frame.minY + 88
+    let toolbarTop = attachment.frame.minY
+    XCTAssertGreaterThan(toolbarTop - bodyBottom, 44)
+    let blank = CGPoint(x: app.frame.midX, y: (bodyBottom + toolbarTop) / 2)
+    XCTAssertFalse(keyboard.frame.contains(blank))
+    app.coordinate(withNormalizedOffset: .zero)
+      .withOffset(CGVector(dx: blank.x - app.frame.minX, dy: blank.y - app.frame.minY)).tap()
   }
 
   func testDetailTopic() {

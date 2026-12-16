@@ -1046,14 +1046,16 @@ private struct PhoneCapturePress {
     static let travelLimit: CGFloat = 24
     enum Outcome { case create, voice, cancel }
     private(set) var start: ContinuousClock.Instant?
+    private var firstTouch: Date?
     private var cancelled = false
 
-    mutating func track(distance: CGFloat, now: ContinuousClock.Instant = .now) {
+    mutating func track(distance: CGFloat, eventTime: Date? = nil, now: ContinuousClock.Instant = .now) {
         guard !cancelled else { return }
         if distance > Self.travelLimit {
             cancel()
         } else if start == nil {
             start = now
+            firstTouch = eventTime
         }
     }
 
@@ -1062,10 +1064,17 @@ private struct PhoneCapturePress {
         cancelled = true
     }
 
-    mutating func finish(distance: CGFloat, now: ContinuousClock.Instant = .now) -> Outcome {
+    mutating func finish(distance: CGFloat, eventTime: Date? = nil, now: ContinuousClock.Instant = .now) -> Outcome {
         defer { cancel() }
         guard let start, distance <= Self.travelLimit else { return .cancel }
-        let elapsed = start.duration(to: now)
+        // Rendering the first pressed frame may block the main actor. Measure
+        // the touch itself, not the delay in delivering its end to SwiftUI.
+        let elapsed: Duration
+        if let firstTouch, let eventTime, eventTime >= firstTouch {
+            elapsed = .seconds(eventTime.timeIntervalSince(firstTouch))
+        } else {
+            elapsed = start.duration(to: now)
+        }
         if elapsed >= Self.holdTime { return .voice }
         return elapsed < Self.tapLimit ? .create : .cancel
     }
@@ -1173,11 +1182,11 @@ private struct PhoneCaptureButton: View {
             .onChanged { gesture in
                 guard enabled else { return }
                 showTip = false
-                press.track(distance: hypot(gesture.translation.width, gesture.translation.height))
+                press.track(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time)
             }
             .onEnded { gesture in
                 guard enabled else { return }
-                switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height)) {
+                switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time) {
                 case .create: create()
                 case .voice: beginVoice()
                 case .cancel: break
@@ -2948,8 +2957,39 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @ScaledMetric(relativeTo: .body) private var minimumHeight: CGFloat = 44
 
+    // Reserve the handle's entire hit area above the first line of editable text.
+    private var topInset: CGFloat { typeSize.isAccessibilitySize ? 18 : 32 }
+
     private var compact: PresentationDetent {
-        .height(max(minimumHeight, min(192, contentHeight)) + 62 + extraHeight)
+        let controls = topInset + 4 + 44 + 2
+        return .height(max(minimumHeight, min(192, contentHeight)) + controls + extraHeight)
+    }
+
+    private func resize(_ full: Bool) {
+        guard !typeSize.isAccessibilitySize, full != expanded else { return }
+        withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { expanded = full }
+    }
+
+    private var handle: some View {
+        Capsule().fill(.tertiary)
+            .frame(width: 34, height: 5)
+            .frame(maxWidth: .infinity)
+            .frame(height: topInset)
+            .contentShape(Rectangle())
+            .onTapGesture { resize(!expanded) }
+            // Only a pull from the handle requests a collapse. A downward
+            // scroll in the editor should still let the user review earlier lines.
+            .simultaneousGesture(DragGesture(minimumDistance: 12, coordinateSpace: .global).onEnded { drag in
+                let delta = drag.translation
+                if delta.height > 28, delta.height > abs(delta.width) * 1.4 { resize(false) }
+            })
+            .accessibilityElement()
+            .accessibilityLabel("输入区域")
+            .accessibilityIdentifier("phoneEntryHandle")
+            .accessibilityValue(expanded ? "全屏" : "紧凑")
+            .accessibilityAddTraits(.isButton)
+            .accessibilityAction { resize(!expanded) }
+            .accessibilityAdjustableAction { resize($0 == .increment) }
     }
 
     var body: some View {
@@ -2985,28 +3025,17 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
             .padding(.trailing, -5)
         }
         .padding(.horizontal, 20)
-        .padding(.top, 18)
+        .padding(.top, topInset)
         .padding(.bottom, 2)
         .overlay(alignment: .top) {
-            if !fullSize {
-                Capsule().fill(.tertiary)
-                    .frame(width: 34, height: 5)
-                    .frame(maxWidth: .infinity, minHeight: 18)
-                    .contentShape(Rectangle())
-                    .accessibilityElement()
-                    .accessibilityLabel("输入区域")
-                    .accessibilityValue(expanded ? "全屏" : "紧凑")
-                    .accessibilityAdjustableAction { direction in
-                        expanded = direction == .increment
-                    }
-            }
+            if !fullSize { handle }
         }
         .contentShape(Rectangle())
         .simultaneousGesture(DragGesture(minimumDistance: 16, coordinateSpace: .global).onEnded { gesture in
             let delta = gesture.translation
-            guard !expanded, !fullSize, delta.height < -42, -delta.height > abs(delta.width) * 1.4 else { return }
-            withAnimation(reduceMotion ? nil : .snappy(duration: 0.25)) { expanded = true }
+            if delta.height < -42, -delta.height > abs(delta.width) * 1.4 { resize(true) }
         })
+        .presentationContentInteraction(.scrolls)
         .presentationDragIndicator(.hidden)
         .presentationCornerRadius(22)
         // Offering .large before the first swipe lets the keyboard automatically

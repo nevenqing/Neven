@@ -56,6 +56,7 @@ private struct PhoneTableActions: View {
 struct PhoneMarkdownFormatMenu: View {
     @ObservedObject var session: PhoneMarkdownSession
     var includeLists = true
+    var includeTable = true
     let prepare: () -> Void
 
     var body: some View {
@@ -80,11 +81,13 @@ struct PhoneMarkdownFormatMenu: View {
                 if includeLists {
                     Menu("列表", systemImage: "list.bullet") { PhoneListFormatActions(apply: apply) }
                 }
-                if session.tableActions.isEmpty {
-                    Button("插入表格", systemImage: "tablecells") { apply("table") }
-                } else {
-                    Menu("编辑表格", systemImage: "tablecells") {
-                        PhoneTableActions(actions: session.tableActions, apply: apply)
+                if includeTable {
+                    if session.tableActions.isEmpty {
+                        Button("插入表格", systemImage: "tablecells") { apply("table") }
+                    } else {
+                        Menu("编辑表格", systemImage: "tablecells") {
+                            PhoneTableActions(actions: session.tableActions, apply: apply)
+                        }
                     }
                 }
                 Divider()
@@ -133,7 +136,7 @@ struct PhoneEditorTools: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            PhoneMarkdownFormatMenu(session: session, prepare: prepare)
+            PhoneMarkdownFormatMenu(session: session, includeTable: false, prepare: prepare)
                 .accessibilityIdentifier(identifier + "Format")
             Button { apply("checklist") } label: {
                 Image(systemName: "checklist")
@@ -224,6 +227,7 @@ struct PhoneEditorBar: View {
     var initialTopic: String? = nil
     var canMove = true
     var editingTitle = false
+    var editSchedule: (() -> Void)? = nil
     let prepareFormat: () -> Void
     let prepareAttachment: () -> Void
     let resume: () -> Void
@@ -241,8 +245,23 @@ struct PhoneEditorBar: View {
 
     var body: some View {
         HStack(spacing: 2) {
-            PhoneEditorTools(session: session, identifier: category == .idea ? "phoneMemo" : "phoneRecord",
-                             prepare: prepareFormat)
+            if !editingTitle {
+                PhoneEditorTools(session: session, identifier: category == .idea ? "phoneMemo" : "phoneRecord",
+                                 prepare: prepareFormat)
+            } else if let editSchedule {
+                Button(action: editSchedule) {
+                    ViewThatFits(in: .horizontal) {
+                        Label("日期与重复", systemImage: "calendar")
+                            .font(.subheadline.weight(.medium))
+                            .padding(.horizontal, 8)
+                        Image(systemName: "calendar").font(.system(size: 18))
+                    }
+                    .frame(minWidth: 44, idealWidth: 136, maxWidth: 136, minHeight: 44, alignment: .leading)
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("设置日期和重复")
+                .accessibilityIdentifier("phoneTitleSchedule")
+            }
             PhoneAttachmentButton(draft: attachments, directory: directory, iconOnly: true, allowsCamera: true,
                                   prepare: prepareAttachment, resumeEditing: resume)
             Spacer(minLength: 2)
@@ -288,7 +307,6 @@ struct PhoneRecordView: View {
         let initialTitle: String
         var title: String
         var description: String
-        var showsTitleField = false
         var editsDescription = false
 
         init(record: Capture, heading: String) {
@@ -329,6 +347,7 @@ struct PhoneRecordView: View {
     @State private var previousFocus: Field?
     @State private var isSaving = false
     @FocusState private var titleFocused: Bool
+    @State private var titleHeight: CGFloat = 44
     @Environment(\.dismiss) private var dismiss
     @Environment(\.calendar) private var calendar
 
@@ -409,7 +428,7 @@ struct PhoneRecordView: View {
         .phoneDraftDiscardAlert(isPresented: $confirmingDiscard, discard: discardDraft, resume: resumeEditing)
         .alert("无法自动合并修改", isPresented: $editConflict) {
             Button("保留两份") { keepDraftCopy() }
-            Button("继续编辑", role: .cancel) {}
+            Button("继续编辑", role: .cancel, action: resumeEditing)
         } message: {
             Text("原记录已在另一端修改或移除。保留两份会把本机内容和附件另存到「笔记 · 待整理」，原记录保持不变。")
         }
@@ -456,7 +475,9 @@ struct PhoneRecordView: View {
                 if saveDraft() {
                     if returningToList { dismiss() }
                     afterSave?()
-                } else if !titleFocused && !editConflict {
+                } else if editConflict {
+                    previousFocus = focus
+                } else if !titleFocused {
                     restoreFocus(focus)
                 }
             }
@@ -543,16 +564,20 @@ struct PhoneRecordView: View {
             ScrollView {
                 VStack(alignment: .leading, spacing: 8) {
                     titleView(record)
-                    descriptionView(record)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleHeight = $0 }
+                    // Reserve the text's intrinsic height for attachments. The
+                    // editable surface extends under the remaining whitespace.
+                    Color.clear.frame(height: max(44, markdown.height)).allowsHitTesting(false)
                     if let attachment = editing ? attachments.attachment : record.attachment {
                         PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: folderSync,
-                                               editing: editing, busy: attachments.isImporting) {
+                                               editing: editing, busy: attachments.isImporting, compact: activeField != nil) {
                             removeAttachment(at: $0, from: record)
                         }
                     }
                     if let link = record.phonePreviewURL {
                         PhoneWebArticle(url: link, savedTitle: heading(record),
-                                        height: max(180, geometry.size.height * 0.55), showsHeading: false) {
+                                        height: max(180, geometry.size.height * 0.55), showsHeading: false,
+                                        compact: activeField != nil) {
                             pageTitle = $0
                         }
                         .id(link)
@@ -560,6 +585,9 @@ struct PhoneRecordView: View {
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: max(0, geometry.size.height - 32), alignment: .topLeading)
+                .background {
+                    descriptionView(record).padding(.top, titleHeight + 8)
+                }
                 .padding(.horizontal, PhoneEditorLayout.inset)
                 .padding(.top, PhoneEditorLayout.top)
                 .padding(.bottom, 16)
@@ -568,51 +596,56 @@ struct PhoneRecordView: View {
         }
     }
 
-    @ViewBuilder
     private func titleView(_ record: Capture) -> some View {
-        if draft?.showsTitleField == true {
-            TextField("标题", text: Binding(get: { draft?.title ?? "" }, set: {
-                draft?.title = $0
-                failure = nil
-            }), axis: .vertical)
-                .font(PhoneEditorLayout.title)
-                .lineLimit(1...6)
-                .textFieldStyle(.plain)
-                .submitLabel(.done)
-                .focused($titleFocused)
-                .onSubmit { saveChanges() }
-                .frame(minHeight: 44)
-                .accessibilityIdentifier("phoneTitleInput")
-        } else {
-            Button {
-                startEditing(record)
-                draft?.showsTitleField = true
-                markdown.dismissKeyboard()
-                titleFocused = true
-            } label: {
-                Text(draft?.title ?? heading(record))
-                    .font(PhoneEditorLayout.title)
-                    .strikethrough(record.kind == .task && record.completed)
-                    .foregroundStyle(record.kind == .task && record.completed ? PhonePalette.finished : PhonePalette.ink)
-                    .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .contentShape(Rectangle())
+        // Keep one native text view mounted so the very first tap sets the
+        // insertion point and UIKit can hand off the keyboard directly.
+        let title = Binding<String>(get: { draft?.title ?? heading(record) }, set: { value in
+            startEditing(record)
+            draft?.title = value
+            failure = nil
+        })
+        let completed = record.kind == .task && record.completed && !titleFocused
+        return TextField("标题", text: title, axis: .vertical)
+            .font(PhoneEditorLayout.title)
+            .textFieldStyle(.plain)
+            .foregroundStyle(completed ? Color.clear : PhonePalette.ink)
+            .submitLabel(.done)
+            .focused($titleFocused)
+            .onChange(of: titleFocused) { _, focused in
+                if focused {
+                    // A still-loading body must not reclaim the caret later.
+                    markdown.cancelPendingFocus()
+                    startEditing(record)
+                }
             }
-            .buttonStyle(.plain)
+            .onSubmit { saveChanges() }
+            .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+            .overlay(alignment: .leading) {
+                if completed {
+                    Text(title.wrappedValue)
+                        .font(PhoneEditorLayout.title).strikethrough()
+                        .foregroundStyle(PhonePalette.finished)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
             .multilineTextAlignment(.leading)
             .accessibilityAddTraits(.isHeader)
+            .accessibilityLabel(titleFocused ? "标题" : title.wrappedValue)
             .accessibilityHint("点按修改标题")
-            .accessibilityIdentifier("phoneEditTitle")
-        }
+            .accessibilityIdentifier(titleFocused ? "phoneTitleInput" : "phoneEditTitle")
     }
 
     private func descriptionView(_ record: Capture) -> some View {
         let fieldName = record.kind == .task ? "描述" : "备注"
         let displayed = draft?.original ?? record
-        let preview = displayed.phoneBody == displayed.phonePreviewURL?.absoluteString ? "" : displayed.phoneBody
+        // A saved link already has its own row. Keep the same empty editor
+        // through first focus and leave the stored body alone until an edit.
+        let body = displayed.phoneBody
+        let preview = body == displayed.link?.absoluteString ? "" : body
         let generation = editorID
         let currentText = {
-            if let draft, draft.editsDescription { return draft.description }
+            if let draft, draft.descriptionChanged { return draft.description }
             return preview
         }
         let text = Binding<String>(
@@ -633,7 +666,7 @@ struct PhoneRecordView: View {
             saveChanges { onJournalLink(day) }
         })
         .id(generation)
-        .frame(height: max(44, markdown.height))
+        .frame(maxWidth: .infinity, maxHeight: .infinity)
         .accessibilityLabel(fieldName)
         .accessibilityHint("在当前页面编辑" + fieldName)
         .accessibilityIdentifier(draft?.editsDescription == true ? "phoneDescriptionInput" : "phoneEditDescription")
@@ -643,6 +676,15 @@ struct PhoneRecordView: View {
         guard draft?.editsDescription != true else { return }
         startEditing(record)
         draft?.editsDescription = true
+    }
+
+    private func openSchedule() {
+        suspendEditing()
+        showingSchedule = true
+    }
+
+    private func canSchedule(_ record: Capture) -> Bool {
+        record.kind == .task && record.archivedTaskStatus == nil && !record.completed
     }
 
     private func taskStatus(_ record: Capture) -> some View {
@@ -659,11 +701,8 @@ struct PhoneRecordView: View {
                 .buttonStyle(.plain)
                 .accessibilityLabel(record.completed ? "标为未完成" : "标为完成")
             }
-            if record.archivedTaskStatus == nil && !record.completed {
-                Button {
-                    suspendEditing()
-                    showingSchedule = true
-                } label: {
+            if canSchedule(record) {
+                Button(action: openSchedule) {
                     scheduleLabel(record, editable: true)
                 }
                 .buttonStyle(.plain)
@@ -769,9 +808,9 @@ struct PhoneRecordView: View {
             }
             PhoneEditorBar(session: markdown, attachments: attachments, directory: store.localDirectory,
                            category: record.category, record: record, catalog: folderSync.browseCatalog,
-                           editingTitle: titleFocused, prepareFormat: {
+                           editingTitle: titleFocused, editSchedule: canSchedule(record) ? openSchedule : nil,
+                           prepareFormat: {
                 beginDescription(record)
-                titleFocused = false
             }, prepareAttachment: {
                 startEditing(record)
                 suspendEditing()

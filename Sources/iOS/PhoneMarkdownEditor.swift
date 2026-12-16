@@ -11,6 +11,7 @@ final class PhoneMarkdownSession: ObservableObject {
     fileprivate weak var coordinator: PhoneMarkdownEditor.Coordinator?
 
     func focus() { coordinator?.focus() }
+    func cancelPendingFocus() { coordinator?.cancelPendingFocus() }
     func dismissKeyboard() { coordinator?.dismissKeyboard() }
     func apply(_ format: String) { coordinator?.apply(format) }
     func insertPlainText(_ value: String) { coordinator?.insertPlainText(value) }
@@ -257,8 +258,12 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
             webView.evaluateJavaScript("focusPhone()")
         }
 
-        func dismissKeyboard() {
+        func cancelPendingFocus() {
             focusRequested = false
+        }
+
+        func dismissKeyboard() {
+            cancelPendingFocus()
             webView?.endEditing(true)
             if loaded { webView?.evaluateJavaScript("document.activeElement.blur()") }
         }
@@ -360,6 +365,9 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
 
     private static let phoneScript = #"""
     window.phoneMarkdown = true;
+    // The shared page's default hint belongs to an empty desktop editor.
+    // configurePhone installs the actual hint with the initial content.
+    noteInput.removeAttribute("data-placeholder");
     const phoneStyle = document.createElement("style");
     phoneStyle.textContent = `
       html, body { background:transparent; -webkit-text-size-adjust:100%; }
@@ -367,7 +375,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       @media (prefers-color-scheme:dark) {
         :root { --ink:#f8f7f3; --muted:#aaa9a6; --accent:#93adff; }
       }
-      #note { padding:3px 0 9px; caret-color:var(--accent); }
+      #note { padding:3px 0 9px; caret-color:var(--accent); line-break:strict; overflow-wrap:break-word; }
       html.quick-entry { overflow-x:clip; }
       .quick-entry #note { position:relative; width:100%; text-align:start; }
       .quick-entry #note:is(:empty, [data-blank-line])::before {
@@ -375,13 +383,14 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         pointer-events:none; color:var(--muted); opacity:.72;
       }
       #note[data-memo] { padding:0 0 32px; }
-      #note[data-memo] > :is(p, div:not(.md-table), h1):first-child {
+      #note[data-memo]:not([data-prose]) > :is(p, div:not(.md-table), h1):first-child {
         font:600 var(--title-size, 1.29rem)/1.22 -apple-system, BlinkMacSystemFont, sans-serif;
         padding:8px 0;
         margin:0 0 11px;
       }
       #note[data-memo] > p:first-child:has(> br:only-child):not(:has(+ *))::before { content:attr(data-placeholder); }
-      body.inline, body.inline #note { height:auto; min-height:44px; }
+      body.inline { min-height:100%; height:auto; cursor:text; }
+      body.inline #note { height:auto; min-height:max(44px, 100vh); }
       body.inline #raw { min-height:140px; overflow:hidden; }
       #raw { font-size:max(16px,.94rem); padding:4px 0; background:transparent; vertical-align:top; }
       #preview { display:none; }
@@ -477,7 +486,24 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       noteInput.dataset.placeholder = hint;
       rawInput.placeholder = hint;
     }
-    function focusPhone() {
+    // Keep the whole gesture inside WebKit, so the editable element can
+    // receive the keyboard directly from the title's native text field.
+    document.addEventListener("click", event => {
+      if (!document.body.classList.contains("inline")) return;
+      if (event.target === document.body || event.target === document.documentElement ||
+          (event.target === noteInput && event.clientY > lastLayout?.height)) focusPhone(true);
+    });
+    function focusPhone(atEnd = false) {
+      if (atEnd && !composing.active) {
+        if (!rawInput.hidden) {
+          rawInput.focus();
+          rawInput.setSelectionRange(rawInput.value.length, rawInput.value.length);
+        } else {
+          restoreCursor({});
+        }
+        reportCaret();
+        return;
+      }
       if (!rawInput.hidden) rawInput.focus();
       else if (document.documentElement.classList.contains("quick-entry") && noteInput.matches(":empty")) {
         restoreCursor({scroll:0});
@@ -486,8 +512,22 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       else noteInput.focus({preventScroll:true});
     }
     let lastLayout;
+    // A dictated paragraph is often the entire note. Reserve title styling
+    // for short first lines and explicit headings, without rewriting Markdown.
+    function measureMemoHeading() {
+      if (!noteInput.hasAttribute("data-memo") || !rawInput.hidden) return;
+      const first = noteInput.firstElementChild;
+      const paragraph = first?.matches("p, div:not(.md-table)");
+      // Don't resize a paragraph under the user's caret as they type.
+      if (paragraph && document.activeElement === noteInput && first.contains(currentNoteSelection()?.focusNode)) return;
+      // About two lines at the regular title size (28 Chinese characters).
+      const text = paragraph ? first.textContent.trim() : "";
+      noteInput.toggleAttribute("data-prose", text.length > 56 || text.replace(/[^\x00-\x7f]/g, "xx").length > 56);
+    }
+    noteInput.addEventListener("blur", measureMemoHeading);
     function measurePhone() {
       if (!innerWidth) return;
+      measureMemoHeading();
       reportTable();
       const raw = !rawInput.hidden;
       // WebKit may leave a solitary BR after deleting the last character.
@@ -501,7 +541,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         rawInput.style.height = rawInput.scrollHeight + "px";
       }
       let height = (raw ? rawInput : noteInput).getBoundingClientRect().height;
-      if (!raw && !document.body.classList.contains("inline")) {
+      if (!raw) {
         const content = document.createRange();
         content.selectNodeContents(noteInput);
         height = Math.max(44, content.getBoundingClientRect().bottom - noteInput.getBoundingClientRect().top + 12);
@@ -515,12 +555,19 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     phoneLayoutObserver.observe(noteInput);
     phoneLayoutObserver.observe(rawInput);
     function reportCaret() {
-      if (!document.body.classList.contains("inline") || document.activeElement !== noteInput) return;
+      if (!document.body.classList.contains("inline")) return;
+      if (document.activeElement === rawInput && rawInput.selectionStart === rawInput.value.length) {
+        window.webkit.messageHandlers.taskMarkdown.postMessage({action:"caret", y:rawInput.getBoundingClientRect().bottom});
+        return;
+      }
+      if (document.activeElement !== noteInput) return;
       const selection = currentNoteSelection();
       if (!selection?.isCollapsed) return;
       const range = selection.getRangeAt(0);
       const rect = range.getBoundingClientRect();
-      const y = rect.height ? rect.bottom : elementAt(selection.anchorNode)?.getBoundingClientRect().top;
+      const y = rect.height ? rect.bottom :
+        selection.anchorNode === noteInput && selection.anchorOffset > 0 ? lastLayout?.height :
+        elementAt(selection.anchorNode)?.getBoundingClientRect().top;
       if (Number.isFinite(y)) window.webkit.messageHandlers.taskMarkdown.postMessage({action:"caret", y});
     }
     document.addEventListener("selectionchange", reportCaret);

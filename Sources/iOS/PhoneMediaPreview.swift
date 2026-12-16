@@ -19,16 +19,18 @@ struct PhoneWebArticle: View {
     let savedTitle: String
     let height: CGFloat
     let showsHeading: Bool
+    let compact: Bool
     let onPageTitle: (String?) -> Void
     @StateObject private var reader: PhoneWebReader
     @State private var expanded = false
 
-    init(url: URL, savedTitle: String, height: CGFloat, showsHeading: Bool = true,
+    init(url: URL, savedTitle: String, height: CGFloat, showsHeading: Bool = true, compact: Bool = false,
          onPageTitle: @escaping (String?) -> Void = { _ in }) {
         self.url = url
         self.savedTitle = savedTitle
         self.height = height
         self.showsHeading = showsHeading
+        self.compact = compact
         self.onPageTitle = onPageTitle
         _reader = StateObject(wrappedValue: PhoneWebReader(url: url))
     }
@@ -77,6 +79,11 @@ struct PhoneWebArticle: View {
                 .frame(height: height)
                 .clipShape(.rect(cornerRadius: 14))
                 .overlay { RoundedRectangle(cornerRadius: 14).strokeBorder(PhonePalette.line, lineWidth: 0.5).allowsHitTesting(false) }
+                // Keep the loaded page and its scroll position while typing.
+                .frame(height: compact ? 0 : height, alignment: .top)
+                .clipped()
+                .allowsHitTesting(!compact)
+                .accessibilityHidden(compact)
         }
         .onChange(of: reader.title, initial: true) { _, title in onPageTitle(title) }
         .fullScreenCover(isPresented: $expanded, onDismiss: { reader.restoreAfterMove() }) {

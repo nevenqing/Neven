@@ -248,6 +248,33 @@ private struct TestEditor: View {
             guard session.height < 120 else { return false }
             return try await js("return currentMarkdown()") == "短文"
         }
+        // A tap below the body appends even if the previous selection was at
+        // the start. It must not replace the text or add an empty paragraph.
+        try await js("getSelection().collapse(note, 0)")
+        try await js("focusPhone(true)")
+        try await js("document.execCommand('insertText', false, '续写')")
+        try await flush("短文续写")
+        session.apply("source")
+        try await wait("Source editor not focused") { session.isSource && session.focused }
+        try await js("rawInput.setSelectionRange(0, 0)")
+        try await js("focusPhone(true)")
+        try await js("check(rawInput.selectionStart === rawInput.value.length, 'source caret did not move to end')")
+        session.apply("source")
+        try await wait("Source mode remained active") { !session.isSource }
+        try await flush("短文续写")
+        if memo {
+            session.dismissKeyboard()
+            try await wait("Memo keyboard dismissal") { !session.focused }
+            let paragraph = String(repeating: "这是一段连续的语音记录。", count: 5)
+            text = paragraph
+            try await wait("Long first paragraph still styled as a heading") {
+                try await js("return String(note.hasAttribute('data-prose') && currentMarkdown() === bound)") == "true"
+            }
+            text = "# " + paragraph
+            try await wait("Explicit heading lost") {
+                try await js("return String(!note.hasAttribute('data-prose') && !!note.querySelector('h1'))") == "true"
+            }
+        }
         let columns = Array(repeating: "列", count: 12).joined(separator: "|")
         text = columns + "\n" + columns.replacingOccurrences(of: "列", with: "---")
         try await wait("Missing wide table") { try await js("return currentMarkdown()") == text }

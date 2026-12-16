@@ -105,7 +105,12 @@ struct PhoneEditorAttachments: View {
     @ObservedObject var sync: CaptureFolderSync
     let editing: Bool
     let busy: Bool
+    var compact = false
     let remove: (Int) -> Void
+
+    private var thumbnail: CGSize {
+        compact ? CGSize(width: 62, height: 44) : CGSize(width: 90, height: 64)
+    }
 
     var body: some View {
         ScrollView(.horizontal) {
@@ -113,17 +118,17 @@ struct PhoneEditorAttachments: View {
                 switch attachment {
                 case .image(let data):
                     tile(name: "图片", index: 0) {
-                        PhonePreviewImage(source: .data(data), height: 64, compact: true)
-                            .frame(width: 90, height: 64)
+                        PhonePreviewImage(source: .data(data), height: thumbnail.height, compact: true)
+                            .frame(width: thumbnail.width, height: thumbnail.height)
                     }
                 case .files(let files):
                     ForEach(Array(files.enumerated()), id: \.offset) { index, url in
                         let kind = AttachmentFileKind(url)
                         let visual = kind == .image || kind == .video
                         tile(name: url.lastPathComponent, index: index) {
-                            PhonePreviewFile(url: url, height: 64, localDirectory: directory, sync: sync, compact: true)
-                                .frame(width: visual ? 90 : 136)
-                                .frame(minHeight: visual ? 64 : 44)
+                            PhonePreviewFile(url: url, height: thumbnail.height, localDirectory: directory, sync: sync, compact: true)
+                                .frame(width: visual ? thumbnail.width : 136)
+                                .frame(minHeight: visual ? thumbnail.height : 44)
                                 .padding(.leading, visual ? 0 : 6)
                                 .padding(.trailing, visual || editing ? 0 : 6)
                         }

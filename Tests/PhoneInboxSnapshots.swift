@@ -27,6 +27,8 @@ struct PhoneInboxSnapshots: App {
     private let store: CaptureStore
     private let sync: CaptureFolderSync
     private let watch: PhoneWatchVoiceInbox
+    @State private var keyboardWasShown = false
+    @State private var keyboardWasDismissed = false
 
     private static func verifyPress() {
         let origin = ContinuousClock.now
@@ -45,6 +47,11 @@ struct PhoneInboxSnapshots: App {
         precondition(outcome(after: 1000) == .voice)
         precondition(outcome(after: 1100, travel: 28) == .cancel)
         precondition(outcome(after: 90, travel: 28) == .cancel)
+        var delayed = PhoneCapturePress()
+        let touch = Date()
+        delayed.track(distance: 0, eventTime: touch, now: origin)
+        precondition(delayed.finish(distance: 0, eventTime: touch.addingTimeInterval(0.05),
+                                    now: origin + .milliseconds(450)) == .create)
     }
 
     private static func verifyTodayIsland() {
@@ -251,6 +258,19 @@ struct PhoneInboxSnapshots: App {
     var body: some Scene {
         WindowGroup {
             PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
+                // Latch even a brief dismissal between two XCUI taps. A keyboard
+                // that has already reappeared would otherwise pass both checks.
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
+                    if ProcessInfo.processInfo.environment["CHECK_KEYBOARD_HANDOFF"] == "1" { keyboardWasShown = true }
+                }
+                .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidHideNotification)) { _ in
+                    if keyboardWasShown { keyboardWasDismissed = true }
+                }
+                .overlay(alignment: .top) {
+                    if keyboardWasDismissed {
+                        Text("键盘曾收起").accessibilityIdentifier("fixtureKeyboardDismissed").allowsHitTesting(false)
+                    }
+                }
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardWillShowNotification)) { _ in
                     guard ["overlap", "parallel"].contains(Self.scene),
                           var remote = store.records.first(where: { $0.text.hasPrefix("整理周末徒步") }) else { return }
