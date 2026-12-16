@@ -37,7 +37,7 @@ private struct Detail: View {
 
     var body: some View {
         MacMemoEditor(id: navigation.selected, initialDate: .now, store: store,
-                      attachmentRequest: nil, formatRequest: nil)
+                      convert: { _ in }, close: {})
             .environmentObject(navigation.session)
             .id(navigation.selected)
     }
@@ -131,13 +131,13 @@ enum MacEditorSwitchTest {
         let first = try await ready(a)
         // Include a warm switch as well as the rapid switches below.
         try await Task.sleep(for: .milliseconds(450))
-        // Simulate an IME posting its final Chinese characters one tick after
+        // Simulate an IME posting its final Chinese characters a few frames after
         // blur. The input event hasn't yet published the new value to Swift.
         let updated = try await first.evaluateJavaScript("""
             noteInput.focus();
             noteInput.addEventListener('blur', () => setTimeout(() => {
                 noteInput.dispatchEvent(new CompositionEvent('compositionend', {bubbles:true}));
-            }, 0), {once:true});
+            }, 32), {once:true});
             noteInput.dispatchEvent(new CompositionEvent('compositionstart', {bubbles:true}));
             noteInput.querySelector('td').textContent = '苏州与上海';
             noteInput.dispatchEvent(new InputEvent('input', {bubbles:true,isComposing:true}));
@@ -252,5 +252,26 @@ enum MacEditorSwitchTest {
         }
         try verifyDisk()
         print("PASS Warm editor publishes to autosave before leaving")
+
+        // A web bookmark can receive a toolbar action before its remark view
+        // exists. The same non-memo bridge handles ordinary task descriptions.
+        let session = TaskMarkdownEditingSession()
+        var body = ""
+        session.apply(.table)
+        let editor = TaskMarkdownEditor(markdown: Binding(get: { body }, set: { body = $0 }),
+                                        session: session, recordID: UUID(), saveChanges: {}, closeEditor: {})
+        let remark = NSHostingView(rootView: editor)
+        window.contentView = remark
+        let limit = ContinuousClock.now + .seconds(5)
+        while !body.contains("列 1"), ContinuousClock.now < limit {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let web = webView(remark), body.contains("列 1") else { fail("First formatting action lost") }
+        let tables = try await web.evaluateJavaScript("noteInput.querySelectorAll('table').length") as? Int
+        check(tables == 1, "Toolbar created duplicate tables")
+        session.apply(.source)
+        let source = try await web.evaluateJavaScript("rawInput.hidden ? null : rawInput.value") as? String
+        check(source == body, "Non-memo source formatting did not preserve the table")
+        print("PASS Task and bookmark toolbar, including formatting before the editor mounts")
     }
 }

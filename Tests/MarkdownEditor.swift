@@ -183,6 +183,19 @@ final class MarkdownEditorTest: NSObject, WKScriptMessageHandler {
             setMarkdown(currentMarkdown(), false, 0);
         }
     }
+    setMarkdown('正文内容', false, 0);
+    const bodyStyle = element => {
+        const css = getComputedStyle(element);
+        return [css.fontSize, css.lineHeight, css.fontFamily, css.marginBottom].join('|');
+    };
+    const expectedBody = bodyStyle(note.firstElementChild);
+    check(expectedBody.startsWith('15px|25.5px|'), 'Mac body typography changed');
+    setMarkdown('同一标题\n\n正文内容', true, 0);
+    const titleStyle = getComputedStyle(note.firstElementChild);
+    check(titleStyle.fontSize === '20px' && titleStyle.fontWeight === '600' &&
+          titleStyle.lineHeight === '28px' && titleStyle.marginBottom === '12px' &&
+          !titleStyle.fontFamily.includes('Songti'), 'Mac title typography changed');
+    check(bodyStyle(note.lastElementChild) === expectedBody, 'Mac memo body differs from task body');
     setMarkdown('速记标题\n' + source, true, 0);
     check(note.firstElementChild.textContent === '速记标题' && note.querySelectorAll('table').length === 2,
           'memo title disrupted tables');

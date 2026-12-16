@@ -348,8 +348,6 @@ struct InboxView: View {
     @State private var workspaceWarning: String?
 
     @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
-    @State private var memoAttachmentRequest: UUID?
-    @State private var memoFormatRequest: TaskMarkdownEditingSession.FormatRequest?
 
     private enum TaskView { case list, calendar }
     private struct NoteBatchUndo {
@@ -1066,16 +1064,17 @@ struct InboxView: View {
         let maximum = max(150, width - InboxColumnDivider.hitWidth - (canDockCategories ? 302 : 236))
         let listWidth = min(max(150, memoListWidth), maximum)
         return VStack(spacing: 0) {
-            memoToolbar(listWidth: listWidth, compact: width - listWidth < 310, canDockCategories: canDockCategories)
+            // Keep search scope and multi-selection actions usable at the
+            // minimum note column width.
             if activeNoteSelection.count > 1 { noteBatchBar }
             if showingSearch { searchField.padding(.top, 4) }
-            Divider()
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
+                    pageHeader(canDockCategories: canDockCategories)
                     if !showingSearch { addRecordStrip }
                     memoList
+                        .overlay(alignment: .bottom) { listUndoToast }
                 }
-                .overlay(alignment: .bottom) { listUndoToast }
                 .frame(width: listWidth)
                 .frame(maxHeight: .infinity)
                 .background(SuishouTheme.sidebar)
@@ -1083,154 +1082,14 @@ struct InboxView: View {
                                    minimum: 150, maximum: maximum, leadingBackground: SuishouTheme.sidebar) {
                     memoListWidth = $0
                 }
-                VStack(spacing: 0) {
-                    if let record = selectedRecord, record.category != .idea {
-                        // Global search can return tasks, notes or bookmarks.
-                        recordDetail(record, compact: width - listWidth < 320)
-                    } else if let id = selectedID,
-                       let date = selectedRecord?.createdAt {
-                        MacMemoEditor(id: id, initialDate: date, store: store, attachmentRequest: memoAttachmentRequest,
-                                      formatRequest: memoFormatRequest, focusOnOpen: continueEditingID == id)
-                        .environmentObject(detailSession)
-                        .id(id)
-                    } else {
-                        emptyDetail
-                            .frame(maxWidth: .infinity, maxHeight: .infinity)
-                    }
+                if let record = selectedRecord {
+                    recordDetail(record, compact: false)
+                } else {
+                    emptyDetail.frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                .frame(maxWidth: .infinity, maxHeight: .infinity)
-                .background(SuishouTheme.paper)
             }
         }
         .accessibilityIdentifier("macMemoWorkspace")
-    }
-
-    private func memoToolbar(listWidth: CGFloat, compact: Bool, canDockCategories: Bool) -> some View {
-        let canEdit = inlineScope == nil && selectedID != nil && selectedRecord?.category == .idea
-        return HStack(spacing: compact ? 4 : 8) {
-            HStack(spacing: 4) {
-                let docked = canDockCategories && categoriesVisible
-                Button {
-                    if canDockCategories { categoriesVisible.toggle() }
-                    else { categoriesOpen.toggle() }
-                } label: {
-                    Image(systemName: docked ? "sidebar.leading" : "sidebar.left").frame(width: 28, height: 28)
-                }
-                .keyboardShortcut("s", modifiers: [.command, .control])
-                .help(docked ? "收起分类栏" : "显示分类栏")
-                .accessibilityLabel(docked ? "收起分类栏" : "显示分类栏")
-                .accessibilityIdentifier("macMemoShowCategories")
-                .popover(isPresented: $categoriesOpen) {
-                    classificationColumn(.idea).frame(width: 205, height: 400)
-                }
-                VStack(alignment: .leading, spacing: 1) {
-                    Text(listHeading)
-                        .font(.system(size: 16, weight: .semibold))
-                        .foregroundStyle(SuishouTheme.ink)
-                        .lineLimit(1)
-                        .accessibilityAddTraits(.isHeader)
-                    Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
-                        .font(.system(size: 11))
-                        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        .monospacedDigit()
-                        .lineLimit(1)
-                }
-                .frame(minWidth: 64, alignment: .leading)
-                .help(listHeading)
-
-                Spacer(minLength: 0)
-            }
-            .frame(width: listWidth - 12)
-
-            HStack(spacing: 4) {
-                Menu {
-                    memoFormatButton("标题", .title)
-                    memoFormatButton("小标题", .heading)
-                    memoFormatButton("正文", .body)
-                    Divider()
-                    memoFormatButton("加粗", .bold)
-                    memoFormatButton("项目符号", .bullets)
-                    memoFormatButton("插入表格", .table)
-                    Divider()
-                    memoFormatButton("切换 Markdown 源码与排版", .source)
-                } label: {
-                    Image(systemName: "textformat").frame(width: 28, height: 28)
-                }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
-                .tint(SuishouTheme.ink)
-                .help("文本格式").accessibilityLabel("文本格式")
-                .accessibilityIdentifier("macMemoFormat")
-                Button { memoFormatRequest = .init(format: .checklist) } label: {
-                    Image(systemName: "checklist").frame(width: 28, height: 28)
-                }
-                .help("插入待办清单")
-                .accessibilityLabel("插入待办清单")
-                .accessibilityIdentifier("macMemoChecklist")
-                if !compact {
-                    Button { memoFormatRequest = .init(format: .table) } label: {
-                        Image(systemName: "tablecells").frame(width: 28, height: 28)
-                    }
-                    .help("插入表格")
-                    .accessibilityLabel("插入表格")
-                }
-                Button { memoAttachmentRequest = UUID() } label: {
-                    Image(systemName: "paperclip").frame(width: 28, height: 28)
-                }
-                .help("添加附件")
-                .accessibilityLabel("添加附件")
-            }
-            .padding(.horizontal, compact ? 4 : 8)
-            .padding(.vertical, 2)
-            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 9))
-            .disabled(!canEdit)
-            .opacity(canEdit ? 1 : 0.5)
-
-            Spacer(minLength: 0)
-            timeMenu
-            if let record = selectedRecord, record.category == .idea { memoActions(record) }
-            listSearchButton
-        }
-        .buttonStyle(WorkspaceControlStyle())
-        .font(.system(size: 14))
-        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-        .padding(.horizontal, 12)
-        .frame(height: 44)
-        .background(SuishouTheme.paper)
-        .accessibilityIdentifier("macMemoToolbar")
-    }
-
-    private func memoFormatButton(_ title: String, _ format: TaskMarkdownEditingSession.Format) -> some View {
-        Button(title) { memoFormatRequest = .init(format: format) }
-    }
-
-    private func memoActions(_ record: Capture) -> some View {
-        Menu {
-            Section("笔记分类") {
-                let topics = classifications.topics(in: .idea)
-                if let topic = classifications.topicID(for: record), !topic.isEmpty {
-                    Button("移出分类") { fileMemo(record.id, topic: nil) }
-                }
-                ForEach(topics) { topic in Button(topic.name) { fileMemo(record.id, topic: topic.id) } }
-                if topics.isEmpty { Button("管理分类") { categoriesOpen = true } }
-            }
-            Section("转为") {
-                ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { destination in
-                    Button {
-                        detailSession.leave { _ = store.setCategory(destination, for: record.id) }
-                    } label: { destination.moduleGlyph.label(destination.label, size: 16) }
-                }
-            }
-        } label: {
-            Image(systemName: "ellipsis").frame(width: 28, height: 28)
-        }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
-        .tint(SuishouTheme.ink)
-        .help("笔记操作")
-        .accessibilityLabel("笔记操作")
     }
 
     private var memoGroups: [QuickMemoPeriod.Group] {
@@ -1441,13 +1300,6 @@ struct InboxView: View {
             ? .dateTime.month().day() : .dateTime.year().month().day()
     }
 
-    private func fileMemo(_ id: UUID, topic: String?) {
-        detailSession.leave {
-            guard let record = store.records.first(where: { $0.id == id && $0.category == .idea }) else { return }
-            if classifications.move(record, to: topic), !filtered.contains(where: { $0.id == id }) { chooseFirst() }
-        }
-    }
-
     private func calendarWorkspace(width: CGFloat) -> some View {
         let records = filtered
         let record = selectedRecord
@@ -1494,15 +1346,26 @@ struct InboxView: View {
     }
 
     private func recordDetail(_ record: Capture, compact: Bool) -> some View {
-        VStack(spacing: 0) {
-            InboxDetailPane(record: record, store: store, toggleCompletion: toggleCompletion, isCompact: compact,
-                            focusOnOpen: continueEditingID == record.id,
-                            webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
-                            audioTranscriptionStatus: audioTranscription.status(for: record),
-                            retryAudioTranscription: { audioTranscription.retry(record.id) }) {
-                detailSession.leave { selectedID = nil }
+        let close = { detailSession.leave { selectedID = nil } }
+        return VStack(spacing: 0) {
+            Group {
+                // Use the record's type, including results opened from global search.
+                if record.category == .idea {
+                    MacMemoEditor(id: record.id, initialDate: record.createdAt, store: store,
+                                  focusOnOpen: continueEditingID == record.id, compact: compact,
+                                  convert: { target in
+                        detailSession.leave { _ = store.setCategory(target, for: record.id) }
+                    }, close: close)
+                } else {
+                    InboxDetailPane(record: record, store: store, toggleCompletion: toggleCompletion, isCompact: compact,
+                                    focusOnOpen: continueEditingID == record.id,
+                                    webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
+                                    audioTranscriptionStatus: audioTranscription.status(for: record),
+                                    retryAudioTranscription: { audioTranscription.retry(record.id) }, close: close)
+                }
             }
             .environmentObject(detailSession)
+            .environment(\.recordEditorInactive, inlineScope != nil || activeNoteSelection.count > 1)
             .id(record.id)
             Divider()
             topicMenu(record)
@@ -1516,18 +1379,24 @@ struct InboxView: View {
         let currentID = classifications.topicID(for: record)
         let current = topics.first { $0.id == currentID }
         let label = record.category.topicLabel
-        let title = current?.name ?? (record.category == .idea ? "归入主题…" : "移入分类…")
+        let title = current?.name ?? (record.category == .task ? "移入分类…" : "待整理")
         let action = record.category == .idea ? "归入主题" : "移动到分类"
+        func move(to topic: String?) {
+            detailSession.leave {
+                guard classifications.move(record, to: topic) else { return }
+                if !filtered.contains(where: { $0.id == record.id }) { chooseFirst() }
+            }
+        }
         return HStack {
             Menu {
-                if currentID != nil { Button("移出" + label) { _ = classifications.move(record, to: nil) } }
+                if currentID != nil { Button("移出" + label) { move(to: nil) } }
                 ForEach(classifications.sections(in: record.category)) { section in
                     let custom = section.items.filter { $0.smart == nil }
                     if !custom.isEmpty {
                         Section(section.name) {
                             ForEach(custom) { topic in
                                 Button {
-                                    _ = classifications.move(record, to: topic.id)
+                                    move(to: topic.id)
                                 } label: {
                                     if currentID == topic.id { Label(topic.name, systemImage: "checkmark") }
                                     else { Text(topic.name) }
@@ -1537,7 +1406,12 @@ struct InboxView: View {
                     }
                 }
                 if !topics.isEmpty { Divider() }
-                Button("新建" + label + "并移入…") { classifications.promptForTopic(for: record) }
+                Button("新建" + label + "并移入…") {
+                    detailSession.leave {
+                        classifications.promptForTopic(for: record)
+                        if !filtered.contains(where: { $0.id == record.id }) { chooseFirst() }
+                    }
+                }
             } label: {
                 Label(title, systemImage: "folder")
                     .lineLimit(1).truncationMode(.tail)
@@ -2022,7 +1896,7 @@ struct InboxView: View {
                         if usesListInsight { Button(insightHint, action: launchInsight) }
                         Button("打开 Neven AI 对话", action: toggleAI)
                     }
-                    .padding(.bottom, selectedRecord != nil && selectedCategory != .idea ? 44 : 4)
+                    .padding(.bottom, selectedRecord != nil ? 44 : 4)
             }
         }
         .padding(.trailing, 14)
@@ -2075,9 +1949,15 @@ struct InboxView: View {
                         classificationColumn(category).frame(width: 205, height: 400)
                     }
             }
-            Text(listHeading).font(.system(size: 16, weight: .semibold))
-                .foregroundStyle(SuishouTheme.ink)
-                .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("inboxPageHeading")
+            VStack(alignment: .leading, spacing: 1) {
+                Text(listHeading).font(.system(size: 16, weight: .semibold))
+                    .foregroundStyle(SuishouTheme.ink)
+                    .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("inboxPageHeading")
+                if selectedCategory == .idea {
+                    Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
+                        .font(.system(size: 11)).monospacedDigit().lineLimit(1)
+                }
+            }
             if showingTrash && !searching {
                 Text("保留 \(TrashRetention.days) 天，到期自动清理")
                     .font(.system(size: 12)).foregroundStyle(SuishouTheme.muted)

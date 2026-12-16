@@ -5,8 +5,9 @@ struct MacMemoEditor: View {
     let id: UUID
     let initialDate: Date
     let focusOnOpen: Bool
-    let attachmentRequest: UUID?
-    let formatRequest: TaskMarkdownEditingSession.FormatRequest?
+    let compact: Bool
+    let convert: (CaptureCategory) -> Void
+    let close: () -> Void
     @ObservedObject var store: CaptureStore
     @EnvironmentObject private var detailSession: InboxDetailSession
     @State private var owner = UUID()
@@ -20,51 +21,51 @@ struct MacMemoEditor: View {
     @State private var failure: String?
     @State private var editConflict = false
 
-    init(id: UUID, initialDate: Date, store: CaptureStore, attachmentRequest: UUID?,
-         formatRequest: TaskMarkdownEditingSession.FormatRequest?, focusOnOpen: Bool = false) {
+    init(id: UUID, initialDate: Date, store: CaptureStore, focusOnOpen: Bool = false,
+         compact: Bool = false, convert: @escaping (CaptureCategory) -> Void, close: @escaping () -> Void) {
         self.id = id
         self.focusOnOpen = focusOnOpen
         self.initialDate = initialDate
         self.store = store
-        self.attachmentRequest = attachmentRequest
-        self.formatRequest = formatRequest
+        self.compact = compact
+        self.convert = convert
+        self.close = close
         let text = store.records.first(where: { $0.id == id })?.unifiedNoteText ?? ""
         _source = State(initialValue: text)
         _savedSource = State(initialValue: text)
     }
 
     private var record: Capture? { store.records.first { $0.id == id && $0.category == .idea } }
-    private let readingWidth: CGFloat = 700
 
     var body: some View {
         VStack(spacing: 0) {
-            Text(record?.updatedAt ?? initialDate, format: .dateTime.year().month().day().hour().minute())
-                .font(.system(size: 12))
-                .monospacedDigit()
-                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                .accessibilityLabel("最后编辑时间")
-                .accessibilityValue(Text(record?.updatedAt ?? initialDate, format: .dateTime.year().month().day().hour().minute()))
-                .accessibilityIdentifier("macMemoTimestamp")
-                .frame(maxWidth: .infinity)
-                .padding(.top, 21).padding(.bottom, 22)
+            RecordEditorToolbar(category: .idea, compact: compact, busy: importing || saving,
+                                format: markdownSession.apply, attach: chooseFiles, convert: convert, close: close) {
+                RecordEditorTimestamp(date: record?.updatedAt ?? initialDate)
+                    .accessibilityIdentifier("macMemoTimestamp")
+            }
 
-            TaskMarkdownEditor(markdown: $source, session: markdownSession, recordID: id,
-                               automaticallyFocus: focusOnOpen || record == nil, isMemo: true, saveChanges: { flush { _ in } }, closeEditor: {},
-                               onAttachments: { importItems($0, origin: .macClipboard) },
-                               onDroppedAttachments: { importItems($0, origin: .macDrop) },
-                               onAttachmentFailure: { failure = "无法读取附件，请重新选择。" })
-                .frame(maxWidth: readingWidth, maxHeight: .infinity)
-                .padding(.horizontal, 41)
-                .accessibilityIdentifier("macMemoEditor")
-
-            if let attachment = record?.attachment {
-                ScrollView {
-                    AttachmentPreview(attachment: attachment, onRemove: { removeAttachment($0, expected: attachment) })
-                        .frame(maxWidth: .infinity, alignment: .leading)
+            GeometryReader { area in
+                VStack(spacing: RecordEditorLayout.paragraphGap) {
+                    TaskMarkdownEditor(markdown: $source, session: markdownSession, recordID: id,
+                                       automaticallyFocus: focusOnOpen || record == nil, isMemo: true,
+                                       saveChanges: { flush { _ in } }, closeEditor: close,
+                                       onAttachments: { importItems($0, origin: .macClipboard) },
+                                       onDroppedAttachments: { importItems($0, origin: .macDrop) },
+                                       onAttachmentFailure: { failure = "无法读取附件，请重新选择。" })
+                        .frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .accessibilityIdentifier("macMemoEditor")
+                    if let attachment = record?.attachment {
+                        ScrollView {
+                            AttachmentPreview(attachment: attachment, onRemove: { removeAttachment($0, expected: attachment) })
+                                .frame(maxWidth: .infinity, alignment: .leading)
+                        }
+                        .frame(maxHeight: min(134, area.size.height * 0.4))
+                    }
                 }
-                .frame(maxWidth: readingWidth, maxHeight: 134)
-                .padding(.horizontal, 41)
-                .padding(.bottom, 8)
+                .frame(width: RecordEditorLayout.textWidth(in: area.size.width))
+                .padding(.top, RecordEditorLayout.top).padding(.bottom, 8)
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
             }
             if store.attachmentRemovalUndo?.recordID == id {
                 Button("撤销移除附件") { store.undoAttachmentRemoval(in: id) }
@@ -94,10 +95,6 @@ struct MacMemoEditor: View {
                     .accessibilityLabel("正在添加附件")
                     .padding(12)
             }
-        }
-        .onChange(of: attachmentRequest) { _, _ in chooseFiles() }
-        .onChange(of: formatRequest) { _, request in
-            if let request { markdownSession.apply(request.format) }
         }
         .onAppear { detailSession.register(owner, recordID: id, flush: flush) }
         .onChange(of: source) { _, _ in

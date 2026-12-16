@@ -5,14 +5,21 @@ import WebKit
 final class TaskMarkdownEditingSession: ObservableObject {
     enum Format: String { case title, heading, body, bold, bullets, checklist, table, source }
 
-    struct FormatRequest: Equatable {
-        let format: Format
-        private let id = UUID()
+    fileprivate weak var coordinator: TaskMarkdownEditor.Coordinator?
+    private var pendingFormats: [Format] = []
+
+    func apply(_ format: Format) {
+        // A bookmark may need to mount its empty remark field first.
+        pendingFormats.append(format)
+        applyPendingFormats()
     }
 
-    fileprivate weak var coordinator: TaskMarkdownEditor.Coordinator?
-
-    func apply(_ format: Format) { coordinator?.apply(format) }
+    fileprivate func applyPendingFormats() {
+        guard let coordinator, coordinator.readyForFormatting, !pendingFormats.isEmpty else { return }
+        let formats = pendingFormats
+        pendingFormats.removeAll()
+        for format in formats { coordinator.apply(format) }
+    }
 
     func flush(_ completion: @escaping (Bool) -> Void) {
         guard let coordinator else { completion(true); return }
@@ -130,14 +137,17 @@ struct TaskMarkdownEditor: NSViewRepresentable {
             focusIfReady()
         }
 
+        fileprivate var readyForFormatting: Bool { loaded && webView?.window != nil }
+
         func apply(_ format: TaskMarkdownEditingSession.Format) {
-            guard isMemo, loaded, let webView else { return }
+            guard let webView else { return }
             webView.window?.makeFirstResponder(webView)
             webView.callAsyncJavaScript("applyMemoFormat(format)", arguments: ["format": format.rawValue], in: nil, in: .page,
                                         completionHandler: nil)
         }
 
         func focusIfReady() {
+            defer { session?.applyPendingFormats() }
             guard loaded, needsInitialFocus, let webView, let window = webView.window else { return }
             needsInitialFocus = false
             // A user may start renaming the task while WebKit is still loading.
@@ -232,14 +242,22 @@ struct TaskMarkdownEditor: NSViewRepresentable {
             guard let webView else { completion(false); return }
             let before = displayed
             let revision = renderRevision
-            // Only read back a successful render. IMEs can deliver compositionend
-            // on the next turn after blur. If still composing, keep the editor open.
+            // Wait only when an IME is still finalizing text. A blur can take
+            // more than one event turn, especially during rapid navigation.
             let script = """
                 if (window.renderedRevision !== revision) return null;
                 const value = finishEditing();
                 if (!composing.active) return value;
-                await new Promise(resolve => setTimeout(resolve, 0));
-                return composing.active ? null : currentMarkdown();
+                await new Promise(resolve => {
+                    const finish = () => {
+                        clearTimeout(timer);
+                        document.removeEventListener("compositionend", finish);
+                        resolve();
+                    };
+                    const timer = setTimeout(finish, 100);
+                    document.addEventListener("compositionend", finish);
+                });
+                return composing.active || window.renderedRevision !== revision ? null : currentMarkdown();
                 """
             webView.callAsyncJavaScript(script, arguments: ["revision": revision], in: nil, in: .page) { [weak self, weak webView] result in
                 guard let self, let webView, self.webView === webView,

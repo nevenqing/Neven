@@ -109,7 +109,6 @@ struct InboxDetailPane: View {
     @State private var manualDeadline: Bool
     @State private var editingTitle = false
     @State private var editingDeadline = false
-    @State private var categoryHovered = false
     @State private var editingLink = false
     @State private var linkAddress = ""
     @State private var loadedPageTitles: [URL: String] = [:]
@@ -162,14 +161,6 @@ struct InboxDetailPane: View {
         return record.dueDate != inferred && record.dueDate != inferred.map(Calendar.current.startOfDay(for:))
     }
 
-    private var selectedCategory: Binding<CaptureCategory> {
-        Binding(get: { draft.category }, set: { category in
-            guard category != draft.category else { return }
-            pendingCategory = category
-            flush { _ in }
-        })
-    }
-
     private var webPreviewURL: URL? {
         draft.category == .collection && isPreviewURL(draft.link) ? draft.link : nil
     }
@@ -214,59 +205,18 @@ struct InboxDetailPane: View {
 
     var body: some View {
         return VStack(alignment: .leading, spacing: 0) {
-            HStack(spacing: 4) {
-                if isCompact {
-                    Button(action: close) { Label("返回", systemImage: "chevron.left") }
-                        .buttonStyle(WorkspaceControlStyle()).keyboardShortcut(.cancelAction)
-                        .accessibilityLabel("返回记录列表")
-                }
-                if !isCompact, draft.kind == .task { taskControls }
-                Spacer(minLength: 0)
-                addAttachmentButton
-                Menu {
-                    if draft.category == .task, let source = draft.originalTaskInput {
-                        Button("复制原始输入", systemImage: "doc.on.doc") {
-                            NSPasteboard.general.clearContents()
-                            NSPasteboard.general.setString(source, forType: .string)
-                        }
-                        Divider()
-                    }
-                    ForEach(CaptureCategory.filingDestinations) { category in
-                        Button {
-                            selectedCategory.wrappedValue = category
-                        } label: {
-                            if category == draft.category { Label(category.label, systemImage: "checkmark") }
-                            else { Text(category.label) }
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(draft.category.label).font(.system(size: 12, weight: .medium))
-                        Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
-                    }
-                    .frame(minHeight: 28).foregroundStyle(SuishouTheme.muted)
-                }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                .padding(.horizontal, 4).frame(minHeight: 28)
-                .background(categoryHovered ? Color.primary.opacity(0.065) : .clear,
-                            in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                .onHover { categoryHovered = $0 }
-                .tint(SuishouTheme.muted)
-                .help("更改记录类型")
-                .accessibilityLabel("记录分类 " + draft.category.label)
-                .disabled(saving || selectingAttachments)
-                if !isCompact {
-                    Button(action: close) {
-                        Image(systemName: "xmark").font(.system(size: 13, weight: .medium))
-                            .frame(width: 28, height: 28).contentShape(Rectangle())
-                    }
-                    .buttonStyle(WorkspaceControlStyle()).keyboardShortcut(.cancelAction)
-                    .foregroundStyle(SuishouTheme.muted)
-                    .accessibilityLabel("关闭详情").help("关闭详情（Esc）")
+            RecordEditorToolbar(category: draft.category, compact: isCompact, busy: saving || selectingAttachments,
+                                originalInput: draft.kind == .task ? draft.originalTaskInput : nil,
+                                format: applyFormat, attach: chooseAttachments, convert: { target in
+                pendingCategory = target
+                flush { _ in }
+            }, close: close) {
+                if draft.kind == .task {
+                    taskControls
+                } else {
+                    RecordEditorTimestamp(date: record.updatedAt)
                 }
             }
-            .padding(.horizontal, 12).frame(height: 44)
-            Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
             GeometryReader { area in
                 ScrollView {
                     detailContent(viewport: area.size)
@@ -392,13 +342,11 @@ struct InboxDetailPane: View {
         }
     }
 
-    private static let titleFont = Font.system(size: 19, weight: .semibold)
-
     @ViewBuilder
     private var editableTitle: some View {
         if editingTitle {
             TextField(draft.category.label + "标题", text: $title, axis: .vertical)
-                .font(Self.titleFont).textFieldStyle(.plain)
+                .font(RecordEditorLayout.title).textFieldStyle(.plain)
                 .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
                 .focused($titleFocused).onAppear { titleFocused = true }
                 .onSubmit { applyTitle(); editingTitle = false }
@@ -408,7 +356,7 @@ struct InboxDetailPane: View {
                 title = heading
                 editingTitle = true
             } label: {
-                Text(heading).font(Self.titleFont)
+                Text(heading).font(RecordEditorLayout.title)
                     .strikethrough(draft.kind == .task && draft.completed)
                     .foregroundStyle(draft.kind == .task && draft.completed ? SuishouTheme.muted : SuishouTheme.ink)
                     .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: draft.completed)
@@ -445,19 +393,16 @@ struct InboxDetailPane: View {
         } else {
             editorMinimum = compactRemark ? 28 : 100
         }
-        let spacing: CGFloat = showsAttachmentArea ? 24 : 12
-        let inset = min(28, max(16, floor(viewport.width * 0.055)))
-        let availableWidth = max(1, viewport.width - 2 * inset)
-        let readingWidth = previewURL != nil || showsAttachmentArea ? availableWidth : min(730, availableWidth)
-        let availableHeight = max(0, viewport.height - 36 - measuredHeadingHeight - spacing)
+        let spacing = RecordEditorLayout.paragraphGap * (showsAttachmentArea ? 2 : 1)
+        let readingWidth = RecordEditorLayout.textWidth(in: viewport.width)
+        let availableHeight = max(0, viewport.height - RecordEditorLayout.top - 20 - measuredHeadingHeight - spacing)
         let previewHeight = previewURL == nil ? 0 : max(160, floor(availableHeight - editorMinimum - 12))
         let remainingHeight = availableHeight - (previewURL == nil ? 0 : previewHeight + 12)
         let mediaBounds = CGSize(width: floor(readingWidth),
                                  height: max(90, floor(remainingHeight - editorMinimum)))
         let attachmentHeight = showsAttachmentArea ? measuredAttachmentHeight : 0
-        return VStack(alignment: .leading, spacing: 12) {
-            VStack(alignment: .leading, spacing: 12) {
-                if draft.kind == .task && isCompact { taskControls }
+        return VStack(alignment: .leading, spacing: RecordEditorLayout.paragraphGap) {
+            VStack(alignment: .leading, spacing: RecordEditorLayout.paragraphGap) {
                 editableTitle
                 if let audio {
                     Text(audio.recordedAt)
@@ -507,29 +452,21 @@ struct InboxDetailPane: View {
             FeishuAttachmentStatus(receipt: draft.feishuMedia)
         }
         .frame(width: readingWidth, alignment: .leading)
-        .padding(.top, 16)
+        .padding(.top, RecordEditorLayout.top)
         .padding(.bottom, 20)
         .frame(maxWidth: .infinity, alignment: .top)
     }
 
-    private var addAttachmentButton: some View {
-        Button {
-            RecordAttachmentPicker.chooseFiles { urls in
-                queueAttachments(urls.map(RecordAttachmentPicker.Input.file))
-                if !urls.isEmpty { flush { _ in } }
-            }
-        } label: {
-            Image(systemName: "paperclip")
-                .font(.system(size: 14))
-                .frame(width: 28, height: 28)
-                .contentShape(Rectangle())
+    private func applyFormat(_ format: TaskMarkdownEditingSession.Format) {
+        if webPreviewURL != nil { editingWebRemark = true }
+        markdownSession.apply(format)
+    }
+
+    private func chooseAttachments() {
+        RecordAttachmentPicker.chooseFiles { urls in
+            queueAttachments(urls.map(RecordAttachmentPicker.Input.file))
+            if !urls.isEmpty { flush { _ in } }
         }
-        .buttonStyle(WorkspaceControlStyle())
-        .foregroundStyle(SuishouTheme.muted)
-        .accessibilityLabel("添加附件")
-        .help("添加附件")
-        .disabled(saving || selectingAttachments)
-        .accessibilityIdentifier("recordAddAttachment")
     }
 
     @ViewBuilder
