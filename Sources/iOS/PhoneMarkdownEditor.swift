@@ -2,13 +2,28 @@ import SwiftUI
 import WebKit
 
 @MainActor
+protocol PhoneEditing: AnyObject {
+    func focus()
+    func cancelPendingFocus()
+    func dismissKeyboard()
+    func apply(_ format: String)
+    func insertPlainText(_ value: String)
+    func flush(_ completion: @escaping (Bool) -> Void)
+}
+
+struct PhoneEntryTransfer {
+    let selection: NSRange
+    let format: String?
+}
+
+@MainActor
 final class PhoneMarkdownSession: ObservableObject {
-    @Published fileprivate(set) var height: CGFloat = 44
-    @Published fileprivate(set) var focused = false
+    @Published var height: CGFloat = 44
+    @Published var focused = false
     @Published fileprivate(set) var isSource = false
     @Published fileprivate(set) var tableActions: [MarkdownTableAction] = []
     @Published var tableMenu: [MarkdownTableAction] = []
-    fileprivate weak var coordinator: PhoneMarkdownEditor.Coordinator?
+    weak var coordinator: (any PhoneEditing)?
 
     func focus() { coordinator?.focus() }
     func cancelPendingFocus() { coordinator?.cancelPendingFocus() }
@@ -111,6 +126,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     var onDeadlineTap: (() -> Void)?
     var onBeginEditing: () -> Void = {}
     var onJournalLink: ((String) -> Void)?
+    var entryTransfer: PhoneEntryTransfer?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
     private var scrolls: Bool { isMemo || compact }
 
@@ -189,7 +205,7 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         }
     }
 
-    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler {
+    final class Coordinator: NSObject, WKNavigationDelegate, WKScriptMessageHandler, PhoneEditing {
         var parent: PhoneMarkdownEditor
         weak var webView: WKWebView?
         var loaded = false
@@ -199,12 +215,14 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
         private var focusRequested: Bool
         private var focusRecovery: Task<Void, Never>?
         private var queuedFormat: String?
+        private var transfer: PhoneEntryTransfer?
         private var caret: CGFloat?
         private var session: PhoneMarkdownSession { parent.session }
 
         init(_ parent: PhoneMarkdownEditor) {
             self.parent = parent
             focusRequested = parent.autoFocus
+            transfer = parent.entryTransfer
             super.init()
             if parent.compact {
                 for name in [UIWindow.didBecomeKeyNotification, UIScene.didActivateNotification] {
@@ -251,14 +269,22 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
                 let title = UIFont.preferredFont(forTextStyle: .title2, compatibleWith: webView.traitCollection)
                 displayed = value
                 highlighted = parent.deadlineToken
+                // Apply the native selection and toolbar action once, in the same
+                // transaction as the first render (including for a prewarmed page).
+                let handoff = transfer
+                transfer = nil
                 // One initial layout, with the draft and date highlight already in place.
                 webView.callAsyncJavaScript("""
                     configurePhone(scrolls, hint, size, compact, titleSize);
                     if (replace) setMarkdown(value, memo, -1);
+                    if (start >= 0) resumeQuickEntry(value, start, end, format);
                     if (compact) markDeadline(token);
                     measurePhone();
                     """, arguments: ["scrolls": parent.scrolls, "hint": parent.placeholder, "size": font.pointSize, "titleSize": title.pointSize,
                                      "value": value, "replace": replace, "memo": parent.isMemo,
+                                     "start": handoff?.selection.location ?? -1,
+                                     "end": handoff.map { NSMaxRange($0.selection) } ?? -1,
+                                     "format": handoff?.format ?? "",
                                      "compact": parent.compact, "token": highlighted ?? ""],
                     in: nil, in: .page, completionHandler: nil)
                 return
@@ -653,6 +679,35 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       if (event.target === document.body || event.target === document.documentElement ||
           (event.target === noteInput && event.clientY > lastLayout?.height)) focusPhone(true);
     });
+    // UITextView and the DOM both count UTF-16. Paragraph separators
+    // and Markdown delimiters can disappear when Markdown is rendered.
+    function resumeQuickEntry(value, start, end, format) {
+      focusPhone(true);
+      if (!rawInput.hidden) return;
+      const rendered = noteInput.textContent;
+      function point(n) {
+        const prefix = value.slice(0, n).replace(/\r\n?/g, "\n");
+        const suffix = value.slice(n).replace(/\r\n?/g, "\n");
+        if (rendered.startsWith(prefix)) return noteTextPoint(prefix.length, prefix.endsWith("\n"));
+        if (rendered.endsWith(suffix)) return noteTextPoint(rendered.length - suffix.length, true);
+        return noteTextPoint(prefix.replace(/\n{2,}/g, "").length, prefix.endsWith("\n"));
+      }
+      if (start < value.length) {
+        getSelection().setBaseAndExtent(...point(start), ...point(end));
+      } else {
+        let node = noteInput.lastElementChild;
+        while (node?.matches("ul,ol,blockquote") && node.lastElementChild) node = node.lastElementChild;
+        if (node?.matches("p,li,pre,h1,h2,h3,h4,h5,h6,blockquote")) {
+          if (!node.childNodes.length) node.append(document.createElement("br"));
+          const range = document.createRange();
+          range.selectNodeContents(node);
+          range.collapse(!node.textContent);
+          getSelection().removeAllRanges();
+          getSelection().addRange(range);
+        }
+      }
+      if (format) applyMemoFormat(format);
+    }
     function focusPhone(atEnd = false) {
       if (atEnd && !composing.active) {
         if (!rawInput.hidden) {

@@ -3367,10 +3367,8 @@ private struct PhoneNewEntry: View {
         PhoneEntryPanel(saveLabel: "保存" + category.label, canSave: hasContent && !files.isImporting,
                         save: save, contentHeight: text.isEmpty ? 44 : markdown.height, extraHeight: extraHeight,
                         closeInline: close == nil ? nil : closeKeepingDraft) {
-            PhoneMarkdownEditor(text: $text, session: markdown, isMemo: false,
-                                autoFocus: true, placeholder: prompt, compact: true,
-                                deadlineToken: token,
-                                onDeadlineTap: { showToken = true })
+            PhoneQuickEntryEditor(text: $text, session: markdown, placeholder: prompt,
+                                  deadlineToken: token, onDeadlineTap: { showToken = true })
                 .accessibilityLabel(category.label + "内容")
                 .accessibilityIdentifier("phoneNewRecordText")
                 .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)

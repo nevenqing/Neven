@@ -231,6 +231,22 @@ private struct TestEditor: View {
                 """#)
             try await js("document.execCommand('selectAll'); document.execCommand('delete')")
             try await wait("Rapid input not cleared") { text.isEmpty }
+            try await js(#"""
+                for (const [value, start] of [["甲\n乙丙", 2], ["甲\n\n乙丙", 3], ["🌿乙丙", 2]]) {
+                  setMarkdown(value, false, -1);
+                  resumeQuickEntry(value, start, start + 1, "");
+                  check(getSelection().toString() === "乙", "native selection moved on handoff");
+                }
+                setMarkdown("甲**乙**丙", false, -1);
+                resumeQuickEntry("甲**乙**丙", 6, 6, "");
+                const cursor = getSelection();
+                check(noteTextOffset(cursor.focusNode, cursor.focusOffset) === 2, "inserted markup moved caret");
+                setMarkdown("- ", false, -1);
+                resumeQuickEntry("- ", 2, 2, "");
+                check(!!closestListItem(getSelection().focusNode), "caret outside new list");
+                setMarkdown("", false, -1);
+                focusPhone(true);
+                """#)
         }
         if autoFocus {
             try await js(#"""

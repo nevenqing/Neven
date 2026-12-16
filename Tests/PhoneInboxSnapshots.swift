@@ -399,16 +399,25 @@ private extension PhoneInboxView {
             }
         default: break
         }
-        if ["memo", "detail", "bookmarkDetail", "new", "quickNote", "quickTask", "quickCollection"].contains(scene) {
-            // Cold WebKit startup on the simulator can take several seconds.
+        let quick = ["new", "quickNote", "quickTask", "quickCollection"].contains(scene)
+        if quick || ["memo", "detail", "bookmarkDetail"].contains(scene) {
+            let sample = scene == "quickNote" || scene == "quickTask" ? "明天下午三点 和客户讨论产品方案" : nil
+            // Wait for autofocus in quick entry or a fully loaded rich editor.
             for _ in 0..<80 {
                 let windows = UIApplication.shared.connectedScenes.compactMap { $0 as? UIWindowScene }.flatMap(\.windows)
-                if let editor = windows.lazy.compactMap({ snapshotEditor($0) }).first,
+                let input = windows.lazy.compactMap { snapshotEditor($0, quick: quick) }.first
+                if let native = input as? UITextView, native.isFirstResponder {
+                    if let sample, !native.hasText { native.insertText(sample) }
+                    break
+                }
+                if let editor = input as? WKWebView,
                    !editor.isLoading, let ready = try? await editor.evaluateJavaScript(
                         "document.readyState === 'complete' && !!noteInput.dataset.placeholder"
                    ) as? Bool, ready {
-                    if scene == "quickNote" || scene == "quickTask" {
-                        _ = try? await editor.evaluateJavaScript("focusPhone(); if (!currentMarkdown()) document.execCommand('insertText', false, '明天下午三点 和客户讨论产品方案')")
+                    if let sample {
+                        _ = try? await editor.callAsyncJavaScript(
+                            "focusPhone(); if (!currentMarkdown()) document.execCommand('insertText', false, sample)",
+                            arguments: ["sample": sample], in: nil, in: .page)
                     }
                     break
                 }
@@ -442,10 +451,11 @@ private extension PhoneInboxView {
         }
     }
 
-    private func snapshotEditor(_ view: UIView) -> WKWebView? {
-        if let web = view as? WKWebView { return web }
+    private func snapshotEditor(_ view: UIView, quick: Bool) -> UIView? {
+        if quick, let text = view as? UITextView, text.isFirstResponder { return text }
+        if let web = view as? WKWebView, !quick || web.accessibilityIdentifier == "phoneNewRecordText" { return web }
         for child in view.subviews {
-            if let editor = snapshotEditor(child) { return editor }
+            if let editor = snapshotEditor(child, quick: quick) { return editor }
         }
         return nil
     }

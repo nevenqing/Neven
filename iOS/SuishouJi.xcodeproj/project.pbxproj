@@ -21,6 +21,7 @@
 		DFA100000000000000000042 /* CollectionLinkPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = DFA200000000000000000042 /* CollectionLinkPreview.swift */; };
 		A10000000000000000000041 /* MarkdownEditorPage.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000041 /* MarkdownEditorPage.swift */; };
 		A10000000000000000000040 /* PhoneMarkdownEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000040 /* PhoneMarkdownEditor.swift */; };
+		A100000000000000000000F9 /* PhoneQuickEntryEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000F9 /* PhoneQuickEntryEditor.swift */; };
 		A10000000000000000000020 /* RecordAttachmentPicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000020 /* RecordAttachmentPicker.swift */; };
 		A10000000000000000000021 /* PhoneAttachmentEditor.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000021 /* PhoneAttachmentEditor.swift */; };
 		A10000000000000000000031 /* PhoneMemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* PhoneMemoView.swift */; };
@@ -85,6 +86,7 @@
 		DFA200000000000000000042 /* CollectionLinkPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionLinkPreview.swift; sourceTree = "<group>"; };
 		A20000000000000000000041 /* MarkdownEditorPage.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = MarkdownEditorPage.swift; sourceTree = "<group>"; };
 		A20000000000000000000040 /* PhoneMarkdownEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMarkdownEditor.swift; sourceTree = "<group>"; };
+		A200000000000000000000F9 /* PhoneQuickEntryEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneQuickEntryEditor.swift; sourceTree = "<group>"; };
 		A20000000000000000000020 /* RecordAttachmentPicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordAttachmentPicker.swift; sourceTree = "<group>"; };
 		A20000000000000000000021 /* PhoneAttachmentEditor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneAttachmentEditor.swift; sourceTree = "<group>"; };
 		A20000000000000000000031 /* PhoneMemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoView.swift; sourceTree = "<group>"; };
@@ -285,6 +287,7 @@
 				A20000000000000000000044 /* markdown-it.min.js */,
 				A20000000000000000000043 /* MarkdownDocument.js */,
 				A20000000000000000000040 /* PhoneMarkdownEditor.swift */,
+				A200000000000000000000F9 /* PhoneQuickEntryEditor.swift */,
 			);
 			name = iPhone;
 			path = ../Sources/iOS;
@@ -550,6 +553,7 @@
 				DFA100000000000000000042 /* CollectionLinkPreview.swift in Sources */,
 				A10000000000000000000041 /* MarkdownEditorPage.swift in Sources */,
 				A10000000000000000000040 /* PhoneMarkdownEditor.swift in Sources */,
+				A100000000000000000000F9 /* PhoneQuickEntryEditor.swift in Sources */,
 				A10000000000000000000020 /* RecordAttachmentPicker.swift in Sources */,
 				A10000000000000000000004 /* CaptureStore.swift in Sources */,
 				A10000000000000000000013 /* CaptureSyncSettings.swift in Sources */,

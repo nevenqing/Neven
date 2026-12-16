@@ -49,13 +49,33 @@ import XCTest
     return item
   }
 
-  func typeInWeb(_ text: String) {
-    let web = app.webViews.firstMatch
-    XCTAssertTrue(web.waitForExistence(timeout: 4))
-    Thread.sleep(forTimeInterval: 1.6)
-    web.coordinate(withNormalizedOffset: CGVector(dx: 0.22, dy: 0.08)).tap()
-    Thread.sleep(forTimeInterval: 0.4)
+  // Quick entry starts with a native text view. Rich formatting can replace
+  // it with a web view whose editable text is a child accessibility element.
+  private var entryEditor: XCUIElement {
+    app.descendants(matching: .any).matching(NSPredicate(
+      format: "identifier == 'phoneNewRecordText' AND (elementType == %d OR elementType == %d)",
+      XCUIElement.ElementType.textView.rawValue, XCUIElement.ElementType.webView.rawValue
+    )).firstMatch
+  }
+
+  private func entryField(_ editor: XCUIElement) -> XCUIElement {
+    editor.elementType == .webView ? editor.textViews.firstMatch : editor
+  }
+
+  private func verifyEntryText(_ text: String, file: StaticString = #filePath, line: UInt = #line) {
+    let editor = entryEditor
+    XCTAssertTrue(editor.waitForExistence(timeout: 5), file: file, line: line)
+    let field = entryField(editor)
+    let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", text), object: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed,
+                   "Expected \(text), got \(String(describing: field.value))", file: file, line: line)
+  }
+
+  private func typeInEntry(_ text: String) {
+    XCTAssertTrue(entryEditor.waitForExistence(timeout: 5))
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
     app.typeText(text)
+    verifyEntryText(text)
   }
   func testModuleContinuity() {
     start("journalTabs")
@@ -141,7 +161,7 @@ import XCTest
     touch("phoneNewRecord")
     verify("phoneSaveNewRecord")
     XCTAssertFalse(node("phoneMemoClassify").exists)
-    typeInWeb("Fieldnotes 47")
+    typeInEntry("Fieldnotes 47")
     touch("phoneSaveNewRecord")
     verifyRow("Fieldnotes 47")
   }
@@ -184,9 +204,11 @@ import XCTest
 
   func testEntryHeldDelete() {
     start("entryDelete")
-    let field = app.webViews["phoneNewRecordText"].firstMatch.textViews.firstMatch
     let key = app.keyboards.keys["delete"].firstMatch
     XCTAssertTrue(key.waitForExistence(timeout: 8))
+    let editor = entryEditor
+    XCTAssertTrue(editor.waitForExistence(timeout: 5))
+    let field = entryField(editor)
     XCTAssertTrue(field.waitForExistence(timeout: 5))
     let original = field.value as? String ?? ""
     XCTAssertTrue(original.hasSuffix("尾"))
@@ -209,8 +231,7 @@ import XCTest
     app.launchEnvironment["ENTRY_PASTE_SAMPLE"] = sample
     start("notes")
     let keyboard = app.keyboards.firstMatch
-    let web = app.webViews["phoneNewRecordText"].firstMatch
-    let field = web.textViews.firstMatch
+    let field = app.textViews["phoneNewRecordText"].firstMatch
     let save = node("phoneSaveNewRecord")
     let key = keyboard.keys["delete"].firstMatch
 
@@ -220,12 +241,13 @@ import XCTest
     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 5))
     _ = openEntryFromCenter()
     XCTAssertTrue(key.waitForExistence(timeout: 8))
-    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    XCTAssertTrue(field.waitForExistence(timeout: 5), "Plain text must reopen in the native editor")
+    XCTAssertFalse(app.webViews["phoneNewRecordText"].firstMatch.exists)
     XCTAssertFalse(save.isEnabled)
 
     // Paste is the first edit in the reopened editor. Do not send a single
     // backspace or tap the caret before testing the physical key hold.
-    web.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.32)).press(forDuration: 0.9)
+    field.coordinate(withNormalizedOffset: CGVector(dx: 0.12, dy: 0.32)).press(forDuration: 0.9)
     let paste = app.descendants(matching: .any).matching(NSPredicate(
       format: "identifier == 'com.apple.menu.standard-paste' OR label == '粘贴' OR label == 'Paste'"
     )).firstMatch
@@ -236,10 +258,13 @@ import XCTest
       if source == "type" { app.typeText(sample) }
       let filled = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", sample), object: field)
       XCTAssertEqual(XCTWaiter.wait(for: [filled], timeout: 5), .completed, source)
+      XCTAssertFalse(app.webViews["phoneNewRecordText"].firstMatch.exists, source)
       XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 3))
       key.press(forDuration: 4.8)
       XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 3),
                     "\(source) left \(String(describing: field.value))")
+      XCTAssertTrue(field.exists, source)
+      XCTAssertTrue((field.value as? String ?? "").isEmpty, source)
       XCTAssertTrue(keyboard.exists, source)
     }
     tapOutsideEntry()
@@ -259,8 +284,7 @@ import XCTest
     XCTAssertTrue(keyboard.waitForExistence(timeout: 6))
     // Never tap the text area. The first keystroke must reach the new editor.
     app.typeText("7")
-    let input = app.webViews["phoneNewRecordText"].firstMatch
-    XCTAssertTrue(input.staticTexts["7"].firstMatch.waitForExistence(timeout: 4))
+    verifyEntryText("7")
     tapOutsideEntry()
     XCTAssertTrue(keyboard.waitForNonExistence(timeout: 4))
   }
@@ -272,7 +296,7 @@ import XCTest
     let initial = plus.frame
     for _ in 0..<3 {
       _ = openEntryFromCenter()
-      XCTAssertTrue(app.webViews["phoneNewRecordText"].firstMatch.waitForExistence(timeout: 6))
+      XCTAssertTrue(entryEditor.waitForExistence(timeout: 6))
       XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
       XCTAssertFalse(plus.exists && plus.isHittable)
       tapOutsideEntry()
@@ -299,12 +323,12 @@ import XCTest
     }
     start(scene)
     let plus = openEntryFromCenter()
-    let web = app.webViews["phoneNewRecordText"].firstMatch
+    let editor = entryEditor
     let save = node("phoneSaveNewRecord")
-    XCTAssertTrue(web.waitForExistence(timeout: 10), "Quick entry did not open")
+    XCTAssertTrue(editor.waitForExistence(timeout: 10), "Quick entry did not open")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     snapshot("empty")
-    let empty = web.frame
+    let empty = editor.frame
     XCTAssertGreaterThan(empty.width, app.frame.width * 0.78)
     XCTAssertEqual(empty.midX, app.frame.midX, accuracy: 6)
     XCTAssertLessThan(empty.height, 100)
@@ -312,8 +336,8 @@ import XCTest
     XCTAssertFalse(plus.exists && plus.isHittable)
 
     // WebKit can report local coordinates for both the text view and its placeholder.
-    let field = web.textViews.firstMatch
-    let hint = field.staticTexts[prompt].firstMatch
+    let field = entryField(editor)
+    let hint = editor.elementType == .webView ? field.staticTexts[prompt].firstMatch : app.staticTexts[prompt].firstMatch
     if field.exists && hint.exists {
       let rect = field.frame, text = hint.frame
       XCTAssertEqual(text.minX, rect.minX, accuracy: 6)
@@ -327,24 +351,32 @@ import XCTest
       if index > 0 {
         // Wait for the new line to resize the sheet before synthesizing
         // another keyboard event. Rapid input is covered in PhoneMarkdownEditor.
-        let oldHeight = web.frame.height
+        let oldHeight = editor.frame.height
         app.typeText("\n")
         let resized = XCTNSPredicateExpectation(
-          predicate: NSPredicate { _, _ in web.frame.height > oldHeight + 4 }, object: web)
+          predicate: NSPredicate { _, _ in editor.frame.height > oldHeight + 4 }, object: editor)
         XCTAssertEqual(XCTWaiter.wait(for: [resized], timeout: 4), .completed, line)
       }
       app.typeText(line)
-      XCTAssertTrue(web.staticTexts[line].firstMatch.waitForExistence(timeout: 4), line)
+      if editor.elementType == .webView {
+        XCTAssertTrue(editor.staticTexts[line].firstMatch.waitForExistence(timeout: 4), line)
+      } else {
+        verifyEntryText(lines[...index].joined(separator: "\n"))
+      }
     }
     XCTAssertTrue(save.isEnabled)
-    let grows = NSPredicate { _, _ in web.frame.height > empty.height + 18 }
-    let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: grows, object: web)], timeout: 4)
+    let grows = NSPredicate { _, _ in editor.frame.height > empty.height + 18 }
+    let result = XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: grows, object: editor)], timeout: 4)
     snapshot("multiline")
     XCTAssertEqual(result, .completed)
-    XCTAssertEqual(web.frame.width, empty.width, accuracy: 4)
+    XCTAssertEqual(editor.frame.width, empty.width, accuracy: 4)
     XCTAssertTrue(save.isHittable)
-    let rendered = web.staticTexts.allElementsBoundByIndex.map(\.label)
-    XCTAssertTrue(lines.allSatisfy(rendered.contains), "Expected all five lines, got \(rendered)")
+    if editor.elementType == .webView {
+      let rendered = editor.staticTexts.allElementsBoundByIndex.map(\.label)
+      XCTAssertTrue(lines.allSatisfy(rendered.contains), "Expected all five lines, got \(rendered)")
+    } else {
+      XCTAssertEqual(field.value as? String, lines.joined(separator: "\n"))
+    }
   }
 
   func testEntryDate() {
@@ -353,7 +385,7 @@ import XCTest
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     app.typeText("tomorrow 15:00 Call client")
     let date = node("phoneEntryDate")
-    // The date button is present even before the WebKit input has arrived.
+    // The date button is present even before date recognition finishes.
     let recognized = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value CONTAINS %@", "15:00"), object: date)
     XCTAssertEqual(XCTWaiter.wait(for: [recognized], timeout: 5), .completed, app.debugDescription)
     touch("phoneSaveNewRecord")
@@ -368,7 +400,8 @@ import XCTest
     touch("插入表格")
     let save = node("phoneSaveNewRecord")
     XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
-    let web = app.webViews.firstMatch
+    let web = app.webViews["phoneNewRecordText"].firstMatch
+    XCTAssertTrue(web.waitForExistence(timeout: 5), "Inserting a table must switch to rich editing")
     web.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.6)).press(forDuration: 0.7)
     touch("删除表格")
     XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: false, timeout: 4), app.debugDescription)
@@ -400,12 +433,12 @@ import XCTest
   func testEntryDraft() {
     start("notes")
     _ = openEntryFromCenter()
-    let editor = app.webViews["phoneNewRecordText"].firstMatch
+    let editor = entryEditor
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 10))
     let content = "tomorrow 15:00 Fieldnotes"
     app.typeText(content)
-    XCTAssertTrue(editor.staticTexts[content].waitForExistence(timeout: 5), app.debugDescription)
+    verifyEntryText(content)
     XCTAssertFalse(node("phoneEntryDate").exists)
     tapOutsideEntry()
     XCTAssertFalse(app.debugDescription.contains("Fieldnotes"))
@@ -413,9 +446,9 @@ import XCTest
     let save = node("phoneSaveNewRecord")
     XCTAssertTrue(save.wait(for: \.isEnabled, toEqual: true, timeout: 5))
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-    XCTAssertTrue(editor.staticTexts[content].waitForExistence(timeout: 5), app.debugDescription)
+    verifyEntryText(content)
     expandEntry(editor)
-    XCTAssertTrue(editor.staticTexts[content].exists, app.debugDescription)
+    verifyEntryText(content)
     touch("phoneSaveNewRecord")
     XCTAssertTrue(app.buttons.matching(NSPredicate(format: "label CONTAINS[c] 'tomorrow 15:00 Fieldnotes'")).firstMatch.waitForExistence(timeout: 6), app.debugDescription)
   }
@@ -443,7 +476,7 @@ import XCTest
     tapOutsideEntry()
     touch("phoneNewRecord")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
-    expandEntry(app.webViews.firstMatch)
+    expandEntry(entryEditor)
     verify("phoneEntryDate")
     XCTAssertFalse(node("phoneSaveNewRecord").isEnabled)
   }
@@ -451,14 +484,14 @@ import XCTest
   func testEntryHandle() {
     start("notes")
     _ = openEntryFromCenter()
-    let editor = app.webViews["phoneNewRecordText"].firstMatch
+    let editor = entryEditor
     let keyboard = app.keyboards.firstMatch
     let handle = node("phoneEntryHandle")
     XCTAssertTrue(editor.waitForExistence(timeout: 10))
     XCTAssertTrue(keyboard.waitForExistence(timeout: 10))
     XCTAssertEqual(handle.value as? String, "紧凑")
     app.typeText("731")
-    XCTAssertTrue(editor.staticTexts["731"].waitForExistence(timeout: 5))
+    verifyEntryText("731")
     let height = app.frame.height
     XCTAssertGreaterThan(editor.frame.minY, height * 0.28)
     for (step, expanded) in [true, false, true, false].enumerated() {
@@ -476,7 +509,7 @@ import XCTest
                                     timeout: 5), .completed)
       XCTAssertEqual(handle.value as? String, expanded ? "全屏" : "紧凑")
       XCTAssertTrue(keyboard.exists)
-      XCTAssertTrue(editor.staticTexts["731"].exists)
+      verifyEntryText("731")
       XCTAssertTrue(node("phoneSaveNewRecord").isHittable)
     }
     app.typeText("2")
@@ -487,7 +520,7 @@ import XCTest
   func testCaptureTask() {
     start("tasks")
     touch("phoneNewRecord")
-    typeInWeb("Plan sprint 57")
+    typeInEntry("Plan sprint 57")
     touch("phoneSaveNewRecord")
     verifyRow("Plan sprint 57")
     touch("phoneSearch")
@@ -500,7 +533,7 @@ import XCTest
     start("collection")
     touch("phoneNewRecord")
     verify("phoneEntryPaste")
-    typeInWeb("Reference 52")
+    typeInEntry("Reference 52")
     XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 5))
     touch("phoneSaveNewRecord")
     verifyRow("Reference 52")
@@ -510,7 +543,7 @@ import XCTest
     touch("phoneEmptyAction")
     verify("phoneSaveNewRecord")
     XCTAssertFalse(node("phoneEntryDate").exists)
-    typeInWeb("A new beginning")
+    typeInEntry("A new beginning")
     touch("phoneSaveNewRecord")
     verifyRow("A new beginning")
     XCTAssertFalse(node("phoneEmptyAction").exists)
@@ -819,12 +852,12 @@ import XCTest
   func testNoteThenNext() {
     start("notes")
     touch("phoneNewRecord")
-    typeInWeb("Alpha orchid")
+    typeInEntry("Alpha orchid")
     XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
     touch("phoneSaveNewRecord")
     menuAction("phoneAddAnother", "继续添加")
     verify("phoneSaveNewRecord")
-    typeInWeb("Beta violet")
+    typeInEntry("Beta violet")
     XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
     touch("phoneSaveNewRecord")
     verifyRow("Alpha orchid")
@@ -913,7 +946,7 @@ import XCTest
   func testMemoClear() {
     start("notes")
     touch("phoneNewRecord")
-    typeInWeb("847")
+    typeInEntry("847")
     let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS '847'")).firstMatch
     touch("phoneSaveNewRecord")
     XCTAssertTrue(entry.waitForExistence(timeout: 10), app.debugDescription)
