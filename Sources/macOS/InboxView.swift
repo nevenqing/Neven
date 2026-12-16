@@ -310,6 +310,11 @@ struct InboxView: View {
     @State private var noteBatchToastID: UUID?
     @State private var postponed: TaskPostponement?
     @State private var revealRecordID: UUID?
+    @State private var inlineScope: InlineScope?
+    @State private var inlineFocusID = UUID()
+    @State private var journalCreateRequest: UUID?
+    @State private var continueEditingID: UUID?
+    @State private var savedOutsideFilter: UUID?
     @State private var hostedWidth: CGFloat = 0
     @AppStorage("inbox.workspace.categoriesVisible") private var categoriesVisible = true
     @State private var categoriesOpen = false
@@ -340,7 +345,7 @@ struct InboxView: View {
     @State private var selectedTrash: Set<UUID> = []
     @State private var trashPurgeRequest: TrashPurgeRequest?
     @State private var detailPurgeRequest: TrashPurgeRequest?
-    @State private var trashPurgeError: String?
+    @State private var workspaceWarning: String?
 
     @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
     @State private var memoAttachmentRequest: UUID?
@@ -578,6 +583,13 @@ struct InboxView: View {
             recordDrag = nil
             clearNoteSelection()
         }
+        .onChange(of: inlineContext) { _, scope in
+            if scope != inlineScope { inlineScope = nil }
+            savedOutsideFilter = nil
+        }
+        .onChange(of: selectedID) { _, id in
+            if id != continueEditingID { continueEditingID = nil }
+        }
     }
 
     private var workspaceWithUndo: some View {
@@ -586,6 +598,11 @@ struct InboxView: View {
                 guard let id = postponed?.id else { return }
                 do { try await Task.sleep(for: .seconds(8)) } catch { return }
                 if postponed?.id == id { postponed = nil }
+            }
+            .task(id: savedOutsideFilter) {
+                guard let id = savedOutsideFilter else { return }
+                do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                if savedOutsideFilter == id { savedOutsideFilter = nil }
             }
             .task(id: noteBatchToastID) {
                 guard let id = noteBatchToastID else { return }
@@ -744,17 +761,17 @@ struct InboxView: View {
                 .modifier(TrashPurgeConfirmation(request: $detailPurgeRequest, confirm: purgeTrash))
         }
         .alert("收件箱", isPresented: Binding(
-            get: { trashPurgeError != nil || store.errorMessage != nil || classifications.errorMessage != nil },
+            get: { workspaceWarning != nil || store.errorMessage != nil || classifications.errorMessage != nil },
             set: { if !$0 { clearWorkspaceError() } }
         )) {
             Button("好", role: .cancel, action: clearWorkspaceError)
         } message: {
-            Text(trashPurgeError ?? store.errorMessage ?? classifications.errorMessage ?? "")
+            Text(workspaceWarning ?? store.errorMessage ?? classifications.errorMessage ?? "")
         }
     }
 
     private func clearWorkspaceError() {
-        trashPurgeError = nil
+        workspaceWarning = nil
         store.clearError()
         classifications.clearError()
     }
@@ -844,7 +861,8 @@ struct InboxView: View {
                                      formattedBody: (title, draft.markdown), topicID: category, origin: .journalTask)?.id
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
                    categoryFilter: $journalCategoryFilter, scrollMemory: scrollMemory,
-                   presentInsight: { insightRequest = $0 })
+                   presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
+                   draftDirectory: store.localDirectory)
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if selectedCategory == .idea {
                 let room = width - Self.railWidth - Self.railDividerWidth
@@ -915,7 +933,15 @@ struct InboxView: View {
 
     @ViewBuilder
     private var listUndoToast: some View {
-        if let notice = visibleNoteBatchUndo {
+        if let id = savedOutsideFilter, let record = listIndex.record(id) {
+            HStack(spacing: 8) {
+                Text("已保存")
+                Button("查看") { detailSession.leave { showInlineDetail(record) } }.buttonStyle(.link)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .padding(.horizontal, 12).padding(.vertical, 7)
+            .background(.regularMaterial, in: Capsule()).padding(.bottom, 12)
+        } else if let notice = visibleNoteBatchUndo {
             ListUndoNotice(title: notice.title, undoLabel: "撤销批量整理", undoIdentifier: "undoNoteBatch",
                            undo: { undoNoteBatch(notice) })
                 .padding(.bottom, 12)
@@ -1045,7 +1071,10 @@ struct InboxView: View {
             if showingSearch { searchField.padding(.top, 4) }
             Divider()
             HStack(spacing: 0) {
-                memoList
+                VStack(spacing: 0) {
+                    if !showingSearch { addRecordStrip }
+                    memoList
+                }
                 .overlay(alignment: .bottom) { listUndoToast }
                 .frame(width: listWidth)
                 .frame(maxHeight: .infinity)
@@ -1061,7 +1090,7 @@ struct InboxView: View {
                     } else if let id = selectedID,
                        let date = selectedRecord?.createdAt {
                         MacMemoEditor(id: id, initialDate: date, store: store, attachmentRequest: memoAttachmentRequest,
-                                      formatRequest: memoFormatRequest)
+                                      formatRequest: memoFormatRequest, focusOnOpen: continueEditingID == id)
                         .environmentObject(detailSession)
                         .id(id)
                     } else {
@@ -1077,7 +1106,7 @@ struct InboxView: View {
     }
 
     private func memoToolbar(listWidth: CGFloat, compact: Bool, canDockCategories: Bool) -> some View {
-        let canEdit = selectedID != nil && selectedRecord?.category == .idea
+        let canEdit = inlineScope == nil && selectedID != nil && selectedRecord?.category == .idea
         return HStack(spacing: compact ? 4 : 8) {
             HStack(spacing: 4) {
                 let docked = canDockCategories && categoriesVisible
@@ -1110,12 +1139,6 @@ struct InboxView: View {
                 .help(listHeading)
 
                 Spacer(minLength: 0)
-                Button(action: createRecord) {
-                    Image(systemName: "square.and.pencil").frame(width: 28, height: 28)
-                }
-                .help("新建笔记（⌘N）")
-                .accessibilityLabel("新建笔记")
-                .accessibilityIdentifier("macMemoNew")
             }
             .frame(width: listWidth - 12)
 
@@ -1239,7 +1262,7 @@ struct InboxView: View {
                 .background(InboxScrollAnchor(memory: scrollMemory, section: scrollSection))
             }
             .overlay { if groups.isEmpty { emptyState } }
-            .onChange(of: revealRecordID) { _, id in
+            .onChange(of: revealRecordID, initial: true) { _, id in
                 if let id { reader.scrollTo(id); revealRecordID = nil }
             }
             .onChange(of: selectedResult) { _, id in
@@ -1425,15 +1448,6 @@ struct InboxView: View {
         }
     }
 
-    private func createMemo() {
-        detailSession.leave {
-            endSearch()
-            if activeTime == .ideaYesterday { timeByScope[recordOrderScope] = nil }
-            if selection == InboxSmartFilter.ideaYesterday.rawValue { selections[.idea] = InboxSmartFilter.ideaAll.rawValue }
-            quickCapture.show(category: .idea, date: nil, topicID: classifications.selectedTopic(in: .idea, selection: selection))
-        }
-    }
-
     private func calendarWorkspace(width: CGFloat) -> some View {
         let records = filtered
         let record = selectedRecord
@@ -1446,11 +1460,12 @@ struct InboxView: View {
                     categoryTitle: allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
                     selectedDay: $calendarDay, period: $calendarPeriod, undated: records.filter { $0.dueDate == nil },
                     overdue: todaySelection ? records.filter { InboxSmartFilter.isOverdue($0) } : [],
-                    onCreate: createRecord, onOpen: openRecord, onList: { showTaskList() },
+                    onOpen: openRecord, onList: { showTaskList() },
                     onSearch: { showTaskList(search: true) }
                 ) {
                     classificationColumn(.task).frame(width: 205, height: 400)
                 }
+                addRecordStrip
                 TaskCalendarView(
                     records: records, selectedDay: $calendarDay, period: calendarPeriod,
                     topicID: classifications.topicID(for:), openTask: openRecord,
@@ -1481,6 +1496,7 @@ struct InboxView: View {
     private func recordDetail(_ record: Capture, compact: Bool) -> some View {
         VStack(spacing: 0) {
             InboxDetailPane(record: record, store: store, toggleCompletion: toggleCompletion, isCompact: compact,
+                            focusOnOpen: continueEditingID == record.id,
                             webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
                             audioTranscriptionStatus: audioTranscription.status(for: record),
                             retryAudioTranscription: { audioTranscription.retry(record.id) }) {
@@ -2083,56 +2099,136 @@ struct InboxView: View {
         .padding(.horizontal, 12).frame(height: 44)
     }
 
-    private var addRecordStrip: some View {
-        let label = switch selectedCategory {
-        case .task: "添加任务"
-        case .idea: "新建笔记"
-        case .memo: "新建笔记"
-        case .collection: "添加收藏"
-        case nil: "新建记录"
-        }
-        let topic = selectedCategory.flatMap { classifications.selectedTopic(in: $0, selection: selection) }
-        return Button(action: createRecord) {
-            HStack(spacing: 7) {
-                Image(systemName: "plus").font(.system(size: 13, weight: .medium))
-                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
-                Text(topic == nil ? label : label + "至「" + allTitle + "」")
-                    .font(.system(size: 13.5)).lineLimit(1)
-                Spacer(minLength: 0)
-            }
-            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-            .padding(.horizontal, 12).frame(height: 37)
-            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8, style: .continuous))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspaceControlStyle(cornerRadius: 8))
-        .help(label + "（⌘N）")
-        .padding(.horizontal, RecordListInset.content).padding(.top, 2).padding(.bottom, 12)
-        .help(label + "（⌘N）")
+    private struct InlineScope: Hashable {
+        let category: CaptureCategory
+        let topic: String?
+        let date: Date?
+        let section: String
+        let calendar: Bool
     }
 
-    private func createRecord() {
-        if selectedCategory == .idea {
-            createMemo()
-            return
-        }
-        if showingCalendar {
-            createCalendarTask(calendarDay)
-            return
-        }
+    private var inlineContext: InlineScope? {
+        guard let category = selectedCategory?.unified, !showingSearch else { return nil }
+        let filter = activeTime?.rawValue ?? selection
         var date: Date?
-        let defaultFilter = activeTime?.rawValue ?? selection
-        if selectedCategory == .task && defaultFilter == InboxSmartFilter.taskToday.rawValue { date = Date() }
-        if selectedCategory == .task && (defaultFilter == InboxSmartFilter.taskTomorrow.rawValue || defaultFilter == InboxSmartFilter.taskNextSeven.rawValue) {
-            date = Calendar.current.date(byAdding: .day, value: 1, to: Date())
+        if showingCalendar {
+            date = Calendar.current.startOfDay(for: calendarDay)
+        } else if category == .task {
+            let today = Calendar.current.startOfDay(for: Date())
+            if filter == InboxSmartFilter.taskToday.rawValue { date = today }
+            if filter == InboxSmartFilter.taskTomorrow.rawValue || filter == InboxSmartFilter.taskNextSeven.rawValue {
+                date = Calendar.current.date(byAdding: .day, value: 1, to: today)
+            }
         }
-        let topic = selectedCategory.flatMap { classifications.selectedTopic(in: $0, selection: selection) }
-        quickCapture.show(category: selectedCategory, date: date, topicID: topic)
+        let topic = classifications.selectedTopic(in: category, selection: selection)
+        return InlineScope(category: category, topic: topic, date: date, section: scrollSection, calendar: showingCalendar)
     }
 
-    private func createCalendarTask(_ date: Date) {
-        quickCapture.show(category: .task, date: date, topicID: classifications.selectedTopic(in: .task, selection: selection))
+    @ViewBuilder
+    private var addRecordStrip: some View {
+        if let scope = inlineContext {
+            let controller = quickCapture.inlineController
+            let note = scope.category == .idea
+            let target = scope.topic == nil ? "" : "至「" + allTitle + "」"
+            let day = scope.calendar ? calendarDay.formatted(.dateTime.month().day().locale(Locale(identifier: "zh_CN"))) + " · " : ""
+            Group {
+                if inlineScope == scope {
+                    InlineCaptureView(controller: controller, category: scope.category, focusID: inlineFocusID,
+                                      dismiss: { if inlineScope == scope { inlineScope = nil } },
+                                      onSaved: finishInline)
+                        .id(scope)
+                } else {
+                    InlineRecordPrompt(controller: controller, label: day + "添加" + scope.category.label + target,
+                                       category: scope.category, date: scope.date, topic: scope.topic, action: createRecord)
+                        .inlineFileDrop { beginInline(files: $0) }
+                }
+            }
+            .padding(.horizontal, note ? 8 : RecordListInset.content)
+            .padding(.top, note ? 8 : 2).padding(.bottom, note ? 6 : 12)
+        }
     }
+
+    private func createRecord() { beginInline() }
+    private func createCalendarTask(_ date: Date) { beginInline(on: date) }
+
+    private func beginInline(on day: Date? = nil, files: [URL] = []) {
+        detailSession.leave {
+            let restoringSearch = showingSearch
+            if restoringSearch { endSearch() }
+            categoriesOpen = false
+            if showingTrash { quickCapture.show(); return }
+            if showingJournal {
+                if restoringSearch {
+                    // Let the diary mount before delivering the shortcut.
+                    DispatchQueue.main.async { journalCreateRequest = UUID() }
+                } else { journalCreateRequest = UUID() }
+                return
+            }
+            if let day { calendarDay = day }
+            guard let scope = inlineContext else { return }
+            clearNoteSelection()
+            if showingCalendar || (compact && scope.category != .idea) { selectedID = nil }
+            let controller = quickCapture.inlineController
+            if inlineScope != scope {
+                controller.prepareDraft(category: scope.category, date: scope.date, topicID: scope.topic)
+                inlineScope = scope
+            }
+            inlineFocusID = UUID()
+            if !files.isEmpty { controller.pasteFiles(files) }
+        }
+    }
+
+    private func finishInline(_ record: Capture, openDetail: Bool) {
+        if let warning = quickCapture.inlineController.filingWarning { workspaceWarning = warning }
+        let keepTyping = record.category == .task && !openDetail
+        if keepTyping { inlineFocusID = UUID() } else { inlineScope = nil }
+        savedOutsideFilter = nil
+        guard openDetail || filtered.contains(where: { $0.id == record.id }) else {
+            // A due date or an explicit destination may put this item outside the list.
+            savedOutsideFilter = record.id
+            return
+        }
+        if keepTyping {
+            revealInlineRecord(record)
+        } else {
+            detailSession.leave {
+                if openDetail { showInlineDetail(record) }
+                else {
+                    if !compact || record.category == .idea { selectedID = record.id }
+                    revealInlineRecord(record)
+                }
+            }
+        }
+    }
+
+    private func showInlineDetail(_ record: Capture) {
+        inlineScope = nil
+        savedOutsideFilter = nil
+        if !filtered.contains(where: { $0.id == record.id }) {
+            selections[record.category] = classifications.selection(for: record)
+            timeByScope[recordOrderScope] = nil
+        }
+        if showingCalendar, let date = record.dueDate { calendarDay = date }
+        continueEditingID = record.id
+        selectedID = record.id
+        revealInlineRecord(record)
+    }
+
+    private func revealInlineRecord(_ record: Capture) {
+        if showingCalendar {
+            if selectedID != record.id, record.dueDate.map({ !Calendar.current.isDate($0, inSameDayAs: calendarDay) }) ?? true {
+                savedOutsideFilter = record.id
+            }
+            return
+        }
+        let result = listResults
+        let period = record.category == .task
+            ? result.taskGroups.first(where: { $0.value.contains { $0.id == record.id } })?.key.title
+            : result.memoGroups.first(where: { $0.records.contains { $0.id == record.id } })?.period.title
+        if let period { foldedPeriods.remove(scrollSection + "/" + period) }
+        revealRecordID = record.id
+    }
+
     private func toggleGlobalSearch() {
         detailSession.leave {
             if showingSearch && searchAll { endSearch(); return }
@@ -2390,7 +2486,7 @@ struct InboxView: View {
         let groups = Set(classifications.recentlyDeleted.map(\.id)).intersection(ids)
         let request = TrashPurgeRequest(records: records, classifications: groups)
         guard request.count > 0, request.count == ids.count else {
-            trashPurgeError = "最近删除中的内容已变化，请重新选择。"
+            workspaceWarning = "最近删除中的内容已变化，请重新选择。"
             return nil
         }
         return request
@@ -2401,7 +2497,7 @@ struct InboxView: View {
         guard classifications.errorMessage == nil else { return }
         let groups = Set(classifications.recentlyDeleted.map(\.id))
         guard request.classifications.isSubset(of: groups) else {
-            trashPurgeError = "最近删除中的分区或分类已变化，请重新选择。"
+            workspaceWarning = "最近删除中的分区或分类已变化，请重新选择。"
             return
         }
         if !request.records.isEmpty {
@@ -2414,7 +2510,7 @@ struct InboxView: View {
             if classifications.purgeDeleted(request.classifications) {
                 selectedTrash.subtract(request.classifications)
             } else if !request.records.isEmpty {
-                trashPurgeError = "已彻底删除 \(request.records.count) 条记录。其余分区或分类未删除，请重试。"
+                workspaceWarning = "已彻底删除 \(request.records.count) 条记录。其余分区或分类未删除，请重试。"
             }
         }
     }
@@ -2448,24 +2544,8 @@ struct InboxView: View {
             if !filtered.isEmpty {
                 let name = searchAll ? "记录" : selectedCategory?.label ?? "记录"
                 WorkspaceEmptyMessage(symbol: "tray", title: "在左侧选择一条" + name + "查看详情", module: emptyModule)
-                if selectedCategory == .idea && !showingSearch { newRecordLink }
             }
         }
-    }
-
-    private var newRecordLink: some View {
-        let label = "新建" + (selectedCategory?.label ?? "记录")
-        return Button(action: createRecord) {
-            HStack(spacing: 6) {
-                Text(label)
-                Text("⌘N").foregroundStyle(SuishouTheme.workspaceSecondaryText).accessibilityHidden(true)
-            }
-            .font(.system(size: 12))
-            .foregroundStyle(SuishouTheme.workspaceUpcoming)
-            .padding(.horizontal, 6).frame(height: 26)
-        }
-        .buttonStyle(WorkspaceControlStyle())
-        .help(label + "（⌘N）")
     }
 
     private var emptyState: some View {
@@ -2492,8 +2572,6 @@ struct InboxView: View {
                             selectClassification(initial.rawValue, in: category, replacingRemovedFilter: false)
                         }
                     }
-                } else {
-                    newRecordLink
                 }
             } else {
                 WorkspaceEmptyMessage(symbol: "tray", title: "暂无记录")

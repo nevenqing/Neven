@@ -262,7 +262,201 @@ enum InboxSnapshots {
         print("PASS preview menu copies original PNG/JPEG, preserves attachment indices, handles secondary clicks")
     }
 
+    static func inlineDrafts() async throws {
+        let root = temp.appendingPathComponent("inline")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let models = InboxClassificationStore(directory: root)
+        let topic = models.addTopic("工作", to: "task.topics", in: .task)!
+        let today = Calendar.current.startOfDay(for: .now)
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: today)!
+        let legacy = QuickCaptureController(store: store, classifications: models)
+        legacy.draft = "全局窗口独立草稿"
+        legacy.prepareDraft(category: .task, date: today, topicID: topic)
+        legacy.draft = "明天下午三点和团队确认方案\n附上新报价"
+        let archiveURL = root.appendingPathComponent("quick-drafts.json")
+        var oldArchive = try JSONSerialization.jsonObject(with: Data(contentsOf: archiveURL)) as! [String: Any]
+        oldArchive.removeValue(forKey: "usesInlineDrafts")
+        try JSONSerialization.data(withJSONObject: oldArchive).write(to: archiveURL, options: .atomic)
+
+        let global = QuickCaptureController(store: store, classifications: models)
+        let inline = global.inlineController
+        precondition(global.draft == "全局窗口独立草稿")
+        precondition(inline.hasDraft(category: .task, date: today, topicID: topic))
+        inline.prepareDraft(category: .task, date: today, topicID: topic)
+        precondition(inline.visibleDeadline != nil && inline.destinationID == topic)
+        inline.prepareDraft(category: .task, date: tomorrow, topicID: topic)
+        precondition(!inline.hasDraft)
+        inline.draft = "明天的另一条"
+        inline.prepareDraft(category: .task, date: today)
+        precondition(!inline.hasDraft && inline.destinationID == nil)
+        inline.prepareDraft(category: .task, date: today, topicID: topic)
+        let saved = inline.saveDraft()!
+        precondition(saved.category == .task && saved.taskMarkdown == "附上新报价")
+        precondition(Calendar.current.isDate(saved.dueDate!, inSameDayAs: tomorrow))
+        precondition(models.topicID(for: saved) == topic && !inline.hasDraft)
+        precondition(inline.calendarDate == today && inline.destinationID == topic)
+        inline.draft = "第二条"
+        precondition(Calendar.current.isDate(inline.saveDraft()!.dueDate!, inSameDayAs: today))
+
+        let literal = "任务：明天讨论\n\n- [ ] 保留 Markdown\nhttps://example.org"
+        inline.prepareDraft(category: .idea, date: nil)
+        inline.draft = literal
+        precondition(inline.previewLink != nil && inline.visibleDeadline == nil)
+        inline.prepareDraft(category: .collection, date: nil)
+        let file = root.appendingPathComponent("附件.txt")
+        try Data("测试".utf8).write(to: file)
+        inline.pasteFiles([file])
+        inline.prepareDraft(category: .idea, date: nil)
+        for _ in 0..<150 where inline.selectingAttachments { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(!inline.selectingAttachments && inline.attachment == nil && inline.draft == literal)
+        let note = inline.saveDraft()!
+        precondition(note.category == .idea && note.quickMemoText == literal && note.dueDate == nil)
+
+        let restored = QuickCaptureController(store: store, classifications: models)
+        precondition(restored.draft == global.draft)
+        let reopened = restored.inlineController
+        reopened.prepareDraft(category: .collection, date: nil)
+        precondition(reopened.hasDraft && reopened.draft.isEmpty && reopened.attachment?.count == 1)
+        precondition(reopened.saveDraft()?.category == .collection)
+        reopened.prepareDraft(category: .task, date: tomorrow, topicID: topic)
+        precondition(reopened.draft == "明天的另一条")
+
+        // The menu bar still opens the panel with an explicit task type.
+        restored.prepareDraft(category: .task, date: nil)
+        restored.draft = "菜单栏的新建记录"
+        let relaunched = QuickCaptureController(store: store, classifications: models)
+        precondition(relaunched.draft == "菜单栏的新建记录")
+        precondition(!relaunched.inlineController.hasDraft(category: .task, date: nil, topicID: nil))
+        relaunched.prepareDraft(category: nil, date: nil)
+        precondition(relaunched.draft == "全局窗口独立草稿")
+
+        // Simulate a classification failure after the record itself has committed.
+        let topicsURL = root.appendingPathComponent("classifications.json")
+        let valid = try Data(contentsOf: topicsURL)
+        let tasks = relaunched.inlineController
+        tasks.prepareDraft(category: .task, date: nil, topicID: topic)
+        tasks.draft = "分类写入失败时保留原文"
+        let inlineURL = root.appendingPathComponent("inline-drafts.json")
+        let beforeCommit = try Data(contentsOf: inlineURL)
+        try Data("invalid".utf8).write(to: topicsURL, options: .atomic)
+        let first = tasks.saveDraft()!
+        precondition(tasks.filingWarning != nil && !tasks.hasDraft && models.topicID(for: first) == nil)
+        // If the process died before draft cleanup, a failed filing retry must not
+        // turn an already committed record back into an editable input.
+        try beforeCommit.write(to: inlineURL, options: .atomic)
+        let interrupted = QuickCaptureController(store: store, classifications: models).inlineController
+        interrupted.prepareDraft(category: .task, date: nil, topicID: topic)
+        precondition(!interrupted.hasDraft)
+        try valid.write(to: topicsURL, options: .atomic)
+        tasks.draft = "继续输入不覆盖前一条"
+        let second = tasks.saveDraft()!
+        precondition(first.id != second.id && tasks.filingWarning == nil && models.topicID(for: second) == topic)
+        precondition(store.records.contains { $0.id == first.id && $0.text == "分类写入失败时保留原文" })
+        precondition(store.records.contains { $0.id == second.id && $0.text == "继续输入不覆盖前一条" })
+        print("PASS isolated inline and panel drafts, one-time migration, context restoration, consecutive tasks, Markdown, delayed attachments and filing failure")
+    }
+
+    // Exercise the actual list/diary entry points, not just the controller.
+    static func inspectInline(_ name: String, window: NSWindow, store: CaptureStore,
+                              global: QuickCaptureController, journalDay: String) async throws {
+        let point: NSPoint
+        let text: String
+        let category: CaptureCategory?
+        switch name {
+        case "today": (point, text, category) = (.init(x: 369, y: 77), "安排团队复盘", .task)
+        case "notes-narrow": (point, text, category) = (.init(x: 140, y: 81), "春日计划", .idea)
+        case "collection": (point, text, category) = (.init(x: 350, y: 76), "明天的收藏", .collection)
+        case "journal-light": (point, text, category) = (.init(x: 749, y: 174), "傍晚出门散步。", nil)
+        default: return
+        }
+        func click(_ point: NSPoint) async throws {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: kind, location: .init(x: point.x, y: 620 - point.y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!
+                window.sendEvent(event)
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        func open() async throws -> NSTextView {
+            try await click(point)
+            for _ in 0..<80 {
+                if let editor = window.firstResponder as? NSTextView, editor.isEditable,
+                   editor.window === window, !editor.isFieldEditor { return editor }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+            print("FAIL inline focus", name)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let count = store.records.count
+        let initial = try await open()
+        initial.insertText(text, replacementRange: initial.selectedRange())
+        initial.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        try await Task.sleep(for: .milliseconds(180))
+        guard initial.window == nil, store.records.count == count else { throw CocoaError(.validationMissingMandatoryProperty) }
+        let editor = try await open()
+        guard editor.string == text, !global.hasDraft else { throw CocoaError(.validationMissingMandatoryProperty) }
+        if category == .idea {
+            editor.setSelectedRange(.init(location: (text as NSString).length, length: 0))
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+            editor.insertText("- [ ] 准备花盆", replacementRange: editor.selectedRange())
+        }
+        try await Task.sleep(for: .milliseconds(180))
+        try writeSnapshot(window.contentView!, name: name + "-inline")
+        if category == .idea {
+            editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        } else {
+            editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        }
+        try await Task.sleep(for: .milliseconds(420))
+        if let category {
+            guard store.records.count == count + 1,
+                  let record = store.records.first(where: { $0.category == category && $0.text.contains(text) }) else {
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            if category == .task {
+                precondition(record.dueDate.map(Calendar.current.isDateInToday) == true)
+                precondition(window.firstResponder === editor && editor.string.isEmpty)
+                let body = "一并确认预算和时间"
+                editor.insertText("继续编辑测试\n" + body, replacementRange: editor.selectedRange())
+                try await Task.sleep(for: .milliseconds(120))
+                try await click(.init(x: 580, y: 125))
+                func detail(in view: NSView) -> WKWebView? {
+                    if let web = view as? WKWebView { return web }
+                    for child in view.subviews {
+                        if let web = detail(in: child) { return web }
+                    }
+                    return nil
+                }
+                var opened = false
+                for _ in 0..<100 {
+                    if let web = detail(in: window.contentView!), !web.isLoading,
+                       let actual = try? await web.evaluateJavaScript("currentMarkdown()") as? String,
+                       actual == body { opened = true; break }
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                guard opened, store.records.count == count + 2, editor.window == nil else {
+                    try writeSnapshot(window.contentView!, name: "failure-detail")
+                    print("FAIL transfer to detail")
+                    throw CocoaError(.validationMissingMandatoryProperty)
+                }
+                print("PASS consecutive task creation and inline Markdown handoff to detail")
+            } else if category == .idea {
+                precondition(record.unifiedNoteText == text + "\n- [ ] 准备花盆")
+            }
+        } else {
+            let diary = JournalDocumentStore(directory: temp)
+            precondition(diary.days[journalDay]?.items.filter { $0.text == text }.count == 1)
+            precondition(store.records.count == count)
+        }
+        print("PASS inline focus, Esc, draft recovery and save", name)
+    }
+
     static func snapshot() async throws {
+        try await inlineDrafts()
         try imageCopy()
         let store = CaptureStore(fileURL: temp.appendingPathComponent("captures.json"))
         let models = InboxClassificationStore(directory: temp)
@@ -369,6 +563,7 @@ enum InboxSnapshots {
             window.orderBack(nil)
             try await Task.sleep(for: .milliseconds(name == "light" ? 1800 : 580))
             try writeSnapshot(host, name: name)
+            try await inspectInline(name, window: window, store: store, global: quick, journalDay: firstDay)
             if name == "light" {
                 try await rapidTaskSwitch(window, store: store, session: detail)
                 try await inspect(window)

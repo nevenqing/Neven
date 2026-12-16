@@ -87,5 +87,58 @@ struct JournalDocumentFlowTest {
         precondition(simple.map(\.sentence) == ["晚上和家人商量出游。", "确认了试用安排。"])
         precondition(simple.last?.timeLabel == "09:30")
         print("通过：来源合并、手动编辑保护、跨分类的时间顺序、同一时刻与无时间的稳定顺序、旧日记兼容。")
+        try checkInlineEntry(root: root.appendingPathComponent("Inline"))
+    }
+
+    @MainActor
+    private static func checkInlineEntry(root: URL) throws {
+        let day = "2026-12-10"
+        let pages = root.appendingPathComponent("Pages")
+        let store = JournalDocumentStore(directory: pages)
+        func draft(_ scope: JournalSection?, date: String = day) -> JournalInlineDraft {
+            JournalInlineDraft(day: date, section: scope, directory: root, documents: store)
+        }
+        let work = draft(.work)
+        precondition(work.item.section == .work && work.item.minuteOfDay == nil)
+        work.item.text = "  \n"
+        precondition(work.submit(to: store) == nil && store.days.isEmpty)
+        work.item.text = " 上午开会。\n讨论了交付计划。 "
+        work.item.minuteOfDay = 9 * 60
+        precondition(draft(.life).isEmpty && draft(.work, date: "2026-12-11").isEmpty)
+        let resumed = draft(.work)
+        precondition(resumed.item == work.item && store.days.isEmpty)
+        // Auto-generated data arriving during entry must not turn into pending supplements.
+        store.importWeChat([.init(day: day, text: "【生活】18:10｜散步｜晚饭后散步。", updatedAt: .now)])
+        let saved = resumed.submit(to: store)!
+        precondition(saved.id == work.item.id && saved.text == "上午开会。\n讨论了交付计划。")
+        precondition(store.insertManual(saved, day: day) && draft(.work).isEmpty)
+        let personal = draft(nil)
+        personal.item.text = "阅读新书。"
+        precondition(personal.submit(to: store)?.section == .life)
+        let page = JournalDocumentStore(directory: pages).days[day]!
+        precondition(page.items.count == 3 && page.pending.isEmpty && page.manuallyEdited)
+        precondition(JournalItem.chronological(page.items).map(\.timeLabel) == ["09:00", "18:10", nil])
+        precondition(page.items.first?.evidence.first?.source == .wechat)
+
+        // The app can close after saving the page, before deleting the draft.
+        let nextDay = "2026-12-11"
+        let interrupted = draft(nil, date: nextDay)
+        interrupted.item.text = "记录下一次评审。"
+        interrupted.item.section = .work
+        precondition(store.insertManual(interrupted.item, day: nextDay))
+        precondition(draft(nil, date: nextDay).isEmpty && store.days[nextDay]?.items == [interrupted.item])
+
+        // Simulate an unwritable destination without touching system permissions.
+        let blocked = root.appendingPathComponent("Blocked")
+        try Data().write(to: blocked)
+        let unavailable = JournalDocumentStore(directory: blocked)
+        let retry = draft(.life)
+        retry.item.text = "保留这条。"
+        precondition(retry.submit(to: unavailable) == nil && unavailable.days.isEmpty)
+        precondition(draft(.life).item == retry.item && retry.error != nil)
+        try FileManager.default.removeItem(at: blocked)
+        precondition(retry.submit(to: unavailable) != nil && unavailable.days[day]?.items.count == 1)
+        precondition(draft(.life).isEmpty)
+        print("通过：日记行内补记、日期和类型草稿隔离、后台合并、空时间排序、写入失败后重试。")
     }
 }

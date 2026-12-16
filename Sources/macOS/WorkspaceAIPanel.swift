@@ -266,7 +266,7 @@ struct WorkspaceAIPanel: View {
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(scopeTitle == nil || chat.progress != nil || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    .keyboardShortcut(.return, modifiers: .command)
+                    .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
                     .accessibilityLabel("发送给 Neven AI")
                     .accessibilityIdentifier("workspaceAISend")
                 }

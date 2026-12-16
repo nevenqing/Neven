@@ -4,6 +4,7 @@ import SwiftUI
 struct MacMemoEditor: View {
     let id: UUID
     let initialDate: Date
+    let focusOnOpen: Bool
     let attachmentRequest: UUID?
     let formatRequest: TaskMarkdownEditingSession.FormatRequest?
     @ObservedObject var store: CaptureStore
@@ -20,8 +21,9 @@ struct MacMemoEditor: View {
     @State private var editConflict = false
 
     init(id: UUID, initialDate: Date, store: CaptureStore, attachmentRequest: UUID?,
-         formatRequest: TaskMarkdownEditingSession.FormatRequest?) {
+         formatRequest: TaskMarkdownEditingSession.FormatRequest?, focusOnOpen: Bool = false) {
         self.id = id
+        self.focusOnOpen = focusOnOpen
         self.initialDate = initialDate
         self.store = store
         self.attachmentRequest = attachmentRequest
@@ -47,7 +49,7 @@ struct MacMemoEditor: View {
                 .padding(.top, 21).padding(.bottom, 22)
 
             TaskMarkdownEditor(markdown: $source, session: markdownSession, recordID: id,
-                               automaticallyFocus: record == nil, isMemo: true, saveChanges: { flush { _ in } }, closeEditor: {},
+                               automaticallyFocus: focusOnOpen || record == nil, isMemo: true, saveChanges: { flush { _ in } }, closeEditor: {},
                                onAttachments: { importItems($0, origin: .macClipboard) },
                                onDroppedAttachments: { importItems($0, origin: .macDrop) },
                                onAttachmentFailure: { failure = "无法读取附件，请重新选择。" })

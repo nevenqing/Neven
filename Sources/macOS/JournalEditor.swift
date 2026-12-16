@@ -10,29 +10,12 @@ struct JournalEditor: NSViewRepresentable {
     var font: NSFont
     var placeholder: String
     var editable: Bool = true
-    var focusOnInsert: (() -> Void)?
     var selectionChanged: (String) -> Void
     var makeTask: (String) -> Void
 
     final class Field: NSTextView {
         var placeholder = ""
         var makeTask: ((String) -> Void)?
-        var focusOnInsert: (() -> Void)?
-
-        override func viewDidMoveToWindow() {
-            super.viewDidMoveToWindow()
-            handleInsertion()
-        }
-
-        func handleInsertion() {
-            guard window != nil, focusOnInsert != nil else { return }
-            DispatchQueue.main.async { [weak self] in
-                guard let self, let complete = self.focusOnInsert, let window = self.window,
-                      self.isEditable, window.makeFirstResponder(self) else { return }
-                self.focusOnInsert = nil
-                complete()
-            }
-        }
 
         var selectedText: String {
             (string as NSString).substring(with: selectedRange()).trimmingCharacters(in: .whitespacesAndNewlines)
@@ -118,8 +101,6 @@ struct JournalEditor: NSViewRepresentable {
         field.setAccessibilityLabel(placeholder)
         if field.font != font { field.font = font }
         if field.string != text.wrappedValue, !field.hasMarkedText() { field.string = text.wrappedValue }
-        field.focusOnInsert = focusOnInsert
-        field.handleInsertion()
     }
 
     func sizeThatFits(_ proposal: ProposedViewSize, nsView: Field, context: Context) -> CGSize? {
@@ -138,7 +119,6 @@ struct JournalItemRow: View {
     let isFirst: Bool
     let isLast: Bool
     let compact: Bool
-    @Binding var focusRequest: UUID?
     let save: (String) -> Void
     let remove: () -> Void
     let makeTask: (String) -> Void
@@ -203,7 +183,6 @@ struct JournalItemRow: View {
             font: .systemFont(ofSize: 15),
             placeholder: "写一句日记",
             editable: sourceSentence == nil,
-            focusOnInsert: focusRequest == item.id ? { focusRequest = nil } : nil,
             selectionChanged: { selectedText = $0 },
             makeTask: makeTask
         )

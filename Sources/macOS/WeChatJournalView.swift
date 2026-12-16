@@ -14,6 +14,7 @@ struct WeChatJournalView: View {
     @State private var createdTask: UUID?
     @State private var openSupplements: Set<String> = []
     @State private var revealItem: UUID?
+    @State private var entryFocus: UUID?
     @State private var hoveredDay: String?
     @State private var showsCalendar = false
     @State private var showsSchedule = false
@@ -32,6 +33,8 @@ struct WeChatJournalView: View {
     @SceneStorage("journal.timeWindow") private var windowFilter = HistoryWindow.all
     let scrollMemory: InboxScrollMemory
     let presentInsight: (ContextInsightRequest) -> Void
+    let createRequest: UUID?
+    let draftDirectory: URL
     @State private var foldedDates = Set<QuickMemoPeriod>()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
@@ -215,11 +218,10 @@ struct WeChatJournalView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
                     }
                     if narrow {
-                        HStack {
-                            scheduleButton
-                            Spacer()
-                            Button("补记今天") { sourceFilter = ""; windowFilter = .all; selectDate(today); addEntry(in: activeCategory ?? .life) }
-                        }.buttonStyle(.plain).padding(.horizontal, 16).padding(.bottom, 8)
+                        scheduleButton.buttonStyle(.plain)
+                            .frame(maxWidth: .infinity, alignment: .trailing)
+                            .padding(.horizontal, 16).padding(.bottom, 8)
+                        entryBar.padding(.horizontal, 12).padding(.bottom, 12)
                     }
                     Divider()
                     dateSidebar
@@ -238,15 +240,6 @@ struct WeChatJournalView: View {
                         Text("时间线").font(.system(size:13,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         Spacer(minLength: 0)
                         scheduleButton
-                        Menu {
-                            ForEach(JournalSection.allCases) { section in
-                                Button("补记" + section.rawValue) { addEntry(in: section) }
-                            }
-                        } label: {
-                            Image(systemName: "plus").frame(width: 28, height: 28)
-                        }
-                        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .help("补记所选日期").accessibilityLabel("补记")
                     }
                     .buttonStyle(WorkspaceControlStyle()).font(.system(size: 14))
                     .padding(.horizontal, 12).frame(height: 44)
@@ -259,6 +252,12 @@ struct WeChatJournalView: View {
             if !JournalInput.validDay(selectedDayKey) { resetSelection() }
             else { month = selectedDay }
         }
+        .onChange(of: createRequest) { _, request in
+            guard let request else { return }
+            closeSearch()
+            entryFocus = request
+        }
+        .onChange(of: [dayKey, categoryFilter, sourceFilter]) { _, _ in entryFocus = nil }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             clock = .now
             if windowFilter == .today || windowFilter == .yesterday { resetSelection() }
@@ -276,7 +275,7 @@ struct WeChatJournalView: View {
                         if undoTask(createdTask) { self.createdTask = nil }
                     }
                     .buttonStyle(.link)
-                    .keyboardShortcut("z", modifiers: .command)
+                    .keyboardShortcut(entryFocus == nil ? KeyboardShortcut("z", modifiers: .command) : nil)
                 }
                 .font(.system(size: 13, weight: .medium))
                 .padding(.vertical, 9).padding(.horizontal, 14)
@@ -495,6 +494,13 @@ struct WeChatJournalView: View {
         let inset: CGFloat = compact ? 14 : 36
         let maxWidth: CGFloat = 676
         return VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 14) {
+                datePickerButton
+                entryBar
+            }
+            .frame(maxWidth: maxWidth, alignment: .leading)
+            .padding(.horizontal, inset).padding(.top, 18).padding(.bottom, 8)
+            .frame(maxWidth: .infinity)
             ScrollViewReader { scroll in
                 ScrollView {
                     Group {
@@ -515,8 +521,13 @@ struct WeChatJournalView: View {
                 }
                 .id([dayKey, sourceFilter, categoryFilter])
                 .accessibilityIdentifier("journalTimeline")
-                .onChange(of: revealItem) { _, id in
-                    if let id { scroll.scrollTo(id, anchor: .center) }
+                .task(id: revealItem) {
+                    guard let id = revealItem else { return }
+                    // A source change restores the previous scroll position on the next turn.
+                    await Task.yield()
+                    guard !Task.isCancelled, revealItem == id else { return }
+                    scroll.scrollTo(id, anchor: .center)
+                    revealItem = nil
                 }
             }
         }
@@ -535,10 +546,6 @@ struct WeChatJournalView: View {
         let items = filteredTimeline(page.items)
         let pending = filteredTimeline(page.pending)
         return LazyVStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 12) {
-                datePickerButton
-                Spacer()
-            }.padding(.top,25).padding(.bottom,4)
             if documents.unsavedDays.contains(day) {
                 Button("草稿未保存 · 重试") { documents.save(day) }.buttonStyle(.link).font(.caption)
             }
@@ -546,25 +553,16 @@ struct WeChatJournalView: View {
                 VStack(alignment: .leading, spacing: 6) {
                     Label(status.detail, systemImage: status.incomplete ? "clock" : "checkmark.circle")
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    HStack(spacing: 10) {
-                        if status.incomplete {
-                            if let retry = schedule.retryDate(for: day) {
-                                Text(retry > .now ? "下次补读约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动补读")
-                                    .foregroundStyle(.secondary)
-                            }
-                        }
-                        if items.isEmpty && pending.isEmpty {
-                            Button("补记") { addEntry(in: .life) }.buttonStyle(.link)
-                        }
-                    }.font(.caption)
+                    if status.incomplete, let retry = schedule.retryDate(for: day) {
+                        Text(retry > .now ? "下次补读约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动补读")
+                            .font(.caption).foregroundStyle(.secondary)
+                    }
                 }.font(.callout).padding(.top, 8)
             } else if items.isEmpty && pending.isEmpty {
                 HStack(spacing: 10) {
                     Text(emptyTimelineLabel)
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    if page.items.isEmpty && page.pending.isEmpty {
-                        Button("补记") { addEntry(in: activeCategory ?? .life) }.buttonStyle(.link)
-                    } else {
+                    if !page.items.isEmpty || !page.pending.isEmpty {
                         Button("显示全部") { sourceFilter = ""; categoryFilter = "" }
                             .buttonStyle(.link)
                     }
@@ -609,7 +607,7 @@ struct WeChatJournalView: View {
 
     private func timelineItem(_ item: JournalItem, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
         return JournalItemRow(item: item, sourceSentence: sourceExcerpt(for: item), activeSource: activeSource, isFirst: isFirst, isLast: isLast,
-                              compact: compact, focusRequest: $revealItem,
+                              compact: compact,
                               save: { sentence in
             guard sentence != item.sentence else { return }
             documents.edit(day) {
@@ -623,13 +621,17 @@ struct WeChatJournalView: View {
         }, makeTask: { taskDraft = .init(day: day, quotation: $0) })
     }
 
-    private func addEntry(in section: JournalSection) {
-        closeSearch()
-        let item = JournalItem(section: section)
-        if activeCategory != nil { categoryFilter = section.rawValue }
-        if sourceFilter != DiaryBrowser.manual { sourceFilter = "" }
-        documents.edit(dayKey) { $0.items.append(item) }
-        revealItem = item.id
+    private var entryBar: some View {
+        let day = dayKey
+        return JournalInlineEntry(day: day, section: activeCategory, directory: draftDirectory,
+                                  documents: documents, focus: $entryFocus) { item in
+            closeSearch()
+            if activeCategory != nil { categoryFilter = item.section.rawValue }
+            if sourceFilter != DiaryBrowser.manual { sourceFilter = "" }
+            selectDate(day)
+            revealItem = item.id
+        }
+        .id([day, categoryFilter])
     }
 
     private var datePickerButton: some View {

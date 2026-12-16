@@ -25,7 +25,10 @@ final class QuickCaptureController: ObservableObject {
         guard let categoryOverride else { return [] }
         return classifications?.topics(in: categoryOverride.unified) ?? []
     }
-    var previewLink: URL? { categoryOverride == .collection ? CaptureClassifier.foundLink(in: draft) : nil }
+    var previewLink: URL? {
+        guard categoryOverride == .collection || (isInline && categoryOverride == .idea) else { return nil }
+        return CaptureClassifier.foundLink(in: draft)
+    }
 
     var editorHeight: CGFloat {
         if expanded { return 312 }
@@ -44,6 +47,7 @@ final class QuickCaptureController: ObservableObject {
         panel.setFrame(frame, display: true, animate: panel.isVisible)
     }
     @Published private(set) var error: String?
+    private(set) var filingWarning: String?
     @Published private(set) var savedCategory: CaptureCategory?
     @Published private(set) var shortcutAvailable = false
     @Published private(set) var shortcutLabel = NativeShortcut.quickDefault.label
@@ -60,25 +64,32 @@ final class QuickCaptureController: ObservableObject {
         let id: UUID
         let text: String
         let category: CaptureCategory?
-        let attachment: CaptureAttachment?
+        var attachment: CaptureAttachment?
         let calendarDate: Date?
         let datePrecision: CaptureDeadlinePrecision?
         let taskRecurrence: TaskRecurrence?
         let calendarDateIsManual: Bool?
         let suppressedDeadline: String?
         let referenceDate: Date
-        let attachmentFolders: Set<UUID>
+        var attachmentFolders: Set<UUID>
         var destination: String? = nil
     }
 
     private struct DraftArchive: Codable {
         var active = "auto"
         var drafts: [String: Draft] = [:]
+        // Absent only in archives from before list and panel drafts were separated.
+        var usesInlineDrafts: Bool? = true
     }
 
     private let store: CaptureStore
     private let classifications: InboxClassificationStore?
     private let draftURL: URL
+    private let isInline: Bool
+    private(set) lazy var inlineController = QuickCaptureController(store: store, classifications: classifications, inline: true)
+    private var defaultDay: Date?
+    private var defaultTopic: String?
+    private var importingDraft: (key: String, draft: Draft)?
     private var archive = DraftArchive()
     private var draftID = UUID()
     private var referenceDate = Date()
@@ -98,21 +109,26 @@ final class QuickCaptureController: ObservableObject {
     private var deactivationObserver: NSObjectProtocol?
     var beforeShowing: (() -> Void)?
 
-    init(store: CaptureStore, menuBar: Bool = false, classifications: InboxClassificationStore? = nil) {
+    init(store: CaptureStore, menuBar: Bool = false, classifications: InboxClassificationStore? = nil, inline: Bool = false) {
         self.store = store
         self.classifications = classifications
-        draftURL = store.localDirectory.appendingPathComponent(menuBar ? "menu-task-draft.json" : "quick-drafts.json")
+        isInline = inline
+        draftURL = store.localDirectory.appendingPathComponent(inline ? "inline-drafts.json" :
+            (menuBar ? "menu-task-draft.json" : "quick-drafts.json"))
+        var removedCommittedDrafts = false
         do {
             archive = try JSONDecoder().decode(DraftArchive.self, from: Data(contentsOf: draftURL))
             // A process may have exited between saving a record and clearing its local draft.
             archive.drafts = archive.drafts.filter { key, draft in
                 guard store.hasProcessed(draft.id) else { return true }
+                removedCommittedDrafts = true
                 // Finish a pending topic assignment after an interruption between the two local writes.
                 if let topic = draft.destination ?? Self.topic(in: key), !topic.isEmpty, let saved = store.records.first(where: { $0.id == draft.id }),
-                   let classifications,
+                   let classifications, classifications.topicID(for: saved) == nil,
                    classifications.topics(in: saved.category).contains(where: { $0.id == topic }) {
-                    return !classifications.move(saved, to: topic)
+                    _ = classifications.move(saved, to: topic)
                 }
+                // A committed id must never become an editable draft again.
                 return false
             }
         } catch let error as CocoaError where error.code == .fileReadNoSuchFile {
@@ -121,7 +137,30 @@ final class QuickCaptureController: ObservableObject {
             draftReadable = false
             self.error = "未能读取上次的草稿。"
         }
+        if !inline, !menuBar, archive.usesInlineDrafts != true {
+            archive.usesInlineDrafts = true
+            if archive.drafts.keys.contains(where: { $0 != "auto" }) { migrateListDrafts() }
+        }
+        if removedCommittedDrafts { _ = writeArchive() }
         loadDraft(key: archive.active, category: menuBar ? .task : nil, date: nil)
+    }
+
+    // Older versions opened the global panel even for a specific list. Move
+    // only its scoped drafts. "auto" belongs to the global keyboard shortcut.
+    private func migrateListDrafts() {
+        let target = inlineController
+        guard target.draftReadable else { return }
+        let scoped = archive.drafts.filter { key, item in
+            guard key != "auto", let category = item.category else { return false }
+            let prefix = key.prefix { $0 != "@" && $0 != "-" }
+            return prefix == category.rawValue && target.archive.drafts[key] == nil
+        }
+        guard !scoped.isEmpty else { return }
+        target.archive.drafts.merge(scoped) { current, _ in current }
+        guard target.writeArchive() else { return }
+        for key in scoped.keys { archive.drafts.removeValue(forKey: key) }
+        if scoped[archive.active] != nil { archive.active = "auto" }
+        _ = writeArchive()
     }
 
     private func loadDraft(key: String, category: CaptureCategory?, date: Date?) {
@@ -144,17 +183,21 @@ final class QuickCaptureController: ObservableObject {
         loadingDraft = false
     }
 
-    private func persistDraft() {
-        guard !loadingDraft, draftReadable else { return }
-        if hasDraft {
-            archive.drafts[archive.active] = Draft(id: draftID, text: draft, category: categoryOverride,
+    private var currentDraft: Draft {
+        Draft(id: draftID, text: draft, category: categoryOverride,
                 attachment: attachment, calendarDate: calendarDate, datePrecision: datePrecision, taskRecurrence: taskRecurrence,
                 calendarDateIsManual: calendarDateIsManual ? true : nil,
                 suppressedDeadline: suppressedDeadline,
                 referenceDate: referenceDate, attachmentFolders: attachmentFolders, destination: destinationID ?? "")
-        } else {
-            archive.drafts.removeValue(forKey: archive.active)
-        }
+    }
+
+    private func persistDraft() {
+        guard !loadingDraft, draftReadable else { return }
+        archive.drafts[archive.active] = hasDraft ? currentDraft : nil
+        _ = writeArchive()
+    }
+
+    private func writeArchive() -> Bool {
         do {
             let manager = FileManager.default
             if archive.drafts.isEmpty {
@@ -164,8 +207,10 @@ final class QuickCaptureController: ObservableObject {
                                             attributes: [.posixPermissions: 0o700])
                 try JSONEncoder().encode(archive).write(to: draftURL, options: .atomic)
             }
+            return true
         } catch {
             self.error = "草稿尚未写入本机，请保存后再退出。"
+            return false
         }
     }
 
@@ -173,16 +218,37 @@ final class QuickCaptureController: ObservableObject {
         draftKey.split(separator: "@", maxSplits: 1).dropFirst().first.map(String.init)
     }
 
-    func prepareDraft(category: CaptureCategory?, date: Date?, topicID: String? = nil) {
+    private static func draftKey(category: CaptureCategory?, date: Date?, topicID: String?) -> String {
         let day = category == .task ? date.map { Calendar.current.startOfDay(for: $0) } : nil
         var key = category?.rawValue ?? "auto"
         if let day {
             let parts = Calendar.current.dateComponents([.year, .month, .day], from: day)
             key += "-\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"
         }
-        if let topicID {
-            key += "@" + topicID
-        } else if let category, archive.drafts[key] == nil, let classifications, classifications.errorMessage == nil {
+        if let topicID { key += "@" + topicID }
+        return key
+    }
+
+    func hasDraft(category: CaptureCategory, date: Date?, topicID: String?) -> Bool {
+        let key = Self.draftKey(category: category, date: date, topicID: topicID)
+        return archive.active == key ? hasDraft : archive.drafts[key] != nil
+    }
+
+    func prepareDraft(category: CaptureCategory?, date: Date?, topicID: String? = nil) {
+        let day = category == .task ? date.map { Calendar.current.startOfDay(for: $0) } : nil
+        let key = Self.draftKey(category: category, date: day, topicID: topicID)
+        if isInline {
+            defaultDay = day
+            defaultTopic = topicID
+            if key != archive.active {
+                if selectingAttachments, importingDraft == nil || importingDraft?.key == archive.active {
+                    importingDraft = (archive.active, currentDraft)
+                }
+                showingDatePicker = false
+                if draftReadable { error = nil }
+            }
+        }
+        if topicID == nil, let category, archive.drafts[key] == nil, let classifications, classifications.errorMessage == nil {
             // A deleted topic no longer has a New button. Resume its unfinished drafts from the module.
             let liveTopics = Set(classifications.topics(in: category).map(\.id))
             let available = archive.drafts.filter { entry in
@@ -338,7 +404,8 @@ final class QuickCaptureController: ObservableObject {
         let frame = panel?.frame
         close()
         guard let frame else { return }
-        let toast = NSPanel(contentRect: NSRect(x: frame.midX - 108, y: frame.midY - 20, width: 216, height: 40),
+        let width: CGFloat = filingWarning == nil ? 216 : 422
+        let toast = NSPanel(contentRect: NSRect(x: frame.midX - width / 2, y: frame.midY - 20, width: width, height: 40),
                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         toast.isOpaque = false
         toast.backgroundColor = .clear
@@ -347,7 +414,8 @@ final class QuickCaptureController: ObservableObject {
         toast.hidesOnDeactivate = false
         toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         toast.contentView = NSHostingView(rootView: HStack(spacing: 14) {
-            Label("已保存" + capture.category.label, systemImage: "checkmark.circle.fill")
+            Label(filingWarning ?? "已保存" + capture.category.label,
+                  systemImage: filingWarning == nil ? "checkmark.circle.fill" : "exclamationmark.triangle")
             Button("继续添加") { [weak self] in self?.openPanel() }.buttonStyle(.link)
         }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial, in: Capsule()))
         confirmation = toast
@@ -362,6 +430,7 @@ final class QuickCaptureController: ObservableObject {
     @discardableResult
     func saveDraft() -> Capture? {
         guard hasDraft, !selectingAttachments else { return nil }
+        filingWarning = nil
         let keyword = draftKeyword
         var kind = keyword?.kind ?? selectedDraftKind
         if kind == nil, attachment == nil, suppressedDeadline != nil,
@@ -380,11 +449,10 @@ final class QuickCaptureController: ObservableObject {
             store.clearError()
             return nil
         }
-        if let topic = destinationID,
-           let classifications, classifications.topics(in: capture.category).contains(where: { $0.id == topic }),
-           !classifications.move(capture, to: topic) {
-            error = "记录已保存，分类尚未写入。请重试。"
-            return nil
+        // The record is committed. Retrying store.add with this id would
+        // return the first copy and silently discard any subsequent edits.
+        if let topic = destinationID, classifications?.move(capture, to: topic) != true {
+            filingWarning = "记录已保存，分类未保存。请在详情中重新选择。"
         }
         if let attachment {
             for id in attachmentFolders { ownedSelection(id, attachment: attachment).finish(keeping: attachment) }
@@ -394,7 +462,8 @@ final class QuickCaptureController: ObservableObject {
         attachment = nil
         attachmentFolders.removeAll()
         calendarDateIsManual = false
-        calendarDate = nil
+        calendarDate = defaultDay
+        if isInline { destinationID = defaultTopic }
         datePrecision = nil
         taskRecurrence = nil
         suppressedDeadline = nil
@@ -426,14 +495,18 @@ final class QuickCaptureController: ObservableObject {
     }
 
     func pasteFiles(_ files: [URL]) {
-        guard !files.isEmpty, !selectingAttachments, savedCategory == nil else { return }
+        pasteItems(files.map(RecordAttachmentPicker.Input.file))
+    }
+
+    func pasteItems(_ items: [RecordAttachmentPicker.Input]) {
+        guard !items.isEmpty, !selectingAttachments, savedCategory == nil else { return }
         selectingAttachments = true
         error = nil
         let existing = attachment
         let directory = store.localDirectory.appendingPathComponent("Attachments", isDirectory: true)
         Task { [weak self] in
             let result = await Task.detached(priority: .userInitiated) {
-                Result { try RecordAttachmentPicker.importFiles(files, addingTo: existing, directory: directory) }
+                Result { try RecordAttachmentPicker.importItems(items, addingTo: existing, directory: directory) }
             }.value
             guard let self else {
                 if case .success(let selection) = result { selection.discard() }
@@ -444,7 +517,19 @@ final class QuickCaptureController: ObservableObject {
     }
 
     private func finishAddingAttachments(_ result: Result<RecordAttachmentPicker.Selection, Error>) {
-        selectingAttachments = false
+        defer { selectingAttachments = false; importingDraft = nil }
+        // A large file may finish copying after the user has opened another
+        // list. Keep the original draft, including attachment-only entries.
+        if let owner = importingDraft, owner.key != archive.active, case .success(let selection) = result {
+            var previous = owner.draft
+            previous.attachment = selection.attachment
+            if let folder = UUID(uuidString: selection.directory.lastPathComponent) {
+                previous.attachmentFolders.insert(folder)
+            }
+            archive.drafts[owner.key] = previous
+            if draftReadable { _ = writeArchive() }
+            return
+        }
         switch result {
         case .success(let selection): receiveAttachment(selection)
         case .failure(let failure):
@@ -784,13 +869,47 @@ extension CaptureMarkdown {
 }
 
 private final class CaptureInputTextView: NSTextView {
+    private var localUndo: UndoManager?
+    override var undoManager: UndoManager? { localUndo ?? super.undoManager }
+
+    func enableInlineUndo() {
+        localUndo = UndoManager()
+        allowsUndo = true
+    }
+
+    func resetInlineUndo() {
+        guard let localUndo else { return }
+        breakUndoCoalescing()
+        localUndo.removeAllActions()
+    }
+
     var placeholder = "写一句，或粘贴链接…"
 
     var deadlineRange: NSRange?
     var suppressDeadline: (() -> Void)?
     var editDeadline: (() -> Void)?
     var receiveFiles: (([URL]) -> Void)?
+    var receiveItems: (([RecordAttachmentPicker.Input]) -> Void)?
     var saveMarkdown: (() -> Void)?
+    private var lastFocus: UUID?
+    private var requestedFocus: UUID?
+
+    func requestFocus(_ id: UUID?) {
+        requestedFocus = id
+        guard let id, lastFocus != id, window != nil else { return }
+        DispatchQueue.main.async { [weak self] in
+            guard let self, self.requestedFocus == id, self.lastFocus != id,
+                  let window = self.window, !self.isHiddenOrHasHiddenAncestor,
+                  window.makeFirstResponder(self) else { return }
+            self.lastFocus = id
+            self.scrollRangeToVisible(self.selectedRange())
+        }
+    }
+
+    override func viewDidMoveToWindow() {
+        super.viewDidMoveToWindow()
+        requestFocus(requestedFocus)
+    }
 
     override func keyDown(with event: NSEvent) {
         if let saveMarkdown, !hasMarkedText(), event.modifierFlags.contains(.command),
@@ -802,6 +921,10 @@ private final class CaptureInputTextView: NSTextView {
     }
 
     override func paste(_ sender: Any?) {
+        if let receiveItems {
+            let items = RecordAttachmentPicker.inputs(from: .general)
+            if !items.isEmpty { receiveItems(items); return }
+        }
         if let receiveFiles {
             let files = RecordAttachmentPicker.files(from: .general)
             if !files.isEmpty {
@@ -810,6 +933,34 @@ private final class CaptureInputTextView: NSTextView {
             }
         }
         super.paste(sender)
+    }
+
+    static let attachmentTypes: [NSPasteboard.PasteboardType] = [
+        .fileURL, .png, .tiff, .init("public.jpeg"), .init("public.heic"), .init("com.compuserve.gif")
+    ]
+
+    private func acceptsAttachment(_ sender: NSDraggingInfo) -> Bool {
+        receiveItems != nil && sender.draggingPasteboard.availableType(from: Self.attachmentTypes) != nil
+    }
+
+    override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsAttachment(sender) ? .copy : super.draggingEntered(sender)
+    }
+
+    override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+        acceptsAttachment(sender) ? .copy : super.draggingUpdated(sender)
+    }
+
+    override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        acceptsAttachment(sender) || super.prepareForDragOperation(sender)
+    }
+
+    override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+        if let receiveItems, acceptsAttachment(sender) {
+            let items = RecordAttachmentPicker.inputs(from: sender.draggingPasteboard)
+            if !items.isEmpty { receiveItems(items); return true }
+        }
+        return super.performDragOperation(sender)
     }
 
     override func mouseDown(with event: NSEvent) {
@@ -882,6 +1033,11 @@ struct CaptureTextEditor: NSViewRepresentable {
     var fontSize: CGFloat = 14
     var verticalInset: CGFloat = 8
     var editDeadline: (() -> Void)? = nil
+    var inlineCategory: CaptureCategory? = nil
+    var focusID: UUID? = nil
+    var heightRange: ClosedRange<CGFloat>? = nil
+    var onEditorReady: ((NSTextView) -> Void)? = nil
+    var receiveItems: (([RecordAttachmentPicker.Input]) -> Void)? = nil
 
     func makeCoordinator() -> Coordinator { Coordinator(parent: self) }
 
@@ -910,8 +1066,29 @@ struct CaptureTextEditor: NSViewRepresentable {
         editor.textContainerInset = NSSize(width: 7, height: verticalInset)
         editor.delegate = context.coordinator
         editor.string = text
+        if receiveItems != nil { editor.registerForDraggedTypes(CaptureInputTextView.attachmentTypes) }
+        if focusID != nil {
+            editor.enableInlineUndo()
+            editor.setSelectedRange(NSRange(location: text.utf16.count, length: 0))
+        }
         scroll.documentView = editor
+        onEditorReady?(editor)
         return scroll
+    }
+
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: NSScrollView, context: Context) -> CGSize? {
+        guard let heightRange, let width = proposal.width, width.isFinite, width > 0,
+              let editor = nsView.documentView as? NSTextView, let font = editor.font else { return nil }
+        let inset = editor.textContainerInset
+        let padding = editor.textContainer?.lineFragmentPadding ?? 0
+        // Use the proposed width, not the editor's previous frame. A trailing
+        // newline also needs a visible line for the insertion point.
+        let area = CGSize(width: max(1, width - 2 * (inset.width + padding)), height: heightRange.upperBound)
+        let sample = text.isEmpty || text.last?.isNewline == true ? text + " " : text
+        let rect = (sample as NSString).boundingRect(with: area, options: [.usesLineFragmentOrigin, .usesFontLeading],
+                                                   attributes: [.font: font])
+        let height = ceil(rect.height + 2 * inset.height)
+        return CGSize(width: width, height: min(heightRange.upperBound, max(heightRange.lowerBound, height)))
     }
 
     func updateNSView(_ scroll: NSScrollView, context: Context) {
@@ -924,14 +1101,17 @@ struct CaptureTextEditor: NSViewRepresentable {
         editor.deadlineRange = highlight
         editor.editDeadline = editDeadline
         editor.receiveFiles = receiveFiles
-        editor.saveMarkdown = supportsMarkdown ? save : nil
+        editor.receiveItems = receiveItems
+        editor.saveMarkdown = supportsMarkdown || inlineCategory != nil || focusID != nil ? save : nil
         editor.suppressDeadline = {
             if let highlight { _ = dismissDeadline(NSRange(location: NSMaxRange(highlight), length: 0)) }
         }
         if editor.string != text {
             editor.string = text
+            editor.resetInlineUndo()
             editor.needsDisplay = true
         }
+        editor.requestFocus(focusID)
         guard let layout = editor.layoutManager else { return }
         let content = NSRange(location: 0, length: (editor.string as NSString).length)
         if content.length > 0 {
@@ -969,8 +1149,10 @@ struct CaptureTextEditor: NSViewRepresentable {
             }
             if commandSelector == #selector(NSResponder.insertNewline(_:)),
                NSApp.currentEvent?.modifierFlags.contains(.shift) != true {
-                if parent.supportsMarkdown, QuickCaptureMarkdown.usesMultilineInput(textView.string) {
-                    if let edit = QuickCaptureMarkdown.nextListItem(in: textView.string, selection: textView.selectedRange()) {
+                let newline = parent.inlineCategory.map { $0.unified == .idea }
+                    ?? (parent.supportsMarkdown && QuickCaptureMarkdown.usesMultilineInput(textView.string))
+                if newline {
+                    if parent.supportsMarkdown, let edit = QuickCaptureMarkdown.nextListItem(in: textView.string, selection: textView.selectedRange()) {
                         apply(edit, to: textView)
                         return true
                     }

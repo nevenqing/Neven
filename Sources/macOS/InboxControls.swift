@@ -95,7 +95,7 @@ struct InboxDeletionShortcut: NSViewRepresentable {
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil, event.charactersIgnoringModifiers?.lowercased() == "z",
                       event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-                      (window.firstResponder as? NSTextView).map({ !$0.isEditable || $0.undoManager?.canUndo != true }) != false
+                      (window.firstResponder as? NSTextView)?.isEditable != true
                 else { return event }
                 // Web content has its own editor/undo stack.
                 var view = window.firstResponder as? NSView

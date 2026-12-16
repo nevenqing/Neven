@@ -8,7 +8,6 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
     @Binding var period: TaskCalendarPeriod
     let undated: [Capture]
     var overdue: [Capture] = []
-    let onCreate: () -> Void
     let onOpen: (Capture) -> Void
     let onList: () -> Void
     let onSearch: () -> Void
@@ -58,14 +57,6 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Button(action: onCreate) {
-                Image(systemName: "plus").frame(width: 28, height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspaceControlStyle())
-            .calendarControlOutline()
-            .accessibilityLabel("在所选日期新建任务")
-            .help("在所选日期新建任务")
-
             Button { showingPeriods.toggle() } label: {
                 HStack(spacing: 5) {
                     Text(period == .month ? "月" : "周")

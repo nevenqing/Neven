@@ -476,6 +476,23 @@ final class JournalDocumentStore: ObservableObject {
         }
     }
 
+    /// Stage a new manual entry outside the published timeline until the disk write succeeds.
+    /// The latest page may include a background import that arrived while the user was typing.
+    func insertManual(_ item: JournalItem, day: String) -> Bool {
+        guard JournalInput.validDay(day), item.evidence.isEmpty,
+              !item.text.allSatisfy(\.isWhitespace),
+              item.minuteOfDay.map({ (0..<1440).contains($0) }) ?? true else { return false }
+        var page = days[day] ?? JournalDay()
+        if page.items.contains(where: { $0.id == item.id }) { return !unsavedDays.contains(day) }
+        page.items.append(item)
+        page.manuallyEdited = true
+        do { try write(page, day: day) }
+        catch { return false }
+        days[day] = page
+        unsavedDays.remove(day)
+        return true
+    }
+
     private func update(_ day: String, _ change: (inout JournalDay) -> Void) {
         var page = days[day] ?? JournalDay()
         change(&page)
@@ -487,13 +504,17 @@ final class JournalDocumentStore: ObservableObject {
     func save(_ day: String) {
         guard let page = days[day] else { return }
         do {
-            guard !unreadableDays.contains(day) else { throw IdeaSortFailure("原日记文件无法读取。") }
-            try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
-            try JSONEncoder().encode(page).write(to: directory.appendingPathComponent(day + ".json"), options: .atomic)
+            try write(page, day: day)
             unsavedDays.remove(day)
         } catch {
             unsavedDays.insert(day)
         }
+    }
+
+    private func write(_ page: JournalDay, day: String) throws {
+        guard !unreadableDays.contains(day) else { throw IdeaSortFailure("原日记文件无法读取。") }
+        try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
+        try JSONEncoder().encode(page).write(to: directory.appendingPathComponent(day + ".json"), options: .atomic)
     }
 }
 

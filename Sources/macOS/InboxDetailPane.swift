@@ -92,6 +92,7 @@ final class InboxDetailSession: ObservableObject {
 
 struct InboxDetailPane: View {
     let record: Capture
+    let focusOnOpen: Bool
     @ObservedObject var store: CaptureStore
     let toggleCompletion: (UUID) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
@@ -133,10 +134,12 @@ struct InboxDetailPane: View {
     private let calendarAnchor: Date?
 
     init(record: Capture, store: CaptureStore, toggleCompletion: @escaping (UUID) -> Void,
-         isCompact: Bool = false, webpageTitle: String? = nil,
+         isCompact: Bool = false, focusOnOpen: Bool = false, webpageTitle: String? = nil,
          audioTranscriptionStatus: AutomaticAudioTranscription.Status? = nil,
          retryAudioTranscription: @escaping () -> Void = {}, close: @escaping () -> Void) {
         self.record = record
+        self.focusOnOpen = focusOnOpen
+        _editingWebRemark = State(initialValue: focusOnOpen && record.category == .collection)
         self.store = store
         self.toggleCompletion = toggleCompletion
         self.isCompact = isCompact
@@ -420,7 +423,7 @@ struct InboxDetailPane: View {
 
     private func bodyEditor(height: CGFloat) -> some View {
         TaskMarkdownEditor(markdown: markdown, session: markdownSession, recordID: draft.id,
-                           automaticallyFocus: draft.kind == .task || editingWebRemark,
+                           automaticallyFocus: focusOnOpen || draft.kind == .task || editingWebRemark,
                            saveChanges: { flush { _ in } }, closeEditor: close, onAttachments: queueAttachments,
                            onAttachmentFailure: { attachmentError = "无法读取附件，请重新粘贴或拖入本机文件。" },
                            onFocusChanged: { focused in
