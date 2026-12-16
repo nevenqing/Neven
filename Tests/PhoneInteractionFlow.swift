@@ -73,21 +73,38 @@ import XCTest
             XCTAssertEqual(tab.isSelected, key == page)
         }
     }
-    touch("phoneBrowseCategories")
-    verify("phoneDrawerTab-idea")
-    XCTAssertFalse(node("phoneTab-task").exists)
-    touch("phoneDrawerTab-idea")
-    verify("笔记主题")
-    touch("phoneDrawerTab-collection")
-    verify("收藏分类")
-    touch("phoneDrawerTab-journal")
-    verify("phoneDiarySearch")
+  }
+  func testDrawerModuleContinuity() {
+    start("journalTabs")
     touch("日记分类")
     verify("phoneDrawerTab-journal")
-    XCTAssertFalse(node("phoneTab-journal").exists)
-    touch("phoneDrawerTab-task")
-    verify("phoneBrowseCategories")
-    verify("phoneTab-task")
+    let anchor = node("phoneDrawerTab-journal").frame
+    for (page, category) in [("task", "phoneCategory-task.all"), ("idea", "笔记主题"),
+                             ("collection", "收藏分类"), ("journal", "全部类型"),
+                             ("journal", "全部类型"), ("collection", "phoneCategory-collection.all")] {
+      let tab = "phoneDrawerTab-" + page
+      touch(tab)
+      verify(category)
+      XCTAssertTrue(node(tab).wait(for: \.isSelected, toEqual: true, timeout: 4))
+      XCTAssertFalse(node("phoneTab-" + page).exists)
+      let frame = node("phoneDrawerTab-journal").frame
+      XCTAssertEqual(frame.midX, anchor.midX, accuracy: 1)
+      XCTAssertEqual(frame.midY, anchor.midY, accuracy: 1)
+    }
+    touch("phoneCategory-collection.all")
+    XCTAssertTrue(app.navigationBars["全部收藏"].waitForExistence(timeout: 4))
+    XCTAssertTrue(node("phoneTab-collection").wait(for: \.isHittable, toEqual: true, timeout: 4))
+    touch("phoneBrowseCategories")
+    touch("phoneDrawerTab-journal")
+    touch("工作")
+    verify("phoneDiarySearch")
+    XCTAssertTrue(node("phoneTab-journal").wait(for: \.isHittable, toEqual: true, timeout: 4))
+    touch("日记分类")
+    touch("phoneDrawerTab-idea")
+    touch("phoneDrawerTab-journal")
+    XCTAssertTrue(app.buttons["工作"].firstMatch.isSelected)
+    app.buttons["全部类型"].firstMatch.swipeLeft()
+    XCTAssertTrue(node("phoneTab-journal").wait(for: \.isHittable, toEqual: true, timeout: 4))
   }
   func testModuleReorder() {
     start("tasks")

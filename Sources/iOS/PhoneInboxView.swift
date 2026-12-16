@@ -271,7 +271,9 @@ struct PhoneInboxView: View {
     @State private var creation: EntryRequest?
     @State private var linkedJournalDay: String?
     @State private var diaryDetail: String?
-    @State private var diaryDrawer = false
+    @SceneStorage("phone.diary.category") private var diaryCategory = ""
+    @SceneStorage("phone.diary.source") private var diarySource = ""
+    @SceneStorage("phone.diary.window") private var diaryRange = HistoryWindow.all
     @FocusState private var diaryQueryFocused: Bool
     @State private var didRestoreWorkspace = false
 
@@ -401,7 +403,6 @@ struct PhoneInboxView: View {
             }
             clearSearch()
             setCategories(open: false)
-            diaryDrawer = false
             switch request.target {
             case .note:
                 creation = EntryRequest(scope: PhoneBrowseScope(page: .idea, catalog: folderSync.browseCatalog,
@@ -589,8 +590,9 @@ struct PhoneInboxView: View {
     }
 
     private var showsModuleBar: Bool {
-        if page == .journal { return diaryDetail == nil && !diaryDrawer && !diaryQueryFocused }
-        return path.isEmpty && !showingCategories && !searchFocused
+        guard !showingCategories else { return false }
+        if page == .journal { return diaryDetail == nil && !diaryQueryFocused }
+        return path.isEmpty && !searchFocused
     }
 
     private var browseLayout: some View {
@@ -604,25 +606,9 @@ struct PhoneInboxView: View {
                     .zIndex(1)
 
                 if showingCategories {
-                    let scope = scope
-                    PhoneCategoryDrawer(
-                        sync: folderSync,
-                        page: page,
-                        sections: scope.sections,
-                        selected: scope.item?.id,
-                        counts: listCache.counts(store.records, revision: store.recordsRevision, scope: scope),
-                        visibility: $sectionVisibility,
-                        moduleOrder: $moduleOrder,
-                        close: { setCategories(open: false) },
-                        selectPage: selectPage
-                    ) { id in
-                        if scope.item?.id != id {
-                            selections[page] = id
-                            groupVisibility = [:]
-                            reveal = nil
-                            clearSearch()
-                        }
-                        setCategories(open: false)
+                    PhoneCategoryDrawer(page: page, moduleOrder: $moduleOrder,
+                                        close: { setCategories(open: false) }, selectPage: selectPage) {
+                        categoryList
                     }
                     .frame(width: drawerWidth)
                     .transition(reduceMotion ? .opacity : .move(edge: .leading))
@@ -644,6 +630,32 @@ struct PhoneInboxView: View {
         }
     }
 
+    @ViewBuilder private var categoryList: some View {
+        if page == .journal {
+            PhoneDiaryFilters(category: $diaryCategory, source: $diarySource, range: $diaryRange) {
+                setCategories(open: false)
+            }
+        } else {
+            let scope = scope
+            PhoneCategoryList(
+                sync: folderSync,
+                page: page,
+                sections: scope.sections,
+                selected: scope.item?.id,
+                counts: listCache.counts(store.records, revision: store.recordsRevision, scope: scope),
+                visibility: $sectionVisibility
+            ) { id in
+                if scope.item?.id != id {
+                    selections[page] = id
+                    groupVisibility = [:]
+                    reveal = nil
+                    clearSearch()
+                }
+                setCategories(open: false)
+            }
+        }
+    }
+
     @ViewBuilder private var navigation: some View {
         if page == .journal {
             PhoneDiary(sync: folderSync, store: store, linkedDay: $linkedJournalDay, now: now,
@@ -652,12 +664,9 @@ struct PhoneInboxView: View {
                 viewSavedRecord(id)
                 feedback = nil
                 path = [id]
-            }, queryFocused: $diaryQueryFocused, detail: $diaryDetail, drawer: $diaryDrawer) {
-                PhoneModuleBar(order: $moduleOrder, selection: .journal, showsTitle: true) { tab in
-                    if tab == .journal { withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { diaryDrawer = false } }
-                    else { selectPage(tab) }
-                }
-            }
+            }, queryFocused: $diaryQueryFocused, detail: $diaryDetail,
+               drawer: showingCategories, showDrawer: setCategories,
+               category: $diaryCategory, source: $diarySource, range: $diaryRange)
         } else {
             recordsNavigation
         }
@@ -825,7 +834,10 @@ struct PhoneInboxView: View {
     }
 
     private func setCategories(open: Bool) {
-        if open { searchFocused = false }
+        if open {
+            searchFocused = false
+            diaryQueryFocused = false
+        }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
             showingCategories = open
         }
@@ -958,10 +970,10 @@ struct PhoneInboxView: View {
     }
 
     private func selectPage(_ tab: PhonePage) {
-        if tab == .journal { setCategories(open: false) }
+        // Changing modules preserves the current navigation surface. Only a
+        // category choice or an explicit dismissal leaves the drawer.
         guard page != tab else { return }
         if page == .journal {
-            diaryDrawer = false
             diaryDetail = nil
             diaryQueryFocused = false
         }
@@ -2329,7 +2341,52 @@ private struct DrawerFrames: PreferenceKey {
     }
 }
 
-private struct PhoneCategoryDrawer: View {
+private struct PhoneCategoryDrawer<Content: View>: View {
+    let page: PhonePage
+    @Binding var moduleOrder: String
+    let close: () -> Void
+    let selectPage: (PhonePage) -> Void
+    @ViewBuilder let content: () -> Content
+    @AccessibilityFocusState private var headingFocused: Bool
+
+    private var title: String {
+        switch page {
+        case .idea: "笔记主题"
+        case .journal: "日记"
+        default: page.title + "分类"
+        }
+    }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            VStack(spacing: 0) {
+                Text(title)
+                    .font(.title2.bold())
+                    .foregroundStyle(PhonePalette.ink)
+                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                    .padding(.horizontal, 24)
+                    .padding(.top, 8)
+                    .accessibilityAddTraits(.isHeader)
+                    .accessibilityFocused($headingFocused)
+                content()
+            }
+            .simultaneousGesture(phoneDrawerDismissGesture(close: close))
+
+            PhoneModuleBar(order: $moduleOrder, selection: page, showsTitle: true, select: selectPage)
+                .padding(.vertical, 8)
+        }
+        .frame(maxHeight: .infinity)
+        .background(PhonePalette.drawer, ignoresSafeAreaEdges: .vertical)
+        .overlay(alignment: .trailing) {
+            Rectangle().fill(PhonePalette.line).frame(width: 1).ignoresSafeArea(.container, edges: .vertical)
+        }
+        .accessibilityElement(children: .contain)
+        .accessibilityAction(.escape, close)
+        .onAppear { headingFocused = true }
+    }
+}
+
+private struct PhoneCategoryList: View {
     let sync: CaptureFolderSync
     @Namespace private var drawerSpace
     @State private var frames: [String: CGRect] = [:]
@@ -2453,30 +2510,14 @@ private struct PhoneCategoryDrawer: View {
     let selected: String?
     let counts: [String: Int]
     @Binding var visibility: [String: Bool]
-    @Binding var moduleOrder: String
-    let close: () -> Void
-    let selectPage: (PhonePage) -> Void
     let select: (String) -> Void
-    @AccessibilityFocusState private var headingFocused: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    private var title: String { page == .idea ? "笔记主题" : page.title + "分类" }
-
     var body: some View {
-        VStack(spacing: 0) {
-            VStack(spacing: 0) {
-                Text(title)
-                    .font(.title2.bold())
-                    .foregroundStyle(PhonePalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 8)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($headingFocused)
-                ScrollViewReader { proxy in
-                ScrollView {
-                    VStack(spacing: 0) {
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(spacing: 0) {
                     ForEach(sections) { section in
                         let containsSelection = section.items.contains { $0.id == selected }
                         let expanded = section.isUngrouped || (visibility[section.id] ?? (containsSelection || !section.collapsed))
@@ -2516,27 +2557,13 @@ private struct PhoneCategoryDrawer: View {
                         }
                     }
                 }
-                    .padding(.horizontal, 16).padding(.top, 2)
-                }
-                .onPreferenceChange(DrawerFrames.self) { frames = $0 }
-                .overlay { GeometryReader { geo in iconLayer(geo.size, proxy: proxy) } }
-                .coordinateSpace(name: drawerSpace)
-                .id(page)
-                }
+                .padding(.horizontal, 16).padding(.top, 2)
             }
-            .simultaneousGesture(phoneDrawerDismissGesture(close: close))
-
-            PhoneModuleBar(order: $moduleOrder, selection: page, showsTitle: true, select: selectPage)
-            .padding(.vertical, 8)
+            .onPreferenceChange(DrawerFrames.self) { frames = $0 }
+            .overlay { GeometryReader { geo in iconLayer(geo.size, proxy: proxy) } }
+            .coordinateSpace(name: drawerSpace)
+            .id(page)
         }
-        .frame(maxHeight: .infinity)
-        .background(PhonePalette.drawer, ignoresSafeAreaEdges: .vertical)
-        .overlay(alignment: .trailing) {
-            Rectangle().fill(PhonePalette.line).frame(width: 1).ignoresSafeArea(.container, edges: .vertical)
-        }
-        .accessibilityElement(children: .contain)
-        .accessibilityAction(.escape, close)
-        .onAppear { headingFocused = true }
     }
 
     private func categoryRow(_ item: InboxClassificationItem) -> some View {
@@ -3495,7 +3522,63 @@ private struct PhoneInsightButton: View {
     }
 }
 
-private struct PhoneDiary<DrawerBar: View>: View {
+private struct PhoneDiaryFilters: View {
+    @Binding var category: String
+    @Binding var source: String
+    @Binding var range: HistoryWindow
+    let close: () -> Void
+
+    var body: some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 2) {
+                filterHeading("速览")
+                ForEach(HistoryWindow.allCases, id: \.self) { option in
+                    filterButton(option.rawValue, icon: option.glyphFilter.symbol, active: range == option, primary: true,
+                                 glyph: option == .all ? nil : option.glyphFilter, module: option == .all ? .diary : nil) { range = option }
+                }
+                filterHeading("类型")
+                filterButton("全部类型", icon: "square.grid.2x2", active: category.isEmpty) { category = "" }
+                filterButton("工作", icon: "briefcase", active: category == "工作") { category = "工作" }
+                filterButton("生活", icon: "cup.and.saucer", active: category == "生活") { category = "生活" }
+                filterHeading("来源")
+                filterButton("全部来源", icon: "square.stack", active: source.isEmpty) { source = "" }
+                filterButton("微信", icon: "bubble.left.and.bubble.right", active: source == "微信") { source = "微信" }
+                filterButton("飞书", icon: "paperplane", active: source == "飞书") { source = "飞书" }
+                filterButton(DiaryBrowser.manual, icon: "square.and.pencil", active: source == DiaryBrowser.manual) {
+                    source = DiaryBrowser.manual
+                }
+            }.padding(.horizontal, 16).padding(.bottom, 12)
+        }
+    }
+
+    private func filterHeading(_ title: String) -> some View {
+        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhonePalette.icon)
+            .padding(.horizontal, 12).frame(minHeight: 36).accessibilityAddTraits(.isHeader)
+    }
+
+    private func filterButton(_ name: String, icon: String, active: Bool, primary: Bool = false, glyph: InboxSmartFilter? = nil, module: NevenModule? = nil,
+                              change: @escaping () -> Void) -> some View {
+        Button {
+            change()
+            close()
+        } label: {
+            HStack(spacing: 8) {
+                PhoneCategoryLabel(name: name, symbol: icon, active: primary && active, filter: glyph, module: module)
+                Spacer(minLength: 0)
+                if !primary && active {
+                    Image(systemName: "checkmark").font(.footnote.weight(.semibold))
+                        .foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+                }
+            }
+            .frame(minHeight: 44).padding(.horizontal, 12)
+            .background(primary && active ? PhonePalette.selection : .clear, in: RoundedRectangle(cornerRadius: 13))
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(active ? .isSelected : [])
+    }
+}
+
+private struct PhoneDiary: View {
     @ObservedObject var sync: CaptureFolderSync
     let store: CaptureStore
     @Binding var linkedDay: String?
@@ -3508,11 +3591,12 @@ private struct PhoneDiary<DrawerBar: View>: View {
     @State private var searching = false
     @FocusState.Binding var queryFocused: Bool
     @Binding var detail: String?
-    @Binding var drawer: Bool
-    @ViewBuilder let drawerBar: () -> DrawerBar
-    @SceneStorage("phone.diary.category") private var category = ""
-    @SceneStorage("phone.diary.source") private var source = ""
-    @SceneStorage("phone.diary.window") private var range = HistoryWindow.all
+    let drawer: Bool
+    let showDrawer: (Bool) -> Void
+    @Binding var category: String
+    @Binding var source: String
+    @Binding var range: HistoryWindow
+    @State private var requestedSync = false
     @SceneStorage("phone.diary.calendarMode") private var calendarMode = false
     @SceneStorage("phone.diary.lastDay") private var lastDay = ""
     @State private var month = Date()
@@ -3550,10 +3634,6 @@ private struct PhoneDiary<DrawerBar: View>: View {
         }
     }
 
-    private func showDrawer(_ open: Bool) {
-        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { drawer = open }
-    }
-
     private func open(_ key: String) {
         lastDay = key
         detail = key
@@ -3577,28 +3657,19 @@ private struct PhoneDiary<DrawerBar: View>: View {
         let days = terms.isEmpty ? timelineDays : matchingDays(in: timelineDays, terms: terms)
         let groups = DiaryBrowser.groups(Array(days.keys), range: range, now: now)
         let keys = groups.flatMap(\.days)
-        return GeometryReader { geometry in
-            let width = min(340, geometry.size.width * 0.83)
-            ZStack(alignment: .leading) {
-                NavigationStack {
-                    browser(groups, keys: keys, days: days)
-                        .navigationDestination(item: $detail) { day in
-                            timeline(day, days: timelineDays)
-                        }
+        return NavigationStack {
+            browser(groups, keys: keys, days: days)
+                .navigationDestination(item: $detail) { day in
+                    timeline(day, days: timelineDays)
                 }
-                .allowsHitTesting(!drawer).accessibilityHidden(drawer)
-                .offset(x: drawer ? width : 0)
-                if drawer {
-                    Color.black.opacity(0.16).ignoresSafeArea()
-                        .onTapGesture { showDrawer(false) }
-                        .gesture(phoneDrawerDismissGesture { showDrawer(false) })
-                    filterDrawer.frame(width: width)
-                        .transition(.move(edge: .leading))
-                }
-            }
+        }
+        .onChange(of: drawer, initial: true) { _, isOpen in
+            // Browsing module tabs in the drawer should not start a sync.
+            guard !isOpen, !requestedSync else { return }
+            requestedSync = true
+            sync.syncNow()
         }
         .onAppear {
-            sync.syncNow()
             month = DiaryBrowser.date(keys.contains(lastDay) ? lastDay : (keys.first ?? "")) ?? now
             if let day = linkedDay {
                 category = ""
@@ -3856,63 +3927,6 @@ private struct PhoneDiary<DrawerBar: View>: View {
             .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading).contentShape(Rectangle())
         }
         .buttonStyle(.plain).accessibilityIdentifier("phoneDiary-" + key)
-    }
-
-    private var filterDrawer: some View {
-        VStack(alignment: .leading, spacing: 0) {
-            Text("日记").font(.headline).frame(minHeight: 44).padding(.horizontal, 24).padding(.top, 8)
-                .accessibilityAddTraits(.isHeader)
-            ScrollView {
-                VStack(alignment: .leading, spacing: 2) {
-                    filterHeading("速览")
-                    ForEach(HistoryWindow.allCases, id: \.self) { option in
-                        filterButton(option.rawValue, icon: option.glyphFilter.symbol, active: range == option, primary: true,
-                                     glyph: option == .all ? nil : option.glyphFilter, module: option == .all ? .diary : nil) { range = option }
-                    }
-                    filterHeading("类型")
-                    filterButton("全部类型", icon: "square.grid.2x2", active: category.isEmpty) { category = "" }
-                    filterButton("工作", icon: "briefcase", active: category == "工作") { category = "工作" }
-                    filterButton("生活", icon: "cup.and.saucer", active: category == "生活") { category = "生活" }
-                    filterHeading("来源")
-                    filterButton("全部来源", icon: "square.stack", active: source.isEmpty) { source = "" }
-                    filterButton("微信", icon: "bubble.left.and.bubble.right", active: source == "微信") { source = "微信" }
-                    filterButton("飞书", icon: "paperplane", active: source == "飞书") { source = "飞书" }
-                    filterButton(DiaryBrowser.manual, icon: "square.and.pencil", active: source == DiaryBrowser.manual) {
-                        source = DiaryBrowser.manual
-                    }
-                }.padding(.horizontal, 16).padding(.bottom, 12)
-            }
-            drawerBar().padding(.vertical, 8)
-        }
-        .frame(maxHeight: .infinity).background(PhonePalette.drawer.ignoresSafeArea())
-        .simultaneousGesture(phoneDrawerDismissGesture { showDrawer(false) })
-        .accessibilityAction(.escape) { showDrawer(false) }
-    }
-
-    private func filterHeading(_ title: String) -> some View {
-        Text(title).font(.subheadline.weight(.semibold)).foregroundStyle(PhonePalette.icon)
-            .padding(.horizontal, 12).frame(minHeight: 36).accessibilityAddTraits(.isHeader)
-    }
-
-    private func filterButton(_ name: String, icon: String, active: Bool, primary: Bool = false, glyph: InboxSmartFilter? = nil, module: NevenModule? = nil,
-                              change: @escaping () -> Void) -> some View {
-        Button {
-            change()
-            showDrawer(false)
-        } label: {
-            HStack(spacing: 8) {
-                PhoneCategoryLabel(name: name, symbol: icon, active: primary && active, filter: glyph, module: module)
-                Spacer(minLength: 0)
-                if !primary && active {
-                    Image(systemName: "checkmark").font(.footnote.weight(.semibold))
-                        .foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-                }
-            }
-            .frame(minHeight: 44).padding(.horizontal, 12)
-            .background(primary && active ? PhonePalette.selection : .clear, in: RoundedRectangle(cornerRadius: 13))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).accessibilityLabel(name).accessibilityAddTraits(active ? .isSelected : [])
     }
 
     private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]]) -> some View {
