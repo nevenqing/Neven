@@ -167,66 +167,34 @@ extension NSItemProvider {
 private struct ShareCompose: View {
     @ObservedObject var session: ShareSession
     @Environment(\.colorScheme) private var scheme
-    @FocusState private var editingNote: Bool
+    @State private var previewHeight: CGFloat?
     private var accent: Color {
         scheme == .dark ? Color(red: 0.58, green: 0.68, blue: 1) : Color(red: 0.22, green: 0.36, blue: 0.86)
     }
 
     var body: some View {
         NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 14) {
-                    if session.busy { ProgressView("正在接收…").frame(maxWidth:.infinity) }
-                    if let issue = session.failure { Text(issue).foregroundStyle(.red).font(.callout) }
-                    if session.ready {
-                        let category = session.draft.category
-                        HStack(alignment:.top,spacing:12) {
-                            NevenActionIcon.named(session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote" : "paperclip")
-                                .font(.title3).foregroundStyle(accent).frame(width:36,height:36)
-                                .background(accent.opacity(0.09),in:.rect(cornerRadius:10))
-                            VStack(alignment:.leading,spacing:5) {
-                                Text(session.draft.fragments.first ?? session.draft.link?.absoluteString ?? session.draft.filenames.joined(separator:"、"))
-                                    .font(.body.weight(.medium)).lineLimit(4).truncationMode(.tail)
-                                if let host = session.draft.link?.host {
-                                    Text(host).foregroundStyle(.secondary).lineLimit(1).font(.footnote)
-                                }
-                                if !session.draft.filenames.isEmpty {
-                                    Text("\(session.draft.filenames.count) 个附件").font(.footnote).foregroundStyle(.secondary)
-                                }
-                            }
-                        }.frame(maxWidth:.infinity,alignment:.leading)
-                        Divider()
-                        TextField("添加备注…",text:$session.draft.note,axis:.vertical)
-                            .focused($editingNote)
-                            .lineLimit(2...7).accessibilityIdentifier("shareComment")
-                        Divider()
-                        VStack(spacing: 2) {
-                            HStack {
-                                Label("存入",systemImage:"tray").foregroundStyle(.secondary)
-                                Spacer()
-                                Menu {
-                                    Button { select(nil) } label: { NevenActionIcon.ai.label("智能识别") }
-                                    Divider()
-                                    ForEach(CaptureCategory.filingDestinations) { c in
-                                        Button { select(c) } label: { c.moduleGlyph.label(c.label) }
-                                    }
-                                } label: {
-                                    HStack(spacing:5) {
-                                        category.moduleGlyph.glyph(18)
-                                        Text(category.label)
-                                        Image(systemName:"chevron.up.chevron.down").font(.caption)
-                                    }.frame(minHeight:44)
-                                }
-                                .accessibilityIdentifier("shareDestination")
-                                .accessibilityValue(session.draft.destination == nil ? "智能识别" : "手动选择")
-                            }
-                            if category == .task {
-                                ShareTaskDateRow(draft: $session.draft)
-                            }
-                        }
-                    }
-                }.padding(22)
+            VStack(spacing: 0) {
+                // Only the preview and note scroll. Keep the task deadline
+                // accessible even when the keyboard leaves a short sheet.
+                ScrollView {
+                    preview
+                        .padding(.vertical, 14)
+                        .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { previewHeight = $0 }
+                }
+                .frame(maxHeight: previewHeight)
+                .scrollBounceBehavior(.basedOnSize)
+                .scrollDismissesKeyboard(.interactively)
+
+                if session.ready {
+                    Divider()
+                    destinationControls
+                        .padding(.vertical, 8)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
             }
+            .padding(.horizontal, 22)
+            .frame(maxHeight: .infinity, alignment: .top)
             .tint(accent)
             .navigationTitle("Neven").navigationBarTitleDisplayMode(.inline)
             .toolbar {
@@ -238,10 +206,61 @@ private struct ShareCompose: View {
         }
     }
 
-    private func select(_ category: CaptureCategory?) {
-        editingNote = false
-        session.draft.destination = category
+    private var preview: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            if session.busy { ProgressView("正在接收…").frame(maxWidth:.infinity) }
+            if let issue = session.failure { Text(issue).foregroundStyle(.red).font(.callout) }
+            if session.ready {
+                HStack(alignment:.top,spacing:12) {
+                    NevenActionIcon.named(session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote" : "paperclip")
+                        .font(.title3).foregroundStyle(accent).frame(width:36,height:36)
+                        .background(accent.opacity(0.09),in:.rect(cornerRadius:10))
+                    VStack(alignment:.leading,spacing:5) {
+                        Text(session.draft.fragments.first ?? session.draft.link?.absoluteString ?? session.draft.filenames.joined(separator:"、"))
+                            .font(.body.weight(.medium)).lineLimit(4).truncationMode(.tail)
+                        if let host = session.draft.link?.host {
+                            Text(host).foregroundStyle(.secondary).lineLimit(1).font(.footnote)
+                        }
+                        if !session.draft.filenames.isEmpty {
+                            Text("\(session.draft.filenames.count) 个附件").font(.footnote).foregroundStyle(.secondary)
+                        }
+                    }
+                }.frame(maxWidth:.infinity,alignment:.leading)
+                Divider()
+                TextField("添加备注…",text:$session.draft.note,axis:.vertical)
+                    .lineLimit(2...7).accessibilityIdentifier("shareComment")
+            }
+        }
     }
+
+    private var destinationControls: some View {
+        let category = session.draft.category
+        return VStack(spacing: 2) {
+            HStack {
+                Label("存入",systemImage:"tray").foregroundStyle(.secondary)
+                Spacer()
+                Menu {
+                    Button { session.draft.destination = nil } label: { NevenActionIcon.ai.label("智能识别") }
+                    Divider()
+                    ForEach(CaptureCategory.filingDestinations) { c in
+                        Button { session.draft.destination = c } label: { c.moduleGlyph.label(c.label) }
+                    }
+                } label: {
+                    HStack(spacing:5) {
+                        category.moduleGlyph.glyph(18)
+                        Text(category.label)
+                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                    }.frame(minHeight:44)
+                }
+                .accessibilityIdentifier("shareDestination")
+                .accessibilityValue(session.draft.destination == nil ? "智能识别" : "手动选择")
+            }
+            if category == .task {
+                ShareTaskDateRow(draft: $session.draft)
+            }
+        }
+    }
+
 }
 
 private struct ShareTaskDateRow: View {
@@ -257,14 +276,22 @@ private struct ShareTaskDateRow: View {
     var body: some View {
         let inferred = suggestion
         let selected = draft.taskDate ?? .init(date: inferred?.date, hasTime: inferred?.hasTime == true)
+        let title = NevenActionIcon.calendar.label("完成时间")
+            .foregroundStyle(.secondary)
+            .accessibilityElement(children: .combine)
+            .accessibilityIdentifier("shareDeadlineLabel")
+        let controls = actions(selected, period: inferred?.periodLabel)
+            .fixedSize(horizontal: true, vertical: false)
         ViewThatFits(in: .horizontal) {
             HStack {
-                NevenActionIcon.calendar.label("日期").foregroundStyle(.secondary)
+                title
                 Spacer()
-                actions(selected, period: inferred?.periodLabel)
+                controls
             }
-            ScrollView(.horizontal, showsIndicators: false) {
-                actions(selected, period: inferred?.periodLabel)
+            VStack(alignment: .leading, spacing: 2) {
+                title
+                ScrollView(.horizontal, showsIndicators: false) { controls }
+                    .scrollBounceBehavior(.basedOnSize)
             }
         }
         .sheet(isPresented: $choosingDay) {
@@ -291,7 +318,7 @@ private struct ShareTaskDateRow: View {
                 shortcut("今天", offset: 0).accessibilityIdentifier("shareToday")
                 shortcut("明天", offset: 1).accessibilityIdentifier("shareTomorrow")
                 Button { choosingDay = true } label: {
-                    Text("自选日期").frame(minHeight: 44).contentShape(Rectangle())
+                    Text("自选时间").frame(minHeight: 44).contentShape(Rectangle())
                 }.accessibilityIdentifier("shareCustomDate")
             }
         }
@@ -339,7 +366,7 @@ private struct ShareDatePicker: View {
                     DatePicker("截止时间", selection: $day, displayedComponents: .hourAndMinute)
                 }
             }
-            .navigationTitle("任务日期").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("完成时间").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) {
