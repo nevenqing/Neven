@@ -310,7 +310,8 @@ struct PhoneInboxView: View {
     @State private var groupVisibility: [PhoneListGroup: Bool] = [:]
     @State private var path: [UUID] = []
     @State private var showingCategories = false
-    @State private var showingSync = false
+    @State private var sidebarAddition: PhoneSidebarAddition?
+    @State private var newSectionID: String?
     @State private var insight: ContextInsightRequest?
     @State private var showingPhoneVoice = false
     @State private var voiceHoldStart: ContinuousClock.Instant?
@@ -528,13 +529,21 @@ struct PhoneInboxView: View {
                 showSaved(record, message: "已存入笔记")
             }
         }
-        .sheet(isPresented: $showingSync) {
-            NavigationStack {
-                CaptureSyncSettings(sync: folderSync)
-                    .navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
-                    .toolbar {
-                        ToolbarItem(placement: .confirmationAction) { Button("完成") { showingSync = false } }
+        .sheet(item: $sidebarAddition) { addition in
+            if let category = page.category {
+                PhoneSidebarNameSheet(addition: addition, category: category, sync: folderSync,
+                                      selected: scope.item?.id, recentSection: newSectionID) { id in
+                    switch addition {
+                    case .section:
+                        sectionVisibility[id] = true
+                        newSectionID = id
+                    case .topic:
+                        if let parent = scope.sections.first(where: { $0.items.contains { $0.id == id } }) {
+                            sectionVisibility[parent.id] = true
+                        }
+                        selectCategory(id)
                     }
+                }
             }
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in now = Date() }
@@ -572,7 +581,7 @@ struct PhoneInboxView: View {
         // A text editor can overlay a restored detail without popping its navigation
         // stack. Wait for modal work and any previous quick draft to finish first.
         if case .entry = request.target,
-           creation != nil || showingProfile || showingPhoneVoice || showingSync || insight != nil || rowAction != nil {
+           creation != nil || showingProfile || showingPhoneVoice || sidebarAddition != nil || insight != nil || rowAction != nil {
             return nil
         }
         return request
@@ -602,7 +611,7 @@ struct PhoneInboxView: View {
     // Never pull the user out of a draft to service a lock-screen deep link.
     private var canRouteToday: Bool {
         didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && creation == nil &&
-        !showingPhoneVoice && !showingSync &&
+        !showingPhoneVoice && sidebarAddition == nil &&
         insight == nil && rowAction == nil && diaryDetail == nil
     }
 
@@ -623,8 +632,8 @@ struct PhoneInboxView: View {
                     .zIndex(1)
 
                 if showingCategories {
-                    PhoneCategoryDrawer(page: page, moduleOrder: $moduleOrder, sync: folderSync,
-                                        profile: { showingProfile = true }, settings: { showingSync = true },
+                    PhoneCategoryDrawer(page: page, moduleOrder: $moduleOrder,
+                                        profile: { showingProfile = true }, add: { sidebarAddition = $0 },
                                         close: { setCategories(open: false) }, selectPage: selectPage) {
                         categoryList
                     }
@@ -660,18 +669,22 @@ struct PhoneInboxView: View {
                 page: page,
                 sections: scope.sections,
                 selected: scope.item?.id,
+                newSectionID: newSectionID,
                 counts: listCache.counts(store.records, revision: store.recordsRevision, scope: scope),
-                visibility: $sectionVisibility
-            ) { id in
-                if scope.item?.id != id {
-                    selections[page] = id
-                    groupVisibility = [:]
-                    reveal = nil
-                    clearSearch()
-                }
-                setCategories(open: false)
-            }
+                visibility: $sectionVisibility,
+                select: selectCategory
+            )
         }
+    }
+
+    private func selectCategory(_ id: String) {
+        if scope.item?.id != id {
+            selections[page] = id
+            groupVisibility = [:]
+            reveal = nil
+            clearSearch()
+        }
+        setCategories(open: false)
     }
 
     @ViewBuilder private var navigation: some View {
@@ -836,6 +849,8 @@ struct PhoneInboxView: View {
         if open {
             searchFocused = false
             diaryQueryFocused = false
+        } else {
+            newSectionID = nil
         }
         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.24)) {
             showingCategories = open
@@ -2370,12 +2385,135 @@ private struct DrawerFrames: PreferenceKey {
     }
 }
 
+private enum PhoneSidebarAddition: String, Identifiable {
+    case topic = "分类", section = "分区"
+    var id: Self { self }
+}
+
+private struct PhoneSidebarNameSheet: View {
+    let addition: PhoneSidebarAddition
+    let category: CaptureCategory
+    @ObservedObject var sync: CaptureFolderSync
+    let selected: String?
+    let recentSection: String?
+    let didCreate: (String) -> Void
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @FocusState private var focused: Bool
+    @State private var name = ""
+    @State private var sectionID: String?
+    @State private var failure: String?
+    @State private var saved = false
+
+    private var title: String { name.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var sections: [InboxClassificationSection] {
+        (sync.browseCatalog?.sections[category.rawValue] ?? []).filter { !$0.reserved }
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                Section {
+                    TextField(addition.rawValue + "名称", text: $name)
+                        .textInputAutocapitalization(.never)
+                        .autocorrectionDisabled()
+                        .focused($focused)
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                        .onChange(of: name) { failure = nil }
+                        .accessibilityIdentifier("phoneSidebarName")
+                    if addition == .topic { sectionPicker }
+                } footer: {
+                    if let failure {
+                        Text(failure).foregroundStyle(PhonePalette.overdue)
+                            .accessibilityIdentifier("phoneSidebarError")
+                    }
+                }
+                .listRowBackground(PhonePalette.surface)
+            }
+            .contentMargins(.top, 12, for: .scrollContent)
+            .scrollContentBackground(.hidden)
+            .background(PhonePalette.canvas)
+            .navigationTitle("新建" + addition.rawValue)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("取消") { dismiss() }.accessibilityIdentifier("phoneSidebarCancel")
+                }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成", action: save)
+                        .disabled(title.isEmpty || saved)
+                        .accessibilityIdentifier("phoneSidebarConfirm")
+                }
+            }
+        }
+        .tint(PhonePalette.accent)
+        // A second, large detent lets the keyboard promote and then shrink
+        // the sheet while typing, moving the confirmation button under a tap.
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(addition == .topic ? 230 : 180)])
+        .interactiveDismissDisabled(!title.isEmpty)
+        .onAppear {
+            let groups = sections
+            sectionID = groups.first { $0.id == recentSection }?.id
+                ?? groups.first { $0.items.contains { $0.id == selected } }?.id ?? groups.first?.id
+            focused = true
+        }
+        .onChange(of: sections.map(\.id)) { _, ids in
+            guard !saved, addition == .topic, sectionID.map({ ids.contains($0) }) != true else { return }
+            sectionID = ids.first
+            failure = "分区已变化，请确认后再保存。"
+        }
+    }
+
+    @ViewBuilder private var sectionPicker: some View {
+        let groups = sections
+        let value = groups.first { $0.id == sectionID }?.name ?? groups.first?.name
+            ?? (category == .idea ? "我的主题" : "我的分类")
+        if groups.count > 1 {
+            Picker("所属分区", selection: Binding(get: { sectionID ?? groups.first?.id }, set: {
+                sectionID = $0
+                failure = nil
+            })) {
+                ForEach(groups) { group in Text(group.name).tag(Optional(group.id)) }
+            }
+            .pickerStyle(.menu)
+            .accessibilityValue(value)
+            .accessibilityIdentifier("phoneSidebarSectionPicker")
+        } else {
+            LabeledContent("所属分区", value: value)
+                .accessibilityValue(value)
+                .accessibilityIdentifier("phoneSidebarSectionPicker")
+        }
+    }
+
+    private func save() {
+        guard !saved else { return }
+        guard !title.isEmpty else {
+            failure = "请输入" + addition.rawValue + "名称。"
+            focused = true
+            return
+        }
+        do {
+            let id = switch addition {
+            case .section: try sync.createSidebarSection(title, in: category)
+            case .topic: try sync.createSidebarTopic(title, in: category, sectionID: sectionID)
+            }
+            saved = true
+            PhoneFeedback.confirm()
+            dismiss()
+            didCreate(id)
+        } catch {
+            failure = error.localizedDescription
+            focused = true
+        }
+    }
+}
+
 private struct PhoneCategoryDrawer<Content: View>: View {
     let page: PhonePage
     @Binding var moduleOrder: String
-    let sync: CaptureFolderSync
     let profile: () -> Void
-    let settings: () -> Void
+    let add: (PhoneSidebarAddition) -> Void
     let close: () -> Void
     let selectPage: (PhonePage) -> Void
     @ViewBuilder let content: () -> Content
@@ -2383,7 +2521,21 @@ private struct PhoneCategoryDrawer<Content: View>: View {
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                PhoneProfileHeader(sync: sync, profile: profile, settings: settings)
+                PhoneProfileHeader(profile: profile) {
+                    if let category = page.category, CaptureCategory.filingDestinations.contains(category) {
+                        Menu {
+                            Button("新建分类", systemImage: "folder.badge.plus") { add(.topic) }
+                                .accessibilityIdentifier("phoneNewTopic")
+                            Button("新建分区", systemImage: "rectangle.stack.badge.plus") { add(.section) }
+                                .accessibilityIdentifier("phoneNewSection")
+                        } label: {
+                            NevenActionIcon.add.control(24).foregroundStyle(PhonePalette.icon)
+                        }
+                        .accessibilityLabel("添加分类或分区")
+                        .accessibilityIdentifier("phoneDrawerAdd")
+                    }
+                }
+                .zIndex(1)
                 content()
             }
             .simultaneousGesture(phoneDrawerDismissGesture(close: close))
@@ -2524,6 +2676,7 @@ private struct PhoneCategoryList: View {
     let page: PhonePage
     let sections: [InboxClassificationSection]
     let selected: String?
+    let newSectionID: String?
     let counts: [String: Int]
     @Binding var visibility: [String: Bool]
     let select: (String) -> Void
@@ -2574,6 +2727,9 @@ private struct PhoneCategoryList: View {
                 .padding(.horizontal, 16).padding(.top, 2)
             }
             .onPreferenceChange(DrawerFrames.self) { frames = $0 }
+            .onChange(of: newSectionID) { _, id in
+                if let id { proxy.scrollTo(id, anchor: .center) }
+            }
             .overlay { GeometryReader { geo in iconLayer(geo.size, proxy: proxy) } }
             .coordinateSpace(name: drawerSpace)
             .id(page)

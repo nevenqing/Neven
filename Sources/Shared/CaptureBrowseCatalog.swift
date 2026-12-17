@@ -218,6 +218,9 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
     var memberships: [String: [String: String]] = [:]
     var membershipDates: [String: [String: Date]]?
     var sidebarOrders: [String: SidebarOrder]?
+    // Keep acknowledgements after a rename or deletion, even when a phone
+    // still has an old creation request in its last published snapshot.
+    var sidebarReceipts: Set<UUID>?
 
     // Reuse topic IDs and move stamps so delayed mobile edits still resolve.
     var unifiedNotes: Self {
@@ -518,7 +521,83 @@ extension InboxClassificationSection {
     var reserved: Bool { isOverview || id == "collection.types" }
 }
 
-// Only identifiers cross devices. Names, new categories and deletions stay authoritative on Mac.
+// A phone sends only the objects it created. Never replace a Mac section
+// (which may have been renamed, rearranged or deleted) with a cached copy.
+struct SidebarAddition: Codable, Equatable, Sendable, Identifiable {
+    let id: UUID
+    let category: CaptureCategory
+    let name: String
+    let sectionID: String? // nil creates a section, otherwise creates a topic
+
+    enum Issue: LocalizedError {
+        case empty, duplicateSection, duplicateTopic, missingSection, invalidCategory
+
+        var errorDescription: String? {
+            switch self {
+            case .empty: "请输入名称。"
+            case .duplicateSection: "已有同名分区，请换个名称。"
+            case .duplicateTopic: "已有同名分类，请换个名称。"
+            case .missingSection: "分区已变更，请重新选择。"
+            case .invalidCategory: "当前页面不支持添加分类。"
+            }
+        }
+    }
+
+    init(_ title: String, in category: CaptureCategory, sectionID: String?,
+         groups: [InboxClassificationSection]) throws {
+        guard CaptureCategory.filingDestinations.contains(category) else { throw Issue.invalidCategory }
+        let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !title.isEmpty else { throw Issue.empty }
+        if let sectionID {
+            guard groups.contains(where: { $0.id == sectionID && !$0.reserved }) ||
+                  (groups.allSatisfy(\.reserved) && sectionID == category.rawValue + ".topics")
+            else { throw Issue.missingSection }
+            guard !groups.contains(where: { $0.items.contains { $0.name.caseInsensitiveCompare(title) == .orderedSame } })
+            else { throw Issue.duplicateTopic }
+        } else if groups.contains(where: { $0.name.caseInsensitiveCompare(title) == .orderedSame }) {
+            throw Issue.duplicateSection
+        }
+        self.id = UUID()
+        self.category = category
+        self.name = title
+        self.sectionID = sectionID
+    }
+
+    static func apply(_ entries: [Self], to sections: inout [String: [InboxClassificationSection]]) {
+        // A parent and its children may arrive together in any order.
+        for entry in entries where entry.sectionID == nil {
+            entry.insert(into: &sections[entry.category.rawValue, default: []])
+        }
+        for entry in entries where entry.sectionID != nil {
+            entry.insert(into: &sections[entry.category.rawValue, default: []])
+        }
+    }
+
+    private func insert(into groups: inout [InboxClassificationSection]) {
+        let key = id.uuidString
+        guard CaptureCategory.filingDestinations.contains(category),
+              !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+              !groups.contains(where: { $0.id == key || $0.items.contains { $0.id == key } }) else { return }
+        guard let sectionID else {
+            groups.append(.init(id: key, name: name, items: []))
+            return
+        }
+        let item = InboxClassificationItem(id: key, name: name)
+        if let index = groups.firstIndex(where: { $0.id == sectionID && !$0.reserved }) {
+            groups[index].items.append(item)
+            groups[index].collapsed = false
+        } else if sectionID == category.rawValue + ".topics" && groups.allSatisfy(\.reserved) {
+            groups.append(.init(id: sectionID, name: category == .idea ? "我的主题" : "我的分类", items: [item]))
+        } else if let index = groups.firstIndex(where: \.isUngrouped) {
+            groups[index].items.append(item)
+        } else {
+            // Preserve the new topic if the user removed its parent on Mac while offline.
+            groups.append(.ungrouped(in: category, items: [item]))
+        }
+    }
+}
+
+// Ordering carries IDs only, so a drag cannot re-create a removed row.
 struct SidebarOrder: Codable, Equatable, Sendable {
     let changed: Date
     let token: UUID

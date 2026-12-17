@@ -111,8 +111,12 @@ import XCTest
       touch(tab)
       verify(category)
       verify("phoneProfile")
-      verify("phoneDrawerSync")
       XCTAssertTrue(node(tab).wait(for: \.isSelected, toEqual: true, timeout: 4))
+      if page == "journal" {
+        XCTAssertTrue(node("phoneDrawerAdd").waitForNonExistence(timeout: 4))
+      } else {
+        XCTAssertTrue(node("phoneDrawerAdd").wait(for: \.isHittable, toEqual: true, timeout: 4))
+      }
       XCTAssertFalse(node("phoneTab-" + page).exists)
       let frame = node("phoneDrawerTab-journal").frame
       XCTAssertEqual(frame.midX, anchor.midX, accuracy: 1)
@@ -133,6 +137,65 @@ import XCTest
     app.buttons["全部类型"].firstMatch.swipeLeft()
     XCTAssertTrue(node("phoneTab-journal").wait(for: \.isHittable, toEqual: true, timeout: 4))
   }
+
+  func testSidebarCreation() {
+    start("tasks")
+    touch("phoneBrowseCategories")
+    func enterName(_ name: String) {
+      verify("phoneSidebarName")
+      let confirm = node("phoneSidebarConfirm")
+      XCTAssertFalse(confirm.isEnabled)
+      XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+      app.typeText(name)
+      XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 4))
+      confirm.tap()
+      XCTAssertTrue(node("phoneSidebarName").waitForNonExistence(timeout: 5))
+    }
+
+    menuAction("phoneNewSection", "新建分区", via: .button("phoneDrawerAdd"))
+    enterName("Projects")
+    let section = verifyRow("Projects")
+    XCTAssertTrue(section.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(section.value as? String, "已展开")
+
+    // Select a real section and make sure its new category becomes the
+    // active list and the destination when saving a task.
+    menuAction("phoneNewTopic", "新建分类", via: .button("phoneDrawerAdd"))
+    let picker = node("phoneSidebarSectionPicker")
+    XCTAssertTrue(picker.waitForExistence(timeout: 4))
+    XCTAssertEqual(picker.value as? String, "Projects")
+    for name in ["我的分类", "Projects"] {
+      picker.tap()
+      // The drawer behind the sheet has an identically titled section button.
+      let choices = app.buttons.matching(NSPredicate(format: "label == %@", name))
+      guard let option = choices.allElementsBoundByIndex.first(where: \.isHittable) else {
+        return XCTFail("No selectable section for \(name)\n\(app.debugDescription)")
+      }
+      option.tap()
+      XCTAssertEqual(picker.value as? String, name)
+    }
+    touch("phoneSidebarName")
+    enterName("Launch")
+    XCTAssertTrue(app.navigationBars["Launch"].waitForExistence(timeout: 5))
+    _ = openEntryFromCenter()
+    verify("phoneEntryTopic")
+    XCTAssertEqual(node("phoneEntryTopic").value as? String, "Launch")
+    typeInEntry("Prepare samples")
+    touch("phoneSaveNewRecord")
+    verifyRow("Prepare samples")
+
+    // The bookmark fixture starts with no custom section.
+    for (page, title) in [("idea", "Research"), ("collection", "References")] {
+      touch("phoneBrowseCategories")
+      touch("phoneDrawerTab-" + page)
+      verify("phoneCategory-" + page + ".all")
+      menuAction("phoneNewTopic", "新建分类", via: .button("phoneDrawerAdd"))
+      enterName(title)
+      XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 5))
+      XCTAssertTrue(node("phoneTab-" + page).isSelected)
+    }
+  }
+
   func testModuleReorder() {
     start("tasks")
     verify("phoneTab-idea")
@@ -220,11 +283,8 @@ import XCTest
       XCTAssertFalse(app.navigationBars.buttons["更多操作"].exists)
     }
     touch("phoneBrowseCategories")
-    touch("phoneDrawerSync")
-    let sync = app.navigationBars["同步"]
-    XCTAssertTrue(sync.waitForExistence(timeout: 4))
-    touch("完成")
-    XCTAssertTrue(sync.waitForNonExistence(timeout: 4))
+    verify("phoneDrawerAdd")
+    XCTAssertFalse(node("phoneDrawerSync").exists)
     touch("phoneDrawerTab-journal")
     verify("全部类型")
     touch("phoneProfile")

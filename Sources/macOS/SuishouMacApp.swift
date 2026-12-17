@@ -60,6 +60,7 @@ struct SuishouMacApp: App {
             }
             return catalog
         }, applyOrder: classifications.applySidebarOrders, applyMobileTopics: classifications.applyMobileTopics)
+        diarySync.acceptSidebar = classifications.acceptSidebar
         diarySync.acceptDiary = { addition in
             JournalDocumentStore.shared.acceptMobileEntry(addition.id, day: addition.day, section: addition.section,
                                                           minute: addition.minute, text: addition.sentence)

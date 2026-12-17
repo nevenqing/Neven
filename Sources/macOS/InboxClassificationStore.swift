@@ -41,6 +41,7 @@ final class InboxClassificationStore: ObservableObject {
         var memberships: [String: [String: String]] = [:]
         var membershipDates: [String: [String: Date]]?
         var sidebarOrders: [String: SidebarOrder]?
+        var sidebarReceipts: Set<UUID>?
         var recordOrders: [String: [UUID]]?
         var ideaSortUndo: IdeaSortUndo?
         var deletedClassifications: [DeletedInboxClassification]?
@@ -195,7 +196,19 @@ final class InboxClassificationStore: ObservableObject {
 
     var browseCatalog: CaptureBrowseCatalog {
         CaptureBrowseCatalog(sections: document.sections, memberships: document.memberships,
-                             membershipDates: document.membershipDates, sidebarOrders: document.sidebarOrders)
+                             membershipDates: document.membershipDates, sidebarOrders: document.sidebarOrders,
+                             sidebarReceipts: document.sidebarReceipts)
+    }
+
+    func acceptSidebar(_ entries: [SidebarAddition]) -> Bool {
+        guard entries.contains(where: { document.sidebarReceipts?.contains($0.id) != true }) else { return true }
+        return change { doc in
+            var seen = doc.sidebarReceipts ?? []
+            let fresh = entries.filter { seen.insert($0.id).inserted }
+            SidebarAddition.apply(fresh, to: &doc.sections)
+            doc.sidebarReceipts = seen
+            return true
+        }
     }
 
     // Adopt mobile moves in the same membership table used by drag-and-drop, AI, merge, delete and undo.

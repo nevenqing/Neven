@@ -224,6 +224,7 @@ struct CaptureSyncFlow {
         timeGroups()
         try scheduledClocks(root.appendingPathComponent("clock"))
         try sidebarSync(root.appendingPathComponent("sidebar"))
+        try await mobileCreation(root.appendingPathComponent("mobile-creation"))
         for category in [CaptureCategory.idea, .collection] {
             try filing(root.appendingPathComponent("filing-" + category.rawValue), category: category)
         }
@@ -382,6 +383,71 @@ struct CaptureSyncFlow {
         precondition(!store.undoFiling(next, catalog: catalog) && owner.document == beforeConflict)
         precondition(records(owner)[action.id]?.taskMarkdown == "后续修改" && store.wasDeleted(duplicate.id))
         print("PASS \(key) mixed filing, stale preview, two-device sync, atomic undo and conflict protection")
+    }
+
+    static func mobileCreation(_ root: URL) async throws {
+        let phone = Device(root, "phone"), mac = Device(root, "mac")
+        let suite = UUID().uuidString, defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        func rejected(_ operation: () throws -> String) throws {
+            do { _ = try operation(); preconditionFailure("Accepted an invalid sidebar addition") }
+            catch is SidebarAddition.Issue {}
+        }
+        let offline = CaptureFolderSync(store: phone.store, preferences: defaults)
+        try rejected { try offline.createSidebarSection(" \n ", in: .task) }
+        try rejected { try offline.createSidebarTopic("X", in: .collection, sectionID: "collection.types") }
+        try rejected { try offline.createSidebarTopic("X", in: .task, sectionID: "task.overview") }
+        let first = try offline.createSidebarTopic(" 阅读 ", in: .collection, sectionID: nil)
+        let section = try offline.createSidebarSection("工作", in: .idea)
+        try rejected { try offline.createSidebarSection(" 工作 ", in: .idea) }
+        try rejected { try offline.createSidebarTopic("项目", in: .task, sectionID: section) }
+        let topic = try offline.createSidebarTopic("Roadmap", in: .idea, sectionID: section)
+        try rejected { try offline.createSidebarTopic("roadmap", in: .idea, sectionID: section) }
+        let sync = CaptureFolderSync(store: phone.store, preferences: defaults)
+        precondition(sync.browseCatalog?.sections["collection"]?.last?.items == [.init(id: first, name: "阅读")])
+        precondition(sync.browseCatalog?.containsTopic(topic, in: .idea) == true)
+
+        // A failed migration must leave the offline catalog and selection usable.
+        let queue = phone.store.localDirectory.appendingPathComponent("sidebar-inbox-local.json")
+        let original = try Data(contentsOf: queue)
+        try Data("bad queue".utf8).write(to: queue, options: .atomic)
+        sync.connect(to: phone.exchange.folder)
+        guard case .failed = sync.state else { preconditionFailure("Corrupt pending rows were ignored") }
+        precondition(sync.folderName == nil && sync.browseCatalog?.containsTopic(topic, in: .idea) == true)
+        try original.write(to: queue, options: .atomic)
+
+        // Use a stale desktop snapshot and edit again while the read is in progress.
+        let old = CaptureBrowseCatalog().unifiedNotes
+        try mac.sync(old)
+        sync.connect(to: phone.exchange.folder)
+        let extra = try sync.createSidebarTopic("计划", in: .idea, sectionID: section)
+        precondition(sync.reorderSidebar(extra, in: .idea, section: section, before: topic))
+        await sync.flushPendingChanges()
+        let observed = try mac.exchange.exchange(mac.document, localBrowseCatalog: old)
+        precondition(observed.sidebarAdditions.count == 4)
+        var catalog = old
+        SidebarAddition.apply(observed.sidebarAdditions.reversed(), to: &catalog.sections)
+        catalog.mergeOrders(observed.browseCatalog?.sidebarOrders ?? [:])
+        catalog.sidebarReceipts = Set(observed.sidebarAdditions.map(\.id))
+        try mac.sync(catalog)
+        sync.syncNow()
+        await sync.flushPendingChanges()
+        precondition(sync.browseCatalog?.sections["idea"]?.last?.items.map(\.id) == [extra, topic])
+        let delivered = try mac.exchange.exchange(mac.document, localBrowseCatalog: catalog)
+        precondition(delivered.sidebarAdditions.isEmpty)
+
+        let local = try sync.createSidebarSection("保持本地", in: .task)
+        sync.disconnect()
+        let other = root.appendingPathComponent("different")
+        try FileManager.default.createDirectory(at: other, withIntermediateDirectories: true)
+        sync.connect(to: other)
+        await sync.flushPendingChanges()
+        precondition(sync.browseCatalog?.sections["task"]?.contains { $0.id == local } != true)
+        sync.connect(to: phone.exchange.folder)
+        await sync.flushPendingChanges()
+        precondition(sync.browseCatalog?.sections["task"]?.contains { $0.id == local } == true)
+        sync.disconnect()
+        print("PASS offline sidebar creation, validation, stale catalog, pending reorder, receipt and folder isolation")
     }
 
     static func sidebarSync(_ root: URL) throws {

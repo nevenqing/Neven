@@ -94,17 +94,11 @@ private extension CaptureFolderSync {
         case .ready: return folderName == nil ? "未设置" : "已开启"
         }
     }
-
-    var needsSyncSetup: Bool {
-        if case .failed = state { return true }
-        return folderName == nil
-    }
 }
 
-struct PhoneProfileHeader: View {
-    @ObservedObject var sync: CaptureFolderSync
+struct PhoneProfileHeader<Trailing: View>: View {
     let profile: () -> Void
-    let settings: () -> Void
+    @ViewBuilder let trailing: () -> Trailing
     @ObservedObject private var identity = PhoneLocalProfile.shared
     @AccessibilityFocusState private var focused: Bool
 
@@ -125,24 +119,7 @@ struct PhoneProfileHeader: View {
             .accessibilityLabel(identity.details.nickname + "，个人中心")
             .accessibilityFocused($focused)
 
-            Button {
-                if sync.needsSyncSetup { settings() } else { sync.syncNow() }
-            } label: {
-                Group {
-                    switch sync.state {
-                    case .syncing: ProgressView()
-                    case .failed: Image(systemName: "exclamationmark.icloud").foregroundStyle(PhonePalette.overdue)
-                    case .finished: Image(systemName: "checkmark.icloud")
-                    case .ready: Image(systemName: sync.folderName == nil ? "icloud" : "arrow.triangle.2.circlepath.icloud")
-                    }
-                }
-                .font(.title3).foregroundStyle(PhonePalette.icon)
-                .frame(width: 44, height: 44).contentShape(Circle())
-            }
-            .disabled(sync.state == .syncing)
-            .accessibilityIdentifier("phoneDrawerSync")
-            .accessibilityLabel(sync.needsSyncSetup ? "同步设置" : "立即同步")
-            .accessibilityValue(sync.profileStatus)
+            trailing()
         }
         .buttonStyle(.plain)
         .padding(.leading, 21).padding(.trailing, 13).padding(.top, 8).padding(.bottom, 6)

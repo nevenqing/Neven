@@ -722,6 +722,66 @@ enum InboxSnapshots {
         print("PASS isolated Codex picker, routing, duplicate suppression, stale changes, draft and manual task completion")
     }
 
+    static func mobileSidebar() async throws {
+        let root = temp.appendingPathComponent("mobile-sidebar")
+        let folder = root.appendingPathComponent("sync")
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+        let a = UUID().uuidString, b = UUID().uuidString
+        let phonePrefs = UserDefaults(suiteName: a)!, macPrefs = UserDefaults(suiteName: b)!
+        defer { phonePrefs.removePersistentDomain(forName: a); macPrefs.removePersistentDomain(forName: b) }
+        let phone = CaptureStore(fileURL: root.appendingPathComponent("phone/captures.json"))
+        let mac = CaptureStore(fileURL: root.appendingPathComponent("mac/captures.json"))
+        let mobile = CaptureFolderSync(store: phone, preferences: phonePrefs)
+        func desktop(_ model: InboxClassificationStore) -> CaptureFolderSync {
+            let sync = CaptureFolderSync(store: mac, preferences: macPrefs, localBrowseCatalog: { model.browseCatalog },
+                                         applyOrder: model.applySidebarOrders, applyMobileTopics: model.applyMobileTopics)
+            sync.acceptSidebar = model.acceptSidebar
+            return sync
+        }
+        func exchange(_ sync: CaptureFolderSync) async {
+            sync.syncNow()
+            await sync.flushPendingChanges()
+            guard case .finished = sync.state else { preconditionFailure("Sidebar sync failed: \(sync.state)") }
+        }
+
+        mobile.connect(to: folder)
+        await mobile.flushPendingChanges()
+        let section = try mobile.createSidebarSection("项目", in: .task)
+        let topic = try mobile.createSidebarTopic("研发", in: .task, sectionID: section)
+        let task = phone.add("确认进度", kindOverride: .task, topicID: topic)!
+        await mobile.flushPendingChanges()
+        let snapshot = try FileManager.default.contentsOfDirectory(
+            at: CaptureFolderExchange.snapshotDirectory(in: folder), includingPropertiesForKeys: nil
+        ).first { CaptureFolderExchange.snapshotDevice(at: $0) != nil }!
+        let offline = try Data(contentsOf: snapshot)
+
+        let model = InboxClassificationStore(directory: mac.localDirectory)
+        let first = desktop(model)
+        first.connect(to: folder)
+        await first.flushPendingChanges()
+        precondition(mac.records.first?.id == task.id && model.topicID(for: task) == topic)
+        let restored = InboxClassificationStore(directory: mac.localDirectory)
+        precondition(restored.topicID(for: task) == topic)
+        precondition(restored.sections(in: .task).first { $0.id == section }?.items.map(\.id) == [topic])
+        let reopened = desktop(restored)
+        precondition(restored.rename(topic, to: "产品研发", in: .task))
+        await exchange(reopened)
+        await exchange(mobile)
+        let group = mobile.browseCatalog?.sections["task"]?.first { $0.id == section }
+        precondition(group?.items == [.init(id: topic, name: "产品研发")])
+
+        // An offline phone can republish its original snapshot even after Mac deleted both IDs.
+        precondition(restored.deleteItem(topic, in: .task) && restored.deleteSection(section, in: .task))
+        try offline.write(to: snapshot, options: .atomic)
+        await exchange(reopened)
+        await exchange(mobile)
+        precondition(!restored.hasItem(topic, in: .task) && restored.topicID(for: task) == nil)
+        precondition(!restored.sections(in: .task).contains { $0.id == section })
+        precondition(mobile.browseCatalog?.containsTopic(topic, in: .task) == false)
+        precondition(mobile.browseCatalog?.sections["task"]?.contains { $0.id == section } == false)
+        print("PASS mobile section, topic and task in one sync, Mac restart, rename and stale replay after deletion")
+    }
+
     static func checkActionIcons() {
         // Native menus preserve the dimensions of a template. Transparent padding is
         // deliberate: it keeps the same center as a plain button at each optical size.
@@ -755,6 +815,7 @@ enum InboxSnapshots {
 
     static func snapshot() async throws {
         checkActionIcons()
+        try await mobileSidebar()
         try await codexHandoff()
         calendarFilters()
         try await inlineDrafts()
