@@ -566,11 +566,11 @@ enum InboxSnapshots {
             print("FAIL task did not reach the offline queue")
             throw CocoaError(.validationMissingMandatoryProperty)
         }
-        for (mode, phase) in [("running", CodexTaskReceipt.Phase.working), ("completed", .review)] {
+        for (mode, phase) in [("desktop", CodexTaskReceipt.Phase.working), ("completed", .review)] {
             try mode.write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
             await dragClient.refresh()
             precondition(dragClient.receipts[record.id]?.phase == phase)
-            try await snapshot(mode)
+            try await snapshot(phase == .working ? "running" : mode)
         }
         let opens = dragOpens.count
         try await mouse(.leftMouseDown, task)
@@ -684,6 +684,19 @@ enum InboxSnapshots {
         try "completed".write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
         await restored.refresh()
         precondition(restored.receipts.count == 2 && restored.receipts.values.allSatisfy { $0.phase == .review })
+        // Older releases persisted an interruption without an end time and stopped polling.
+        var legacy = restored.receipts
+        legacy[first.id]?.phase = .interrupted
+        defaults.set(try JSONEncoder().encode(legacy), forKey: "tasks.codex.receipts.v1")
+        let recovered = newHandoff()
+        precondition(recovered.receipts[first.id]?.phase == .uncertain)
+        recovered.send(first, classifications: models, configure: true)
+        let oldRequest = recovered.request!
+        await recovered.refresh()
+        precondition(recovered.receipts == restored.receipts)
+        confirm(recovered, oldRequest, target)
+        precondition(recovered.errorMessage != nil && recovered.receipts == restored.receipts)
+        print("PASS legacy Codex interruption recovered without retrying a stale confirmation")
         precondition(store.records.allSatisfy { !$0.completed })
         restored.send(next, classifications: models, configure: true)
         precondition(restored.request?.prior == target)

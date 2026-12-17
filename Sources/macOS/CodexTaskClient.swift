@@ -61,9 +61,21 @@ struct CodexTaskReceipt: Codable, Equatable, Sendable {
     var clientID = UUID().uuidString.lowercased()
     var submissionID: String?
     var turnID: String?
+    // Old receipts could say "interrupted" without any evidence that the turn ended.
+    var interruptedAt: TimeInterval?
     var phase: Phase = .sending
     var created = Date()
     var needsOpen = false
+
+    static let trackingLimit: TimeInterval = 2 * 60 * 60
+
+    var restored: Self {
+        var result = self
+        if phase == .sending || (phase == .interrupted && interruptedAt == nil) {
+            result.phase = .uncertain
+        }
+        return result
+    }
 }
 
 /// A short-lived local RPC session. Queries read indexed metadata only.
@@ -296,7 +308,20 @@ struct CodexTaskClient: Sendable {
                     case "completed": receipt.phase = .review
                     case "inProgress": receipt.phase = .working
                     case "failed": receipt.phase = .failed
-                    case "interrupted": receipt.phase = .interrupted
+                    case "interrupted":
+                        // A separate stdio reader sees the desktop's unfinished
+                        // turn as interrupted until the desktop writes its end.
+                        if let end = turn["completedAt"] as? TimeInterval, end > 0 {
+                            receipt.interruptedAt = end
+                            receipt.phase = .interrupted
+                        } else if turns.first?["id"] as? String == turnID,
+                                  let start = turn["startedAt"] as? TimeInterval,
+                                  (0..<CodexTaskReceipt.trackingLimit).contains(Date().timeIntervalSince1970 - start),
+                                  !(turn["durationMs"] is NSNumber) {
+                            receipt.phase = .working
+                        } else {
+                            receipt.phase = .uncertain
+                        }
                     default: receipt.phase = .uncertain
                     }
                 } else if queue != nil && Date().timeIntervalSince(receipt.created) > 45 {

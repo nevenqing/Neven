@@ -91,11 +91,7 @@ final class CodexTaskHandoff: ObservableObject {
         let saved = defaults.data(forKey: receiptsKey).flatMap {
             try? JSONDecoder().decode([UUID: CodexTaskReceipt].self, from: $0)
         } ?? [:]
-        receipts = saved.mapValues { receipt in
-            var result = receipt
-            if result.phase == .sending { result.phase = .uncertain }
-            return result
-        }
+        receipts = saved.mapValues(\.restored)
     }
 
     private func topic(of record: Capture, in classifications: InboxClassificationStore) -> String? {
@@ -145,7 +141,7 @@ final class CodexTaskHandoff: ObservableObject {
         guard let fresh = store.records.first(where: { $0.id == action.record.id }), fresh == action.record,
               let current = preview(fresh, classifications: classifications),
               current.topic == action.topic, current.prior == action.prior,
-              current.existing?.clientID == action.existing?.clientID else {
+              current.existing == action.existing else {
             errorMessage = "这条任务刚有变化，请核对后重新选择。"
             return
         }
@@ -324,12 +320,18 @@ private struct CodexTaskPresentation: ViewModifier {
             } message: { Text(handoff.errorMessage ?? "") }
             .task(id: pending) {
                 guard !pending.isEmpty else { return }
-                // Check immediately on return, then back off. A forgotten
-                // queue entry should not launch processes indefinitely.
+                // Check immediately on return. After 15 minutes keep polling
+                // only running turns, at most once per minute while active.
                 var delay = 2
-                let limit = ContinuousClock.now + .seconds(900)
-                while !Task.isCancelled && ContinuousClock.now < limit {
-                    await handoff.refresh(only: pending)
+                let start = ContinuousClock.now
+                while !Task.isCancelled {
+                    let elapsed = start.duration(to: .now)
+                    let ids = elapsed < .seconds(900) ? pending : pending.filter {
+                        handoff.receipts[$0]?.phase == .working
+                    }
+                    guard !ids.isEmpty else { return }
+                    await handoff.refresh(only: ids)
+                    if elapsed >= .seconds(CodexTaskReceipt.trackingLimit) { return }
                     do { try await Task.sleep(for: .seconds(delay)) } catch { return }
                     delay = min(60, delay * 2)
                 }

@@ -11,12 +11,14 @@ import json
 import os
 from pathlib import Path
 import sys
+import time
 import uuid
 
 
 PROJECT = "0193a111-2222-7333-8444-555555555555"
 THREAD = "0193b111-2222-7333-8444-555555555555"
-STATUSES = {"running": "inProgress", "completed": "completed", "failed": "failed", "interrupted": "interrupted"}
+STATUSES = {"running": "inProgress", "completed": "completed", "failed": "failed", "interrupted": "interrupted",
+            "desktop": "interrupted", "stale": "interrupted", "superseded": "interrupted"}
 MODES = {"queued", "unrelated", "lost", "moved", "archived", "reject", "badack"} | set(STATUSES)
 
 
@@ -39,10 +41,12 @@ def turn(item, mode):
     error = dict(message="Synthetic failure", codexErrorInfo=None, additionalDetails=None,
                  misalignment=None) if mode == "failed" else None
     prefix = "unrelated-" if mode == "unrelated" else "turn-"
+    unfinished = mode in {"running", "desktop", "stale", "superseded"}
+    start = int(time.time()) - (86400 if mode == "stale" else 5)
     return dict(id=prefix + item["id"], itemsView="summary", items=[message],
                 clientTurnId=None, rootTurnId=None, metadata=None, error=error,
-                status=STATUSES.get(mode, "completed"), startedAt=1,
-                completedAt=None if mode == "running" else 2, durationMs=None)
+                status=STATUSES.get(mode, "completed"), startedAt=start if unfinished else 1,
+                completedAt=None if unfinished else 2, durationMs=None)
 
 
 def respond(root, method, params):
@@ -94,6 +98,8 @@ def respond(root, method, params):
     if method == "thread/queue/list":
         return dict(data=[] if consumed else items, nextCursor=None)
     turns = [turn(item, mode) for item in reversed(items)] if consumed else []
+    if mode == "superseded":
+        turns.insert(0, dict(id="different-turn", status="inProgress", items=[]))
     return dict(data=turns, nextCursor=None, backwardsCursor=None)
 
 

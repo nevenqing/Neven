@@ -153,6 +153,16 @@ private enum CodexTaskClientTests {
         stale.created = Date(timeIntervalSinceNow: -90)
         let other = try f.client.check([key: stale])[key]
         try check(other?.phase == .uncertain && other?.turnID == nil, "identical text from another user message")
+        try f.mode("desktop")
+        guard let live = try f.client.check([key: queued])[key] else { throw Failure("Missing desktop turn") }
+        try check(live.phase == .working && live.phase.pending && live.turnID == "turn-" + submission,
+                  "standalone reader reported interrupted before the desktop wrote a finish time")
+        for mode in ["superseded", "stale"] {
+            try f.mode(mode)
+            try check(f.client.check([key: live])[key]?.phase == .uncertain, "unconfirmed old turn: " + mode)
+        }
+        try f.mode("completed")
+        try check(f.client.check([key: live])[key]?.phase == .review, "desktop completion after provisional status")
         try f.mode("running")
         guard let working = try f.client.check([key: queued])[key] else { throw Failure("Lost task while running") }
         try check(working.phase == .working && working.turnID == "turn-" + submission, "turn association")
@@ -161,7 +171,10 @@ private enum CodexTaskClientTests {
         try f.mode("failed")
         try check(f.client.check([key: working])[key]?.phase == .failed, "failed turn")
         try f.mode("interrupted")
-        try check(f.client.check([key: working])[key]?.phase == .interrupted, "interrupted turn")
+        guard let stopped = try f.client.check([key: working])[key] else { throw Failure("Missing stopped turn") }
+        let saved = try JSONDecoder().decode(CodexTaskReceipt.self, from: JSONEncoder().encode(stopped))
+        try check(saved.restored.phase == .interrupted && !saved.restored.phase.pending && saved.interruptedAt == 2,
+                  "confirmed interruption stays terminal across launches")
         try f.mode("moved")
         try check(f.client.check([key: working])[key]?.phase == .uncertain, "project changed during execution")
         try check(f.requests("thread/queue/add").count == 1 && f.log("deliveries").count == 1, "no resubmission on poll")
