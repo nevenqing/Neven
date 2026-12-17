@@ -3,10 +3,75 @@ import Foundation
 
 @main
 struct CaptureEntryFlow {
+    @MainActor static func checkSharedTaskDates(in root: URL) async throws {
+        let queue = root.appendingPathComponent("Inbox")
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let receiver = PhoneShareReceiver()
+        let calendar = Calendar.current
+        let created = calendar.startOfDay(for: Date())
+        let day = calendar.date(byAdding: .day, value: 6, to: created)!
+        let clock = calendar.date(bySettingHour: 15, minute: 25, second: 0, of: day)!
+        let filename = "截屏 2024-03-11 09.30.00.png"
+        let png = Data(base64Encoded: "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=")!
+
+        func screenshot(_ date: SharedCapture.TaskDate?, note: String = "", backToCollection: Bool = false) throws -> UUID {
+            var entry = SharedCapture()
+            entry.date = created
+            entry.filenames = [filename]
+            precondition(entry.category == .collection)
+            entry.note = note
+            entry.destination = .task
+            entry.taskDate = date
+            if backToCollection {
+                entry.destination = .collection
+                precondition(entry.taskDateOverride == nil)
+            }
+            let slot = entry.staging(in: queue).appendingPathComponent("0")
+            try FileManager.default.createDirectory(at: slot, withIntermediateDirectories: true)
+            try png.write(to: slot.appendingPathComponent(filename))
+            try entry.publish(in: queue)
+            return entry.id
+        }
+
+        let note = "明天上午九点核对截图"
+        let automatic = try screenshot(nil)
+        let allDay = try screenshot(.init(date: clock), note: note)
+        let timed = try screenshot(.init(date: clock, hasTime: true), note: note)
+        let cleared = try screenshot(.init(date: nil), note: note)
+        let bookmark = try screenshot(.init(date: clock, hasTime: true), note: note, backToCollection: true)
+
+        // A share already in the queue when the app is upgraded has no taskDate field.
+        let oldID = UUID()
+        let oldFolder = queue.appendingPathComponent(oldID.uuidString)
+        try FileManager.default.createDirectory(at: oldFolder, withIntermediateDirectories: true)
+        let old: [String: Any] = ["id": oldID.uuidString, "date": created.timeIntervalSinceReferenceDate,
+                                  "fragments": ["任务 明天提交"], "urls": [], "filenames": [], "note": ""]
+        try JSONSerialization.data(withJSONObject: old).write(to: oldFolder.appendingPathComponent("share.json"))
+        try await receiver.drain(in: queue, store: store)
+        precondition(receiver.issue == nil && store.records.count == 6)
+        func find(_ id: UUID) -> Capture { store.records.first { $0.id == id }! }
+        for id in [automatic, allDay, timed, cleared, bookmark] {
+            let record = find(id)
+            precondition(record.origin == .phoneShare && record.createdAt == created)
+            precondition(record.category == (id == bookmark ? .collection : .task))
+            guard case let .files(files) = record.attachment, files.count == 1 else { fatalError("Screenshot lost") }
+            let data = try Data(contentsOf: files[0])
+            precondition(data == png)
+        }
+        precondition(find(automatic).dueDate == nil)
+        precondition(find(allDay).dueDate == day && find(allDay).deadlinePrecision == .allDay)
+        precondition(find(timed).dueDate == clock && find(timed).deadlinePrecision == .time)
+        precondition(find(cleared).dueDate == nil && find(cleared).dueDateIsManual == true)
+        precondition(find(bookmark).dueDate == nil && find(bookmark).manualPrecision == nil)
+        precondition(find(oldID).category == .task && find(oldID).dueDate == calendar.date(byAdding: .day, value: 1, to: created))
+        print("PASS screenshot dates, manual overrides, clear, collection switch, original bytes and pre-upgrade share")
+    }
+
     @MainActor static func main() async throws {
         let fm = FileManager.default
         let temp = fm.temporaryDirectory.appendingPathComponent("capture-test-" + UUID().uuidString)
         defer { try? fm.removeItem(at: temp) }
+        try await checkSharedTaskDates(in: temp.appendingPathComponent("share-dates"))
         let queue = temp.appendingPathComponent("Inbox")
         try fm.createDirectory(at: queue, withIntermediateDirectories: true)
         let file = temp.appendingPathComponent("private/captures.json")

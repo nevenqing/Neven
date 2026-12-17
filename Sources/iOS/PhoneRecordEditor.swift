@@ -531,6 +531,7 @@ struct PhoneRecordView: View {
                     Button {
                         saveChanges { showingOptions = true }
                     } label: { Label("更改类型与链接", systemImage: "slider.horizontal.3") }
+                    .accessibilityIdentifier("phoneRecordOptions")
                     if hasDraftChanges {
                         Button("放弃修改", role: .destructive, action: requestCancel)
                     } else {
@@ -981,6 +982,9 @@ private struct PhoneRecordOptions: View {
     let saved: (Capture) -> Void
     @State private var category: CaptureCategory
     @State private var linkText: String
+    // nil follows the title. A schedule with a nil date explicitly suppresses inference.
+    @State private var conversionSchedule: TaskSchedule?
+    @State private var showingConversionDate = false
     @State private var failure: String?
     @State private var confirmingDiscard = false
     @Environment(\.dismiss) private var dismiss
@@ -997,7 +1001,11 @@ private struct PhoneRecordOptions: View {
         NavigationStack {
             Form {
                 Picker("类型", selection: $category) {
-                    ForEach(CaptureCategory.filingDestinations) { item in Text(item.label).tag(item) }
+                    ForEach(CaptureCategory.filingDestinations) { item in item.moduleGlyph.label(item.label).tag(item) }
+                }
+                .accessibilityIdentifier("phoneRecordType")
+                if category == .task && record.category != .task {
+                    dateButton
                 }
                 if category == .collection || record.link != nil {
                     TextField("网页链接", text: $linkText)
@@ -1013,11 +1021,59 @@ private struct PhoneRecordOptions: View {
                         if hasChanges { confirmingDiscard = true } else { dismiss() }
                     }
                 }
-                ToolbarItem(placement: .confirmationAction) { Button("保存", action: save).disabled(!hasChanges) }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("保存", action: save).disabled(!hasChanges)
+                        .accessibilityIdentifier("phoneRecordOptionsSave")
+                }
+            }
+        }
+        .sheet(isPresented: $showingConversionDate) {
+            PhoneScheduleSheet(initial: displayedSchedule, useAutomatic: { conversionSchedule = nil }) { next, _ in
+                conversionSchedule = next
+                return true
             }
         }
         .interactiveDismissDisabled(hasChanges)
         .phoneDraftDiscardAlert(isPresented: $confirmingDiscard, discard: { dismiss() }, resume: {})
+    }
+
+    private func scheduleOverride(for task: Capture) -> TaskSchedule? {
+        if let conversionSchedule { return conversionSchedule }
+        let title = task.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        // A screenshot timestamp or an attachment's filename is not a deadline.
+        if (task.origin == .phoneScreenshot && title.hasPrefix("截图 · ")) || title == task.attachment?.title {
+            return TaskSchedule(date: nil)
+        }
+        if case .files(let files) = task.attachment, files.contains(where: { $0.lastPathComponent == title }) {
+            return TaskSchedule(date: nil)
+        }
+        return nil
+    }
+
+    private var displayedSchedule: TaskSchedule {
+        var task = record
+        task.changeCategory(to: .task)
+        if let schedule = scheduleOverride(for: task) { return schedule }
+        let match = CaptureClassifier.detectedDeadline(in: task.text, capturedAt: task.createdAt)
+        return TaskSchedule(date: match?.date, precision: match?.precision ?? .allDay)
+    }
+
+    private var dateButton: some View {
+        let schedule = displayedSchedule
+        let title = [schedule.label ?? "无日期", schedule.recurrence?.label].compactMap { $0 }.joined(separator: " · ")
+        return Button { showingConversionDate = true } label: {
+            HStack {
+                Text("任务日期").foregroundStyle(PhonePalette.ink)
+                Spacer()
+                Text(title).multilineTextAlignment(.trailing)
+                    .foregroundStyle(schedule.date == nil ? PhonePalette.secondaryText : PhonePalette.accent)
+                NevenActionIcon.calendar.image(18)
+            }
+            .contentShape(Rectangle())
+        }
+        .accessibilityLabel("任务日期")
+        .accessibilityValue(title)
+        .accessibilityIdentifier("phoneConversionDate")
     }
 
     private var hasChanges: Bool {
@@ -1043,13 +1099,15 @@ private struct PhoneRecordOptions: View {
             }
             updated.link = input.isEmpty ? nil : link
         }
+        var preserveDueDate: Bool?
         if category != updated.category {
             updated.changeCategory(to: category)
-            updated.completed = false
-            updated.taskRecurrence = nil
-            updated.taskRecurrenceAnchor = nil
+            if category == .task, let schedule = scheduleOverride(for: updated) {
+                updated.applyWorkspaceSchedule(schedule.date, recurrence: schedule.recurrence, precision: schedule.precision)
+                preserveDueDate = true
+            }
         }
-        guard store.update(updated, preserveLink: true),
+        guard store.update(updated, preserveDueDate: preserveDueDate, preserveLink: true),
               let latest = store.records.first(where: { $0.id == record.id }) else {
             failure = store.errorMessage ?? "修改暂未保存，请重试。"
             store.clearError()

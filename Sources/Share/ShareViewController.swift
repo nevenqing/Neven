@@ -167,6 +167,7 @@ extension NSItemProvider {
 private struct ShareCompose: View {
     @ObservedObject var session: ShareSession
     @Environment(\.colorScheme) private var scheme
+    @FocusState private var editingNote: Bool
     private var accent: Color {
         scheme == .dark ? Color(red: 0.58, green: 0.68, blue: 1) : Color(red: 0.22, green: 0.36, blue: 0.86)
     }
@@ -174,10 +175,11 @@ private struct ShareCompose: View {
     var body: some View {
         NavigationStack {
             ScrollView {
-                VStack(alignment:.leading,spacing:20) {
+                VStack(alignment: .leading, spacing: 14) {
                     if session.busy { ProgressView("正在接收…").frame(maxWidth:.infinity) }
                     if let issue = session.failure { Text(issue).foregroundStyle(.red).font(.callout) }
                     if session.ready {
+                        let category = session.draft.category
                         HStack(alignment:.top,spacing:12) {
                             NevenActionIcon.named(session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote" : "paperclip")
                                 .font(.title3).foregroundStyle(accent).frame(width:36,height:36)
@@ -195,24 +197,31 @@ private struct ShareCompose: View {
                         }.frame(maxWidth:.infinity,alignment:.leading)
                         Divider()
                         TextField("添加备注…",text:$session.draft.note,axis:.vertical)
+                            .focused($editingNote)
                             .lineLimit(2...7).accessibilityIdentifier("shareComment")
                         Divider()
-                        HStack {
-                            Label("存入",systemImage:"tray").foregroundStyle(.secondary)
-                            Spacer()
-                            Menu {
-                                Button("智能识别") { session.draft.destination=nil }
-                                ForEach(CaptureCategory.filingDestinations) { c in
-                                    Button { session.draft.destination = c } label: { c.moduleGlyph.label(c.label) }
+                        VStack(spacing: 2) {
+                            HStack {
+                                Label("存入",systemImage:"tray").foregroundStyle(.secondary)
+                                Spacer()
+                                Menu {
+                                    Button { select(nil) } label: { NevenActionIcon.ai.label("智能识别") }
+                                    Divider()
+                                    ForEach(CaptureCategory.filingDestinations) { c in
+                                        Button { select(c) } label: { c.moduleGlyph.label(c.label) }
+                                    }
+                                } label: {
+                                    HStack(spacing:5) {
+                                        category.moduleGlyph.glyph(18)
+                                        Text(category.label)
+                                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                                    }.frame(minHeight:44)
                                 }
-                            } label: {
-                                HStack(spacing:5) {
-                                    if let destination = session.draft.destination {
-                                        destination.moduleGlyph.glyph(18)
-                                    } else { Image(systemName: "sparkles") }
-                                    Text(session.draft.category.label)
-                                    Image(systemName:"chevron.up.chevron.down").font(.caption)
-                                }.frame(minHeight:44)
+                                .accessibilityIdentifier("shareDestination")
+                                .accessibilityValue(session.draft.destination == nil ? "智能识别" : "手动选择")
+                            }
+                            if category == .task {
+                                ShareTaskDateRow(draft: $session.draft)
                             }
                         }
                     }
@@ -227,5 +236,121 @@ private struct ShareCompose: View {
                 }
             }
         }
+    }
+
+    private func select(_ category: CaptureCategory?) {
+        editingNote = false
+        session.draft.destination = category
+    }
+}
+
+private struct ShareTaskDateRow: View {
+    @Binding var draft: SharedCapture
+    @Environment(\.calendar) private var calendar
+    @State private var choosingDay = false
+
+    private var suggestion: CaptureClassifier.DeadlineMatch? {
+        guard draft.taskDateOverride == nil else { return nil }
+        return CaptureClassifier.detectedDeadline(in: draft.text, capturedAt: draft.date)
+    }
+
+    var body: some View {
+        let inferred = suggestion
+        let selected = draft.taskDate ?? .init(date: inferred?.date, hasTime: inferred?.hasTime == true)
+        ViewThatFits(in: .horizontal) {
+            HStack {
+                NevenActionIcon.calendar.label("日期").foregroundStyle(.secondary)
+                Spacer()
+                actions(selected, period: inferred?.periodLabel)
+            }
+            ScrollView(.horizontal, showsIndicators: false) {
+                actions(selected, period: inferred?.periodLabel)
+            }
+        }
+        .sheet(isPresented: $choosingDay) {
+            ShareDatePicker(initial: selected) { draft.taskDate = $0 }
+        }
+    }
+
+    private func actions(_ selected: SharedCapture.TaskDate, period: String?) -> some View {
+        HStack(spacing: 12) {
+            if let date = selected.date {
+                Button { choosingDay = true } label: {
+                    HStack(spacing: 4) {
+                        Text(dayLabel(date))
+                        if selected.hasTime { Text(date, style: .time) }
+                        else if let period { Text(period) }
+                        Image(systemName: "chevron.down").font(.caption)
+                    }.frame(minHeight: 44)
+                }.accessibilityIdentifier("shareEditDate")
+                Button { draft.taskDate = .init(date: nil) } label: {
+                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }.accessibilityLabel("清除日期").accessibilityIdentifier("shareClearDate")
+            } else {
+                shortcut("今天", offset: 0).accessibilityIdentifier("shareToday")
+                shortcut("明天", offset: 1).accessibilityIdentifier("shareTomorrow")
+                Button { choosingDay = true } label: {
+                    Text("自选日期").frame(minHeight: 44).contentShape(Rectangle())
+                }.accessibilityIdentifier("shareCustomDate")
+            }
+        }
+        .buttonStyle(.borderless)
+        .font(.callout.weight(.medium))
+        .frame(minHeight: 44)
+    }
+
+    private func shortcut(_ title: String, offset: Int) -> some View {
+        Button {
+            let today = calendar.startOfDay(for: Date())
+            draft.taskDate = .init(date: calendar.date(byAdding: .day, value: offset, to: today))
+        } label: {
+            Text(title).frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+        }
+    }
+
+    private func dayLabel(_ date: Date) -> String {
+        if calendar.isDateInToday(date) { return "今天" }
+        if calendar.isDateInTomorrow(date) { return "明天" }
+        return date.formatted(.dateTime.year().month().day())
+    }
+}
+
+private struct ShareDatePicker: View {
+    @Environment(\.dismiss) private var dismiss
+    @Environment(\.calendar) private var calendar
+    @State private var day: Date
+    @State private var timed: Bool
+    let apply: (SharedCapture.TaskDate) -> Void
+
+    init(initial: SharedCapture.TaskDate, apply: @escaping (SharedCapture.TaskDate) -> Void) {
+        _day = State(initialValue: initial.date ?? Date())
+        _timed = State(initialValue: initial.hasTime)
+        self.apply = apply
+    }
+
+    var body: some View {
+        NavigationStack {
+            Form {
+                DatePicker("日期", selection: $day, displayedComponents: .date)
+                    .datePickerStyle(.graphical).listRowInsets(EdgeInsets())
+                Toggle("时间", isOn: $timed)
+                if timed {
+                    DatePicker("截止时间", selection: $day, displayedComponents: .hourAndMinute)
+                }
+            }
+            .navigationTitle("任务日期").navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("确定") {
+                        let date = timed ? calendar.dateInterval(of: .minute, for: day)?.start ?? day : calendar.startOfDay(for: day)
+                        apply(.init(date: date, hasTime: timed))
+                        dismiss()
+                    }.accessibilityIdentifier("shareApplyDate")
+                }
+            }
+        }
+        .presentationDetents([.height(550), .large])
     }
 }

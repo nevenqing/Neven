@@ -2054,6 +2054,7 @@ private struct PhoneRowIcon: View {
 
 struct PhoneScheduleSheet: View {
     let useAutomatic: (() -> Void)?
+    let converting: Bool
     let save: (TaskSchedule, TaskSchedule) -> Bool
     @State private var initial: TaskSchedule
     @State private var day: Date
@@ -2067,9 +2068,10 @@ struct PhoneScheduleSheet: View {
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var typeSize
 
-    init(initial: TaskSchedule, useAutomatic: (() -> Void)? = nil,
+    init(initial: TaskSchedule, converting: Bool = false, useAutomatic: (() -> Void)? = nil,
          save: @escaping (TaskSchedule, TaskSchedule) -> Bool) {
         self.useAutomatic = useAutomatic
+        self.converting = converting
         self.save = save
         _initial = State(initialValue: initial)
         _day = State(initialValue: initial.date ?? Date())
@@ -2128,6 +2130,13 @@ struct PhoneScheduleSheet: View {
                     layout {
                         shortcut("今天", icon: .today, offset: 0)
                         shortcut("明天", icon: .sunrise, offset: 1)
+                        if converting {
+                            Button { apply(nil) } label: {
+                                Text("无日期").font(.callout.weight(.medium))
+                                    .frame(maxWidth: .infinity, minHeight: 48)
+                                    .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                            }.accessibilityIdentifier("phoneConvertUndated")
+                        }
                     }
                     DatePicker("日期", selection: $day, displayedComponents: .date)
                         .datePickerStyle(.graphical)
@@ -2161,7 +2170,7 @@ struct PhoneScheduleSheet: View {
                 .padding(.horizontal, 16).padding(.vertical, 10)
             }
             .background(PhonePalette.canvas)
-            .navigationTitle("任务日期").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle(converting ? "转为任务" : "任务日期").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("确定") { apply(day) } }

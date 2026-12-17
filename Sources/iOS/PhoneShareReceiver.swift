@@ -49,6 +49,7 @@ final class PhoneShareReceiver: ObservableObject {
                         selection?.discard()
                     } else {
                         let category = entry.category
+                        let schedule = entry.taskDateOverride
                         let raw = entry.text
                         let keyword = entry.destination == nil ? CaptureClassifier.leadingEntryKeyword(in: raw) : nil
                         let content = CaptureMarkdown.tableTitle(in: raw) == nil ? keyword?.content ?? raw : raw
@@ -57,7 +58,9 @@ final class PhoneShareReceiver: ObservableObject {
                         let body = parts?.markdown.trimmingCharacters(in: .newlines) ?? ""
                         guard let saved = store.add(content, link: entry.link, id: id, capturedAt: entry.date,
                             kindOverride: category.kind(for: content, link: entry.link, hasAttachment: selection != nil),
-                            attachment: selection?.attachment, formattedBody: (title,body),
+                            attachment: selection?.attachment, inferDueDate: schedule == nil,
+                            fallbackDueDate: schedule?.date, fallbackPrecision: schedule?.hasTime == true ? .time : .allDay,
+                            formattedBody: (title,body),
                             quickMemoText: category == .memo ? content : nil, origin: .phoneShare) else {
                             selection?.discard()
                             throw CocoaError(.fileWriteUnknown)

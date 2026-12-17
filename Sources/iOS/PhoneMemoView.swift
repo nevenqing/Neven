@@ -182,6 +182,7 @@ struct PhoneMemoView: View {
     let onSaved: (Capture, String) -> Void
     let initialTopic: String?
     @State private var moveTarget: Capture?
+    @State private var conversionTarget: Capture?
     @State private var lastEdit: UUID?
     @State private var lastMessage = "笔记已保存"
     @State private var conflict = false
@@ -296,6 +297,12 @@ struct PhoneMemoView: View {
                 return true
             }
         }
+        .sheet(item: $conversionTarget) { original in
+            PhoneScheduleSheet(initial: TaskSchedule(date: nil), converting: true) { schedule, _ in
+                guard store.records.contains(original) else { return false }
+                return classify(as: .task, schedule: schedule)
+            }
+        }
         .alert("这篇笔记已经清空", isPresented: $confirmEmpty) {
             Button("继续编辑", role: .cancel) { input.focus() }
             Button("保留原文并返回") { finishLeaving(toMemoList: false) }
@@ -364,7 +371,14 @@ struct PhoneMemoView: View {
                 Divider()
                 ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { category in
                     Button {
-                        saveAndPerform { classify(as: category) }
+                        saveAndPerform {
+                            if category == .task {
+                                input.dismissKeyboard()
+                                conversionTarget = store.records.first { $0.id == memo.id && $0.category == .idea }
+                            } else {
+                                classify(as: category)
+                            }
+                        }
                     } label: { category.moduleGlyph.label("转为" + category.label) }
                 }
             } label: {
@@ -524,14 +538,24 @@ struct PhoneMemoView: View {
         }
     }
 
-    private func classify(as category: CaptureCategory) {
+    @discardableResult
+    private func classify(as category: CaptureCategory, schedule: TaskSchedule? = nil) -> Bool {
         guard !memo.isEmpty,
-              let original = store.records.first(where: { $0.id == memo.id && $0.category == .idea }) else { return }
-        guard store.setCategory(category, for: original.id),
+              let original = store.records.first(where: { $0.id == memo.id && $0.category == .idea }) else { return false }
+        let saved: Bool
+        if let schedule, category == .task {
+            var task = original
+            task.changeCategory(to: .task)
+            task.applyWorkspaceSchedule(schedule.date, recurrence: schedule.recurrence, precision: schedule.precision)
+            saved = store.update(task, preserveDueDate: true, preserveLink: true)
+        } else {
+            saved = store.setCategory(category, for: original.id)
+        }
+        guard saved,
               let record = store.records.first(where: { $0.id == original.id && $0.category == category }) else {
             failure = store.errorMessage ?? "未能归类，请重试。"
             store.clearError()
-            return
+            return false
         }
         lastEdit = record.id
         lastMessage = "已转为" + record.category.label
@@ -539,6 +563,7 @@ struct PhoneMemoView: View {
         next.initialTopic = initialTopic
         load(next)
         savedConversion = Conversion(original: original, record: record)
+        return true
     }
 
     private func undoConversion() {

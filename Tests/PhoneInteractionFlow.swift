@@ -480,6 +480,72 @@ import XCTest
     }
   }
 
+  func testScreenshotShare() {
+    start("screenshotShare")
+    func snapshot(_ name: String) {
+      let image = XCTAttachment(screenshot: app.screenshot())
+      image.name = name
+      image.lifetime = .keepAlways
+      add(image)
+    }
+    let picker = node("shareDestination")
+    func choose(_ label: String) {
+      picker.tap()
+      // Exclude the fixture's similarly named tabs behind the share sheet.
+      let item = app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'phoneTab-')", label)).firstMatch
+      XCTAssertTrue(item.wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
+      item.tap()
+    }
+    verify("shareDestination")
+    XCTAssertTrue(picker.label.contains("收藏"), picker.label)
+    XCTAssertFalse(node("shareToday").exists)
+    snapshot("share-auto")
+    choose("任务")
+    verify("shareTomorrow")
+    XCTAssertTrue(node("shareCustomDate").isHittable)
+    snapshot("share-task")
+    touch("shareTomorrow")
+    XCTAssertTrue(node("shareEditDate").label.contains("明天"))
+    touch("shareClearDate")
+    touch("shareCustomDate")
+    verify("shareApplyDate")
+    let time = app.switches["时间"].firstMatch
+    // UIKit includes the entire form row in the switch's accessibility frame.
+    time.coordinate(withNormalizedOffset: .init(dx: 0.9, dy: 0.5)).tap()
+    XCTAssertEqual(time.value as? String, "1")
+    snapshot("share-calendar")
+    verify("截止时间")
+    touch("shareApplyDate")
+    verify("shareEditDate")
+    choose("收藏")
+    XCTAssertFalse(node("shareEditDate").exists)
+    XCTAssertTrue(picker.label.contains("收藏"))
+    snapshot("share-bookmark")
+  }
+
+  func testBookmarkToTask() {
+    start("bookmarkDetail")
+    menuAction("phoneRecordOptions", "更改类型与链接", via: .button("phoneDetailMore"))
+    menuAction("任务", "任务", via: .button("phoneRecordType"))
+    touch("phoneConversionDate")
+    touch("明天")
+    XCTAssertEqual(node("phoneConversionDate").value as? String, "明天")
+    touch("phoneRecordOptionsSave")
+    verify("phoneEditTaskDate")
+  }
+
+  func testMemoToTask() {
+    start("memo")
+    menuAction("转为任务", "转为任务", via: .button("phoneMemoClassify"))
+    verify("phoneConvertUndated")
+    touch("取消")
+    verify("phoneMemoClassify")
+    menuAction("转为任务", "转为任务", via: .button("phoneMemoClassify"))
+    touch("今天")
+    touch("phoneMemoUndo")
+    verify("phoneMemoInput")
+  }
+
   func testEntryDate() {
     start("tasks")
     touch("phoneNewRecord")

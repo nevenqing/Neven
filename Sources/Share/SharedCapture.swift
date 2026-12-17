@@ -11,6 +11,26 @@ struct SharedCapture: Codable, Sendable {
     var note = ""
     var destination: CaptureCategory?
 
+    // Absent in older shares and for automatic recognition. A present value
+    // with no date means the user explicitly cleared the task deadline.
+    struct TaskDate: Codable, Equatable, Sendable {
+        var date: Date?
+        var hasTime = false
+    }
+    var taskDate: TaskDate?
+
+    var taskDateOverride: TaskDate? {
+        guard category == .task else { return nil }
+        if let taskDate { return taskDate }
+        // A screenshot's filename can contain its creation day and clock.
+        // They are not a deadline, even when the name is the only title.
+        if !filenames.isEmpty, fragments.isEmpty, urls.isEmpty,
+           note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return TaskDate(date: nil)
+        }
+        return nil
+    }
+
     static func folder() throws -> URL {
         guard let base = FileManager.default.containerURL(
             forSecurityApplicationGroupIdentifier: "group.com.neven.suishouinbox.ios.capture"

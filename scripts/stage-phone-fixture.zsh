@@ -7,10 +7,22 @@ mkdir -p "$app" "$out/ModuleCache"
 sources="$out/sources"
 mkdir -p "$sources"
 # Compile just these files, ignoring stale copies of the real recorder from previous runs.
-inputs=(Sources/Shared/*.swift Sources/ContextFlow/{Flow,Models,Statistics}.swift
+inputs=(Sources/Shared/*.swift Sources/Share/*.swift Sources/ContextFlow/{Flow,Models,Statistics}.swift
         Sources/iOS/Phone{AttachmentEditor,ContextFlow,Island,MarkdownEditor,QuickEntryEditor,MediaPreview,MemoView,RecordEditor,Profile,TodayActivity}.swift
         Sources/Today/TodayAttributes.swift)
 cp "${inputs[@]}" "$sources/"
+# Exercise the extension's actual composer without receiving or publishing a real share.
+cat >> "$sources/ShareViewController.swift" <<'SWIFT'
+extension ShareSession {
+    static func screenshotFixture() -> some View {
+        let session = ShareSession()
+        session.draft.filenames = ["截屏 2024-03-11 09.30.00.png"]
+        session.busy = false
+        session.ready = true
+        return ShareCompose(session: session)
+    }
+}
+SWIFT
 copied=()
 for input in "${inputs[@]}"; do copied+=("$sources/${input:t}"); done
 cat > "$app/Info.plist" <<PLIST

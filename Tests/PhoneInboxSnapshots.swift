@@ -299,6 +299,10 @@ struct PhoneInboxSnapshots: App {
     var body: some Scene {
         WindowGroup {
             PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
+                .sheet(isPresented: .constant(Self.scene == "screenshotShare")) {
+                    ShareSession.screenshotFixture()
+                        .presentationDetents([.medium, .large])
+                }
                 // Latch even a brief dismissal between two XCUI taps. A keyboard
                 // that has already reappeared would otherwise pass both checks.
                 .onReceive(NotificationCenter.default.publisher(for: UIResponder.keyboardDidShowNotification)) { _ in
