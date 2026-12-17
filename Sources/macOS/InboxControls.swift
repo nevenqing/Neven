@@ -58,13 +58,18 @@ struct InboxSearchField: NSViewRepresentable {
 
 struct InboxDeletionShortcut: NSViewRepresentable {
     let undo: () -> Bool
+    var handOffTask: (() -> Bool)? = nil
 
     func makeNSView(context: Context) -> Surface { Surface() }
-    func updateNSView(_ view: Surface, context: Context) { view.undo = undo }
+    func updateNSView(_ view: Surface, context: Context) {
+        view.undo = undo
+        view.handOffTask = handOffTask
+    }
     static func dismantleNSView(_ view: Surface, coordinator: ()) { view.stop() }
 
     final class Surface: NSView {
         var undo: (() -> Bool)?
+        var handOffTask: (() -> Bool)?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -73,17 +78,23 @@ struct InboxDeletionShortcut: NSViewRepresentable {
             guard window != nil else { return }
             monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
-                      window.attachedSheet == nil, event.charactersIgnoringModifiers?.lowercased() == "z",
-                      event.modifierFlags.intersection([.command, .option, .control, .shift]) == .command,
-                      (window.firstResponder as? NSTextView)?.isEditable != true
-                else { return event }
+                      window.attachedSheet == nil else { return event }
+                let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
+                let action: (() -> Bool)?
+                if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
+                    action = self.undo
+                } else if modifiers == [.command, .option], event.keyCode == 36 || event.keyCode == 76,
+                          !event.isARepeat, NSApp.modalWindow == nil, RecordMenuTracking.window == nil {
+                    action = self.handOffTask
+                } else { return event }
+                guard let action, (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
                 // Web content has its own editor/undo stack.
                 var view = window.firstResponder as? NSView
                 while let current = view {
                     if current is WebKit.WKWebView { return event }
                     view = current.superview
                 }
-                return self.undo?() == true ? nil : event
+                return action() ? nil : event
             }
         }
 

@@ -9,7 +9,7 @@ struct IdeaSortFailure: LocalizedError {
 enum WorkspaceCodex {
     static let model = "gpt-6.2-sol"
 
-    private static func executable() throws -> URL {
+    static func executable() throws -> URL {
         let manager = FileManager.default
         let bundlePaths = ["/Applications", manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
         let candidates = bundlePaths.map {

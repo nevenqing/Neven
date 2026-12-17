@@ -54,6 +54,7 @@ struct RecordEditorToolbar<Metadata: View>: View {
     var compact = false
     var busy = false
     var originalInput: String? = nil
+    var handOffTask: ((_ configure: Bool) -> Void)? = nil
     let format: (TaskMarkdownEditingSession.Format) -> Void
     let attach: () -> Void
     let convert: (CaptureCategory) -> Void
@@ -134,6 +135,13 @@ struct RecordEditorToolbar<Metadata: View>: View {
 
     private var moreMenu: some View {
         Menu {
+            if category == .task, let handOffTask {
+                Button("交给 Codex", systemImage: "terminal") { handOffTask(false) }
+                    .accessibilityIdentifier("recordEditorCodex")
+                Button("Codex 选项…", systemImage: "slider.horizontal.3") { handOffTask(true) }
+                    .accessibilityIdentifier("recordEditorCodexOptions")
+                Divider()
+            }
             if let originalInput {
                 Button("复制原始输入", systemImage: "doc.on.doc") {
                     NSPasteboard.general.clearContents()

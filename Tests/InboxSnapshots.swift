@@ -496,7 +496,119 @@ enum InboxSnapshots {
         print("PASS local date filters, daylight saving transitions and month/year grouping")
     }
 
+    // Exercise the production sheet and handoff with a local protocol fixture.
+    // Never contact a real Codex process or launch the desktop app from snapshots.
+    static func codexHandoff() async throws {
+        let root = temp.appendingPathComponent("codex")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let suite = "Neven.CodexTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Tests/CodexTaskProtocol.py")
+        let client = CodexTaskClient(executable: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: ["-B", script.path], environment: ["NEVEN_TEST_DIR": root.path,
+                "HOME": root.path, "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin"])
+        var opened = [URL]()
+        func newHandoff() -> CodexTaskHandoff {
+            CodexTaskHandoff(defaults: defaults, client: client) { opened.append($0); return true }
+        }
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let models = InboxClassificationStore(directory: root)
+        let first = store.add("检查任务列表的滚动性能", kindOverride: .task)!
+        let next = store.add("复测分类切换", kindOverride: .task)!
+        let topic = models.addTopic("产品研发", to: "task.topics", in: .task, assigning: first)!
+        let handoff = newHandoff()
+        handoff.send(first, classifications: models)
+        let request = handoff.request!
+        precondition(request.topic == topic && request.prior == nil)
+        let sheet = CodexDestinationSheet(request: request, client: client, forget: { handoff.forget(request) }) {
+            handoff.confirm(request, store: store, classifications: models, destination: $0, files: $1, remember: $2)
+        }
+        let host = NSHostingView(rootView: sheet.background(Color(nsColor: .windowBackgroundColor))
+            .environment(\.colorScheme, .light))
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(.init(x: -15000, y: -15000))
+        window.orderBack(nil)
+        defer { window.close() }
+        let choices = try await Task.detached { try client.choices(search: "") }.value
+        precondition(choices.count == 1 && choices[0].title == "任务测试")
+        let target = choices[0]
+        try await Task.sleep(for: .milliseconds(650))
+        func click(_ x: CGFloat, _ y: CGFloat) async throws {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                let event = NSEvent.mouseEvent(with: kind, location: .init(x: x, y: y), modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!
+                window.sendEvent(event)
+                try await Task.sleep(for: .milliseconds(60))
+            }
+        }
+        try await click(58, host.bounds.height - 177)
+        try writeSnapshot(host, name: "codex-destination")
+        func confirm(_ sender: CodexTaskHandoff, _ action: CodexTaskRequest, _ destination: CodexDestination) {
+            sender.confirm(action, store: store, classifications: models, destination: destination, files: [], remember: true)
+        }
+        func waitUntil(_ done: () -> Bool) async throws {
+            let limit = ContinuousClock.now + .seconds(6)
+            while !done() {
+                guard ContinuousClock.now < limit else { throw CocoaError(.validationMissingMandatoryProperty) }
+                try await Task.sleep(for: .milliseconds(25))
+            }
+        }
+        try await click(host.bounds.width - 55, 34)
+        precondition(handoff.request == nil)
+        confirm(handoff, request, target)
+        handoff.send(first, classifications: models)
+        try await waitUntil { handoff.receipts[first.id]?.phase == .queued }
+        let restored = newHandoff()
+        let before = opened.count
+        restored.send(first, classifications: models)
+        precondition(opened.count == before + 1 && opened.last == target.threadURL)
+        restored.send(next, classifications: models)
+        let unbound = restored.request!
+        precondition(unbound.topic == nil && unbound.prior == nil)
+        precondition(models.move(next, to: topic))
+        confirm(restored, unbound, target)
+        precondition(restored.errorMessage != nil && restored.receipts[next.id] == nil)
+        restored.errorMessage = nil
+        restored.send(next, classifications: models)
+        restored.send(next, classifications: models)
+        precondition(restored.request == nil)
+        try await waitUntil { restored.receipts[next.id]?.phase == .queued }
+        try "completed".write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+        await restored.refresh()
+        precondition(restored.receipts.count == 2 && restored.receipts.values.allSatisfy { $0.phase == .review })
+        precondition(store.records.allSatisfy { !$0.completed })
+        restored.send(next, classifications: models, configure: true)
+        precondition(restored.request?.prior == target)
+        restored.forget(restored.request!)
+        let item = store.add("检查 C++ 任务", kindOverride: .task)!
+        precondition(models.move(item, to: topic))
+        var unsaved = item
+        unsaved.taskMarkdown = "尚未保存的备注"
+        restored.send(unsaved, classifications: models)
+        let stale = restored.request!
+        precondition(stale.prior == nil)
+        confirm(restored, stale, target)
+        precondition(restored.errorMessage != nil && restored.receipts[item.id] == nil)
+        restored.errorMessage = nil
+        restored.send(item, classifications: models)
+        let draft = CodexDestination(threadID: nil, title: "新对话", directory: root.path)
+        confirm(restored, restored.request!, draft)
+        try await waitUntil { opened.last?.host == "new" }
+        let prompt = URLComponents(url: opened.last!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "prompt" }
+        precondition(prompt?.value == item.taskDisplayTitle && restored.receipts[item.id] == nil)
+        let log = try Data(contentsOf: root.appendingPathComponent("deliveries.jsonl"))
+        precondition(log.split(separator: 10).count == 2)
+        print("PASS isolated Codex picker, routing, duplicate suppression, stale changes, draft and manual task completion")
+    }
+
     static func snapshot() async throws {
+        try await codexHandoff()
         calendarFilters()
         try await inlineDrafts()
         try imageCopy()

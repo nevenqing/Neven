@@ -100,6 +100,7 @@ struct InboxDetailPane: View {
     let webpageTitle: String?
     let audioTranscriptionStatus: AutomaticAudioTranscription.Status?
     let retryAudioTranscription: () -> Void
+    let handOffTask: ((_ configure: Bool) -> Void)?
     let close: () -> Void
     @EnvironmentObject private var detailSession: InboxDetailSession
     @State private var ownerID = UUID()
@@ -135,7 +136,8 @@ struct InboxDetailPane: View {
     init(record: Capture, store: CaptureStore, toggleCompletion: @escaping (UUID) -> Void,
          isCompact: Bool = false, focusOnOpen: Bool = false, webpageTitle: String? = nil,
          audioTranscriptionStatus: AutomaticAudioTranscription.Status? = nil,
-         retryAudioTranscription: @escaping () -> Void = {}, close: @escaping () -> Void) {
+         retryAudioTranscription: @escaping () -> Void = {}, handOffTask: ((_ configure: Bool) -> Void)? = nil,
+         close: @escaping () -> Void) {
         self.record = record
         self.focusOnOpen = focusOnOpen
         _editingWebRemark = State(initialValue: focusOnOpen && record.category == .collection)
@@ -145,6 +147,7 @@ struct InboxDetailPane: View {
         self.webpageTitle = webpageTitle
         self.audioTranscriptionStatus = audioTranscriptionStatus
         self.retryAudioTranscription = retryAudioTranscription
+        self.handOffTask = handOffTask
         self.close = close
         _draft = State(initialValue: record)
         _lastSavedRecord = State(initialValue: record)
@@ -207,6 +210,7 @@ struct InboxDetailPane: View {
         return VStack(alignment: .leading, spacing: 0) {
             RecordEditorToolbar(category: draft.category, compact: isCompact, busy: saving || selectingAttachments,
                                 originalInput: draft.kind == .task ? draft.originalTaskInput : nil,
+                                handOffTask: handOffTask,
                                 format: applyFormat, attach: chooseAttachments, convert: { target in
                 pendingCategory = target
                 flush { _ in }

@@ -24,12 +24,38 @@ private struct InboxHoverRow<Content: View>: View {
     }
 }
 
+// Use the existing selection-dot gutter. Keeping the button outside the
+// draggable label preserves both the title's width and the row's hit area.
+private struct InboxRowAccessory: View {
+    let selected: Bool
+    let send: (() -> Void)?
+
+    var body: some View {
+        if let send {
+            Button(action: send) {
+                Image(systemName: "terminal")
+                    .font(.system(size: 14, weight: .medium))
+                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
+                    .frame(width: 22, height: 26)
+            }
+            .buttonStyle(WorkspaceControlStyle())
+            .help("交给 Codex（选中任务后按 ⌥⌘↩）")
+            .accessibilityLabel("交给 Codex")
+            .accessibilityIdentifier("taskRowCodex")
+        } else if selected {
+            Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
+                .padding(.trailing, 9).allowsHitTesting(false).accessibilityHidden(true)
+        }
+    }
+}
+
 // Changing the selected ID need only invalidate the background and accessibility
 // traits, not rebuild every realized row's controls.
 private struct RecordSelectionStyle: ViewModifier {
     let id: UUID
     @ObservedObject var highlights: InboxRowHighlights
     let hovered: Bool
+    let send: (() -> Void)?
 
     func body(content: Content) -> some View {
         let selected = highlights.ids.contains(id)
@@ -38,8 +64,7 @@ private struct RecordSelectionStyle: ViewModifier {
             .padding(.trailing, 10)
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
             .overlay(alignment: .trailing) {
-                if selected { Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
-                    .padding(.trailing, 9).allowsHitTesting(false).accessibilityHidden(true) }
+                InboxRowAccessory(selected: selected, send: send)
             }
             .overlay(alignment: .bottom) {
                 if !selected && !hovered {
@@ -88,6 +113,8 @@ private extension Capture {
     var inboxRowIdentity: InboxRecordRowIdentity {
         .init(id: id, category: category, archive: category == .task ? archivedTaskStatus : nil)
     }
+
+    var canHandOffTask: Bool { category == .task && !completed && archivedTaskStatus == nil }
 }
 
 // Per window. Hovering, resizing and dragging must not rescan the library.
@@ -302,6 +329,7 @@ struct InboxView: View {
     @StateObject private var rowHighlights = InboxRowHighlights()
     @StateObject private var listCache = InboxListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
+    @StateObject private var codexTasks = CodexTaskHandoff()
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @SceneStorage("journal.selectedDay") private var journalDay = ""
     @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
@@ -558,7 +586,10 @@ struct InboxView: View {
         }
         .ignoresSafeArea(.container, edges: .top)
         .background {
-            if !showingJournal { InboxDeletionShortcut(undo: undoLastChange).frame(width: 0, height: 0) }
+            if !showingJournal {
+                InboxDeletionShortcut(undo: undoLastChange, handOffTask: handOffSelectedTask)
+                    .frame(width: 0, height: 0)
+            }
         }
         .task(id: classifications.undoDeletion?.id) {
             guard let notice = classifications.undoDeletion else { return }
@@ -717,6 +748,9 @@ struct InboxView: View {
 
     var body: some View {
         workspaceWithSelection
+        .codexTaskHandoff(codexTasks, store: store, classifications: classifications) { id in
+            listIndex.record(id)?.canHandOffTask == true
+        }
         .disabled(showingContextFlow)
         .accessibilityHidden(showingContextFlow)
         .overlay {
@@ -1154,13 +1188,25 @@ struct InboxView: View {
             }
         }
         let summary = searching ? searchExcerpt(record, primary: preview.title) ?? preview.summary : preview.summary
-        return Button { activateRecord(record, modifiers: NSEvent.modifierFlags) } label: {
-            InboxHoverRow { hovered in
-                memoRow(title: preview.title, date: record.createdAt, summary: summary, folder: folder,
-                        selected: selected, hovered: hovered)
+        return InboxHoverRow { hovered in
+            VStack(alignment: .leading, spacing: 0) {
+                Button { activateRecord(record, modifiers: NSEvent.modifierFlags) } label: {
+                    memoRow(title: preview.title, date: record.createdAt, summary: summary, folder: folder,
+                            selected: selected)
+                }
+                .buttonStyle(.plain)
+                // Global search from the notes module also includes tasks.
+                if record.canHandOffTask {
+                    CodexTaskStatusLine(handoff: codexTasks, record: record)
+                        .padding(.leading, 12)
+                }
+            }
+            .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
+            .overlay(alignment: .trailing) {
+                InboxRowAccessory(selected: selected, send: handOffButton(record, hovered: hovered))
+                    .padding(.trailing, 2)
             }
         }
-        .buttonStyle(.plain)
         .overlay(alignment: .bottom) {
             if separator {
                 Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
@@ -1249,7 +1295,7 @@ struct InboxView: View {
         }
     }
 
-    private func memoRow(title: String, date: Date, summary: String?, folder: String?, selected: Bool, hovered: Bool = false) -> some View {
+    private func memoRow(title: String, date: Date, summary: String?, folder: String?, selected: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(InboxSearchMatch.highlight(title, terms: searchTerms))
                 .font(.system(size: 14, weight: selected ? .semibold : .medium)).lineLimit(1)
@@ -1267,11 +1313,6 @@ struct InboxView: View {
         }
         .padding(.leading, 12).padding(.trailing, 26).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
-        .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
-        .overlay(alignment: .trailing) {
-            if selected { Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
-                .padding(.trailing, 11).allowsHitTesting(false).accessibilityHidden(true) }
-        }
         .contentShape(Rectangle())
     }
 
@@ -1363,7 +1404,8 @@ struct InboxView: View {
                                     focusOnOpen: continueEditingID == record.id,
                                     webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
                                     audioTranscriptionStatus: audioTranscription.status(for: record),
-                                    retryAudioTranscription: { audioTranscription.retry(record.id) }, close: close)
+                                    retryAudioTranscription: { audioTranscription.retry(record.id) },
+                                    handOffTask: handOffAction(record), close: close)
                 }
             }
             .environmentObject(detailSession)
@@ -1425,7 +1467,11 @@ struct InboxView: View {
             .accessibilityLabel(action)
             .accessibilityValue(current?.name ?? "")
             .help(action)
-            Spacer(minLength: 48)
+            Spacer(minLength: 8)
+            if record.canHandOffTask {
+                CodexTaskStatusLine(handoff: codexTasks, record: record)
+                    .padding(.top, 6)
+            }
         }
         .font(.system(size: 12))
         .padding(.horizontal, 18).frame(height: 40)
@@ -2525,8 +2571,18 @@ struct InboxView: View {
         ForEach(records) { grouped in
             let record = completionMotion.placement.displayed(grouped)
             InboxHoverRow { hovered in
-                captureRow(record, group: group, hovered: hovered)
-                    .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered))
+                VStack(alignment: .leading, spacing: 0) {
+                    captureRow(record, group: group, hovered: hovered)
+                    if record.canHandOffTask {
+                        CodexTaskStatusLine(handoff: codexTasks, record: record)
+                            .padding(.leading, RecordListInset.glyph + RecordListInset.glyphSpacing)
+                    }
+                }
+                .padding(.horizontal, RecordListInset.insideRow)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
+                .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered,
+                                               send: handOffButton(record, hovered: hovered)))
             }
                 .background {
                     GeometryReader { geometry in
@@ -2650,9 +2706,6 @@ struct InboxView: View {
                 }
             }
         }
-        .padding(.horizontal, RecordListInset.insideRow)
-        .frame(maxWidth: .infinity, alignment: .leading)
-        .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
     }
 
     @ViewBuilder
@@ -2696,8 +2749,42 @@ struct InboxView: View {
         return value.isEmpty || value == title ? nil : value
     }
 
+    private func handOffSelectedTask() -> Bool {
+        guard !showingContextFlow, !showingJournal, !showingTrash, !showingCalendar, !showingAI,
+              !categoriesOpen, inlineScope == nil, insightRequest == nil, recordDrag == nil,
+              detailSession.feedback.target == nil,
+              let id = searching ? (selectedResult ?? selectedID) : selectedID,
+              resultIDs.contains(id), let record = listIndex.record(id),
+              let send = handOffAction(record) else { return false }
+        send(false)
+        return true
+    }
+
+    private func handOffButton(_ record: Capture, hovered: Bool) -> (() -> Void)? {
+        guard hovered, recordDrag == nil, let send = handOffAction(record) else { return nil }
+        return { send(false) }
+    }
+
+    private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
+        guard record.canHandOffTask else { return nil }
+        // The menu can outlive the row. Read back the committed task after both
+        // the title and the Markdown editor have saved, including remote edits.
+        return { [id = record.id] configure in
+            detailSession.flushRecord(id) { saved in
+                guard saved, let latest = store.records.first(where: { $0.id == id }),
+                      latest.canHandOffTask else { return }
+                codexTasks.send(latest, classifications: classifications, configure: configure)
+            }
+        }
+    }
+
     private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
-        [classifications.recordMenu(for: record),
+        var actions: [RecordMenuAction] = []
+        if let send = handOffAction(record) {
+            actions.append(RecordMenuAction("交给 Codex", symbol: "terminal") { send(false) })
+            actions.append(RecordMenuAction("Codex 选项…", symbol: "slider.horizontal.3") { send(true) })
+        }
+        return actions + [classifications.recordMenu(for: record),
          RecordMenuAction("更改类型", children: CaptureCategory.filingDestinations.map { category in
              RecordMenuAction(category.label, image: category.moduleGlyph.menuImage()) {
                  let change = { _ = store.setCategory(category, for: record.id) }
