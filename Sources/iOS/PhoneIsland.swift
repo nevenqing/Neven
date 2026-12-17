@@ -111,24 +111,12 @@ private final class PhoneTransientIsland {
 
 /// A short label on the existing AI button. Work starts only on tap.
 enum PhoneInsightCue {
-    static func label(_ request: ContextInsightRequest) -> String? {
-        if request.category == nil { return request.days.values.contains(where: { !$0.isEmpty }) ? "回顾日记" : nil }
-        guard !request.records.isEmpty else { return nil }
+    static func label(_ request: ContextInsightRequest) -> String {
         switch request.mode {
-        case .organize: return "帮我整理"
-        case .priority: return request.title.contains("逾期") ? "重新排序" : "排优先级"
-        case .recap: return request.title.contains("7 天") ? "回顾本周" : "回顾重点"
-        case .knowledge: return request.category == .collection ? "提炼精华" : "梳理要点"
-        }
-    }
-
-    @MainActor final class History {
-        private var shown: [String: Date] = [:]
-        func take(_ key: String, now: Date = Date()) -> Bool {
-            shown = shown.filter { now.timeIntervalSince($0.value) < 60 }
-            guard shown[key] == nil else { return false }
-            shown[key] = now
-            return true
+        case .organize: return "智能整理"
+        case .priority: return "排优先级"
+        case .recap: return request.category == .task ? "回顾进展" : "回顾重点"
+        case .knowledge: return request.category == .collection ? "提炼要点" : "梳理关联"
         }
     }
 }

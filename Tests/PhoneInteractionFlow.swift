@@ -183,7 +183,8 @@ import XCTest
     hint.name = "island-inline-hint"
     hint.lifetime = .keepAlways
     add(hint)
-    XCTAssertTrue(star.wait(for: \.label, toEqual: "Neven AI", timeout: 4))
+    Thread.sleep(forTimeInterval: 2.5)
+    XCTAssertEqual(star.label, "Neven AI，排优先级")
     // Cover the old hint's delayed presentation as well as the initial frame.
     let overlays = app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier == 'phoneIslandHint' OR identifier == 'phoneIslandAction'")).firstMatch

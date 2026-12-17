@@ -88,10 +88,14 @@ struct PhoneInboxSnapshots: App {
         precondition(!PhoneTodayActivity.canCountDown(now, now: now))
         precondition(PhoneTodayActivity.canCountDown(now.addingTimeInterval(600), now: now))
         precondition(!PhoneTodayActivity.canCountDown(now.addingTimeInterval(8 * 3600), now: now))
-        let history = PhoneInsightCue.History()
-        precondition(history.take("a", now: now) && history.take("b", now: now))
-        precondition(!history.take("a", now: now.addingTimeInterval(59)))
-        precondition(history.take("a", now: now.addingTimeInterval(60)))
+        for (category, filter, expected) in [
+            (CaptureCategory.task, InboxSmartFilter.taskAll, "梳理关联"),
+            (.task, .taskToday, "排优先级"), (.idea, .ideaUnsorted, "智能整理"),
+            (.collection, .collectionAll, "提炼要点"), (.idea, .memoWeek, "回顾重点")
+        ] {
+            let request = ContextInsightRequest(title: "", category: category, filter: filter, records: [])
+            precondition(PhoneInsightCue.label(request) == expected)
+        }
 
         // Exercise the same guarded writes as lock-screen actions without requesting a live activity.
         let file = Self.documents.appendingPathComponent(UUID().uuidString).appendingPathComponent("commands.json")

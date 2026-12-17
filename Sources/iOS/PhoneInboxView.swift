@@ -79,7 +79,7 @@ private struct PhoneBrowseScope: Equatable {
         return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
     }
 
-    func insightRequest(records: [Capture], terms: [String], preview: Bool = false) -> ContextInsightRequest? {
+    func insightRequest(records: [Capture], terms: [String]) -> ContextInsightRequest? {
         guard let category = page.category else { return nil }
         let selected = item
         let smart = selected?.smart
@@ -90,8 +90,7 @@ private struct PhoneBrowseScope: Equatable {
             $0.archivedTaskStatus == nil && (smart != .taskAll || !$0.completed)
                 && matches($0, in: selected, dates: dates) && matchesSearch($0, terms: terms)
         }
-        // The toolbar only needs the action name and whether any record qualifies.
-        let scoped = preview ? eligible.first.map { [$0] } ?? [] : Array(eligible)
+        let scoped = Array(eligible)
         let name = displayTitle + (terms.isEmpty ? "" : " · 搜索结果")
         // Rank only the selected overdue items, never the entire Today list.
         return ContextInsightRequest(title: name, category: category, filter: filter == .taskOverdue ? .taskToday : filter, records: scoped)
@@ -269,7 +268,6 @@ struct PhoneInboxView: View {
     #endif
     @State private var showingProfile = false
     @State private var pendingToday = false
-    @State private var hintKey: String?
     @State private var filingNotice: FilingReceipt?
     @AppStorage("phone.workspace.moduleOrder") private var moduleOrder = ""
     @AppStorage("phone.workspace.page") private var lastPage = PhonePage.task.rawValue
@@ -456,19 +454,10 @@ struct PhoneInboxView: View {
             groupVisibility = [.today: true, .overdue: true]
             reveal = nil
             if let id = pendingClockID { path = [id]; pendingClockID = nil }
-            hintKey = nil
-        }
-        .onChange(of: scope.key + "/" + (scope.time?.rawValue ?? "")) { _, key in
-            hintKey = page.category != nil && !searching ? key : nil
         }
         .onChange(of: store.filingReceipts.mapValues(\.id)) { old, receipts in
             guard let category = insight?.category, insight?.mode == .organize, old[category] != receipts[category] else { return }
             filingNotice = store.filingReceipts[category]
-        }
-        .task(id: hintKey) {
-            guard let key = hintKey else { return }
-            do { try await Task.sleep(for: .seconds(UIAccessibility.isVoiceOverRunning ? 9 : 4)) } catch { return }
-            if hintKey == key { hintKey = nil }
         }
         .task(id: insight == nil ? filingNotice?.id : nil) {
             guard insight == nil, let id = filingNotice?.id else { return }
@@ -769,10 +758,8 @@ struct PhoneInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !searching && page.category != nil {
-                        PhoneInsightButton(cueKey: !searching && !showingCategories && canRouteToday ? hintKey : nil,
-                                           pageTitle: scope.displayTitle, cue: {
-                            scope.insightRequest(records: store.records, terms: terms, preview: true).flatMap(PhoneInsightCue.label)
-                        }) {
+                        PhoneInsightButton(caption: scope.insightRequest(records: [], terms: []).map(PhoneInsightCue.label),
+                                           pageTitle: scope.displayTitle) {
                             analyze(scope, terms: terms)
                         }
                     }
@@ -1018,7 +1005,6 @@ struct PhoneInboxView: View {
 
     private func analyze(_ scope: PhoneBrowseScope, terms: [String]) {
         searchFocused = false
-        hintKey = nil
         insight = scope.insightRequest(records: store.records, terms: terms)
     }
 
@@ -3460,51 +3446,27 @@ private struct PhoneNewEntry: View {
 }
 
 private struct PhoneInsightButton: View {
-    var cueKey: String?
+    var caption: String?
     var pageTitle = ""
-    var cue: () -> String? = { nil }
     let action: () -> Void
-    @State private var caption: String?
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @Environment(\.scenePhase) private var phase
-    @MainActor private static let history = PhoneInsightCue.History()
 
     var body: some View {
-        Button {
-            caption = nil
-            action()
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "sparkles")
-                    .symbolEffect(.bounce, options: .nonRepeating, value: !reduceMotion && caption != nil)
-                if let caption {
-                    Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
-                        .transition(reduceMotion ? .identity : .opacity.combined(with: .move(edge: .trailing)))
+        Button(action: action) {
+            ViewThatFits(in: .horizontal) {
+                if let caption, !typeSize.isAccessibilitySize, pageTitle.count <= 8 {
+                    HStack(spacing: 4) {
+                        Image(systemName: "sparkles").font(.body)
+                        Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
+                    }
+                    .fixedSize(horizontal: true, vertical: false)
                 }
+                Image(systemName: "sparkles")
             }
-            .fixedSize(horizontal: true, vertical: false)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.24), value: caption)
         }
         .tint(PhonePalette.accent)
         .accessibilityLabel(caption.map { "Neven AI，" + $0 } ?? "Neven AI")
         .accessibilityIdentifier("phoneContextInsight")
-        .task(id: phase == .active ? cueKey : nil) {
-            caption = nil
-            guard phase == .active, let key = cueKey, typeSize <= .xLarge else { return }
-            do { try await Task.sleep(for: .milliseconds(330)) } catch { return }
-            guard !Task.isCancelled, let label = cue() else { return }
-            let width = UIApplication.shared.connectedScenes.compactMap { scene -> CGFloat? in
-                guard scene.activationState == .foregroundActive else { return nil }
-                return (scene as? UIWindowScene)?.keyWindow?.bounds.width
-            }.first ?? 0
-            let titleWidth = (pageTitle as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .headline)]).width
-            let labelWidth = (label as NSString).size(withAttributes: [.font: UIFont.preferredFont(forTextStyle: .subheadline)]).width
-            guard titleWidth + labelWidth + 235 <= width, Self.history.take(key) else { return }
-            caption = label
-            do { try await Task.sleep(for: .seconds(2)) } catch { return }
-            caption = nil
-        }
     }
 }
 
@@ -3814,11 +3776,7 @@ private struct PhoneDiary: View {
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                PhoneInsightButton(cueKey: !drawer && !searching && detail == nil ?
-                    (["journal", calendarMode ? calendarTitle : range.rawValue] + filters).joined(separator: "/") : nil,
-                    pageTitle: range.rawValue, cue: {
-                        visible.contains(where: { days[$0]?.isEmpty == false }) ? "回顾日记" : nil
-                    }) { review(visible, days, title: calendarMode ? calendarTitle : range.rawValue) }
+                PhoneInsightButton(caption: "回顾日记", pageTitle: range.rawValue) { review(visible, days, title: calendarMode ? calendarTitle : range.rawValue) }
                     .disabled(visible.isEmpty)
                 Button {
                     searching = true
