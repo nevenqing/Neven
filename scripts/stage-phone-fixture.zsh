@@ -8,7 +8,7 @@ sources="$out/sources"
 mkdir -p "$sources"
 # Compile just these files, ignoring stale copies of the real recorder from previous runs.
 inputs=(Sources/Shared/*.swift Sources/ContextFlow/{Flow,Models,Statistics}.swift
-        Sources/iOS/Phone{AttachmentEditor,ContextFlow,Island,MarkdownEditor,QuickEntryEditor,MediaPreview,MemoView,RecordEditor,TodayActivity}.swift
+        Sources/iOS/Phone{AttachmentEditor,ContextFlow,Island,MarkdownEditor,QuickEntryEditor,MediaPreview,MemoView,RecordEditor,Profile,TodayActivity}.swift
         Sources/Today/TodayAttributes.swift)
 cp "${inputs[@]}" "$sources/"
 copied=()

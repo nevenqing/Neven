@@ -117,7 +117,8 @@ struct FlowStatistics: Sendable, Equatable {
 
     #endif
     static func captures(_ records: [Capture], _ clipboardIDs: Set<UUID>, _ deletions: [CaptureDeletion],
-                         _ now: Date = .now, _ calendar: Calendar = .current) -> Self {
+                         _ now: Date = .now, _ calendar: Calendar = .current,
+                         onRecentCapture: ((Date) -> Void)? = nil) -> Self {
         var result = Self()
         let today = calendar.startOfDay(for: now)
         let week = calendar.date(byAdding: .day, value: -6, to: today) ?? today
@@ -128,6 +129,7 @@ struct FlowStatistics: Sendable, Equatable {
             if origin?.source == "internal" || origin?.source == "import" {
                 for p in first...3 { result.excluded[p] += 1 }
             } else if let origin, supported.contains(origin) {
+                if first <= 1 { onRecentCapture?(date) }
                 result.series[origin, default: Series()].add(date: date, text: label(), startingAt: first)
                 for p in first...3 { result.totals[p] += 1 }
             } else {
@@ -166,6 +168,7 @@ struct FlowStatistics: Sendable, Equatable {
             guard let event = deletion.collection, event.date <= now, supported.contains(event.origin),
                   visited.insert(deletion.id).inserted else { continue }
             let first = event.date >= today ? 0 : event.date >= week ? 1 : event.date >= month ? 2 : 3
+            if first <= 1 { onRecentCapture?(event.date) }
             for p in first...3 {
                 result.series[event.origin, default: Series()].amounts[p] += 1
                 result.totals[p] += 1

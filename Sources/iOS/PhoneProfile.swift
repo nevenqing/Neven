@@ -1,0 +1,418 @@
+import ImageIO
+import PhotosUI
+import SwiftUI
+
+// Display identity belongs to this installation, outside the shared capture library.
+@MainActor
+private final class PhoneLocalProfile: ObservableObject {
+    static let shared = PhoneLocalProfile()
+    private static let key = "phone.profile.v1"
+
+    struct Details: Codable, Equatable {
+        var nickname = "Neven"
+        var portrait: Data?
+    }
+
+    @Published private(set) var details: Details
+    private(set) var image: UIImage?
+
+    private init() {
+        let saved = UserDefaults.standard.data(forKey: Self.key)
+            .flatMap { try? PropertyListDecoder().decode(Details.self, from: $0) } ?? Details()
+        details = saved
+        image = saved.portrait.flatMap { UIImage(data: $0) }
+    }
+
+    func save(_ value: Details) throws {
+        let data = try PropertyListEncoder().encode(value)
+        UserDefaults.standard.set(data, forKey: Self.key)
+        image = value.portrait.flatMap { UIImage(data: $0) }
+        details = value
+    }
+
+    // Only retain a small, oriented square. Never persist the original photo or its metadata.
+    nonisolated static func thumbnail(_ bytes: Data) throws -> Data {
+        let options: [CFString: Any] = [
+            kCGImageSourceCreateThumbnailFromImageAlways: true,
+            kCGImageSourceCreateThumbnailWithTransform: true,
+            kCGImageSourceThumbnailMaxPixelSize: 768
+        ]
+        guard let source = CGImageSourceCreateWithData(bytes as CFData, nil),
+              let image = CGImageSourceCreateThumbnailAtIndex(source, 0, options as CFDictionary) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let edge = 288
+        guard let context = CGContext(data: nil, width: edge, height: edge, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpaceCreateDeviceRGB(),
+                                      bitmapInfo: CGImageAlphaInfo.noneSkipLast.rawValue) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        let size = CGFloat(edge)
+        let scale = size / CGFloat(min(image.width, image.height))
+        let width = CGFloat(image.width) * scale, height = CGFloat(image.height) * scale
+        context.setFillColor(gray: 1, alpha: 1)
+        context.fill(CGRect(x: 0, y: 0, width: size, height: size))
+        context.interpolationQuality = .high
+        context.draw(image, in: CGRect(x: (size - width) / 2, y: (size - height) / 2, width: width, height: height))
+        guard let bitmap = context.makeImage(), let jpeg = UIImage(cgImage: bitmap).jpegData(compressionQuality: 0.86) else {
+            throw CocoaError(.fileReadCorruptFile)
+        }
+        return jpeg
+    }
+}
+
+private struct ProfilePortrait: View {
+    let name: String
+    let image: UIImage?
+    let size: CGFloat
+
+    var body: some View {
+        ZStack {
+            if let image {
+                Image(uiImage: image).resizable().scaledToFill()
+            } else {
+                Circle().fill(PhonePalette.action.gradient)
+                Text(String(name.first ?? "N").uppercased())
+                    .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
+                    .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5).padding(4)
+            }
+        }
+        .frame(width: size, height: size).clipShape(Circle())
+        .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
+        .accessibilityHidden(true)
+    }
+}
+
+private extension CaptureFolderSync {
+    var profileStatus: String {
+        switch state {
+        case .syncing: return "正在同步"
+        case .failed: return "同步失败"
+        case .finished(let date):
+            let time = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .shortened)
+            return "上次 " + time
+        case .ready: return folderName == nil ? "未设置" : "已开启"
+        }
+    }
+
+    var needsSyncSetup: Bool {
+        if case .failed = state { return true }
+        return folderName == nil
+    }
+}
+
+struct PhoneProfileHeader: View {
+    @ObservedObject var sync: CaptureFolderSync
+    let profile: () -> Void
+    let settings: () -> Void
+    @ObservedObject private var identity = PhoneLocalProfile.shared
+    @AccessibilityFocusState private var focused: Bool
+
+    var body: some View {
+        HStack(spacing: 10) {
+            Button(action: profile) {
+                HStack(spacing: 11) {
+                    ProfilePortrait(name: identity.details.nickname, image: identity.image, size: 36)
+                    Text(identity.details.nickname).font(.headline).lineLimit(1)
+                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        .foregroundStyle(PhonePalette.tertiaryText)
+                }
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .contentShape(Rectangle())
+            }
+            .foregroundStyle(PhonePalette.ink)
+            .accessibilityIdentifier("phoneProfile")
+            .accessibilityLabel(identity.details.nickname + "，个人中心")
+            .accessibilityFocused($focused)
+
+            Button {
+                if sync.needsSyncSetup { settings() } else { sync.syncNow() }
+            } label: {
+                Group {
+                    switch sync.state {
+                    case .syncing: ProgressView()
+                    case .failed: Image(systemName: "exclamationmark.icloud").foregroundStyle(PhonePalette.overdue)
+                    case .finished: Image(systemName: "checkmark.icloud")
+                    case .ready: Image(systemName: sync.folderName == nil ? "icloud" : "arrow.triangle.2.circlepath.icloud")
+                    }
+                }
+                .font(.title3).foregroundStyle(PhonePalette.icon)
+                .frame(width: 44, height: 44).contentShape(Circle())
+            }
+            .disabled(sync.state == .syncing)
+            .accessibilityIdentifier("phoneDrawerSync")
+            .accessibilityLabel(sync.needsSyncSetup ? "同步设置" : "立即同步")
+            .accessibilityValue(sync.profileStatus)
+        }
+        .buttonStyle(.plain)
+        .padding(.leading, 21).padding(.trailing, 13).padding(.top, 8).padding(.bottom, 6)
+        .onAppear { focused = true }
+    }
+}
+
+struct PhoneProfileSheet: View {
+    @ObservedObject var store: CaptureStore
+    @ObservedObject var sync: CaptureFolderSync
+    @ObservedObject var watch: PhoneWatchVoiceInbox
+    @ObservedObject var today: PhoneTodayActivity
+    @ObservedObject private var identity = PhoneLocalProfile.shared
+    @Environment(\.dismiss) private var dismiss
+    @State private var showingFlow = false
+    @State private var editing = false
+
+    var body: some View {
+        NavigationStack {
+            List {
+                Section {
+                    Button { editing = true } label: {
+                        VStack(spacing: 12) {
+                            ProfilePortrait(name: identity.details.nickname, image: identity.image, size: 80)
+                                .padding(3)
+                                .background(PhonePalette.surface, in: Circle())
+                            Text(identity.details.nickname)
+                                .font(.title2.weight(.semibold)).foregroundStyle(PhonePalette.ink)
+                                .lineLimit(2).multilineTextAlignment(.center)
+                                .overlay(alignment: .trailing) {
+                                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                                        .foregroundStyle(PhonePalette.tertiaryText).offset(x: 19)
+                                }
+                        }
+                        .padding(.horizontal, 32).padding(.bottom, 8)
+                        .frame(maxWidth: .infinity).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("编辑个人资料，" + identity.details.nickname)
+                    .accessibilityIdentifier("phoneProfileEdit")
+                    .listRowInsets(EdgeInsets())
+                    .listRowSeparator(.hidden)
+                    .listRowBackground(Color.clear)
+                }
+                Section {
+                    Button { showingFlow = true } label: {
+                        ProfileWeek(store: store)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("phoneHome")
+                }.listRowBackground(PhonePalette.surface)
+                Section {
+                    NavigationLink {
+                        PhoneTodaySettings(activity: today, records: store.records)
+                    } label: {
+                        row("今日灵动岛", symbol: "capsule", value: today.mode.rawValue)
+                    }.accessibilityIdentifier("phoneIslandSettings")
+                    NavigationLink {
+                        PhoneWatchVoiceList(inbox: watch)
+                    } label: {
+                        row("手表录音", symbol: "applewatch",
+                            value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "" : "\(watch.pendingItems.count) 条待处理")
+                    }.accessibilityIdentifier("phoneWatchVoice")
+                }.listRowBackground(PhonePalette.surface)
+                Section {
+                    NavigationLink {
+                        CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+                    } label: {
+                        row("同步", symbol: "icloud", value: sync.profileStatus)
+                    }.accessibilityIdentifier("phoneSync")
+                    NavigationLink {
+                        PhoneTrashView(store: store)
+                    } label: {
+                        row("最近删除", symbol: "trash", value: store.recentlyDeleted.isEmpty ? "" : "\(store.recentlyDeleted.count)")
+                    }.accessibilityIdentifier("phoneTrash")
+                }.listRowBackground(PhonePalette.surface)
+            }
+            .listStyle(.insetGrouped)
+            .contentMargins(.top, 0, for: .scrollContent)
+            .listSectionSpacing(16)
+            .navigationDestination(isPresented: $editing) {
+                PhoneProfileEditor(details: identity.details)
+            }
+            .scrollContentBackground(.hidden)
+            .background(PhonePalette.canvas)
+            .navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .cancellationAction) {
+                    Button("关闭", systemImage: "xmark") { dismiss() }
+                        .tint(PhonePalette.ink)
+                        .accessibilityIdentifier("phoneProfileClose")
+                }
+            }
+        }
+        .tint(PhonePalette.accent)
+        .fullScreenCover(isPresented: $showingFlow) { PhoneContextFlow(store: store) }
+    }
+
+    private func row(_ title: String, symbol: String, value: String) -> some View {
+        LabeledContent {
+            if !value.isEmpty { Text(value).font(.subheadline).foregroundStyle(PhonePalette.secondaryText) }
+        } label: {
+            Label {
+                Text(title).foregroundStyle(PhonePalette.ink)
+            } icon: {
+                Image(systemName: symbol).foregroundStyle(PhonePalette.icon)
+            }
+        }
+        .frame(minHeight: 32)
+    }
+}
+
+private struct ProfileWeek: View {
+    @ObservedObject var store: CaptureStore
+    @Environment(\.calendar) private var calendar
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var days = [Int]()
+    @State private var date = Date()
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 14) {
+            HStack(spacing: 8) {
+                Image(uiImage: PhoneContextFlow.menuMark).renderingMode(.original).accessibilityHidden(true)
+                Text(flowTitle).font(.headline)
+                Spacer()
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+            }
+            let layout = typeSize.isAccessibilitySize
+                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
+                : AnyLayout(HStackLayout(alignment: .bottom, spacing: 16))
+            layout {
+                VStack(alignment: .leading, spacing: 4) {
+                    Text("近 7 天收集").font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
+                    HStack(alignment: .firstTextBaseline, spacing: 5) {
+                        Text(days.isEmpty ? "–" : days.reduce(0, +).formatted())
+                            .font(.title.bold()).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
+                        Text("条").font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
+                    }
+                }
+                .frame(maxWidth: .infinity, alignment: .leading)
+                weeklyChart
+            }
+        }
+        .foregroundStyle(PhonePalette.ink)
+        .padding(.vertical, 5).contentShape(Rectangle())
+        .accessibilityElement(children: .combine)
+        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in date = Date() }
+        .task(id: "\(store.recordsRevision)-\(calendar.startOfDay(for: date))") {
+            let records = store.records, deleted = store.collectionDeletions
+            let result = await Task.detached(priority: .userInitiated) { [calendar] in
+                let now = Date()
+                let today = calendar.startOfDay(for: now)
+                var totals = Array(repeating: 0, count: 7)
+                // Include exactly the events recognized by 我的点滴, including retained receipts.
+                _ = FlowStatistics.captures(records, [], deleted, now, calendar) { stamp in
+                    if let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: stamp), to: today).day,
+                       (0...6).contains(offset) { totals[6 - offset] += 1 }
+                }
+                return totals
+            }.value
+            if !Task.isCancelled { days = result }
+        }
+    }
+
+    private var weeklyChart: some View {
+        let maximum = max(1, days.max() ?? 1)
+        return HStack(alignment: .bottom, spacing: 4) {
+            ForEach(0..<7, id: \.self) { i in
+                let amount = days.indices.contains(i) ? days[i] : 0
+                let day = calendar.date(byAdding: .day, value: i - 6, to: date) ?? date
+                let label = ["日","一","二","三","四","五","六"][calendar.component(.weekday, from: day) - 1]
+                VStack(spacing: 6) {
+                    Capsule(style: .continuous)
+                        .fill(amount == 0 ? PhonePalette.line : PhonePalette.action.opacity(i == 6 ? 1 : 0.55))
+                        .frame(width: 9, height: max(3, 38 * CGFloat(amount) / CGFloat(maximum)))
+                    Text(i == 6 ? "今" : label)
+                        .font(.caption.weight(i == 6 ? .semibold : .regular))
+                        .foregroundStyle(i == 6 ? PhonePalette.accent : PhonePalette.secondaryText)
+                }
+                .frame(maxWidth: .infinity)
+            }
+        }
+        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 166)
+        .accessibilityHidden(true)
+    }
+}
+
+private struct PhoneProfileEditor: View {
+    @Environment(\.dismiss) private var dismiss
+    @State var details: PhoneLocalProfile.Details
+    @State private var selection: PhotosPickerItem?
+    @State private var loading = false
+    @State private var error: String?
+    private var name: String { details.nickname.trimmingCharacters(in: .whitespacesAndNewlines) }
+    private var valid: Bool { !loading && !name.isEmpty && name.count <= 32 }
+
+    var body: some View {
+        Form {
+            Section {
+                PhotosPicker(selection: $selection, matching: .images) {
+                    HStack {
+                        Text("头像").foregroundStyle(PhonePalette.ink)
+                        Spacer()
+                        if loading { ProgressView() }
+                        ProfilePortrait(name: name, image: details.portrait.flatMap { UIImage(data: $0) }, size: 44)
+                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    }
+                    .contentShape(Rectangle())
+                }
+                .accessibilityLabel("从照片中选择头像")
+                .accessibilityIdentifier("phonePickPortrait")
+                if details.portrait != nil {
+                    Button("移除头像", role: .destructive) { details.portrait = nil }
+                        .disabled(loading)
+                }
+                LabeledContent("昵称") {
+                    TextField("输入昵称", text: $details.nickname)
+                        .textInputAutocapitalization(.never).autocorrectionDisabled()
+                        .multilineTextAlignment(.trailing)
+                        .submitLabel(.done)
+                        .onSubmit(save)
+                        .accessibilityIdentifier("phoneNickname")
+                }
+            } footer: {
+                if name.isEmpty || name.count > 32 {
+                    Text("昵称请填写 1 至 32 个字。").foregroundStyle(PhonePalette.overdue)
+                } else {
+                    Text("头像和昵称仅保存在这台 iPhone 上。")
+                }
+            }
+            .listRowBackground(PhonePalette.surface)
+        }
+        .scrollContentBackground(.hidden).background(PhonePalette.canvas)
+        .navigationTitle("个人资料").navigationBarTitleDisplayMode(.inline)
+        .toolbar {
+            ToolbarItem(placement: .confirmationAction) {
+                Button("完成", systemImage: "checkmark", action: save)
+                    .disabled(!valid).accessibilityIdentifier("phoneProfileSave")
+            }
+        }
+        .interactiveDismissDisabled(loading || details != PhoneLocalProfile.shared.details)
+        .task(id: selection) {
+            guard let selection else { return }
+            loading = true
+            defer {
+                if !Task.isCancelled { loading = false; self.selection = nil }
+            }
+            do {
+                guard let data = try await selection.loadTransferable(type: Data.self) else {
+                    throw CocoaError(.fileReadCorruptFile)
+                }
+                try Task.checkCancellation()
+                let jpeg = try await Task.detached { try PhoneLocalProfile.thumbnail(data) }.value
+                try Task.checkCancellation()
+                details.portrait = jpeg
+            } catch {
+                if !Task.isCancelled { self.error = "无法读取这张照片，请重新选择。" }
+            }
+        }
+        .alert("个人资料", isPresented: Binding(get: { error != nil }, set: { if !$0 { error = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(error ?? "") }
+    }
+
+    private func save() {
+        guard valid else { return }
+        details.nickname = name
+        do {
+            try PhoneLocalProfile.shared.save(details)
+            dismiss()
+        } catch { self.error = "未能保存个人资料，请重试。" }
+    }
+}

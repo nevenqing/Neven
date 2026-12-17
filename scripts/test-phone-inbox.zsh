@@ -5,7 +5,7 @@ device=${1:?Pass a dedicated iPhone simulator UDID}
 shift
 scenes=("$@")
 if (( ! ${#scenes} )); then
-    scenes=(today tasks notes collection drawer new detail memo schedule large hold tip)
+    scenes=(today tasks notes collection drawer profile new detail memo schedule large hold tip)
 fi
 styles=(${=${SNAPSHOT_STYLES:-light dark}})
 out=${SNAPSHOT_OUT:-build/phone-ui}
@@ -14,6 +14,9 @@ xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -j 6 -D PH
     -target "$(uname -m)-apple-ios17.0-simulator" -module-cache-path "$out/ModuleCache" \
     "${copied[@]}" \
     "$out/PhoneInboxView.swift" "$out/PhoneWatchVoiceInbox.swift" -o "$app/InboxSnapshots"
+# SwiftUI resolves named module glyphs from the compiled catalog on recent iOS.
+xcrun --sdk iphonesimulator actool --platform iphonesimulator --minimum-deployment-target 17.0 \
+    --target-device iphone --compile "$app" iOS/NevenSymbols.xcassets iOS/Assets.xcassets
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 trap 'xcrun simctl uninstall "$device" "$bundle"' EXIT
@@ -56,14 +59,19 @@ PY
 for style in "${styles[@]}"; do
     for scene in "${scenes[@]}"; do
         case "$scene" in
-            (journal|journalCalendar|journalDetail|journalDrawer|journalFilter|journalComposer|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
+            (journal|journalCalendar|journalDetail|journalDrawer|journalFilter|journalComposer|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
         if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
             rm -f "$reports/demo.play" "$reports/demo.done"
         fi
+        # A sheet can receive its size category directly from UIKit.
+        size_args=()
+        if [[ "$scene" == profileLarge ]]; then
+            size_args=(-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityM)
+        fi
         SIMCTL_CHILD_SNAPSHOT_SCENE="$scene" SIMCTL_CHILD_SNAPSHOT_STYLE="$style" \
-            xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN
+            xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN "${size_args[@]}"
         repeat 400; do
             [[ -f "$reports/$scene.ready" ]] && break
             sleep 0.1

@@ -3,7 +3,7 @@ import OSLog
 import SwiftUI
 
 /// No in-window presentation. These commands remain available from the
-/// existing More menu even if the user dismisses or disables Live Activities.
+/// list title menu even if the user dismisses or disables Live Activities.
 @MainActor
 struct PhoneIslandNotice {
     struct Action {

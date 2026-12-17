@@ -267,7 +267,7 @@ struct PhoneInboxView: View {
     #if NEVEN_PHONE
     @ObservedObject private var commands = PhoneEntryCommands.shared
     #endif
-    @State private var showingToday = false
+    @State private var showingProfile = false
     @State private var pendingToday = false
     @State private var hintKey: String?
     @State private var filingNotice: FilingReceipt?
@@ -307,10 +307,7 @@ struct PhoneInboxView: View {
     @State private var groupVisibility: [PhoneListGroup: Bool] = [:]
     @State private var path: [UUID] = []
     @State private var showingCategories = false
-    @State private var showingTrash = false
     @State private var showingSync = false
-    @State private var showingWatchVoice = false
-    @State private var showingHome = false
     @State private var insight: ContextInsightRequest?
     @State private var showingPhoneVoice = false
     @State private var voiceHoldStart: ContinuousClock.Instant?
@@ -405,8 +402,8 @@ struct PhoneInboxView: View {
         // Drive the single system activity from the persistent workspace.
         .background { listIsland }
         .modifier(PhoneTodayLifecycle(activity: todayActivity, store: store, now: now))
-        .sheet(isPresented: $showingToday) {
-            PhoneTodaySettings(activity: todayActivity, records: store.records)
+        .sheet(isPresented: $showingProfile) {
+            PhoneProfileSheet(store: store, sync: folderSync, watch: watchVoice, today: todayActivity)
         }
         #if NEVEN_PHONE
         .onChange(of: didRestoreWorkspace && scenePhase == .active ? commands.pending?.id : nil, initial: true) { _, id in
@@ -513,7 +510,6 @@ struct PhoneInboxView: View {
             }
         }
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
-        .sheet(isPresented: $showingTrash) { PhoneTrashView(store: store) }
         .sheet(item: $insight) { request in
             ContextInsightView(request: request, sync: folderSync, store: store)
         }
@@ -548,16 +544,10 @@ struct PhoneInboxView: View {
                     .presentationDetents([.medium])
             }
         }
-        .fullScreenCover(isPresented: $showingHome) {
-            PhoneContextFlow(store: store)
-        }
         .sheet(isPresented: $showingPhoneVoice) {
             PhoneVoiceCapture(store: store) { record in
                 showSaved(record, message: "已存入笔记")
             }
-        }
-        .sheet(isPresented: $showingWatchVoice) {
-            PhoneWatchVoiceSheet(inbox: watchVoice)
         }
         .sheet(isPresented: $showingSync) {
             NavigationStack {
@@ -600,8 +590,8 @@ struct PhoneInboxView: View {
 
     // Never pull the user out of a draft to service a lock-screen deep link.
     private var canRouteToday: Bool {
-        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingHome && creation == nil &&
-        !showingPhoneVoice && !showingSync && !showingTrash && !showingWatchVoice && !showingToday &&
+        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && creation == nil &&
+        !showingPhoneVoice && !showingSync &&
         insight == nil && rowAction == nil && diaryDetail == nil
     }
 
@@ -622,7 +612,8 @@ struct PhoneInboxView: View {
                     .zIndex(1)
 
                 if showingCategories {
-                    PhoneCategoryDrawer(page: page, moduleOrder: $moduleOrder,
+                    PhoneCategoryDrawer(page: page, moduleOrder: $moduleOrder, sync: folderSync,
+                                        profile: { showingProfile = true }, settings: { showingSync = true },
                                         close: { setCategories(open: false) }, selectPage: selectPage) {
                         categoryList
                     }
@@ -756,6 +747,9 @@ struct PhoneInboxView: View {
             .navigationTitle(searching && searchType != .all ? "搜索" : scope.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
+                if let notice, !notice.actions.isEmpty {
+                    Section(notice.title) { notice.menu }
+                }
                 if searching {
                     searchChoices
                 } else {
@@ -787,26 +781,6 @@ struct PhoneInboxView: View {
                     }
                     .tint(searching ? PhonePalette.accent : PhonePalette.ink)
                     .accessibilityIdentifier("phoneSearch")
-                    Menu {
-                        notice?.menu
-                        if !searching {
-                            Button { showingHome = true } label: {
-                                Label { Text(flowTitle) } icon: { Image(uiImage: PhoneContextFlow.menuMark).renderingMode(.original) }
-                            }
-                            .accessibilityIdentifier("phoneHome")
-                            Button { showingToday = true } label: { Label("今日灵动岛", systemImage: "capsule") }
-                                .accessibilityIdentifier("phoneIslandSettings")
-                        }
-                        Button { showingWatchVoice = true } label: {
-                            Label("手表录音", systemImage: "applewatch")
-                        }
-                        Button { showingSync = true } label: { Label("同步", systemImage: "icloud") }
-                        Button { showingTrash = true } label: { Label("最近删除", systemImage: "trash") }
-                    } label: {
-                        Label("更多操作", systemImage: "ellipsis")
-                    }
-                    .tint(PhonePalette.ink)
-                    .accessibilityIdentifier("phoneMore")
                 }
             }
             .navigationDestination(for: UUID.self) { id in
@@ -1115,8 +1089,7 @@ struct PhoneInboxView: View {
 
     private var addButton: some View {
         PhoneCaptureButton(category: page.category ?? .idea, holdStart: $voiceHoldStart,
-                           available: path.isEmpty && !showingMemo && !showingHome && !showingCategories && !showingPhoneVoice &&
-                               creation == nil && rowAction == nil && insight == nil && !showingSync && !showingTrash && !showingWatchVoice,
+                           available: canRouteToday && !showingCategories,
                            record: { showingPhoneVoice = true }) {
             switch page {
             case .journal: break
@@ -2378,30 +2351,17 @@ private struct DrawerFrames: PreferenceKey {
 private struct PhoneCategoryDrawer<Content: View>: View {
     let page: PhonePage
     @Binding var moduleOrder: String
+    let sync: CaptureFolderSync
+    let profile: () -> Void
+    let settings: () -> Void
     let close: () -> Void
     let selectPage: (PhonePage) -> Void
     @ViewBuilder let content: () -> Content
-    @AccessibilityFocusState private var headingFocused: Bool
-
-    private var title: String {
-        switch page {
-        case .idea: "笔记主题"
-        case .journal: "日记"
-        default: page.title + "分类"
-        }
-    }
 
     var body: some View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
-                Text(title)
-                    .font(.title2.bold())
-                    .foregroundStyle(PhonePalette.ink)
-                    .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-                    .padding(.horizontal, 24)
-                    .padding(.top, 8)
-                    .accessibilityAddTraits(.isHeader)
-                    .accessibilityFocused($headingFocused)
+                PhoneProfileHeader(sync: sync, profile: profile, settings: settings)
                 content()
             }
             .simultaneousGesture(phoneDrawerDismissGesture(close: close))
@@ -2416,7 +2376,6 @@ private struct PhoneCategoryDrawer<Content: View>: View {
         }
         .accessibilityElement(children: .contain)
         .accessibilityAction(.escape, close)
-        .onAppear { headingFocused = true }
     }
 }
 
@@ -2721,67 +2680,57 @@ enum PhoneFeedback {
     }
 }
 
-private struct PhoneWatchVoiceSheet: View {
+struct PhoneWatchVoiceList: View {
     @ObservedObject var inbox: PhoneWatchVoiceInbox
     @StateObject private var preview = PhoneVoicePreview()
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var busy: Bool { inbox.isProcessing || inbox.activeID != nil }
 
     var body: some View {
-        NavigationStack {
-            List {
-                if inbox.pendingItems.isEmpty {
-                    Label(inbox.status, systemImage: "waveform")
-                } else {
-                    Section {
-                        ForEach(inbox.pendingItems) { item in
-                            recording(item)
-                        }
-                    } header: {
-                        HStack(spacing: 12) {
-                            Text("\(inbox.pendingItems.count) 条待处理")
-                            Spacer(minLength: 0)
-                            Button {
-                                preview.stop()
-                                inbox.retryPending()
-                            } label: {
-                                Text("重试全部").frame(minHeight: 44).contentShape(Rectangle())
-                            }
-                            .disabled(busy)
-                        }
-                        .font(.subheadline)
-                    } footer: {
-                        Text("转写成功后，文字存入笔记，录音自动移除。")
+        List {
+            if inbox.pendingItems.isEmpty {
+                Label(inbox.status, systemImage: "waveform")
+            } else {
+                Section {
+                    ForEach(inbox.pendingItems) { item in
+                        recording(item)
                     }
-                }
-                if UIApplication.shared.backgroundRefreshStatus != .available {
-                    Section("后台接收受限") {
-                        Text(ProcessInfo.processInfo.isLowPowerModeEnabled
-                             ? "低电量模式可能推迟手表录音转写。"
-                             : "请在「设置 → 通用 → 后台 App 刷新」中允许 Neven 后台接收录音。")
-                        if let settings = URL(string: UIApplication.openSettingsURLString) {
-                            Link("打开 Neven 设置", destination: settings)
+                } header: {
+                    HStack(spacing: 12) {
+                        Text("\(inbox.pendingItems.count) 条待处理")
+                        Spacer(minLength: 0)
+                        Button {
+                            preview.stop()
+                            inbox.retryPending()
+                        } label: {
+                            Text("重试全部").frame(minHeight: 44).contentShape(Rectangle())
                         }
+                        .disabled(busy)
                     }
-                }
-                Section("表盘入口") {
-                    Text("长按表盘，点「编辑」，在复杂功能里选择「Neven 录音」。第一次开录时允许使用麦克风。")
+                    .font(.subheadline)
+                } footer: {
+                    Text("转写成功后，文字存入笔记，录音自动移除。")
                 }
             }
-            .navigationTitle("手表录音")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar {
-                ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { preview.stop(); dismiss() }
+            if UIApplication.shared.backgroundRefreshStatus != .available {
+                Section("后台接收受限") {
+                    Text(ProcessInfo.processInfo.isLowPowerModeEnabled
+                         ? "低电量模式可能推迟手表录音转写。"
+                         : "请在「设置 → 通用 → 后台 App 刷新」中允许 Neven 后台接收录音。")
+                    if let settings = URL(string: UIApplication.openSettingsURLString) {
+                        Link("打开 Neven 设置", destination: settings)
+                    }
                 }
+            }
+            Section("表盘入口") {
+                Text("长按表盘，点「编辑」，在复杂功能里选择「Neven 录音」。第一次开录时允许使用麦克风。")
             }
         }
+        .navigationTitle("手表录音")
+        .navigationBarTitleDisplayMode(.inline)
         .tint(PhonePalette.accent)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.medium, .large])
-        .presentationDragIndicator(.visible)
         .onReceive(inbox.$isProcessing) { value in if value { preview.stop() } }
         .onChange(of: inbox.pendingItems.map(\.id)) { _, ids in
             if let id = preview.playingID, !ids.contains(id) { preview.stop() }
@@ -2897,80 +2846,76 @@ private final class PhoneVoicePreview: NSObject, ObservableObject, AVAudioPlayer
     }
 }
 
-private struct PhoneTrashView: View {
+struct PhoneTrashView: View {
     @ObservedObject var store: CaptureStore
-    @Environment(\.dismiss) private var dismiss
     @State private var pending: DeletedCapture?
     @State private var feedback: String?
     @State private var failure: String?
 
     var body: some View {
-        NavigationStack {
-            List {
-                if store.recentlyDeleted.isEmpty {
-                    ContentUnavailableView("最近没有删除的记录", systemImage: "trash")
-                } else {
-                    Section {
-                        ForEach(store.recentlyDeleted) { entry in
-                            HStack(alignment: .center, spacing: 8) {
-                                VStack(alignment: .leading, spacing: 5) {
-                                    Text(entry.record.phoneTitle).lineLimit(2)
-                                    Text(entry.record.category.label + " · " + expiry(entry))
-                                        .font(.caption).foregroundStyle(PhonePalette.secondaryText)
-                                }
-                                Spacer(minLength: 0)
-                                Button {
-                                    report(store.restoreDeleted(entry.id), "已恢复到" + entry.record.category.label)
-                                } label: {
-                                    Text("恢复").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-                                }.buttonStyle(.borderless).accessibilityHint(entry.record.phoneTitle)
+        List {
+            if store.recentlyDeleted.isEmpty {
+                ContentUnavailableView("最近没有删除的记录", systemImage: "trash")
+            } else {
+                Section {
+                    ForEach(store.recentlyDeleted) { entry in
+                        HStack(alignment: .center, spacing: 8) {
+                            VStack(alignment: .leading, spacing: 5) {
+                                Text(entry.record.phoneTitle).lineLimit(2)
+                                Text(entry.record.category.label + " · " + expiry(entry))
+                                    .font(.caption).foregroundStyle(PhonePalette.secondaryText)
                             }
-                            .contentShape(Rectangle())
-                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
-                                Button(role: .destructive) { pending = entry } label: {
-                                    Label("彻底删除", systemImage: "trash")
-                                }.accessibilityLabel("彻底删除")
-                            }
-                            .contextMenu {
-                                Button(role: .destructive) { pending = entry } label: {
-                                    Label("彻底删除", systemImage: "trash")
-                                }
+                            Spacer(minLength: 0)
+                            Button {
+                                report(store.restoreDeleted(entry.id), "已恢复到" + entry.record.category.label)
+                            } label: {
+                                Text("恢复").frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                            }.buttonStyle(.borderless).accessibilityHint(entry.record.phoneTitle)
+                        }
+                        .contentShape(Rectangle())
+                        .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                            Button(role: .destructive) { pending = entry } label: {
+                                Label("彻底删除", systemImage: "trash")
+                            }.accessibilityLabel("彻底删除")
+                        }
+                        .contextMenu {
+                            Button(role: .destructive) { pending = entry } label: {
+                                Label("彻底删除", systemImage: "trash")
                             }
                         }
-                    } footer: {
-                        Text("本机保留 \(TrashRetention.days) 天，左滑可提前彻底删除。")
                     }
+                } footer: {
+                    Text("本机保留 \(TrashRetention.days) 天，左滑可提前彻底删除。")
                 }
             }
-            .overlay(alignment: .bottom) {
-                if let feedback {
-                    Text(feedback).font(.callout.weight(.medium)).padding(.horizontal, 18)
-                        .padding(.vertical, 12).background(.regularMaterial, in: Capsule()).padding(.bottom, 12)
-                        .allowsHitTesting(false)
-                }
-            }
-            .task(id: feedback) {
-                guard feedback != nil else { return }
-                do { try await Task.sleep(for: .seconds(3)) } catch { return }
-                feedback = nil
-            }
-            .navigationTitle("最近删除")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
-            .alert("彻底删除这条记录？", isPresented: Binding(
-                get: { pending != nil }, set: { if !$0 { pending = nil } }
-            ), presenting: pending) { entry in
-                Button("取消", role: .cancel) {}
-                Button("彻底删除", role: .destructive) {
-                    report(store.purgeDeleted([.init(id: entry.id, updatedAt: entry.deletedAt)]), "已从本机彻底删除")
-                }
-            } message: { entry in
-                Text("「\(entry.record.phoneTitle.prefix(45))」将从本机的最近删除中移除，无法撤销。")
-            }
-            .alert("最近删除", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
-                Button("好", role: .cancel) {}
-            } message: { Text(failure ?? "") }
         }
+        .overlay(alignment: .bottom) {
+            if let feedback {
+                Text(feedback).font(.callout.weight(.medium)).padding(.horizontal, 18)
+                    .padding(.vertical, 12).background(.regularMaterial, in: Capsule()).padding(.bottom, 12)
+                    .allowsHitTesting(false)
+            }
+        }
+        .task(id: feedback) {
+            guard feedback != nil else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            feedback = nil
+        }
+        .navigationTitle("最近删除")
+        .navigationBarTitleDisplayMode(.inline)
+        .alert("彻底删除这条记录？", isPresented: Binding(
+            get: { pending != nil }, set: { if !$0 { pending = nil } }
+        ), presenting: pending) { entry in
+            Button("取消", role: .cancel) {}
+            Button("彻底删除", role: .destructive) {
+                report(store.purgeDeleted([.init(id: entry.id, updatedAt: entry.deletedAt)]), "已从本机彻底删除")
+            }
+        } message: { entry in
+            Text("「\(entry.record.phoneTitle.prefix(45))」将从本机的最近删除中移除，无法撤销。")
+        }
+        .alert("最近删除", isPresented: Binding(get: { failure != nil }, set: { if !$0 { failure = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(failure ?? "") }
     }
 
     private func expiry(_ entry: DeletedCapture) -> String {
@@ -3881,10 +3826,6 @@ private struct PhoneDiary: View {
                 } label: { Label("搜索日记", systemImage: "magnifyingglass") }
                     .accessibilityIdentifier("phoneDiarySearch")
                     .tint(searching ? PhonePalette.accent : PhonePalette.ink)
-                Menu {
-                    Button { sync.syncNow() } label: { Label("立即同步", systemImage: "arrow.clockwise") }
-                    Button { settings = true } label: { Label("同步设置", systemImage: "icloud") }
-                } label: { Label("更多操作", systemImage: "ellipsis") }.tint(PhonePalette.ink)
             }
         }
         .overlay(alignment: .leading) {

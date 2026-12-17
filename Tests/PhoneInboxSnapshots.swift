@@ -150,6 +150,11 @@ struct PhoneInboxSnapshots: App {
         Self.verifyListCache()
         let prefs = UserDefaults.standard
         let scene = Self.scene
+        // Only the nickname test explicitly relaunches with the previous profile.
+        if ProcessInfo.processInfo.environment["FIXTURE_KEEP_PROFILE"] != "1" {
+            prefs.removeObject(forKey: "phone.profile.v1")
+        }
+        prefs.removeObject(forKey: "recordsSync.folderName")
         prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
         let page: CaptureCategory = ["notes", "emptyNote", "memo", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "bookmarkDetail", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
         prefs.set(page.rawValue, forKey: "phone.workspace.page")
@@ -234,7 +239,8 @@ struct PhoneInboxSnapshots: App {
             let note = Capture(id: UUID(), text: entry.0, kind: .thought, link: nil, createdAt: date, dueDate: nil,
                                completed: false, updatedAt: date, noteTitle: entry.0, noteMarkdown: entry.1,
                                topicAssignment: i == 1 ? nil : .init(category: .idea, topicID: "design", changedAt: date),
-                               quickMemoText: entry.0 + "\n" + entry.1)
+                               quickMemoText: entry.0 + "\n" + entry.1,
+                               origin: scene.hasPrefix("profile") ? .phoneInput : nil)
             precondition(store.importRecords([note]) == 1)
             if scene == "memo" && i == 2 { prefs.set(note.id.uuidString, forKey: "phone.workspace.detail") }
         }
@@ -311,7 +317,7 @@ struct PhoneInboxSnapshots: App {
                 }
                 .preferredColorScheme(Self.dark ? .dark : .light)
                 .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
-                .dynamicTypeSize(["large", "holdLarge"].contains(Self.scene) ? .accessibility1 : .large)
+                .dynamicTypeSize(["large", "holdLarge", "profileLarge"].contains(Self.scene) ? .accessibility1 : .large)
         }
     }
 }
@@ -385,6 +391,10 @@ private extension PhoneInboxView {
             insight = scope.insightRequest(records: store.records, terms: [])
             try? await Task.sleep(for: .milliseconds(800))
         case "drawer": setCategories(open: true)
+        case "profile", "profileLarge":
+            setCategories(open: true)
+            try? await Task.sleep(for: .milliseconds(320))
+            showingProfile = true
         case "new", "quickNote", "quickTask", "quickCollection": creation = EntryRequest(scope: scope)
         case "entryDelete":
             try! PhoneNewEntry.seedDeleteDraft(directory: store.localDirectory, scope: scope.key)

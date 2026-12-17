@@ -318,57 +318,53 @@ struct PhoneTodayLifecycle: ViewModifier {
 struct PhoneTodaySettings: View {
     @ObservedObject var activity: PhoneTodayActivity
     let records: [Capture]
-    @Environment(\.dismiss) private var dismiss
     @Environment(\.openURL) private var openURL
 
     var body: some View {
-        NavigationStack {
-            List {
-                Section {
-                    Picker("今日待办", selection: Binding(get: { activity.mode }, set: { activity.select($0, records: records) })) {
-                        ForEach(TodayIslandMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
-                    }
-                    .pickerStyle(.inline)
-                } footer: {
-                    Text("开启后，每天首次打开 Neven 时启动，最长 8 小时。任务标题可能出现在锁屏上，也可以只显示数量。单条任务可在截止前 8 小时内单独开启倒计时，锁屏会显示该条标题。")
+        List {
+            Section {
+                Picker("今日待办", selection: Binding(get: { activity.mode }, set: { activity.select($0, records: records) })) {
+                    ForEach(TodayIslandMode.allCases, id: \.self) { mode in Text(mode.rawValue).tag(mode) }
                 }
-                if activity.mode != .off {
-                    Section {
-                        if let issue = activity.issue {
-                            Text(issue)
-                            if !ActivityAuthorizationInfo().areActivitiesEnabled,
-                               let url = URL(string: UIApplication.openSettingsURLString) {
-                                Button("打开系统设置") { openURL(url) }
-                            }
-                        } else if let state = activity.snapshot, !activity.stopped {
-                            if state.count == 0 {
-                                Text("今天没有未完成的待办").foregroundStyle(.secondary)
-                            } else {
-                                HStack {
-                                    Image(systemName: "checkmark.circle.fill").foregroundStyle(.blue)
-                                    Text(state.current?.title ?? "今日待办")
-                                        .lineLimit(2).contentTransition(.opacity)
-                                    Spacer()
-                                    Text("还剩 \(state.count) 件").foregroundStyle(.secondary).font(.subheadline)
-                                }
-                                .animation(.easeOut(duration: 0.2), value: state.index)
-                            }
+                .pickerStyle(.inline)
+            } footer: {
+                Text("开启后，每天首次打开 Neven 时启动，最长 8 小时。任务标题可能出现在锁屏上，也可以只显示数量。单条任务可在截止前 8 小时内单独开启倒计时，锁屏会显示该条标题。")
+            }
+            if activity.mode != .off {
+                Section {
+                    if let issue = activity.issue {
+                        Text(issue)
+                        if !ActivityAuthorizationInfo().areActivitiesEnabled,
+                           let url = URL(string: UIApplication.openSettingsURLString) {
+                            Button("打开系统设置") { openURL(url) }
                         }
-                        if activity.stopped || activity.issue != nil {
-                            Button(activity.stopped ? "重新开启今天的活动" : "重试") {
-                                activity.refresh(records, restart: true)
+                    } else if let state = activity.snapshot, !activity.stopped {
+                        if state.count == 0 {
+                            Text("今天没有未完成的待办").foregroundStyle(.secondary)
+                        } else {
+                            HStack {
+                                Image(systemName: "checkmark.circle.fill").foregroundStyle(.blue)
+                                Text(state.current?.title ?? "今日待办")
+                                    .lineLimit(2).contentTransition(.opacity)
+                                Spacer()
+                                Text("还剩 \(state.count) 件").foregroundStyle(.secondary).font(.subheadline)
                             }
+                            .animation(.easeOut(duration: 0.2), value: state.index)
                         }
-                    } footer: {
-                        if activity.mode == .titles {
-                            Text("优先展示临近到期和紧急的任务。临近到期时暂停轮播，其余时间最多轮播 6 条。长按灵动岛可完成、稍后 10 分钟或查看下一条。后台轮换由系统调度。")
+                    }
+                    if activity.stopped || activity.issue != nil {
+                        Button(activity.stopped ? "重新开启今天的活动" : "重试") {
+                            activity.refresh(records, restart: true)
                         }
+                    }
+                } footer: {
+                    if activity.mode == .titles {
+                        Text("优先展示临近到期和紧急的任务。临近到期时暂停轮播，其余时间最多轮播 6 条。长按灵动岛可完成、稍后 10 分钟或查看下一条。后台轮换由系统调度。")
                     }
                 }
             }
-            .navigationTitle("今日灵动岛")
-            .navigationBarTitleDisplayMode(.inline)
-            .toolbar { ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } } }
         }
+        .navigationTitle("今日灵动岛")
+        .navigationBarTitleDisplayMode(.inline)
     }
 }

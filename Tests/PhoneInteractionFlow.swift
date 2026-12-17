@@ -22,10 +22,15 @@ import XCTest
     if !item.exists { XCTAssertTrue(item.waitForExistence(timeout: 4), id, file: file, line: line) }
   }
 
-  // The fixture has no widget extension. Exercise the production menu actions.
-  func menuAction(_ id: String, _ label: String, via menu: String = "phoneMore",
-                  file: StaticString = #filePath, line: UInt = #line) {
-    touch(menu, file: file, line: line)
+  // The fixture has no widget extension. List feedback lives in the title menu;
+  // a detail editor keeps its own actions.
+  private enum MenuSource { case title(String), button(String) }
+  private func menuAction(_ id: String, _ label: String, via menu: MenuSource,
+                          file: StaticString = #filePath, line: UInt = #line) {
+    switch menu {
+    case .title(let title): openTitleMenu(title)
+    case .button(let id): touch(id, file: file, line: line)
+    }
     // Some system menus expose only the title. Look for both in the same query
     // so a missing identifier never consumes the action's short lifetime.
     let item = app.descendants(matching: .any).matching(
@@ -99,12 +104,14 @@ import XCTest
     touch("日记分类")
     verify("phoneDrawerTab-journal")
     let anchor = node("phoneDrawerTab-journal").frame
-    for (page, category) in [("task", "phoneCategory-task.all"), ("idea", "笔记主题"),
-                             ("collection", "收藏分类"), ("journal", "全部类型"),
+    for (page, category) in [("task", "phoneCategory-task.all"), ("idea", "phoneCategory-idea.all"),
+                             ("collection", "phoneCategory-collection.all"), ("journal", "全部类型"),
                              ("journal", "全部类型"), ("collection", "phoneCategory-collection.all")] {
       let tab = "phoneDrawerTab-" + page
       touch(tab)
       verify(category)
+      verify("phoneProfile")
+      verify("phoneDrawerSync")
       XCTAssertTrue(node(tab).wait(for: \.isSelected, toEqual: true, timeout: 4))
       XCTAssertFalse(node("phoneTab-" + page).exists)
       let frame = node("phoneDrawerTab-journal").frame
@@ -190,12 +197,85 @@ import XCTest
 
   func testIslandTodaySettings() {
     start("tasks")
-    menuAction("phoneIslandSettings", "今日灵动岛")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneIslandSettings")
     let settings = app.navigationBars["今日灵动岛"]
     XCTAssertTrue(settings.waitForExistence(timeout: 4))
-    touch("完成")
+    settings.buttons.firstMatch.tap()
     XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
-    XCTAssertTrue(node("phoneMore").wait(for: \.isHittable, toEqual: true, timeout: 4))
+    touch("phoneProfileClose")
+    XCTAssertTrue(node("phoneProfile").wait(for: \.isHittable, toEqual: true, timeout: 4))
+  }
+
+  func testProfileNavigation() {
+    start("tasks")
+    for page in ["idea", "collection", "journal", "task"] {
+      touch("phoneTab-" + page)
+      XCTAssertTrue(node("phoneTab-" + page).wait(for: \.isSelected, toEqual: true, timeout: 4))
+      verify(page == "journal" ? "phoneDiarySearch" : "phoneSearch")
+      verify("phoneContextInsight")
+      XCTAssertFalse(node("phoneMore").exists)
+      XCTAssertFalse(app.navigationBars.buttons["更多操作"].exists)
+    }
+    touch("phoneBrowseCategories")
+    touch("phoneDrawerSync")
+    let sync = app.navigationBars["同步"]
+    XCTAssertTrue(sync.waitForExistence(timeout: 4))
+    touch("完成")
+    XCTAssertTrue(sync.waitForNonExistence(timeout: 4))
+    touch("phoneDrawerTab-journal")
+    verify("全部类型")
+    touch("phoneProfile")
+    for (id, title) in [("phoneSync", "同步"), ("phoneWatchVoice", "手表录音"), ("phoneTrash", "最近删除")] {
+      touch(id)
+      let bar = app.navigationBars[title]
+      XCTAssertTrue(bar.waitForExistence(timeout: 4))
+      bar.buttons.firstMatch.tap()
+      XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+    }
+    touch("phoneHome")
+    XCTAssertTrue(app.navigationBars["我的点滴"].waitForExistence(timeout: 4))
+    touch("返回")
+    touch("phoneProfileClose")
+    XCTAssertTrue(node("phoneDrawerTab-journal").wait(for: \.isSelected, toEqual: true, timeout: 4))
+    touch("工作")
+    verify("phoneDiarySearch")
+  }
+
+  func testProfileNickname() {
+    start("notes")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneProfileEdit")
+    let field = app.textFields["phoneNickname"]
+    XCTAssertTrue(field.waitForExistence(timeout: 4))
+    field.coordinate(withNormalizedOffset: .init(dx: 0.98, dy: 0.5)).tap()
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
+    let nickname = "Lyra"
+    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Neven".count) + nickname)
+    let edited = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", nickname), object: field)
+    XCTAssertEqual(XCTWaiter.wait(for: [edited], timeout: 4), .completed)
+    touch("phoneProfileSave")
+    func checkName(_ id: String) {
+      let item = node(id)
+      XCTAssertTrue(item.waitForExistence(timeout: 4))
+      XCTAssertTrue(item.label.contains(nickname), item.label)
+    }
+    checkName("phoneProfileEdit")
+    touch("phoneProfileClose")
+    checkName("phoneProfile")
+    app.terminate()
+    app.launchEnvironment["FIXTURE_KEEP_PROFILE"] = "1"
+    start("collection")
+    touch("phoneBrowseCategories")
+    checkName("phoneProfile")
+    touch("phoneProfile")
+    checkName("phoneProfileEdit")
+    touch("phoneProfileEdit")
+    let restored = app.textFields["phoneNickname"]
+    XCTAssertTrue(restored.waitForExistence(timeout: 4))
+    XCTAssertEqual(restored.value as? String, nickname)
   }
 
   func testEntryNoteLayout() { checkEntryLayout("notes", prompt: "写下笔记…") }
@@ -564,18 +644,18 @@ import XCTest
     let first = verifyRow("整理周末徒步")
     touch("标为完成")
     XCTAssertTrue(first.waitForNonExistence(timeout: 3))
-    menuAction("phoneUndoFeedback", "撤销")
+    menuAction("phoneUndoFeedback", "撤销", via: .title("今天"))
     verifyRow("整理周末徒步")
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
     touch("phonePostponeOverdue")
     touch("移到明天")
     verify("今天没有待办")
-    menuAction("phoneUndoFeedback", "撤销")
+    menuAction("phoneUndoFeedback", "撤销", via: .title("今天"))
     verify("phonePostponeOverdue")
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
     touch("phoneListTaskDate")
     touch("明天")
-    menuAction("phoneViewSavedRecord", "查看")
+    menuAction("phoneViewSavedRecord", "查看", via: .title("今天"))
     verify("phoneGroup-tomorrow")
     verifyRow("整理周末徒步")
   }
@@ -630,7 +710,7 @@ import XCTest
     note.swipeLeft()
     touch("删除")
     XCTAssertTrue(note.waitForNonExistence(timeout: 3))
-    menuAction("phoneUndoFeedback", "撤销")
+    menuAction("phoneUndoFeedback", "撤销", via: .title("全部笔记"))
     verifyRow("设计走查")
   }
 
@@ -639,8 +719,9 @@ import XCTest
     let row = app.buttons.matching(NSPredicate(format: "label CONTAINS '设计走查'")).firstMatch
     row.swipeLeft()
     touch("删除")
-    touch("更多操作")
-    touch("最近删除")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneTrash")
     verify("恢复")
     Thread.sleep(forTimeInterval: 0.8)
     do {
@@ -861,7 +942,7 @@ import XCTest
     typeInEntry("Alpha orchid")
     XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
     touch("phoneSaveNewRecord")
-    menuAction("phoneAddAnother", "继续添加")
+    menuAction("phoneAddAnother", "继续添加", via: .title("全部笔记"))
     verify("phoneSaveNewRecord")
     typeInEntry("Beta violet")
     XCTAssertTrue(node("phoneSaveNewRecord").wait(for: \.isEnabled, toEqual: true, timeout: 4))
@@ -913,7 +994,7 @@ import XCTest
     verify("phoneSaveNewRecord")
     Thread.sleep(forTimeInterval: 1.0)
     touch("phoneSaveNewRecord")
-    menuAction("phoneViewSavedRecord", "查看", via: "phoneJournalTaskMenu")
+    menuAction("phoneViewSavedRecord", "查看", via: .button("phoneJournalTaskMenu"))
     verify("phoneEditTitle")
     XCTAssertFalse(node("phoneTab-task").exists)
     XCTAssertTrue(node("phoneEditTitle").label.contains("敲定了下周"))
@@ -984,7 +1065,7 @@ import XCTest
     XCTAssertTrue(node("phoneSaveInlineEdit").waitForNonExistence(timeout: 3))
     XCTAssertFalse(node("phoneExpandImage").exists)
     verify("phonePreviewAttachmentFile")
-    menuAction("phoneUndoFeedback", "撤销", via: "phoneDetailMore")
+    menuAction("phoneUndoFeedback", "撤销", via: .button("phoneDetailMore"))
     verify("phoneExpandImage")
     verify("phonePreviewAttachmentFile")
   }

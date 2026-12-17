@@ -37,6 +37,16 @@ struct ContextFlowChecks {
             )
         }
         let stats = current()
+        // The weekly chart uses the same receipts as the phone's source view.
+        var recent: [Date] = []
+        let phone = FlowStatistics.captures(store.records + [voice], [clip.id], [], now, calendar) {
+            recent.append($0)
+        }
+        precondition(recent.sorted() == [day(-6), now] && recent.count == phone.totals[1])
+        let deletedVoice = CaptureDeletion(collection: .init(date: now, origin: .watchVoice), id: voice.id, updatedAt: now)
+        recent.removeAll()
+        let historical = FlowStatistics.captures([], [], [deletedVoice, deletedVoice], now, calendar) { recent.append($0) }
+        precondition(recent == [now] && historical.totals[1] == recent.count)
         precondition(stats.totals == [3, 4, 6, 7])
         precondition(stats.unattributed == [0, 1, 1, 1] && stats.excluded == [1, 1, 1, 1])
         precondition(stats.count(.wechatGroup, 0) == 1 && stats.count(.feishuMeeting, 0) == 1)
