@@ -37,65 +37,92 @@ struct CodexDestinationSheet: View {
     }
 
     private var choices: [CodexDestination] {
-        var result = recent
-        if search.isEmpty, let selected, !recent.contains(where: { $0.threadID == selected.threadID }) {
-            result.insert(selected, at: 0)
-        }
-        return result
+        // Keep the original destination in view without moving rows on selection.
+        guard search.isEmpty, !failed, let pinned = request.prior ?? request.existing?.destination,
+              let id = pinned.threadID else { return recent }
+        let first = recent.first { $0.threadID == id } ?? pinned
+        return [first] + recent.filter { $0.threadID != id }
     }
 
     private var action: String {
-        if !direct { return "打开 Codex" }
-        return request.existing == nil ? "交给 Codex" : "再次发送"
+        if !direct { return "打开草稿" }
+        if failedBeforeDelivery { return "重新发送" }
+        return request.existing == nil ? "发送到队列" : "再次发送"
+    }
+
+    private var failedBeforeDelivery: Bool {
+        guard let receipt = request.existing else { return false }
+        return receipt.phase == .failed && receipt.submissionID == nil && receipt.turnID == nil
+    }
+
+    private var queueHint: String {
+        if request.existing?.phase == .uncertain { return "尚未收到回执，请先到 Codex 核对，避免重复提交。" }
+        if request.existing != nil && !failedBeforeDelivery { return "已有提交记录，再次发送会新增一条消息。" }
+        return "任务内容将按所选对话的权限排队执行。"
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 16) {
-            HStack(spacing: 10) {
-                Image(systemName: "terminal").font(.system(size: 21)).foregroundStyle(SuishouTheme.accent)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text("交给 Codex").font(.headline)
-                    Text(request.record.taskDisplayTitle).foregroundStyle(.secondary).lineLimit(2)
+        VStack(alignment: .leading, spacing: 12) {
+            HStack(spacing: 9) {
+                NevenActionIcon.ai.image(21).foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("交给 Codex").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+                    Text(request.record.taskDisplayTitle).lineLimit(1).foregroundStyle(.secondary)
+                        .help(request.record.taskDisplayTitle)
                 }
                 Spacer(minLength: 0)
+                Button { dismiss() } label: { NevenActionIcon.close.control(15, target: 24) }
+                    .buttonStyle(WorkspaceControlStyle()).foregroundStyle(.secondary)
+                    .keyboardShortcut(.cancelAction).accessibilityLabel("取消").help("取消")
+            }
+            if request.needsReconfirmation {
+                Text("任务有更新，请核对内容和去向。")
+                    .font(.callout).foregroundStyle(SuishouTheme.completionUndo)
             }
             Picker("方式", selection: $direct) {
-                Text("发送到已有对话").tag(true)
-                Text("打开新对话").tag(false)
+                Text("已有对话").tag(true)
+                Text("新对话草稿").tag(false)
             }
             .pickerStyle(.segmented).labelsHidden()
             if direct { threadPicker } else { folderPicker }
             if !request.attachmentNames.isEmpty { attachmentPicker }
-            if request.topic != nil {
-                Toggle("记住「\(request.categoryName)」的选择", isOn: $remember)
-                    .help("按任务实际所属分类记住，不受今天、全部待办等筛选影响。")
-                    .lineLimit(1).truncationMode(.middle)
-            }
-            HStack {
-                if request.prior != nil {
-                    Button("解除绑定", action: forget).buttonStyle(.link).foregroundStyle(.secondary)
+            Divider()
+            HStack(spacing: 8) {
+                if request.topic != nil {
+                    let category = "「\(request.categoryName)」"
+                    let destination = direct ? selected : project
+                    if let prior = request.prior, destination.map(prior.matches) ?? true {
+                        Text(category + "已绑定").foregroundStyle(.secondary)
+                            .lineLimit(1).truncationMode(.middle).help(category + " · " + prior.title)
+                        Button("解除绑定", action: forget).buttonStyle(.link).fixedSize()
+                    } else {
+                        Toggle("记住" + category + "的选择", isOn: $remember)
+                            .help("下次直接使用这个选择。不勾选时，保留原设置。")
+                            .lineLimit(1).truncationMode(.middle)
+                    }
                 }
-                Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Spacer(minLength: 0)
                 Button(action) {
                     if let destination = direct ? selected : project {
                         confirm(destination, files, remember)
                     }
                 }
+                .buttonStyle(.borderedProminent).fixedSize()
                 .keyboardShortcut(.defaultAction)
-                .disabled(direct && (loading || failed || selected == nil || !choices.contains(where: { $0.threadID == selected?.threadID })))
+                .disabled(direct && (loading || failed || selected == nil || !choices.contains(where: { $0 == selected })))
                 .accessibilityIdentifier("codexTaskConfirm")
             }
         }
-        .padding(22).frame(width: 446)
+        .font(.system(size: 13))
+        .padding(16).frame(width: 370)
         .task(id: "\(reload)-\(search)") { await load() }
     }
 
     private var threadPicker: some View {
-        VStack(alignment: .leading, spacing: 9) {
+        VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
                 NevenActionIcon.search.image(16).foregroundStyle(.secondary)
-                TextField("搜索对话，或粘贴 Codex 对话链接", text: $search)
+                TextField("搜索对话或粘贴对话链接", text: $search)
                     .textFieldStyle(.plain)
                     .onChange(of: search) { _, _ in
                         selected = nil
@@ -107,7 +134,8 @@ struct CodexDestinationSheet: View {
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除")
                 }
             }
-            .padding(8).background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8))
+            .padding(.horizontal, 8).frame(height: 30)
+            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8))
             ScrollView {
                 LazyVStack(spacing: 2) {
                     ForEach(choices, id: \.threadID) { choice in
@@ -115,27 +143,31 @@ struct CodexDestinationSheet: View {
                         Button {
                             selected = choice
                         } label: {
-                            HStack(spacing: 9) {
-                                Image(systemName: active ? "checkmark.circle.fill" : "circle")
-                                    .foregroundStyle(active ? SuishouTheme.accent : SuishouTheme.muted)
+                            HStack(spacing: 8) {
                                 VStack(alignment: .leading, spacing: 2) {
-                                    Text(choice.title).lineLimit(1)
+                                    Text(choice.title).fontWeight(.medium).lineLimit(1)
                                     Text((choice.directory as NSString).abbreviatingWithTildeInPath)
                                         .font(.system(size: 11)).foregroundStyle(.secondary)
                                         .lineLimit(1).truncationMode(.middle)
                                 }
-                                Spacer()
+                                Spacer(minLength: 0)
+                                if active {
+                                    Image(systemName: "checkmark").fontWeight(.semibold)
+                                        .foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+                                }
                             }
-                            .padding(.horizontal, 9).frame(height: 45).contentShape(Rectangle())
+                            .padding(.horizontal, 9).frame(height: 44).contentShape(Rectangle())
                         }
                         .buttonStyle(WorkspaceControlStyle())
-                        .background(active ? SuishouTheme.workspaceRecordSelection : Color.clear, in: RoundedRectangle(cornerRadius: 6))
+                        .background(active ? SuishouTheme.accent.opacity(0.11) : Color.clear, in: RoundedRectangle(cornerRadius: 6))
                         .help(choice.title + "\n" + choice.directory + "\n" + (choice.threadID ?? ""))
                         .accessibilityAddTraits(active ? .isSelected : [])
                     }
                 }
             }
-            .frame(height: 178)
+            // Reserve two full rows beside the attachment options, three otherwise.
+            .frame(height: request.attachmentNames.isEmpty ? 136 : 90)
+            .scrollBounceBehavior(.basedOnSize)
             .overlay {
                 if choices.isEmpty || failed {
                     if loading { ProgressView().controlSize(.small) }
@@ -144,12 +176,15 @@ struct CodexDestinationSheet: View {
                             Text("暂时无法读取本机对话").foregroundStyle(.secondary)
                             Button("重新加载") { reload += 1 }.buttonStyle(.link)
                         }
-                    } else { Text("没有找到对话，可以打开新对话。").foregroundStyle(.secondary) }
+                    } else {
+                        VStack(spacing: 6) {
+                            Text("没有找到对话").foregroundStyle(.secondary)
+                            Button("改用新对话草稿") { direct = false }.buttonStyle(.link)
+                        }
+                    }
                 }
             }
-            Text(request.existing == nil
-                 ? "发送标题和备注，Codex 会按该对话的权限处理任务。"
-                 : "这条任务已有提交记录。再次发送会新增一条消息。")
+            Text(queueHint)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -162,10 +197,12 @@ struct CodexDestinationSheet: View {
                 Menu {
                     Button("在 Codex 里选择") { project = Self.folder("") }
                     Divider()
-                    ForEach(Array(Set(recent.map(\.directory))).sorted(), id: \.self) { path in
-                        Button((path as NSString).abbreviatingWithTildeInPath) { project = Self.folder(path) }
+                    if !recent.isEmpty {
+                        ForEach(Array(Set(recent.map(\.directory))).sorted(), id: \.self) { path in
+                            Button((path as NSString).abbreviatingWithTildeInPath) { project = Self.folder(path) }
+                        }
+                        Divider()
                     }
-                    Divider()
                     Button("选择文件夹…") {
                         let panel = NSOpenPanel()
                         panel.canChooseDirectories = true
@@ -180,23 +217,31 @@ struct CodexDestinationSheet: View {
                 .frame(maxWidth: 254)
                 .help(project.directory)
             }
-            Text("自动填入标题和备注，在 Codex 中按回车发送。")
+            Text("仅填入任务内容，在 Codex 中确认后再发送。")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }
 
     private var attachmentPicker: some View {
         VStack(alignment: .leading, spacing: 6) {
-            Text("附带本机文件路径").font(.callout).foregroundStyle(.secondary)
+            HStack(spacing: 5) {
+                NevenActionIcon.attachment.image(14)
+                Text("附带所选文件的本机路径")
+                Spacer()
+                Text("\(files.count) / \(request.attachmentNames.count)").monospacedDigit()
+            }
+            .font(.callout).foregroundStyle(.secondary)
             ScrollView {
-                VStack(alignment: .leading, spacing: 5) {
+                VStack(alignment: .leading, spacing: 0) {
                     ForEach(Array(request.attachmentNames.enumerated()), id: \.offset) { index, name in
                         Toggle(name, isOn: Binding(get: { files.contains(index) }, set: { checked in
                             if checked { files.insert(index) } else { files.remove(index) }
-                        })).lineLimit(1).truncationMode(.middle)
+                        })).lineLimit(1).truncationMode(.middle).frame(height: 22).help(name)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading)
-            }.frame(height: min(80, CGFloat(request.attachmentNames.count) * 24))
+            }
+            .frame(height: CGFloat(min(3, request.attachmentNames.count)) * 22)
+            .scrollBounceBehavior(.basedOnSize)
         }
     }
 

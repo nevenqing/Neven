@@ -49,7 +49,7 @@ struct InboxRecordReorderAreas: PreferenceKey {
 struct InboxRecordDragSurface: NSViewRepresentable {
     let origin: CGPoint
     let activate: (NSEvent.ModifierFlags) -> Void
-    let drag: (CGPoint) -> Void
+    let drag: (CGPoint, CGPoint, Bool) -> Void
     let finish: (CGPoint?) -> Void
 
     func makeNSView(context: Context) -> Surface { Surface() }
@@ -64,10 +64,11 @@ struct InboxRecordDragSurface: NSViewRepresentable {
     final class Surface: NSView {
         var origin = CGPoint.zero
         var activate: ((NSEvent.ModifierFlags) -> Void)?
-        var drag: ((CGPoint) -> Void)?
+        var drag: ((CGPoint, CGPoint, Bool) -> Void)?
         var finish: ((CGPoint?) -> Void)?
         private var start: CGPoint?
         private var dragging = false
+        private var keyMonitor: Any?
 
         override var isFlipped: Bool { true }
 
@@ -80,29 +81,57 @@ struct InboxRecordDragSurface: NSViewRepresentable {
             guard let start else { return }
             let point = event.locationInWindow
             guard dragging || hypot(point.x - start.x, point.y - start.y) >= 5 else { return }
-            dragging = true
-            drag?(position(for: event))
+            let first = !dragging
+            if first {
+                dragging = true
+                keyMonitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { [weak self] event in
+                    guard let self, self.dragging, event.window === self.window, event.keyCode == 53 else { return event }
+                    self.cancelDrag()
+                    return nil
+                }
+                NotificationCenter.default.addObserver(self, selector: #selector(lostFocus(_:)),
+                    name: NSWindow.didResignKeyNotification, object: window)
+            }
+            drag?(position(start), position(point), first)
         }
 
         override func mouseUp(with event: NSEvent) {
             let didDrag = dragging
             let click = start != nil && bounds.contains(convert(event.locationInWindow, from: nil))
+            resetDrag()
+            if didDrag { finish?(position(event.locationInWindow)) }
+            else if click { activate?(event.modifierFlags) }
+        }
+
+        @objc private func lostFocus(_ note: Notification) { cancelDrag() }
+
+        private func cancelDrag() {
+            let didDrag = dragging
+            resetDrag()
+            if didDrag { finish?(nil) }
+        }
+
+        override func cancelOperation(_ sender: Any?) { cancelDrag() }
+
+        private func resetDrag() {
             start = nil
             dragging = false
-            if didDrag { finish?(position(for: event)) }
-            else if click { activate?(event.modifierFlags) }
+            if let keyMonitor {
+                NSEvent.removeMonitor(keyMonitor)
+                self.keyMonitor = nil
+                NotificationCenter.default.removeObserver(self, name: NSWindow.didResignKeyNotification, object: nil)
+            }
         }
 
         override func viewDidMoveToWindow() {
             super.viewDidMoveToWindow()
             guard window == nil else { return }
             if dragging, let finish { DispatchQueue.main.async { finish(nil) } }
-            start = nil
-            dragging = false
+            resetDrag()
         }
 
-        private func position(for event: NSEvent) -> CGPoint {
-            let local = convert(event.locationInWindow, from: nil)
+        private func position(_ point: CGPoint) -> CGPoint {
+            let local = convert(point, from: nil)
             return CGPoint(x: origin.x + local.x, y: origin.y + local.y)
         }
     }

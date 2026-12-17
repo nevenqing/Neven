@@ -43,6 +43,7 @@ enum SuishouTheme {
     static let workspaceSecondaryText = adaptive(0x676963, 0xb7b5ae)
     static let workspaceOverdue = adaptive(0xc54e3a, 0xff625b)
     static let workspaceUpcoming = adaptive(0x4263eb, 0x89a6ff)
+    static let workspaceReview = adaptive(0x13745f, 0x74d8b7)
     static let railIcon = adaptive(0x696b69, 0xb3b3ae)
     static let railActive = adaptive(0x191b21, 0xf9f8f6)
     static let completionUndo = adaptive(0x865500, 0xffc052)

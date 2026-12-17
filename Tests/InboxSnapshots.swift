@@ -497,6 +497,92 @@ enum InboxSnapshots {
     }
 
     // Exercise the production sheet and handoff with a local protocol fixture.
+    // The snapshot build injects this offline client in every InboxView.
+    static var dragClient: CodexTaskHandoff!
+    static var dragOpens: [URL] = []
+    static let dragSuite = "Neven.DropTests." + UUID().uuidString
+
+    static func prepareDrop(_ topic: String) async throws {
+        let root = temp.appendingPathComponent("drop")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let defaults = UserDefaults(suiteName: dragSuite)!
+        let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
+            .appendingPathComponent("Tests/CodexTaskProtocol.py")
+        let client = CodexTaskClient(executable: URL(fileURLWithPath: "/usr/bin/python3"),
+            arguments: ["-B", script.path], environment: ["NEVEN_TEST_DIR": root.path,
+                "HOME": root.path, "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin"])
+        let choices = try await Task.detached { try client.choices(search: "") }.value
+        defaults.set(try JSONEncoder().encode([topic: choices[0]]), forKey: "tasks.codex.destinations.v1")
+        dragClient = CodexTaskHandoff(defaults: defaults, client: client) { dragOpens.append($0); return true }
+    }
+
+    static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore) async throws {
+        let host = window.contentView!
+        let root = temp.appendingPathComponent("drop")
+        let record = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
+        let topic = models.topicID(for: record)
+        let initial = store.records
+        let task = CGPoint(x: 405, y: 620 - 160)
+        let star = CGPoint(x: 1015, y: 77)
+        let outside = CGPoint(x: 768, y: 210)
+        func mouse(_ kind: NSEvent.EventType, _ point: CGPoint) async throws {
+            let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(55))
+        }
+        func snapshot(_ name: String) async throws {
+            try await Task.sleep(for: .milliseconds(380))
+            try writeSnapshot(host, name: "codex-" + name)
+        }
+        try await mouse(.leftMouseDown, task)
+        try await mouse(.leftMouseDragged, outside)
+        try await snapshot("drag")
+        try await mouse(.leftMouseDragged, star)
+        try await mouse(.leftMouseDragged, outside)
+        try await mouse(.leftMouseUp, outside)
+        precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
+        try await mouse(.leftMouseDown, task)
+        try await mouse(.leftMouseDragged, star)
+        guard let source = host.hitTest(host.superview?.convert(task, from: nil) ?? task) as? InboxRecordDragSurface.Surface else {
+            print("FAIL expected task drag surface")
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        source.cancelOperation(nil)
+        try await mouse(.leftMouseUp, star)
+        precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
+        try await mouse(.leftMouseDown, task)
+        try await mouse(.leftMouseDragged, outside)
+        // Release on the expanded area, well to the left of the original button.
+        let pill = CGPoint(x: 903, y: 83)
+        try await mouse(.leftMouseDragged, pill)
+        try await snapshot("target")
+        try await mouse(.leftMouseUp, pill)
+        for _ in 0..<100 where dragClient.receipts[record.id]?.phase != .queued {
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard dragClient.receipts[record.id]?.phase == .queued else {
+            print("FAIL task did not reach the offline queue")
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        for (mode, phase) in [("running", CodexTaskReceipt.Phase.working), ("completed", .review)] {
+            try mode.write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
+            await dragClient.refresh()
+            precondition(dragClient.receipts[record.id]?.phase == phase)
+            try await snapshot(mode)
+        }
+        let opens = dragOpens.count
+        try await mouse(.leftMouseDown, task)
+        try await mouse(.leftMouseDragged, star)
+        try await mouse(.leftMouseUp, star)
+        for _ in 0..<60 where dragOpens.count == opens { try await Task.sleep(for: .milliseconds(25)) }
+        let sent = try Data(contentsOf: root.appendingPathComponent("deliveries.jsonl"))
+        precondition(sent.split(separator: 10).count == 1 && dragOpens.count == opens + 1)
+        precondition(store.records == initial && models.topicID(for: record) == topic)
+        print("PASS AppKit task drag, exit, cancel, expanded target, running, review and duplicate drop")
+    }
+
     // Never contact a real Codex process or launch the desktop app from snapshots.
     static func codexHandoff() async throws {
         let root = temp.appendingPathComponent("codex")
@@ -519,7 +605,12 @@ enum InboxSnapshots {
         let next = store.add("复测分类切换", kindOverride: .task)!
         let topic = models.addTopic("产品研发", to: "task.topics", in: .task, assigning: first)!
         let handoff = newHandoff()
-        handoff.send(first, classifications: models)
+        var closed = first
+        closed.completed = true
+        precondition(handoff.preview(closed, classifications: models) == nil)
+        let initial = handoff.preview(first, classifications: models)!
+        precondition(initial.directDestination == nil && initial.revealReceipt == nil)
+        precondition(handoff.drop(initial, store: store, classifications: models))
         let request = handoff.request!
         precondition(request.topic == topic && request.prior == nil)
         let sheet = CodexDestinationSheet(request: request, client: client, forget: { handoff.forget(request) }) {
@@ -575,6 +666,17 @@ enum InboxSnapshots {
         confirm(restored, unbound, target)
         precondition(restored.errorMessage != nil && restored.receipts[next.id] == nil)
         restored.errorMessage = nil
+        // A previously unbound task moved to a bound topic during the drag.
+        // A destination not shown to the user must never receive a silent drop.
+        precondition(restored.drop(unbound, store: store, classifications: models))
+        precondition(restored.request?.needsReconfirmation == true && restored.receipts[next.id] == nil)
+        restored.request = nil
+        var attached = next
+        attached.attachment = .files([root.appendingPathComponent("sample.txt")])
+        let files = restored.preview(attached, classifications: models)!
+        precondition(files.prior == target && files.directDestination == nil)
+        let plain = try files.prompt(including: [])
+        precondition(!plain.contains("sample.txt"))
         restored.send(next, classifications: models)
         restored.send(next, classifications: models)
         precondition(restored.request == nil)
@@ -678,6 +780,9 @@ enum InboxSnapshots {
         precondition(sample.dueDate == nil && sample.taskRecurrence == nil && sample.taskRecurrenceAnchor == nil)
         print("PASS reschedule keeps time and cadence, clear removes recurrence")
         let firstNote = store.add("随想", kindOverride: .thought, formattedBody: ("随想", "春日出行计划"))!
+        let dragRecord = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
+        defer { UserDefaults(suiteName: dragSuite)?.removePersistentDomain(forName: dragSuite) }
+        try await prepareDrop(models.topicID(for: dragRecord)!)
         let note = store.add("花市记录", kindOverride: .inbox,
                              formattedBody: ("花市记录", "浇水与日照"), quickMemoText: "花市记录\n浇水与日照\n\n- 兰花\n- 迷迭香")!
         let bookmark = store.add("周末阅读", kindOverride: .article,
@@ -725,7 +830,7 @@ enum InboxSnapshots {
             }
         }
         let cases: [(String, Int, Bool, Capture?)] = [
-            ("light",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
+            ("light",1050,false,nil),("codex",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
             ("compact-detail",720,false,nil),("notes",1000,true,note),
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
             ("today",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
@@ -749,6 +854,7 @@ enum InboxSnapshots {
             window.orderBack(nil)
             try await Task.sleep(for: .milliseconds(name == "light" ? 1800 : 580))
             try writeSnapshot(host, name: name)
+            if name == "codex" { try await inspectDrop(window, store: store, models: models) }
             try await inspectInline(name, window: window, store: store, global: quick, journalDay: firstDay)
             if name == "light" {
                 try await rapidTaskSwitch(window, store: store, session: detail)

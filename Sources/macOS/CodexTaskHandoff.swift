@@ -11,6 +11,18 @@ struct CodexTaskRequest: Identifiable {
     let categoryName: String
     let prior: CodexDestination?
     let existing: CodexTaskReceipt?
+    var needsReconfirmation = false
+
+    /// The drag hint, keyboard shortcut and drop all use the same routing rules.
+    var directDestination: CodexDestination? {
+        guard !needsReconfirmation, existing == nil, record.attachment == nil else { return nil }
+        return prior
+    }
+
+    var revealReceipt: CodexTaskReceipt? {
+        guard let existing, existing.phase != .failed, existing.phase != .interrupted else { return nil }
+        return existing
+    }
 
     var attachmentNames: [String] {
         switch record.attachment {
@@ -90,17 +102,36 @@ final class CodexTaskHandoff: ObservableObject {
         classifications.selectedTopic(in: .task, selection: classifications.topicID(for: record))
     }
 
-    func send(_ record: Capture, classifications: InboxClassificationStore, configure: Bool = false) {
+    func preview(_ record: Capture, classifications: InboxClassificationStore) -> CodexTaskRequest? {
         guard record.category == .task, !record.completed, record.archivedTaskStatus == nil,
-              request == nil, !inFlight.contains(record.id) else { return }
+              request == nil, !inFlight.contains(record.id) else { return nil }
         let topic = topic(of: record, in: classifications)
         let name = topic.map { classifications.title(in: .task, selection: $0) } ?? "未分类"
-        let prior = topic.flatMap { destinations[$0] }
-        let existing = receipts[record.id]
-        let action = CodexTaskRequest(record: record, topic: topic, categoryName: name, prior: prior, existing: existing)
-        if !configure, let existing, existing.phase != .failed && existing.phase != .interrupted {
+        return CodexTaskRequest(record: record, topic: topic, categoryName: name,
+                                prior: topic.flatMap { destinations[$0] }, existing: receipts[record.id])
+    }
+
+    func send(_ record: Capture, classifications: InboxClassificationStore, configure: Bool = false) {
+        guard let action = preview(record, classifications: classifications) else { return }
+        if configure { request = action } else { route(action) }
+    }
+
+    /// A drop may arrive after an editor flush, a sync or another submission.
+    /// Never silently deliver different content or send to a different thread.
+    @discardableResult
+    func drop(_ expected: CodexTaskRequest, store: CaptureStore, classifications: InboxClassificationStore) -> Bool {
+        guard let fresh = store.records.first(where: { $0.id == expected.record.id }),
+              var action = preview(fresh, classifications: classifications) else { return false }
+        action.needsReconfirmation = fresh != expected.record || action.topic != expected.topic ||
+            action.prior != expected.prior || action.existing?.clientID != expected.existing?.clientID
+        route(action)
+        return true
+    }
+
+    private func route(_ action: CodexTaskRequest) {
+        if let existing = action.revealReceipt {
             reveal(existing)
-        } else if !configure, let prior, existing == nil, record.attachment == nil {
+        } else if let prior = action.directDestination {
             submit(action, destination: prior, files: [], remember: true)
         } else {
             request = action
@@ -112,7 +143,9 @@ final class CodexTaskHandoff: ObservableObject {
         guard request?.id == action.id else { return }
         request = nil
         guard let fresh = store.records.first(where: { $0.id == action.record.id }), fresh == action.record,
-              topic(of: fresh, in: classifications) == action.topic else {
+              let current = preview(fresh, classifications: classifications),
+              current.topic == action.topic, current.prior == action.prior,
+              current.existing?.clientID == action.existing?.clientID else {
             errorMessage = "这条任务刚有变化，请核对后重新选择。"
             return
         }
@@ -174,7 +207,11 @@ final class CodexTaskHandoff: ObservableObject {
                     unknown.phase = .uncertain
                     receipts[id] = unknown
                 } else if destination.threadID != nil {
-                    receipts[id] = action.existing
+                    // Only a confirmed refusal is retryable. Preserve the previous
+                    // thread when a deliberate second submission fails.
+                    var failed = receipt
+                    failed.phase = .failed
+                    receipts[id] = action.existing ?? failed
                 }
                 saveReceipts()
                 errorMessage = (error as? CodexTransferError)?.localizedDescription ?? "未能交给 Codex，请检查附件与本机应用。"
@@ -197,31 +234,50 @@ final class CodexTaskHandoff: ObservableObject {
 struct CodexTaskStatusLine: View {
     @ObservedObject var handoff: CodexTaskHandoff
     let record: Capture
+    var retry: (() -> Void)? = nil
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func label(_ phase: CodexTaskReceipt.Phase) -> (String, String) {
-        switch phase {
-        case .sending: ("正在发送", "arrow.up.circle")
-        case .queued: ("已排队", "clock")
-        case .working: ("处理中", "play.circle")
-        case .review: ("待验收", "checkmark.circle")
-        case .failed: ("处理失败", "exclamationmark.circle")
-        case .interrupted: ("已中断", "pause.circle")
-        case .uncertain: ("待核对", "questionmark.circle")
+    private func style(_ receipt: CodexTaskReceipt) -> (title: String, symbol: String, tint: Color) {
+        switch receipt.phase {
+        case .sending: ("发送中", "arrow.up.circle", SuishouTheme.workspaceUpcoming)
+        case .queued: ("已排队", "clock", SuishouTheme.workspaceSecondaryText)
+        case .working: ("处理中", "sparkles", SuishouTheme.workspaceUpcoming)
+        case .review: ("待验收", "eye", SuishouTheme.workspaceReview)
+        case .failed: receipt.turnID == nil
+            ? ("发送失败", "arrow.clockwise", SuishouTheme.overdue)
+            : ("处理失败", "exclamationmark.circle", SuishouTheme.overdue)
+        case .interrupted: ("已中断", "pause.circle", SuishouTheme.completionUndo)
+        case .uncertain: ("待核对", "questionmark.circle", SuishouTheme.completionUndo)
         }
     }
 
     var body: some View {
         if let receipt = handoff.receipts[record.id] {
-            let value = label(receipt.phase)
-            Button { handoff.reveal(receipt) } label: {
-                Label("Codex · " + value.0, systemImage: value.1)
-                    .font(.system(size: 11, weight: .medium)).lineLimit(1)
-                    .foregroundStyle(receipt.phase == .review ? SuishouTheme.accent : SuishouTheme.workspaceSecondaryText)
-                    .contentShape(Rectangle())
+            let value = style(receipt)
+            let canRetry = receipt.phase == .failed && receipt.turnID == nil && retry != nil
+            let hint = canRetry ? "重新选择 Codex 对话并确认发送" : "打开 Codex 对话「" + receipt.destination.title + "」"
+            Button {
+                if canRetry { retry?() } else { handoff.reveal(receipt) }
+            } label: {
+                HStack(spacing: 4) {
+                    Image(systemName: value.symbol)
+                        .symbolEffect(.pulse, options: .speed(0.75), isActive: !reduceMotion && receipt.phase == .working)
+                        .frame(width: 13)
+                    Text("Codex · " + value.title)
+                        .lineLimit(1)
+                        .contentTransition(.opacity)
+                }
+                .font(.system(size: 11, weight: .medium))
+                .foregroundStyle(value.tint)
+                .padding(.horizontal, 7).frame(height: 20)
+                .background(value.tint.opacity(0.09), in: Capsule())
+                .animation(reduceMotion ? nil : .easeInOut(duration: 0.18), value: receipt.phase)
             }
-            .buttonStyle(.plain)
+            .buttonStyle(WorkspaceControlStyle(cornerRadius: 10))
             .disabled(receipt.phase == .sending)
-            .help("打开 Codex 对话「" + receipt.destination.title + "」")
+            .help(hint)
+            .accessibilityLabel("Codex，" + value.title)
+            .accessibilityHint(hint)
             .accessibilityIdentifier("codexTaskStatus")
             .padding(.bottom, 6)
         }
@@ -230,8 +286,10 @@ struct CodexTaskStatusLine: View {
 
 extension View {
     func codexTaskHandoff(_ handoff: CodexTaskHandoff, store: CaptureStore, classifications: InboxClassificationStore,
+                          bottomInset: CGFloat = 16,
                           isOpenTask: @escaping (UUID) -> Bool) -> some View {
-        modifier(CodexTaskPresentation(handoff: handoff, store: store, classifications: classifications, isOpenTask: isOpenTask))
+        modifier(CodexTaskPresentation(handoff: handoff, store: store, classifications: classifications,
+                                        bottomInset: bottomInset, isOpenTask: isOpenTask))
     }
 }
 
@@ -239,6 +297,7 @@ private struct CodexTaskPresentation: ViewModifier {
     @ObservedObject var handoff: CodexTaskHandoff
     let store: CaptureStore
     let classifications: InboxClassificationStore
+    let bottomInset: CGFloat
     let isOpenTask: (UUID) -> Bool
     @Environment(\.scenePhase) private var phase
 
@@ -247,11 +306,17 @@ private struct CodexTaskPresentation: ViewModifier {
             receipt.phase.pending && isOpenTask(id) ? id : nil
         }) : []
         content
-            .sheet(item: $handoff.request) { request in
-                CodexDestinationSheet(request: request, client: handoff.client, forget: { handoff.forget(request) }) {
-                    handoff.confirm(request, store: store, classifications: classifications,
-                                    destination: $0, files: $1, remember: $2)
-                }
+            .overlay(alignment: .bottomTrailing) {
+                // Keep the anchor stationary as the drop target contracts back into the AI button.
+                Color.clear.frame(width: 42, height: 42)
+                    .allowsHitTesting(false)
+                    .popover(item: $handoff.request, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { request in
+                        CodexDestinationSheet(request: request, client: handoff.client, forget: { handoff.forget(request) }) {
+                            handoff.confirm(request, store: store, classifications: classifications,
+                                            destination: $0, files: $1, remember: $2)
+                        }
+                    }
+                    .padding(.trailing, 14).padding(.bottom, bottomInset)
             }
             .alert("交给 Codex", isPresented: Binding(get: { handoff.errorMessage != nil },
                                                   set: { if !$0 { handoff.errorMessage = nil } })) {

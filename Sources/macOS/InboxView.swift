@@ -24,25 +24,11 @@ private struct InboxHoverRow<Content: View>: View {
     }
 }
 
-// Use the existing selection-dot gutter. Keeping the button outside the
-// draggable label preserves both the title's width and the row's hit area.
 private struct InboxRowAccessory: View {
     let selected: Bool
-    let send: (() -> Void)?
 
     var body: some View {
-        if let send {
-            Button(action: send) {
-                Image(systemName: "terminal")
-                    .font(.system(size: 14, weight: .medium))
-                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
-                    .frame(width: 22, height: 26)
-            }
-            .buttonStyle(WorkspaceControlStyle())
-            .help("交给 Codex（选中任务后按 ⌥⌘↩）")
-            .accessibilityLabel("交给 Codex")
-            .accessibilityIdentifier("taskRowCodex")
-        } else if selected {
+        if selected {
             Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
                 .padding(.trailing, 9).allowsHitTesting(false).accessibilityHidden(true)
         }
@@ -55,7 +41,6 @@ private struct RecordSelectionStyle: ViewModifier {
     let id: UUID
     @ObservedObject var highlights: InboxRowHighlights
     let hovered: Bool
-    let send: (() -> Void)?
 
     func body(content: Content) -> some View {
         let selected = highlights.ids.contains(id)
@@ -64,7 +49,7 @@ private struct RecordSelectionStyle: ViewModifier {
             .padding(.trailing, 10)
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
             .overlay(alignment: .trailing) {
-                InboxRowAccessory(selected: selected, send: send)
+                InboxRowAccessory(selected: selected)
             }
             .overlay(alignment: .bottom) {
                 if !selected && !hovered {
@@ -280,28 +265,6 @@ private extension VerticalAlignment {
     static let recordTitle = VerticalAlignment(TitleCenter.self)
 }
 
-struct MacInsightLauncher: View {
-    let hint: String
-    let action: () -> Void
-
-    var body: some View {
-        Button(action: action) {
-            NevenActionIcon.ai.image(23)
-                .foregroundStyle(SuishouTheme.workspaceUpcoming)
-                .frame(width: 42, height: 42)
-                .background(SuishouTheme.panel, in: Circle())
-                .overlay { Circle().strokeBorder(SuishouTheme.line, lineWidth: 0.6) }
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 3)
-                .contentShape(Circle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("workspaceAILauncher")
-        .accessibilityLabel("Neven AI")
-        .accessibilityHint(hint)
-        .help(hint)
-    }
-}
-
 struct InboxView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceWorkspaceMotion
     @Namespace private var moduleSelection
@@ -359,6 +322,7 @@ struct InboxView: View {
     @State private var calendarDay = Date()
     @State private var recordListRevision = 0
     @State private var recordDrag: RecordDrag?
+    @State private var aiAnchor = CGRect.zero
     @State private var recordDropAreas: [String: InboxRecordDropArea] = [:]
     @State private var recordReorderAreas: [UUID: InboxRecordReorderArea] = [:]
     @State private var deletionError: String?
@@ -416,8 +380,16 @@ struct InboxView: View {
         let category: CaptureCategory
         let title: String
         let group: Int
-        let point: CGPoint
+        let pointer = RecordDragPointer()
+        let request: CodexTaskRequest?
+        var offersAI = false
+        var target: DragTarget = .none
     }
+
+    private enum DragTarget: Equatable {
+        case none, codex, topic(String), insertion(InboxRecordInsertion)
+    }
+
     private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
     private var showingTrash: Bool { module == "trash" }
     private var showingJournal: Bool { module == "journal" }
@@ -567,7 +539,12 @@ struct InboxView: View {
                     if !showingJournal { aiControl(size: geometry.size) }
                 }
                 .overlay(alignment: .topLeading) {
-                    if let recordDrag { recordDragPreview(recordDrag, in: geometry.frame(in: .global)) }
+                    if let drag = recordDrag {
+                        RecordDragPreview(pointer: drag.pointer, category: drag.category, title: drag.title,
+                                          workspace: geometry.frame(in: .global),
+                                          landing: drag.offersAI ? MacInsightLauncher.landingFrame(at: aiAnchor) : .zero,
+                                          targeted: drag.target == .codex)
+                    }
                 }
                 .onPreferenceChange(InboxRecordDropAreas.self) { recordDropAreas = $0 }
                 .onPreferenceChange(InboxRecordReorderAreas.self) { recordReorderAreas = $0 }
@@ -747,7 +724,7 @@ struct InboxView: View {
 
     var body: some View {
         workspaceWithSelection
-        .codexTaskHandoff(codexTasks, store: store, classifications: classifications) { id in
+        .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset) { id in
             listIndex.record(id)?.canHandOffTask == true
         }
         .disabled(showingContextFlow)
@@ -1194,15 +1171,18 @@ struct InboxView: View {
                             selected: selected)
                 }
                 .buttonStyle(.plain)
+                .overlay {
+                    if record.canHandOffTask { dragSurface(record, title: preview.title, group: 0) }
+                }
                 // Global search from the notes module also includes tasks.
                 if record.canHandOffTask {
-                    CodexTaskStatusLine(handoff: codexTasks, record: record)
+                    CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
                         .padding(.leading, 12)
                 }
             }
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
             .overlay(alignment: .trailing) {
-                InboxRowAccessory(selected: selected, send: handOffButton(record, hovered: hovered))
+                InboxRowAccessory(selected: selected)
                     .padding(.trailing, 2)
             }
         }
@@ -1469,7 +1449,7 @@ struct InboxView: View {
             .help(action)
             Spacer(minLength: 8)
             if record.canHandOffTask {
-                CodexTaskStatusLine(handoff: codexTasks, record: record)
+                CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
                     .padding(.top, 6)
             }
         }
@@ -1728,9 +1708,7 @@ struct InboxView: View {
                                          in: category, replacingRemovedFilter: true)
                 }
             }
-        }, recordDropTarget: recordDrag.flatMap { drag in
-            InboxRecordDropAreas.target(at: drag.point, category: drag.category, in: recordDropAreas)
-        })
+        }, recordDropTarget: highlightedTopic)
         .background(SuishouTheme.sidebar)
     }
 
@@ -1763,36 +1741,72 @@ struct InboxView: View {
         }
     }
 
+    private var highlightedTopic: String? {
+        if case .topic(let topic) = recordDrag?.target { return topic }
+        return nil
+    }
+
+    private var highlightedInsertion: InboxRecordInsertion? {
+        if case .insertion(let insertion) = recordDrag?.target { return insertion }
+        return nil
+    }
+
+    private func target(for drag: RecordDrag, at point: CGPoint) -> DragTarget {
+        if drag.offersAI, MacInsightLauncher.accepts(point, at: aiAnchor) { return .codex }
+        if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
+            return .topic(topic)
+        }
+        if let insertion = InboxRecordReorderAreas.insertion(at: point, excluding: drag.id,
+                                                             group: drag.group, in: recordReorderAreas) {
+            return .insertion(insertion)
+        }
+        return .none
+    }
+
+    private func dragSurface(_ record: Capture, title: String, group: Int) -> some View {
+        GeometryReader { geometry in
+            InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
+                                   activate: { activateRecord(record, modifiers: $0) }, drag: { start, point, first in
+                if first {
+                    let request = codexTasks.preview(record, classifications: classifications)
+                    recordDrag = RecordDrag(id: record.id, category: record.category, title: title,
+                                            group: group, request: request)
+                }
+                guard var drag = recordDrag, drag.id == record.id else { return }
+                drag.pointer.point = point
+                // In a single column, a vertical reorder can cross the expanded
+                // pill. Require a deliberate move right or entry into the star.
+                if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
+                    drag.offersAI = true
+                }
+                let next = target(for: drag, at: point)
+                guard next != drag.target || drag.offersAI != recordDrag?.offersAI else { return }
+                drag.target = next
+                recordDrag = drag
+            }, finish: { finishRecordDrag(record.id, at: $0) })
+            .accessibilityHidden(true)
+        }
+    }
+
     private func finishRecordDrag(_ id: UUID, at point: CGPoint?) {
         guard let drag = recordDrag, drag.id == id else { return }
         recordDrag = nil
         guard let point else { return }
-        if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
+        switch target(for: drag, at: point) {
+        case .codex:
+            guard drag.target == .codex, let request = drag.request else { return }
+            detailSession.flushRecord(id) { saved in
+                guard saved else { return }
+                if !codexTasks.drop(request, store: store, classifications: classifications) {
+                    workspaceWarning = "任务状态已变化，未发送到 Codex。"
+                }
+            }
+        case .topic(let topic):
             moveDraggedRecord(id, to: topic, in: drag.category)
-        } else if let insertion = recordInsertion(for: drag, at: point) {
+        case .insertion(let insertion):
             classifications.reorderRecord(id, at: insertion, in: recordOrderScope, records: scopedRecords)
+        case .none: break
         }
-    }
-
-    private func recordInsertion(for drag: RecordDrag, at point: CGPoint) -> InboxRecordInsertion? {
-        InboxRecordReorderAreas.insertion(at: point, excluding: drag.id, group: drag.group, in: recordReorderAreas)
-    }
-
-    private func recordDragPreview(_ drag: RecordDrag, in frame: CGRect) -> some View {
-        let width = min(220, frame.width - 16)
-        let x = min(max(8, drag.point.x - frame.minX + 12), frame.width - width - 8)
-        let y = min(max(8, drag.point.y - frame.minY + 10), frame.height - 36)
-        return drag.category.moduleGlyph.label(drag.title, size: 15)
-            .font(.system(size: 12, weight: .medium))
-            .lineLimit(1)
-            .padding(.horizontal, 9)
-            .frame(width: width, height: 28, alignment: .leading)
-            .background(SuishouTheme.panel, in: RoundedRectangle(cornerRadius: 6))
-            .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(SuishouTheme.line) }
-            .shadow(color: .black.opacity(0.17), radius: 5, y: 2)
-            .offset(x: x, y: y)
-            .allowsHitTesting(false)
-            .accessibilityHidden(true)
     }
 
     private var aiModuleScope: WorkspaceAIScope {
@@ -1903,8 +1917,12 @@ struct InboxView: View {
         showingAI.toggle()
     }
 
+    private var aiBottomInset: CGFloat { selectedRecord == nil ? 16 : 56 }
+
     private func aiControl(size: CGSize) -> some View {
-        VStack(alignment: .trailing, spacing: 10) {
+        let offer = recordDrag?.offersAI == true ? recordDrag?.request.map(CodexDropLabel.init) : nil
+        let showChat = showingAI && offer == nil && codexTasks.request == nil
+        return ZStack(alignment: .bottomTrailing) {
             if showingAI, let chat = aiChats[aiScope] {
                 let activeScope = aiScope
                 let activeModule = aiModuleScope
@@ -1938,14 +1956,21 @@ struct InboxView: View {
                 }, openReference: openAIReference)
                 .frame(width: min(424, max(280, size.width - Self.railWidth - 28)), height: min(535, max(240, size.height - 52)))
                 .id(activeScope)
-            } else {
-                MacInsightLauncher(hint: insightHint, action: launchInsight)
-                    .contextMenu {
-                        if usesListInsight { Button(insightHint, action: launchInsight) }
-                        Button("打开 Neven AI 对话", action: toggleAI)
-                    }
-                    .padding(.bottom, selectedRecord != nil ? 44 : 4)
+                .opacity(showChat ? 1 : 0)
+                .allowsHitTesting(showChat)
+                .accessibilityHidden(!showChat)
             }
+            MacInsightLauncher(hint: selectedCategory == .task ? insightHint + "，拖入任务交给 Codex" : insightHint,
+                               action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex)
+                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
+                .contextMenu {
+                    if usesListInsight { Button(insightHint, action: launchInsight) }
+                    Button("打开 Neven AI 对话", action: toggleAI)
+                }
+                .opacity(showChat ? 0 : 1)
+                .allowsHitTesting(!showChat)
+                .accessibilityHidden(showChat)
+                .padding(.bottom, aiBottomInset - 12)
         }
         .padding(.trailing, 14)
         .padding(.bottom, 12)
@@ -2514,7 +2539,7 @@ struct InboxView: View {
 
     private func recordsList(_ results: InboxListResults) -> some View {
         let records = results.records
-        let insertion = recordDrag.flatMap { recordInsertion(for: $0, at: $0.point) }
+        let insertion = highlightedInsertion
 
         return ScrollViewReader { reader in
             ScrollView {
@@ -2571,15 +2596,14 @@ struct InboxView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     captureRow(record, group: group, hovered: hovered)
                     if record.canHandOffTask {
-                        CodexTaskStatusLine(handoff: codexTasks, record: record)
+                        CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
                             .padding(.leading, RecordListInset.glyph + RecordListInset.glyphSpacing)
                     }
                 }
                 .padding(.horizontal, RecordListInset.insideRow)
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
-                .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered,
-                                               send: handOffButton(record, hovered: hovered)))
+                .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered))
             }
                 .background {
                     GeometryReader { geometry in
@@ -2679,15 +2703,7 @@ struct InboxView: View {
                 .contentShape(Rectangle()).multilineTextAlignment(.leading)
             }
             .buttonStyle(.plain)
-            .overlay {
-                GeometryReader { geometry in
-                    InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
-                                           activate: { activateRecord(record, modifiers: $0) }, drag: { point in
-                        recordDrag = .init(id: record.id, category: record.category, title: title, group: group, point: point)
-                    }, finish: { finishRecordDrag(record.id, at: $0) })
-                    .accessibilityHidden(true)
-                }
-            }
+            .overlay { dragSurface(record, title: title, group: group) }
             if record.kind == .task && record.archivedTaskStatus == nil {
                 if record.dueDate != nil || !record.completed {
                     WorkspaceDeadlineButton(record: record, hovered: hovered) { schedule in
@@ -2755,11 +2771,6 @@ struct InboxView: View {
               let send = handOffAction(record) else { return false }
         send(false)
         return true
-    }
-
-    private func handOffButton(_ record: Capture, hovered: Bool) -> (() -> Void)? {
-        guard hovered, recordDrag == nil, let send = handOffAction(record) else { return nil }
-        return { send(false) }
     }
 
     private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
