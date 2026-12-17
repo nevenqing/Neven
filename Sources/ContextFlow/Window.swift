@@ -1,6 +1,5 @@
 import AppKit
 import SwiftUI
-import SceneKit
 
 enum FlowHit: Hashable {
     case node(FlowEndpoint), period(Int), restart, pause, theme, info, back, hub
@@ -126,8 +125,8 @@ private struct FlowDetailLine: View {
     var body: some View {
         Button { open(item.id.link) } label: {
             HStack(alignment: .center, spacing: 10) {
-                Image(systemName: item.destination.icon)
-                    .foregroundStyle(Color(nsColor: col(item.destination.tone))).frame(width: 18)
+                item.destination.module.glyph(18, selected: hovered)
+                    .foregroundStyle(hovered ? SuishouTheme.accent : SuishouTheme.workspaceSecondaryText)
                 VStack(alignment: .leading, spacing: 4) {
                     Text(item.label).lineLimit(2).multilineTextAlignment(.leading)
                     HStack(spacing: 7) {
@@ -157,12 +156,7 @@ private struct FlowExplanation: View {
     }
 }
 
-final class FlowGlass: SCNView {
-    override func hitTest(_ point: P) -> NSView? { nil }
-}
-
-// Keep native targeting, focus rings and VoiceOver. The canvas paints each
-// control once underneath the transparent SceneKit overlay.
+// The drawing and the native controls share bounds, focus rings and VoiceOver targets.
 private final class FlowButton: NSButton {
     var hit: FlowHit = .back
     override func draw(_ dirtyRect: R) {}
@@ -170,8 +164,6 @@ private final class FlowButton: NSButton {
 }
 
 final class FlowBoard: NSView, NSPopoverDelegate {
-    let models = FlowModels()
-    let glass = FlowGlass(frame: .zero, options: nil)
     var onReturn: (() -> Void)?
     var onOpen: ((FlowLink) -> Void)?
     var f = FlowFrame()
@@ -192,18 +184,6 @@ final class FlowBoard: NSView, NSPopoverDelegate {
         f.dark = NSApp.effectiveAppearance.bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
         f.reduced = NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         wantsLayer = true
-        glass.backgroundColor = .clear
-        glass.wantsLayer = true
-        glass.layer?.isOpaque = false
-        glass.layer?.backgroundColor = C.clear.cgColor
-        glass.antialiasingMode = .multisampling4X
-        glass.preferredFramesPerSecond = 30
-        glass.scene = models.scene
-        glass.pointOfView = models.camera
-        glass.isPlaying = false
-        glass.rendersContinuously = false
-        glass.setAccessibilityElement(false)
-        addSubview(glass)
         for hit in f.controls + [.pause] {
             let button = FlowButton(title: f.label(hit), target: self, action: #selector(activate(_:)))
             button.hit = hit
@@ -225,7 +205,6 @@ final class FlowBoard: NSView, NSPopoverDelegate {
     override func layout() {
         super.layout()
         f.layout = FlowLayout(bounds.size)
-        glass.frame = bounds
         for (hit, button) in buttons { button.frame = f.layout.viewBox(hit) }
         render()
     }
@@ -277,8 +256,6 @@ final class FlowBoard: NSView, NSPopoverDelegate {
                 }
             }
         }
-        models.layout(f)
-        glass.needsDisplay = true
         needsDisplay = true
         startIfVisible()
     }

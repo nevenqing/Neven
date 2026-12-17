@@ -18,20 +18,19 @@ enum FlowSource: Int, CaseIterable, Identifiable, Sendable {
     case watch, phone, mac, wechat, feishu
     var id: Int { rawValue }
     var name: String { ["Apple Watch", "iPhone", "Mac", "微信", "飞书"][rawValue] }
-    var tone: Int { [0x5782fa, 0x469de8, 0x6675ec, 0x20b87e, 0x278aff][rawValue] }
     var methods: [FlowMethod] { Self.groups[rawValue] }
     // A clipboard is a capture method on its originating device, never a separate source.
     private static let groups: [[FlowMethod]] = [
         [.init(.watchVoice, "语音录入", "waveform")],
-        [.init(.phoneInput, "直接输入", "keyboard"), .init(.phoneVoice, "语音", "mic.fill"),
+        [.init(.phoneInput, "直接输入", "keyboard"), .init(.phoneVoice, "语音", "mic"),
          .init(.phoneScreenshot, "截图", "viewfinder"), .init(.phoneShare, "系统分享", "square.and.arrow.up"),
-         .init(.phoneClipboard, "剪贴板", "doc.on.clipboard.fill")],
-        [.init(.macQuick, "快捷输入", "command"), .init(.macClipboard, "剪贴板", "doc.on.clipboard.fill"),
+         .init(.phoneClipboard, "剪贴板", "doc.on.clipboard")],
+        [.init(.macQuick, "快捷输入", "command"), .init(.macClipboard, "剪贴板", "doc.on.clipboard"),
          .init(.macDrop, "拖拽收集", "cursorarrow"),
          .init(.macSelection, "划词", "text.quote"), .init(.macMemo, "笔记输入", "square.and.pencil")],
-        [.init(.wechatDirect, "单聊", "person.fill"), .init(.wechatGroup, "群聊", "person.2.fill"),
-         .init(.wechatChat, "其他聊天", "bubble.left.and.bubble.right.fill")],
-        [.init(.feishuMessage, "消息", "bubble.left.fill"), .init(.feishuMeeting, "会议", "video.fill"),
+        [.init(.wechatDirect, "单聊", "person"), .init(.wechatGroup, "群聊", "person.2"),
+         .init(.wechatChat, "其他聊天", "bubble.left.and.bubble.right")],
+        [.init(.feishuMessage, "消息", "bubble.left"), .init(.feishuMeeting, "会议", "video"),
          .init(.feishuCalendar, "日程", "calendar"), .init(.feishuJournal, "其他记录", "doc.text")]
     ]
     static let byOrigin = Dictionary(uniqueKeysWithValues: allCases.flatMap { source in
@@ -44,8 +43,6 @@ enum FlowDestination: Int, CaseIterable, Identifiable, Sendable {
     var id: Int { rawValue }
     var name: String { ["笔记", "任务", "收藏", "日记"][rawValue] }
     var meaning: String { ["我想到的", "我要做的", "我发现的", "我经历的"][rawValue] }
-    var icon: String { ["note.text", "checkmark", "bookmark.fill", "book.closed.fill"][rawValue] }
-    var tone: Int { [0xe09a16, 0x4378ed, 0xf37257, 0x8e6ce3][rawValue] }
     var unit: String { self == .diary ? "天" : "条" }
     func caption(_ count: Int) -> String { num(count) + " " + unit + name }
     init(_ category: CaptureCategory) {
@@ -108,7 +105,6 @@ enum FlowStory: Int, CaseIterable, Sendable {
 
 #if os(macOS)
 import AppKit
-import SceneKit
 
 let flowCanvas = CGSize(width: 1140, height: 744)
 

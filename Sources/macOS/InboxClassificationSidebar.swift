@@ -18,47 +18,10 @@ private struct ClassificationDrop: Equatable {
     let after: Bool
 }
 
-private struct SidebarFolderGlyph: Shape {
-    let open: Bool
-
-    func path(in rect: CGRect) -> Path {
-        let outline = Path { path in
-            path.move(to: CGPoint(x: 1.5, y: 11.9))
-            path.addLine(to: CGPoint(x: 1.5, y: 4.9))
-            path.addQuadCurve(to: CGPoint(x: 3, y: 3.4), control: CGPoint(x: 1.5, y: 3.4))
-            path.addLine(to: CGPoint(x: 5.8, y: 3.4))
-            path.addLine(to: CGPoint(x: 7.6, y: 5))
-            path.addLine(to: CGPoint(x: 12.6, y: 5))
-            path.addQuadCurve(to: CGPoint(x: 14, y: 6.4), control: CGPoint(x: 14, y: 5))
-            if open {
-                path.addLine(to: CGPoint(x: 14, y: 7.6))
-                path.move(to: CGPoint(x: 1.5, y: 11.9))
-                path.addLine(to: CGPoint(x: 3.7, y: 7.8))
-                path.addQuadCurve(to: CGPoint(x: 4.7, y: 7.2), control: CGPoint(x: 4.1, y: 7.2))
-                path.addLine(to: CGPoint(x: 14.9, y: 7.2))
-                path.addQuadCurve(to: CGPoint(x: 15.3, y: 8.1), control: CGPoint(x: 15.7, y: 7.2))
-                path.addLine(to: CGPoint(x: 13.1, y: 12.4))
-                path.addQuadCurve(to: CGPoint(x: 11.9, y: 13.1), control: CGPoint(x: 12.7, y: 13.1))
-            } else {
-                path.addLine(to: CGPoint(x: 14, y: 11.9))
-                path.addQuadCurve(to: CGPoint(x: 12.8, y: 13.1), control: CGPoint(x: 14, y: 13.1))
-            }
-            path.addLine(to: CGPoint(x: 2.7, y: 13.1))
-            path.addQuadCurve(to: CGPoint(x: 1.5, y: 11.9), control: CGPoint(x: 1.5, y: 13.1))
-            if !open {
-                path.move(to: CGPoint(x: 1.5, y: 7.2))
-                path.addLine(to: CGPoint(x: 14, y: 7.2))
-            }
-        }
-        return outline.applying(CGAffineTransform(scaleX: rect.width / 16, y: rect.height / 16))
-    }
-}
-
 /// Keep every label on one axis, including imported names with a leading emoji.
 struct SidebarItemLabel: View {
     let item: InboxClassificationItem
     let active: Bool
-    let today: Int
     var module: NevenModule? = nil
 
     private var leadingEmoji: Character? {
@@ -75,19 +38,9 @@ struct SidebarItemLabel: View {
             Group {
                 if let emoji {
                     Text(String(emoji)).font(.system(size: 14))
-                } else if item.smart == .taskToday || item.smart == .ideaToday || item.smart == .collectionToday || item.smart == .taskNextSeven || item.smart == .taskUndated {
-                    TimelineView(.everyMinute) { tick in
-                        SidebarDateGlyph(filter: item.smart, today: Calendar.current.component(.day, from: tick.date))
-                    }
-                } else if let glyph = module ?? item.smart?.moduleGlyph {
-                    glyph.glyph(17, selected: active)
-                } else if item.smart != nil {
-                    Image(systemName: item.symbol)
-                        .font(.system(size: 14, weight: .regular))
                 } else {
-                    SidebarFolderGlyph(open: active)
-                        .stroke(style: StrokeStyle(lineWidth: 1.25, lineCap: .round, lineJoin: .round))
-                        .frame(width: 17, height: 17)
+                    let icon = module.map(SidebarIcon.module) ?? item.smart?.sidebarIcon ?? .folder
+                    icon.glyph(17, selected: active)
                 }
             }
             .frame(width: 18, height: 18)
@@ -98,33 +51,6 @@ struct SidebarItemLabel: View {
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
-    }
-}
-
-private struct SidebarDateGlyph: View {
-    let filter: InboxSmartFilter?
-    let today: Int
-
-    var body: some View {
-        VStack(spacing: 0) {
-            Rectangle().frame(height: 1.25).padding(.top, 3)
-            Group {
-                if filter == .taskToday || filter == .ideaToday || filter == .collectionToday {
-                    Text(String(today))
-                } else if filter == .taskNextSeven {
-                    HStack(spacing: 0) {
-                        Text("7")
-                        Image(systemName: "arrow.right").font(.system(size: 6, weight: .bold))
-                    }
-                } else {
-                    Image(systemName: "minus").font(.system(size: 8, weight: .bold))
-                }
-            }
-            .font(.system(size: 8, weight: .bold, design: .rounded))
-            .frame(maxHeight: .infinity)
-        }
-        .frame(width: 15, height: 15)
-        .overlay { RoundedRectangle(cornerRadius: 3.5).strokeBorder(lineWidth: 1.25) }
     }
 }
 
@@ -204,7 +130,6 @@ struct InboxClassificationSidebar: View {
     var body: some View {
         let sections = model.sections(in: category)
         // InboxClassificationStore already publishes changes at local midnight.
-        let today = Calendar.current.component(.day, from: Date())
         VStack(alignment: .leading, spacing: 0) {
             HStack {
                 if model.hasItem(InboxSmartFilter.initial(for: category).rawValue, in: category) {
@@ -257,7 +182,7 @@ struct InboxClassificationSidebar: View {
                                 }
                                 if section.isUngrouped || !section.collapsed {
                                     ForEach(section.items) { item in
-                                        itemRow(item, section: section, sections: sections, count: counts[item.id] ?? 0, today: today)
+                                        itemRow(item, section: section, sections: sections, count: counts[item.id] ?? 0)
                                             .id(item.id)
                                     }
                                 }
@@ -393,7 +318,7 @@ struct InboxClassificationSidebar: View {
     }
 
     private func itemRow(_ item: InboxClassificationItem, section: InboxClassificationSection,
-                         sections: [InboxClassificationSection], count: Int, today: Int) -> some View {
+                         sections: [InboxClassificationSection], count: Int) -> some View {
         let active = model.effectiveSelection(in: category, selection: selection) == item.id
         let targeted = recordDropTarget == item.id
         let row = HStack(spacing: 0) {
@@ -401,7 +326,7 @@ struct InboxClassificationSidebar: View {
                 selection = item.id
             } label: {
                 HStack(spacing: 4) {
-                    SidebarItemLabel(item: item, active: active, today: today)
+                    SidebarItemLabel(item: item, active: active)
                     Spacer(minLength: 2)
                     if count > 0 {
                         Text(count, format: .number)
@@ -473,9 +398,7 @@ struct InboxClassificationSidebar: View {
     }
 
     private func folderGlyph(open: Bool) -> some View {
-        SidebarFolderGlyph(open: open)
-            .stroke(style: StrokeStyle(lineWidth: 1.15, lineCap: .round, lineJoin: .round))
-            .frame(width: 16, height: 16)
+        SidebarIcon.folder.glyph(16, selected: open)
     }
 
     private func confirmItemDeletion(_ item: InboxClassificationItem) {

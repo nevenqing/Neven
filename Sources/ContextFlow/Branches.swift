@@ -1,37 +1,60 @@
 import AppKit
-import SceneKit
 
-extension FlowModels {
-    func layout(_ f: FlowFrame) {
-        let l = f.layout
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        defer { SCNTransaction.commit() }
-        camera.camera?.orthographicScale = Double(l.height / 2)
+/// Cache the module masks in the colors used by the flow. The animation only draws images.
+enum FlowGlyphs {
+    static let wechat = image("WeChat.icns")
+    static let feishu = image("Lark.icns")
 
-        func place(_ index: Int, at point: P, scale: F, lift: F, dim: Bool) {
-            let n = roots[index], angle = rotations[index]
-            let k = scale * l.unit
-            n.position = V(point.x - l.width / 2, l.height / 2 - point.y + lift * 3, 0)
-            n.scale = V(k, k, k)
-            n.eulerAngles = V(angle.x + 0.03 * lift, angle.y * (1 - 0.45 * lift), angle.z)
-            n.opacity = dim ? 0.4 : 1
-        }
+    private static func modules(_ color: C, selected: Bool) -> [FlowDestination: NSImage] {
+        Dictionary(uniqueKeysWithValues: FlowDestination.allCases.map { destination in
+            let mask = flowArt(destination.module.asset(selected: selected))
+            let tinted = artwork(144, 144) {
+                let rect = R(x: 0, y: 0, width: 144, height: 144)
+                mask.draw(in: rect, from: .zero, operation: .sourceOver, fraction: 1, respectFlipped: true, hints: nil)
+                color.setFill()
+                rect.fill(using: .sourceAtop)
+            }
+            return (destination, tinted)
+        })
+    }
 
-        let scales: [F] = [0.50, 0.48, 0.422, 0.52, 0.52]
-        for s in FlowSource.allCases {
-            let selected = f.matches(s)
-            let lift: F = f.reduced || !selected ? 0 : f.scene != nil ? sin(f.progress * .pi) : f.hover != nil ? f.focus : 0
-            let anchor = l.model(s).move(0, s == .mac ? 6*l.unit : 0)
-            place(s.rawValue, at: anchor, scale: scales[s.rawValue] * (1 + lift * 0.09),
-                  lift: lift, dim: !selected && f.hover != nil)
-        }
-        macLid.eulerAngles.x = -0.33
-        let frame = f.scene == .voice && !f.reduced ? Int(f.time * 16) % 18 : 18
-        if frame != lastFrame {
-            if faces[frame] == nil { faces[frame] = watchFace(frame) }
-            faceWatch.diffuse.contents = faces[frame]
-            lastFrame = frame
+    private static let normal = [false, true].map { modules(FlowPalette(dark: $0).sub, selected: false) }
+    private static let focused = [false, true].map { modules(FlowPalette(dark: $0).blue, selected: true) }
+    private static let packets = modules(.white, selected: true)
+
+    static func destination(_ d: FlowDestination, dark: Bool, active: Bool) -> NSImage {
+        (active ? focused : normal)[dark ? 1 : 0][d]!
+    }
+
+    static func packet(_ d: FlowDestination) -> NSImage { packets[d]! }
+}
+
+extension FlowFrame {
+    func drawSourceGlyph(_ source: FlowSource, active: Bool, dim: Bool) {
+        let lift: F = reduced || !active ? 0 : scene != nil ? sin(progress * .pi) : focus
+        let point = layout.model(source).move(0, -3 * lift)
+        let side = 32 * layout.unit * (1 + lift * 0.09)
+        save {
+            if dim { flowCtx.setAlpha(0.44) }
+            switch source.glyph {
+            case .device(let device):
+                let ctx = flowCtx
+                ctx.translateBy(x: point.x, y: point.y)
+                ctx.scaleBy(x: side / 24, y: side / 24)
+                ctx.translateBy(x: -12, y: -12)
+                ctx.setLineJoin(.round)
+                rail(device.outline, FlowDevice.stroke, active ? palette.blue : palette.sub)
+                if source == .watch && scene == .voice && !reduced {
+                    ctx.translateBy(x: 0, y: 12)
+                    ctx.scaleBy(x: 1, y: 0.83 + 0.25 * sin(time * 18))
+                    ctx.translateBy(x: 0, y: -12)
+                }
+                rail(device.detail, FlowDevice.stroke, palette.blue)
+            case .wechat, .feishu:
+                let logo = source == .wechat ? FlowGlyphs.wechat : FlowGlyphs.feishu
+                logo.draw(in: center(point, side, side), from: .zero, operation: .sourceOver,
+                          fraction: active ? 1 : 0.82, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
+            }
         }
     }
 }

@@ -108,8 +108,10 @@ struct PhoneEditorAttachments: View {
     var compact = false
     let remove: (Int) -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
     private var thumbnail: CGSize {
-        compact ? CGSize(width: 62, height: 44) : CGSize(width: 90, height: 64)
+        compact ? CGSize(width: editing ? 90 : 62, height: 44) : CGSize(width: 90, height: 64)
     }
 
     var body: some View {
@@ -117,7 +119,7 @@ struct PhoneEditorAttachments: View {
             HStack(spacing: 8) {
                 switch attachment {
                 case .image(let data):
-                    tile(name: "图片", index: 0) {
+                    tile(name: "图片", index: 0, visual: true) {
                         PhonePreviewImage(source: .data(data), height: thumbnail.height, compact: true)
                             .frame(width: thumbnail.width, height: thumbnail.height)
                     }
@@ -125,7 +127,7 @@ struct PhoneEditorAttachments: View {
                     ForEach(Array(files.enumerated()), id: \.offset) { index, url in
                         let kind = AttachmentFileKind(url)
                         let visual = kind == .image || kind == .video
-                        tile(name: url.lastPathComponent, index: index) {
+                        tile(name: url.lastPathComponent, index: index, visual: visual) {
                             PhonePreviewFile(url: url, height: thumbnail.height, localDirectory: directory, sync: sync, compact: true)
                                 .frame(width: visual ? thumbnail.width : 136)
                                 .frame(minHeight: visual ? thumbnail.height : 44)
@@ -133,6 +135,7 @@ struct PhoneEditorAttachments: View {
                                 .padding(.trailing, visual || editing ? 0 : 6)
                         }
                         .id(url)
+                        .transition(reduceMotion ? .identity : .scale(scale: 0.9).combined(with: .opacity))
                     }
                 }
             }
@@ -141,33 +144,44 @@ struct PhoneEditorAttachments: View {
         .accessibilityIdentifier("phoneAttachmentStrip")
     }
 
-    private func tile<Content: View>(name: String, index: Int, @ViewBuilder content: () -> Content) -> some View {
-        HStack(spacing: 0) {
-            content()
-                .clipShape(.rect(cornerRadius: 9))
-                .contextMenu {
-                    Button(role: .destructive) { remove(index) } label: {
-                        Label("移除附件", systemImage: "minus.circle")
-                    }
-                    .disabled(busy)
+    private func removeItem(_ index: Int) {
+        guard !busy else { return }
+        withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { remove(index) }
+    }
+
+    private func tile<Content: View>(name: String, index: Int, visual: Bool,
+                                     @ViewBuilder content: () -> Content) -> some View {
+        let preview = content()
+            .clipShape(.rect(cornerRadius: 9))
+            .contextMenu {
+                Button(role: .destructive) { removeItem(index) } label: {
+                    Label("移除附件", systemImage: "minus.circle")
                 }
-            if editing {
-                Button { remove(index) } label: {
-                    Image(systemName: "xmark.circle.fill")
-                        .symbolRenderingMode(.hierarchical)
-                        .font(.system(size: 20))
-                        .foregroundStyle(PhonePalette.icon)
-                        .frame(width: 44, height: 44)
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
                 .disabled(busy)
-                .accessibilityLabel("移除附件 " + name)
-                .accessibilityIdentifier("phoneRemoveAttachment-\(index)")
             }
+        let close = Button { removeItem(index) } label: {
+            Image(systemName: "xmark")
+                .font(.system(size: visual ? 9 : 12, weight: .semibold))
+                .foregroundStyle(visual ? Color.white : Color.secondary)
+                .frame(width: 16, height: 16)
+                .background(visual ? Color.black.opacity(0.55) : Color.clear, in: Circle())
+                .padding(4)
+                .frame(width: 44, height: 44, alignment: visual ? .topTrailing : .center)
+                .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .disabled(busy)
+        .accessibilityLabel("移除附件 " + name)
+        .accessibilityIdentifier("phoneRemoveAttachment-\(index)")
+
+        return HStack(spacing: 0) {
+            preview.overlay(alignment: .topTrailing) {
+                if editing && visual { close }
+            }
+            if editing && !visual { close }
         }
         .padding(4)
-        .background(PhonePalette.canvas, in: .rect(cornerRadius: 13))
+        .background(visual ? Color.clear : PhonePalette.canvas, in: .rect(cornerRadius: 13))
     }
 }
 

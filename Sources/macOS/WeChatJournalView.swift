@@ -319,7 +319,7 @@ struct WeChatJournalView: View {
                             resetSelection()
                         } label: {
                             SidebarItemLabel(item: .init(id: range.glyphFilter.rawValue, name: range.rawValue),
-                                             active: active, today: Self.calendar.component(.day, from: clock),
+                                             active: active,
                                              module: range == .all ? .diary : nil)
                                 .frame(maxWidth: .infinity, minHeight: 32, alignment: .leading).padding(.horizontal, 9)
                                 .background(active ? SuishouTheme.workspaceCategorySelection : .clear, in: RoundedRectangle(cornerRadius: 7))
@@ -355,8 +355,8 @@ struct WeChatJournalView: View {
             resetSelection()
         } label: {
             HStack(spacing: 9) {
-                Image(systemName: icon).font(.system(size: 14)).frame(width: 18)
-                    .foregroundStyle(SuishouTheme.ink.opacity(0.78)).accessibilityHidden(true)
+                SidebarIcon.symbol(icon).glyph(17, selected: false).frame(width: 18)
+                    .foregroundStyle(SuishouTheme.ink.opacity(0.78))
                 Text(label).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)
                 if active {

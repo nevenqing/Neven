@@ -1,5 +1,4 @@
 import AppKit
-import SceneKit
 
 
 func rail(_ path: CGPath, _ width: F, _ color: C) {
@@ -34,25 +33,16 @@ private func surface(_ r: R, _ corner: F, dark: Bool, accent: C? = nil) {
     roundedFill(r, corner, accent?.withAlphaComponent(0.064) ?? .clear, edge, accent == nil ? 0.8 : 1.3)
 }
 
-private func art(_ name: String) -> NSImage {
+func flowArt(_ name: String) -> NSImage {
     guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand"),
           let image = NSImage(contentsOf: url) else { return NSImage(size: NSSize(width: 1, height: 1)) }
     return image
 }
-private let markBase = art("MarkBase")
-private let wordmarks = [art("WordLight"), art("WordDark")]
-private let objects = (0..<4).map { art("Art" + String($0)) }
-private let navs = (0..<4).map { art("Nav" + String($0)) }
+private let markBase = flowArt("MarkBase")
+private let wordmarks = [flowArt("WordLight"), flowArt("WordDark")]
 private func show(_ image: NSImage, _ point: P, _ side: F) {
     image.draw(in: center(point, side, side), from: .zero, operation: .sourceOver,
                fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
-}
-private func badge(_ d: FlowDestination, at point: P, scale: F) {
-    save {
-        let color = col(d.tone,0.12)
-        shadow(color,4.2,1.7)
-        show(objects[d.rawValue],point,42*scale)
-    }
 }
 
 extension FlowFrame {
@@ -81,10 +71,10 @@ extension FlowFrame {
             ellipse(o, k*u, k*u, .clear, pal.fg.withAlphaComponent(dark ? 0.095 : 0.068), 0.7)
         }
         for s in FlowSource.allCases {
-            route(l.incoming(s), tone: s.tone, matched: matches(s), count: amount(s), incoming: true, index: s.rawValue)
+            route(l.incoming(s), matched: matches(s), count: amount(s), incoming: true, index: s.rawValue)
         }
         for d in FlowDestination.allCases {
-            route(l.outgoing(d), tone: d.tone, matched: matches(d), count: amount(d), incoming: false, index: d.rawValue)
+            route(l.outgoing(d), matched: matches(d), count: amount(d), incoming: false, index: d.rawValue)
         }
         let pulse: F = reduced ? 0 : scene != nil ? exp(-pow((progress-0.47)*14,2)) :
             (hover != nil ? exp(-pow((highlightTime-0.31)*14,2)) : 0)
@@ -151,7 +141,8 @@ extension FlowFrame {
         if selected {
             surface(box.insetBy(dx: 0, dy: 1), 17, dark: dark, accent: pal.blue)
         }
-        let x = box.minX + 78 * l.unit
+        drawSourceGlyph(s, active: matches(s) && (hover != nil || telling), dim: dim)
+        let x = box.minX + 73 * l.unit
         let point = P(x: x, y: box.midY)
         let names = ["语音录入", "系统分享", "快捷输入", "聊天", "会议和日程"]
         let subtitle = telling ? names[s.rawValue] : loaded ? num(Int((F(amount(s))*reveal).rounded())) + " 条" : "…"
@@ -171,7 +162,7 @@ extension FlowFrame {
             if dim { flowCtx.setAlpha(0.56) }
             surface(box, 19, dark: dark, accent: selected ? pal.blue : nil)
             let bounce = scene?.destination == d && !reduced ? sin(smooth((progress - 0.73)/0.27) * .pi)*0.09 : 0
-            badge(d, at: P(x: x, y: y), scale: k + bounce)
+            show(FlowGlyphs.destination(d, dark: dark, active: selected), P(x: x, y: y), 32 * (k + bounce))
             let line = P(x: x + 37*k, y: y)
             let result = exampleResult(d)
             let expanded: F = result == nil ? 0 : scene == result ? smooth((progress - 0.73)/0.15) : 1
@@ -191,7 +182,7 @@ extension FlowFrame {
         }
     }
 
-    private func route(_ curve: FlowStream, tone: Int, matched: Bool, count: Int, incoming: Bool, index: Int) {
+    private func route(_ curve: FlowStream, matched: Bool, count: Int, incoming: Bool, index: Int) {
         let accent = matched && (telling || hover != nil) ? palette.blue : palette.muted
         let end = incoming ? curve.a : curve.d
         let hubColor = palette.blue
@@ -229,7 +220,7 @@ extension FlowFrame {
             ellipse(point, radius*2, radius*2, incoming ? accent : rgb(hubColor, accent, t), col(0xffffff, 0.84))
             if radius > 9 {
                 let icon = ["waveform", "calendar", "link", "bubble.left.fill"][scene.rawValue]
-                if incoming { symbol(icon, point, 11, .white, weight: .semibold) } else { show(navs[scene.destination.rawValue],point,14) }
+                if incoming { symbol(icon, point, 11, .white, weight: .semibold) } else { show(FlowGlyphs.packet(scene.destination), point, 14) }
             }
         } else {
             ellipse(point, 8, 8, .white, accent, 2)

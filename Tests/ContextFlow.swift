@@ -1,5 +1,4 @@
 import AppKit
-import SceneKit
 
 @main
 struct ContextFlowChecks {
@@ -156,7 +155,30 @@ struct ContextFlowChecks {
         let window = NSWindow(contentRect: rect, styleMask: [.titled, .closable], backing: .buffered, defer: false)
         window.isReleasedWhenClosed = false
         let board = FlowBoard(frame: rect)
-        precondition(board.models.roots.count == FlowSource.allCases.count)
+        precondition(FlowDestination.allCases.map(\.module) == [.note, .task, .bookmark, .diary])
+        for source in FlowSource.allCases {
+            switch source.glyph {
+            case .device(let device):
+                precondition([FlowSource.watch, .phone, .mac].contains(source))
+                for path in [device.outline, device.detail] {
+                    precondition(!path.isEmpty && CGRect(x: 1, y: 1, width: 22, height: 22).contains(path.boundingBoxOfPath))
+                }
+            case .wechat: precondition(source == .wechat)
+            case .feishu: precondition(source == .feishu)
+            }
+        }
+        for d in FlowDestination.allCases {
+            for selected in [false, true] {
+                precondition(SuishouBrand.asset(d.module.asset(selected: selected)) != nil)
+            }
+        }
+        precondition(InboxSmartFilter.taskAll.sidebarIcon == .module(.task))
+        precondition(InboxSmartFilter.taskCompleted.sidebarIcon == .completed)
+        precondition(InboxSmartFilter.taskNextSeven.sidebarIcon == .week(forward: true))
+        precondition(InboxSmartFilter.memoWeek.sidebarIcon == .week(forward: false))
+        for f in [InboxSmartFilter.taskToday, .ideaToday, .collectionToday] { precondition(f.sidebarIcon == .today) }
+        precondition(InboxSmartFilter.ideaYesterday.sidebarIcon == InboxSmartFilter.collectionYesterday.sidebarIcon)
+        precondition(InboxSmartFilter.ideaUnsorted.sidebarIcon == InboxSmartFilter.collectionUnsorted.sidebarIcon)
         // The center is now rendered by the canvas. Every route meets the same dot.
         for size in [flowCanvas, CGSize(width: 775, height: 545)] {
             let layout = FlowLayout(size)

@@ -1493,7 +1493,7 @@ struct InboxView: View {
             Button {
                 showContextFlow()
             } label: {
-                Image(nsImage: SuishouBrand.mark).resizable().scaledToFit().frame(width: 34, height: 34)
+                Image(nsImage: SuishouBrand.mark).resizable().scaledToFit().frame(width: 26, height: 26)
                     .frame(width: 40, height: 40)
             }
             .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius))

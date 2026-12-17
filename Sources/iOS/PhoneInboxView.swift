@@ -31,6 +31,7 @@ private struct PhoneBrowseScope: Equatable {
     let catalog: CaptureBrowseCatalog?
     let selection: String?
     var time: InboxSmartFilter?
+    var searchCategory: CaptureCategory?
     var key: String { page.rawValue + "/" + (item?.id ?? "") }
     var options: [InboxSmartFilter] {
         guard let category = page.category else { return [] }
@@ -97,6 +98,7 @@ private struct PhoneBrowseScope: Equatable {
     }
 
     func matches(_ record: Capture, in selected: InboxClassificationItem?, dates: InboxSmartFilter.DateRanges) -> Bool {
+        if let searchCategory { return record.category == searchCategory }
         guard let category = page.category else { return true }
         guard record.category == category else { return false }
         if let time, !time.matches(record, hasTopic: false, dates: dates) { return false }
@@ -314,7 +316,7 @@ struct PhoneInboxView: View {
     @State private var voiceHoldStart: ContinuousClock.Instant?
     @State private var rowAction: PhoneRowAction?
     @State private var searching = false
-    @State private var searchOrigin: PhonePage?
+    @State private var searchType: PhonePage = .all
     @State private var search = ""
     @State private var now = Date()
     @State private var feedback: PhoneSaveFeedback?
@@ -688,15 +690,15 @@ struct PhoneInboxView: View {
 
     private var recordsNavigation: some View {
         NavigationStack(path: $path) {
-            let scope = scope
+            let scope = searching ? searchScope : self.scope
             let terms = searchTerms
-            let memoryKey = scope.key + "/" + (scope.time?.rawValue ?? "") + (terms.isEmpty ? "" : "/search")
+            let memoryKey = searching ? "search/" + searchType.rawValue : scope.key + "/" + (scope.time?.rawValue ?? "")
             PhoneRecordList(
                 memory: memory, memoryKey: memoryKey,
                 content: listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
                                         placement: completionMotion.placement),
                 placement: completionMotion.placement,
-                page: page,
+                page: scope.page,
                 selectedFilter: scope.time ?? scope.item?.smart,
                 searching: !terms.isEmpty,
                 now: now,
@@ -736,7 +738,7 @@ struct PhoneInboxView: View {
             .transition(.opacity)
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
             .overlay(alignment: .leading) {
-                if page != .all && path.isEmpty && !showingCategories {
+                if !searching && page != .all && path.isEmpty && !showingCategories {
                     Color.clear.frame(width: 16)
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
@@ -751,21 +753,18 @@ struct PhoneInboxView: View {
                 if searching { searchBar }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
-            .navigationTitle(scope.displayTitle)
+            .navigationTitle(searching && searchType != .all ? "搜索" : scope.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
                 if searching {
-                    Button { page = .all } label: { Label("全部记录", systemImage: "tray.full") }
-                    if let searchOrigin {
-                        Button { page = searchOrigin } label: { searchOrigin.label("当前列表") }
-                    }
+                    searchChoices
                 } else {
                     timeMenu(scope)
                 }
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
             .toolbar {
-                if page != .all {
+                if !searching && page != .all {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { setCategories(open: true) } label: {
                             Label(page == .idea ? "切换主题" : "切换分类", systemImage: "line.3.horizontal")
@@ -775,7 +774,7 @@ struct PhoneInboxView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if page.category != nil {
+                    if !searching && page.category != nil {
                         PhoneInsightButton(cueKey: !searching && !showingCategories && canRouteToday ? hintKey : nil,
                                            pageTitle: scope.displayTitle, cue: {
                             scope.insightRequest(records: store.records, terms: terms, preview: true).flatMap(PhoneInsightCue.label)
@@ -791,8 +790,10 @@ struct PhoneInboxView: View {
                     Menu {
                         notice?.menu
                         if !searching {
-                            Button { showingHome = true } label: { Label(flowTitle, systemImage: "house") }
-                                .accessibilityIdentifier("phoneHome")
+                            Button { showingHome = true } label: {
+                                Label { Text(flowTitle) } icon: { Image(uiImage: PhoneContextFlow.menuMark).renderingMode(.original) }
+                            }
+                            .accessibilityIdentifier("phoneHome")
                             Button { showingToday = true } label: { Label("今日灵动岛", systemImage: "capsule") }
                                 .accessibilityIdentifier("phoneIslandSettings")
                         }
@@ -941,10 +942,31 @@ struct PhoneInboxView: View {
         feedback = PhoneSaveFeedback(recordID: record.id, message: "已定位到记录")
     }
 
+    private var searchScope: PhoneBrowseScope {
+        var result = PhoneBrowseScope(page: .all, catalog: folderSync.browseCatalog, selection: nil,
+                                      now: now, calendar: calendar)
+        result.searchCategory = searchType.category
+        return result
+    }
+
+    private var searchChoices: some View {
+        ForEach([PhonePage.all, .idea, .task, .collection]) { type in
+            Button {
+                searchType = type
+                searchFocused = true
+            } label: {
+                let title = type == .all ? "全部记录" : type.title
+                if searchType == type { Label(title, systemImage: "checkmark") }
+                else { type.label(title) }
+            }
+            .accessibilityIdentifier("phoneSearchType-" + type.rawValue)
+        }
+    }
+
     private var searchBar: some View {
         HStack(spacing: 9) {
             Image(systemName: "magnifyingglass").foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-            TextField(page == .all ? "搜索笔记、任务、收藏" : "搜索当前列表", text: $search)
+            TextField(searchType == .all ? "搜索笔记、任务、收藏" : "搜索关键词", text: $search)
                 .focused($searchFocused)
                 .submitLabel(.search)
                 .accessibilityIdentifier("phoneSearchInput")
@@ -958,6 +980,28 @@ struct PhoneInboxView: View {
                 .padding(.trailing, -10)
                 .accessibilityLabel("清除搜索")
             }
+            if searchType != .all {
+                HStack(spacing: 0) {
+                    Menu { searchChoices } label: {
+                        Text(searchType.title).font(.subheadline.weight(.medium))
+                            .frame(minWidth: 44, minHeight: 44)
+                    }
+                    .accessibilityIdentifier("phoneSearchType")
+                    Button {
+                        searchType = .all
+                        searchFocused = true
+                    } label: {
+                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }
+                    .accessibilityLabel("移除类型筛选，搜索全部记录")
+                    .accessibilityIdentifier("phoneClearSearchType")
+                }
+                .foregroundStyle(PhonePalette.accent)
+                .background(Capsule().fill(PhonePalette.accent.opacity(0.1)).padding(.vertical, 7))
+                .fixedSize(horizontal: true, vertical: false)
+                .transition(.opacity)
+            }
         }
         .padding(.horizontal, 12)
         .frame(minHeight: 44)
@@ -970,8 +1014,7 @@ struct PhoneInboxView: View {
     private func toggleSearch() {
         if searching { clearSearch() }
         else {
-            searchOrigin = page
-            page = .all
+            searchType = page.category == nil ? .all : page
             searching = true
             searchFocused = true
         }
@@ -979,8 +1022,7 @@ struct PhoneInboxView: View {
 
     private func clearSearch() {
         searchFocused = false
-        if let searchOrigin { page = searchOrigin }
-        searchOrigin = nil
+        searchType = .all
         searching = false
         search = ""
     }
@@ -1087,7 +1129,7 @@ struct PhoneInboxView: View {
     }
 
     private var moduleBar: some View {
-        PhoneModuleBar(order: $moduleOrder, selection: searchOrigin ?? page) { tab in
+        PhoneModuleBar(order: $moduleOrder, selection: page) { tab in
             if searching { clearSearch() }
             selectPage(tab)
         }
@@ -2280,8 +2322,7 @@ private struct PhoneCategoryLabel: View {
     let active: Bool
     var filter: InboxSmartFilter? = nil
     var module: NevenModule? = nil
-    @Environment(\.calendar) private var calendar
-    @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 18
+    @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 20
 
     private var leadingEmoji: Character? {
         guard filter == nil, let first = name.first,
@@ -2298,17 +2339,16 @@ private struct PhoneCategoryLabel: View {
             Group {
                 if let emoji {
                     Text(String(emoji)).font(.system(size: glyphSize))
-                } else if filter == .taskToday || filter == .ideaToday || filter == .collectionToday || filter == .taskNextSeven || filter == .taskUndated {
-                    TimelineView(.everyMinute) { _ in calendarGlyph }
-                } else if let glyph = module ?? filter?.moduleGlyph {
-                    glyph.glyph(glyphSize * 1.12, selected: active)
+                } else if let icon = module.map(SidebarIcon.module) ?? filter?.sidebarIcon {
+                    icon.glyph(glyphSize, selected: active)
+                } else if symbol == "folder" || symbol == "tray" {
+                    (symbol == "folder" ? SidebarIcon.folder : .tray).glyph(glyphSize, selected: active)
                 } else {
-                    Image(systemName: symbol)
-                        .font(.system(size: glyphSize, weight: .regular))
+                    SidebarIcon.symbol(symbol).glyph(glyphSize, selected: active)
                 }
             }
             .foregroundStyle(active ? PhonePalette.accent : PhonePalette.icon)
-            .frame(width: glyphSize * 1.3, height: glyphSize * 1.3)
+            .frame(width: glyphSize * 1.2, height: glyphSize * 1.2)
             .accessibilityHidden(true)
             if !title.isEmpty {
                 Text(title)
@@ -2317,29 +2357,6 @@ private struct PhoneCategoryLabel: View {
                     .multilineTextAlignment(.leading)
             }
         }
-    }
-
-    private var calendarGlyph: some View {
-        VStack(spacing: 0) {
-            Rectangle().frame(height: 1.4).padding(.top, glyphSize * 0.2)
-            Group {
-                if filter == .taskToday || filter == .ideaToday || filter == .collectionToday {
-                    Text(String(calendar.component(.day, from: .now)))
-                } else if filter == .taskNextSeven {
-                    HStack(spacing: 0) {
-                        Text("7")
-                        Image(systemName: "arrow.right").font(.system(size: glyphSize * 0.38, weight: .bold))
-                    }
-                } else {
-                    Image(systemName: "minus")
-                }
-            }
-            .font(.system(size: glyphSize * 0.5, weight: .bold, design: .rounded))
-            .lineLimit(1)
-            .frame(maxHeight: .infinity)
-        }
-        .frame(width: glyphSize, height: glyphSize)
-        .overlay { RoundedRectangle(cornerRadius: glyphSize * 0.24).strokeBorder(lineWidth: 1.5) }
     }
 }
 
@@ -2405,6 +2422,7 @@ private struct PhoneCategoryDrawer<Content: View>: View {
 
 private struct PhoneCategoryList: View {
     let sync: CaptureFolderSync
+    @ScaledMetric(relativeTo: .subheadline) private var folderSize: CGFloat = 18
     @Namespace private var drawerSpace
     @State private var frames: [String: CGRect] = [:]
     @GestureState private var drag: (id: String, location: CGPoint)?
@@ -2546,9 +2564,7 @@ private struct PhoneCategoryList: View {
                             } label: {
                                 HStack(spacing: 8) {
                                     if !section.id.hasSuffix(".overview") {
-                                        Image(systemName: expanded ? "folder.fill" : "folder")
-                                            .font(.subheadline)
-                                            .accessibilityHidden(true)
+                                        SidebarIcon.folder.glyph(folderSize, selected: expanded)
                                     }
                                     Text(section.name)
                                         .multilineTextAlignment(.leading)

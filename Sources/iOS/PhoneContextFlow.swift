@@ -1,4 +1,3 @@
-import SceneKit
 import SwiftUI
 
 private let anchors: [CGPoint] = [
@@ -6,46 +5,42 @@ private let anchors: [CGPoint] = [
     .init(x: 0.22, y: 0.77), .init(x: 0.78, y: 0.77)
 ]
 
-private struct DeviceStage: UIViewRepresentable {
-    let size: CGSize
-    let time: Double
-    let selected: Int?
-    func makeCoordinator() -> FlowModels { FlowModels() }
-    func makeUIView(context: Context) -> SCNView {
-        let view = SCNView()
-        view.backgroundColor = .clear
-        view.isOpaque = false
-        view.scene = context.coordinator.scene
-        view.pointOfView = context.coordinator.camera
-        view.preferredFramesPerSecond = 30
-        view.antialiasingMode = .multisampling2X
-        view.isUserInteractionEnabled = false
-        return view
-    }
-    func updateUIView(_ view: SCNView, context: Context) {
-        guard size.width > 0, size.height > 0 else { return }
-        let models = context.coordinator
-        let unit = max(620 / size.width, 750 / size.height)
-        SCNTransaction.begin()
-        SCNTransaction.disableActions = true
-        models.camera.camera?.orthographicScale = size.height * unit / 2
-        for (index, node) in models.roots.enumerated() {
-            let point = anchors[index]
-            let phase = time * 1.1 + Double(index)
-            let tilt = models.rotations[index]
-            let scale: Float = (index == 2 ? 0.82 : 1) * (selected == index ? 1.09 : 1)
-            node.position = SCNVector3(Float((point.x - 0.5) * size.width * unit),
-                                       Float((0.5 - point.y) * size.height * unit + 4 * sin(phase)), 0)
-            node.scale = SCNVector3(scale, scale, scale)
-            node.eulerAngles = SCNVector3(tilt.x + Float(cos(phase))*0.04, tilt.y + Float(sin(phase))*0.08, tilt.z)
+private struct SourceGlyph: View {
+    let source: FlowSource
+    let selected: Bool
+
+    var body: some View {
+        switch source.glyph {
+        case .device(let device):
+            Canvas { context, size in
+                context.scaleBy(x: size.width / 24, y: size.height / 24)
+                let style = StrokeStyle(lineWidth: FlowDevice.stroke, lineCap: .round, lineJoin: .round)
+                context.stroke(Path(device.outline), with: .color(selected ? PhonePalette.accent : PhonePalette.icon), style: style)
+                context.stroke(Path(device.detail), with: .color(PhonePalette.accent), style: style)
+            }
+        case .wechat, .feishu:
+            Image(source == .wechat ? "FlowWeChat" : "FlowLark").renderingMode(.original)
+                .resizable().scaledToFit()
+                .clipShape(RoundedRectangle(cornerRadius: 7, style: .continuous))
+                .opacity(selected ? 1 : 0.82)
         }
-        models.macLid.eulerAngles.x = -0.33
-        SCNTransaction.commit()
-        view.setNeedsDisplay()
     }
 }
 
 struct PhoneContextFlow: View {
+    // A native menu needs a single image. Use the same mark, including the dot, as the center of the flow.
+    static let menuMark: UIImage = {
+        let side: CGFloat = 22
+        let dot = side * 0.117
+        let size = CGSize(width: side, height: side)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            UIImage(named: "NevenBase")?.draw(in: CGRect(origin: .zero, size: size))
+            renderer.cgContext.setFillColor(UIColor(red: 0.322, green: 0.49, blue: 1, alpha: 1).cgColor)
+            renderer.cgContext.fillEllipse(in: CGRect(x: side * 0.75875 - dot / 2, y: side * 0.679625 - dot / 2,
+                                                      width: dot, height: dot))
+        }.withRenderingMode(.alwaysOriginal)
+    }()
+
     @ObservedObject var store: CaptureStore
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
@@ -73,12 +68,17 @@ struct PhoneContextFlow: View {
                             let time = reduced ? 0 : elapsed + (paused ? 0 : clock.date.timeIntervalSince(epoch))
                             ZStack {
                                 streams(time, counts)
-                                DeviceStage(size: proxy.size, time: time, selected: selected)
-                                    .frame(width: proxy.size.width, height: proxy.size.height)
-                                    .allowsHitTesting(false)
+                                ForEach(flowFeeds.indices, id: \.self) { i in
+                                    let side = min(35, proxy.size.width * 0.095, proxy.size.height * 0.085)
+                                    let lift = reduced ? 0 : 1.8 * sin(time * 1.1 + Double(i))
+                                    SourceGlyph(source: flowFeeds[i], selected: selected == i)
+                                        .frame(width: side, height: side)
+                                        .scaleEffect(!reduced && selected == i ? 1.08 : 1)
+                                        .position(x: anchors[i].x * proxy.size.width, y: anchors[i].y * proxy.size.height - lift)
+                                }
                                 mark(time: time, counts: counts, size: proxy.size)
                             }
-                        }.accessibilityHidden(true)
+                        }.allowsHitTesting(false).accessibilityHidden(true)
                         ForEach(flowFeeds.indices, id: \.self) { i in
                             Button { selected = i } label: {
                                 VStack(spacing: 2) {
@@ -190,8 +190,12 @@ struct PhoneContextFlow: View {
             let side = markSide(size)
             let hub = CGPoint(x: size.width * 0.5 + side * 0.25875, y: size.height * 0.52 + side * 0.179625)
             for i in counts.indices {
-                let start = CGPoint(x: size.width * anchors[i].x, y: size.height * anchors[i].y)
-                let control = CGPoint(x: start.x * 0.25 + hub.x * 0.75, y: start.y)
+                let origin = CGPoint(x: size.width * anchors[i].x, y: size.height * anchors[i].y)
+                // Keep the moving dots outside the hollow device outlines.
+                let offset = min(25, size.width * 0.067, size.height * 0.065)
+                let start = CGPoint(x: origin.x + (i == 0 ? 0 : origin.x < hub.x ? offset : -offset),
+                                    y: origin.y + (i == 0 ? offset : 0))
+                let control = CGPoint(x: i == 0 ? start.x : start.x * 0.25 + hub.x * 0.75, y: i == 0 ? (start.y + hub.y) / 2 : start.y)
                 var path = Path()
                 path.move(to: start)
                 path.addQuadCurve(to: hub, control: control)

@@ -1,12 +1,22 @@
 import SwiftUI
 
 extension InboxSmartFilter {
-    var moduleGlyph: NevenModule? {
+    var sidebarIcon: SidebarIcon {
         switch self {
-        case .taskAll: .task
-        case .ideaAll, .memoAll: .note
-        case .collectionAll: .bookmark
-        default: nil
+        case .taskAll, .ideaAll, .memoAll, .collectionAll: .module(category.moduleGlyph)
+        case .taskToday, .ideaToday, .collectionToday: .today
+        case .ideaYesterday, .collectionYesterday: .yesterday
+        case .taskTomorrow: .sunrise
+        case .taskNextSeven: .week(forward: true)
+        case .memoWeek, .collectionWeek: .week(forward: false)
+        case .memoMonth, .collectionMonth: .month
+        case .taskUndated: .undated
+        case .taskCompleted: .completed
+        case .taskOverdue: .overdue
+        case .ideaUnsorted, .collectionUnsorted: .tray
+        case .collectionWeb: .web
+        case .collectionImage: .photo
+        case .collectionFile: .file
         }
     }
 }

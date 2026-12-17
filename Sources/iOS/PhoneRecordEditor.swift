@@ -688,7 +688,7 @@ struct PhoneRecordView: View {
     }
 
     private func taskStatus(_ record: Capture) -> some View {
-        HStack(spacing: 2) {
+        HStack(spacing: canSchedule(record) ? 16 : 2) {
             if let status = record.archivedTaskStatus {
                 Label(status.label, systemImage: "archivebox")
                     .padding(.leading, 13)
@@ -751,12 +751,12 @@ struct PhoneRecordView: View {
                 .foregroundStyle(tone)
                 .minimumScaleFactor(0.8)
             } else {
-                Label("设置日期", systemImage: "calendar").foregroundStyle(tone)
+                Image(systemName: "calendar").foregroundStyle(tone)
             }
         }
         .lineLimit(1)
         .multilineTextAlignment(.leading)
-        .frame(minHeight: 44)
+        .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
 

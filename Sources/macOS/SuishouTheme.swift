@@ -146,20 +146,12 @@ struct WorkspaceRailIcon: View {
     let active: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var size: CGSize {
-        switch symbol {
-        case "trash", "clipboard": CGSize(width: 17, height: 18)
-        default: CGSize(width: 21, height: 21)
-        }
-    }
-
     var body: some View {
         Group {
             if let module {
                 module.glyph(22, selected: active)
             } else {
-                Image(systemName: symbol).resizable().scaledToFit().font(.system(size: 17, weight: .regular))
-                    .frame(width: size.width, height: size.height)
+                SidebarIcon.symbol(symbol).glyph(22, selected: active)
             }
         }
             .foregroundStyle(active ? SuishouTheme.railActive : SuishouTheme.railIcon)
