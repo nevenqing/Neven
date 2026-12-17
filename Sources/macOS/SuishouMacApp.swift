@@ -53,7 +53,7 @@ struct SuishouMacApp: App {
                         guard !item.sentence.isEmpty else { return nil }
                         return .init(id: item.id, time: item.timeLabel, section: item.section.rawValue,
                                      sentence: item.sentence, sources: Set(item.evidence.map { $0.source.rawValue }).sorted(),
-                                     supplemental: supplemental)
+                                     supplemental: supplemental, sourceMethods: supplemental ? nil : FlowStatistics.journalMethods(item.evidence))
                     }
                 }
                 return lines(day.items, supplemental: false) + lines(day.pending, supplemental: true)

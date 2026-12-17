@@ -176,6 +176,7 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let sentence: String
         let sources: [String]
         let supplemental: Bool
+        var sourceMethods: [String: String]? = nil
     }
     // A phone contributes only explicit additions, never a replacement day.
     struct DiaryAddition: Codable, Equatable, Sendable, Identifiable {

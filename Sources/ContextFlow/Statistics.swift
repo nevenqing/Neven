@@ -90,6 +90,14 @@ struct FlowStatistics: Sendable, Equatable {
         return result
     }
 
+    static func journalMethods(_ evidence: [JournalEvidence]) -> [String: String]? {
+        var methods = [String: String]()
+        for (source, rows) in Dictionary(grouping: evidence, by: \.source) {
+            methods[source.rawValue] = journalOrigin(source, rows)?.method
+        }
+        return methods.isEmpty ? nil : methods
+    }
+
     static func journalOrigin(_ source: JournalSource, _ rows: [JournalEvidence]) -> CaptureOrigin? {
         switch source {
         case .wechat:
@@ -116,6 +124,40 @@ struct FlowStatistics: Sendable, Equatable {
     }
 
     #endif
+    // Older catalogs contain only the source names. Keep those counts without
+    // guessing a conversation type from the text or sharing any raw evidence.
+    static func synced(_ records: [Capture], _ deletions: [CaptureDeletion],
+                       diary: [String: [CaptureBrowseCatalog.DiaryLine]],
+                       now: Date = .now, calendar: Calendar = .current,
+                       onRecentCapture: ((Date) -> Void)? = nil) -> Self {
+        var result = captures(records, [], deletions, now, calendar, onRecentCapture: onRecentCapture)
+        var civil = Calendar(identifier: .gregorian)
+        civil.timeZone = calendar.timeZone
+        let today = civil.startOfDay(for: now)
+        let defaults: [String: CaptureOrigin] = ["微信": .wechatChat, "飞书": .feishuJournal]
+        for (key, lines) in diary {
+            if Task.isCancelled { break }
+            let parts = key.split(separator: "-").compactMap { Int($0) }
+            guard parts.count == 3,
+                  let day = civil.date(from: DateComponents(year: parts[0], month: parts[1], day: parts[2])),
+                  civil.component(.month, from: day) == parts[1], civil.component(.day, from: day) == parts[2],
+                  let age = civil.dateComponents([.day], from: day, to: today).day, age >= 0 else { continue }
+            let first = age == 0 ? 0 : age < 7 ? 1 : age < 30 ? 2 : 3
+            var seen = Set<UUID>()
+            for line in lines where !line.supplemental && seen.insert(line.id).inserted {
+                for name in Set(line.sources) {
+                    guard let fallback = defaults[name] else { continue }
+                    let candidate = CaptureOrigin(source: fallback.source, method: line.sourceMethods?[name] ?? fallback.method)
+                    let origin = FlowSource.byOrigin[candidate] == nil ? fallback : candidate
+                    result.series[origin, default: Series()].add(date: day, text: line.sentence, startingAt: first)
+                    for p in first...3 { result.totals[p] += 1 }
+                    if first <= 1 { onRecentCapture?(day) }
+                }
+            }
+        }
+        return result
+    }
+
     static func captures(_ records: [Capture], _ clipboardIDs: Set<UUID>, _ deletions: [CaptureDeletion],
                          _ now: Date = .now, _ calendar: Calendar = .current,
                          onRecentCapture: ((Date) -> Void)? = nil) -> Self {

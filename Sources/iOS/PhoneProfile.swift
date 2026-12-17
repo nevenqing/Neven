@@ -189,7 +189,7 @@ struct PhoneProfileSheet: View {
                 }
                 Section {
                     Button { showingFlow = true } label: {
-                        ProfileWeek(store: store)
+                        ProfileWeek(store: store, sync: sync)
                     }
                     .buttonStyle(.plain)
                     .accessibilityIdentifier("phoneHome")
@@ -238,7 +238,7 @@ struct PhoneProfileSheet: View {
             }
         }
         .tint(PhonePalette.accent)
-        .fullScreenCover(isPresented: $showingFlow) { PhoneContextFlow(store: store) }
+        .fullScreenCover(isPresented: $showingFlow) { PhoneContextFlow(store: store, sync: sync) }
     }
 
     private func row(_ title: String, symbol: String, value: String) -> some View {
@@ -257,6 +257,7 @@ struct PhoneProfileSheet: View {
 
 private struct ProfileWeek: View {
     @ObservedObject var store: CaptureStore
+    @ObservedObject var sync: CaptureFolderSync
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var days = [Int]()
@@ -290,14 +291,15 @@ private struct ProfileWeek: View {
         .padding(.vertical, 5).contentShape(Rectangle())
         .accessibilityElement(children: .combine)
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in date = Date() }
-        .task(id: "\(store.recordsRevision)-\(calendar.startOfDay(for: date))") {
+        .task(id: "\(store.recordsRevision)-\(sync.diaryRevision)-\(calendar.startOfDay(for: date))") {
+            let diary = sync.browseCatalog?.diary ?? [:]
             let records = store.records, deleted = store.collectionDeletions
             let result = await Task.detached(priority: .userInitiated) { [calendar] in
                 let now = Date()
                 let today = calendar.startOfDay(for: now)
                 var totals = Array(repeating: 0, count: 7)
                 // Include exactly the events recognized by 我的点滴, including retained receipts.
-                _ = FlowStatistics.captures(records, [], deleted, now, calendar) { stamp in
+                _ = FlowStatistics.synced(records, deleted, diary: diary, now: now, calendar: calendar) { stamp in
                     if let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: stamp), to: today).day,
                        (0...6).contains(offset) { totals[6 - offset] += 1 }
                 }

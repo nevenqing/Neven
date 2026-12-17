@@ -42,6 +42,7 @@ struct PhoneContextFlow: View {
     }()
 
     @ObservedObject var store: CaptureStore
+    @ObservedObject var sync: CaptureFolderSync
     @Environment(\.dismiss) private var dismiss
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.scenePhase) private var phase
@@ -124,9 +125,10 @@ struct PhoneContextFlow: View {
         .onAppear { if !flowPeriods.indices.contains(period) { period = 0 } }
         .onChange(of: phase) { _, state in if state == .active { revision += 1 } }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in revision += 1 }
-        .task(id: "\(store.recordsRevision)-\(revision)") {
+        .task(id: "\(store.recordsRevision)-\(sync.diaryRevision)-\(revision)") {
+            let diary = sync.browseCatalog?.diary ?? [:]
             let records = store.records, deleted = store.collectionDeletions
-            let snapshot = await Task.detached { FlowStatistics.captures(records, [], deleted) }.value
+            let snapshot = await Task.detached { FlowStatistics.synced(records, deleted, diary: diary) }.value
             if !Task.isCancelled { stats = snapshot }
         }
         .sheet(isPresented: Binding(get: { selected != nil }, set: { if !$0 { selected = nil } })) {
@@ -142,7 +144,7 @@ struct PhoneContextFlow: View {
                                 } label: { Label(method.title, systemImage: method.icon) }
                             }
                         } footer: {
-                            Text("按首次收集日期统计已同步记录。删除后保留次数。Mac 本地日记和未同步的剪贴板历史不计入。")
+                            Text("普通记录按首次收集日期统计，删除后保留次数。微信和飞书按已同步的日记日期统计，每条内容在同一来源只计一次，待确认的补充不计入。")
                         }
                     }.navigationTitle(feed.name + " · " + flowPeriods[period]).navigationBarTitleDisplayMode(.inline)
                 }.presentationDetents([.height(440), .large]).presentationDragIndicator(.visible)

@@ -37,6 +37,18 @@ struct ContextFlowChecks {
             )
         }
         let stats = current()
+        let line = CaptureBrowseCatalog.DiaryLine(id: combined.id, time: nil, section: "工作", sentence: "测试",
+            sources: ["微信", "微信", "飞书"], supplemental: false, sourceMethods: FlowStatistics.journalMethods(combined.evidence))
+        let pending = CaptureBrowseCatalog.DiaryLine(id: UUID(), time: nil, section: "工作", sentence: "补充",
+            sources: ["微信"], supplemental: true)
+        var legacy = line
+        legacy.sourceMethods = nil
+        var syncedDates = [Date]()
+        let synced = FlowStatistics.synced([], [], diary: ["2026-12-13": [line, line, pending],
+            "2026-12-14": [line], "2026-12-06": [legacy]], now: now, calendar: calendar) { syncedDates.append($0) }
+        precondition(syncedDates == [day(0), day(0)] && synced.totals == [2, 2, 4, 4])
+        precondition(synced.count(.wechatGroup, 0) == 1 && synced.count(.feishuMeeting, 0) == 1)
+        precondition(synced.count(.wechatChat, 2) == 1 && synced.count(.feishuJournal, 2) == 1)
         // The weekly chart uses the same receipts as the phone's source view.
         var recent: [Date] = []
         let phone = FlowStatistics.captures(store.records + [voice], [clip.id], [], now, calendar) {

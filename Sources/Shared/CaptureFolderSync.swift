@@ -672,7 +672,10 @@ private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
 final class CaptureFolderSync: ObservableObject {
     @Published private(set) var folderName: String?
     @Published private(set) var state: State = .ready
-    @Published private(set) var browseCatalog: CaptureBrowseCatalog?
+    private(set) var diaryRevision = 0
+    @Published private(set) var browseCatalog: CaptureBrowseCatalog? {
+        didSet { if oldValue?.diary != browseCatalog?.diary { diaryRevision &+= 1 } }
+    }
     @Published private(set) var pendingDiary: [CaptureBrowseCatalog.DiaryAddition] = []
     var acceptDiary: ((CaptureBrowseCatalog.DiaryAddition) -> Bool)?
 
