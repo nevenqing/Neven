@@ -17,6 +17,12 @@ import uuid
 
 PROJECT = "0193a111-2222-7333-8444-555555555555"
 THREAD = "0193b111-2222-7333-8444-555555555555"
+DROP_THREADS = [
+    ("优化任务拖放体验", "Neven"),
+    ("移动端输入与交互", "Neven · iOS"),
+    ("整理产品迭代清单", "产品设计"),
+    ("日记同步排查", "日记自动化"),
+]
 STATUSES = {"running": "inProgress", "completed": "completed", "failed": "failed", "interrupted": "interrupted",
             "desktop": "interrupted", "stale": "interrupted", "superseded": "interrupted"}
 MODES = {"queued", "unrelated", "lost", "moved", "archived", "reject", "badack"} | set(STATUSES)
@@ -25,6 +31,14 @@ MODES = {"queued", "unrelated", "lost", "moved", "archived", "reject", "badack"}
 def append(path, payload):
     with path.open("a", encoding="utf-8") as stream:
         stream.write(json.dumps(payload, ensure_ascii=False) + "\n")
+
+
+def conversations(root):
+    if root.name != "drop":
+        return [(THREAD, PROJECT, "任务测试", root)]
+    return [(str(uuid.UUID(int=uuid.UUID(THREAD).int + i)),
+             str(uuid.UUID(int=uuid.UUID(PROJECT).int + i)), name, root / project)
+            for i, (name, project) in enumerate(DROP_THREADS)]
 
 
 def submission(index, params):
@@ -64,24 +78,30 @@ def respond(root, method, params):
         return dict(data=[project], nextCursor=None)
     if method == "thread/list":
         included = params.get("includedThreadIds")
-        visible = (mode != "archived" and not params.get("archived")
-                   and (included is None or THREAD in included)
-                   and THREAD not in (params.get("excludedThreadIds") or [])
-                   and params.get("projectId") in (None, PROJECT))
-        cwd = root / "moved" if mode == "moved" else root
+        threads = []
         state = dict(type="active", activeFlags=[]) if mode == "running" else dict(type="idle")
-        thread = dict(id=THREAD, sessionId=THREAD, projectId=PROJECT, name="任务测试", cwd=str(cwd),
-                      canAcceptDirectInput=True, status=state, source="cli", preview="", turns=[],
-                      ephemeral=False, historyMode="paginated", createdAt=1, updatedAt=2, recencyAt=2)
-        return dict(data=[thread] if visible else [], nextCursor=None, backwardsCursor=None, readStates=None)
+        for i, (thread, project, name, cwd) in enumerate(conversations(root)):
+            if (mode == "archived" or params.get("archived")
+                    or (included is not None and thread not in included)
+                    or thread in (params.get("excludedThreadIds") or [])
+                    or params.get("projectId") not in (None, project)):
+                continue
+            if mode == "moved":
+                cwd = root / "moved"
+            stamp = int(time.time()) - (i + 1) * 900 if root.name == "drop" else 2
+            threads.append(dict(id=thread, sessionId=thread, projectId=project, name=name, cwd=str(cwd),
+                                canAcceptDirectInput=True, status=state, source="cli", preview="", turns=[],
+                                ephemeral=False, historyMode="paginated", createdAt=1, updatedAt=stamp, recencyAt=stamp))
+        return dict(data=threads, nextCursor=None, backwardsCursor=None, readStates=None)
     if method not in {"thread/queue/add", "thread/queue/list", "thread/turns/list"}:
         raise NotImplementedError(method)
-    if params.get("threadId") != THREAD:
+    if params.get("threadId") not in {row[0] for row in conversations(root)}:
         raise ValueError("Unknown test thread")
 
     path = root / "deliveries.jsonl"
     lines = path.read_text(encoding="utf-8").splitlines() if path.exists() else []
-    items = [submission(i, json.loads(line)) for i, line in enumerate(lines, 1)]
+    items = [submission(i, entry) for i, entry in enumerate(map(json.loads, lines), 1)
+             if entry["threadId"] == params["threadId"]]
     if method == "thread/queue/add":
         if mode == "reject":
             raise ValueError("Request rejected by fixture")
@@ -90,7 +110,7 @@ def respond(root, method, params):
         append(path, params)
         if mode == "lost":
             raise SystemExit(0)
-        record = submission(len(items) + 1, params)
+        record = submission(len(lines) + 1, params)
         if mode == "badack":
             record["clientUserMessageId"] = "wrong-receipt"
         return dict(queuedSubmission=record)

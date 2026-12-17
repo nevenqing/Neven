@@ -12,12 +12,16 @@ struct CodexTaskRequest: Identifiable {
     let prior: CodexDestination?
     let existing: CodexTaskReceipt?
     var needsReconfirmation = false
+    var isDrop = false
+    var droppedDestination: CodexDestination?
 
-    /// The drag hint, keyboard shortcut and drop all use the same routing rules.
+    /// Only a command can use a saved binding without choosing a conversation.
     var directDestination: CodexDestination? {
-        guard !needsReconfirmation, existing == nil, record.attachment == nil else { return nil }
+        guard !isDrop, !needsReconfirmation, existing == nil, record.attachment == nil else { return nil }
         return prior
     }
+
+    var suggestedDestination: CodexDestination? { droppedDestination ?? prior ?? existing?.destination }
 
     var revealReceipt: CodexTaskReceipt? {
         guard let existing, existing.phase != .failed, existing.phase != .interrupted else { return nil }
@@ -32,8 +36,13 @@ struct CodexTaskRequest: Identifiable {
         }
     }
 
-    // Files are opt-in per send. Never put binary data into a deep link.
-    func prompt(including indexes: Set<Int>) throws -> String {
+    // A drop is all-or-nothing, including when it went through "more conversations".
+    // Explicit menu commands still allow the user to select individual files.
+    func prompt(including selection: Set<Int>) throws -> String {
+        if isDrop, record.feishuMedia?.items.contains(where: \.needsDownload) == true || record.attachment?.count == 0 {
+            throw CodexTransferError.missingFile
+        }
+        let indexes = isDrop ? Set(0..<(record.attachment?.count ?? 0)) : selection
         var lines = [record.taskDisplayTitle]
         if let body = record.taskMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
             lines.append(body)
@@ -61,7 +70,7 @@ struct CodexTaskRequest: Identifiable {
                 paths.append(file.path)
             case nil: throw CodexTransferError.missingFile
             }
-            lines.append("所选本机附件\n" + paths.joined(separator: "\n"))
+            lines.append((isDrop ? "本机附件\n" : "所选本机附件\n") + paths.joined(separator: "\n"))
         }
         return lines.joined(separator: "\n\n")
     }
@@ -115,12 +124,27 @@ final class CodexTaskHandoff: ObservableObject {
     /// A drop may arrive after an editor flush, a sync or another submission.
     /// Never silently deliver different content or send to a different thread.
     @discardableResult
-    func drop(_ expected: CodexTaskRequest, store: CaptureStore, classifications: InboxClassificationStore) -> Bool {
+    func drop(_ expected: CodexTaskRequest, into destination: CodexDestination? = nil,
+              store: CaptureStore, classifications: InboxClassificationStore) -> Bool {
         guard let fresh = store.records.first(where: { $0.id == expected.record.id }),
               var action = preview(fresh, classifications: classifications) else { return false }
+        action.isDrop = true
+        action.droppedDestination = destination
         action.needsReconfirmation = fresh != expected.record || action.topic != expected.topic ||
-            action.prior != expected.prior || action.existing?.clientID != expected.existing?.clientID
-        route(action)
+            action.prior != expected.prior || action.existing != expected.existing
+        if let existing = action.revealReceipt {
+            reveal(existing)
+        } else if let destination, !action.needsReconfirmation {
+            // The user picked this particular thread for this task only. Submit
+            // revalidates its identity and project before touching the queue.
+            guard destination.threadURL != nil, destination.directory.hasPrefix("/") else {
+                errorMessage = CodexTransferError.invalidDestination.localizedDescription
+                return true
+            }
+            submit(action, destination: destination, files: [], remember: false)
+        } else {
+            request = action
+        }
         return true
     }
 
@@ -261,7 +285,14 @@ struct CodexTaskStatusLine: View {
                         .frame(width: 13)
                     Text("Codex · " + value.title)
                         .lineLimit(1)
+                        .layoutPriority(1)
                         .contentTransition(.opacity)
+                    if !canRetry {
+                        Text("· " + receipt.destination.title)
+                            .lineLimit(1).truncationMode(.middle)
+                            .fontWeight(.regular)
+                            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    }
                 }
                 .font(.system(size: 11, weight: .medium))
                 .foregroundStyle(value.tint)
@@ -272,7 +303,7 @@ struct CodexTaskStatusLine: View {
             .buttonStyle(WorkspaceControlStyle(cornerRadius: 10))
             .disabled(receipt.phase == .sending)
             .help(hint)
-            .accessibilityLabel("Codex，" + value.title)
+            .accessibilityLabel("Codex，" + value.title + "，" + receipt.destination.title)
             .accessibilityHint(hint)
             .accessibilityIdentifier("codexTaskStatus")
             .padding(.bottom, 6)

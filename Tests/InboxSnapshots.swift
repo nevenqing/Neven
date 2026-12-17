@@ -502,6 +502,23 @@ enum InboxSnapshots {
     static var dragOpens: [URL] = []
     static let dragSuite = "Neven.DropTests." + UUID().uuidString
 
+    static func checkDropRanking(_ choices: [CodexDestination]) {
+        precondition(choices.count == 4)
+        let now = Date()
+        let frequent = CodexDestination(threadID: UUID().uuidString, title: "常用项目", directory: temp.path)
+        var history = [UUID: CodexTaskReceipt]()
+        for n in 0..<6 {
+            var receipt = CodexTaskReceipt(destination: n < 2 ? frequent : choices[2])
+            receipt.created = now.addingTimeInterval(n < 4 ? -7200 : -40 * 86400)
+            receipt.phase = n == 2 || n == 3 ? .failed : .review
+            history[UUID()] = receipt
+        }
+        let ranked = CodexDropHistory.ranked([choices[0]] + choices + [frequent],
+                                            prior: choices[3], receipts: history, now: now)
+        precondition(ranked == [choices[3], frequent, choices[0], choices[1]])
+        print("PASS Codex topic binding, recent successful use, four distinct destinations")
+    }
+
     static func prepareDrop(_ topic: String) async throws {
         let root = temp.appendingPathComponent("drop")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -512,6 +529,7 @@ enum InboxSnapshots {
             arguments: ["-B", script.path], environment: ["NEVEN_TEST_DIR": root.path,
                 "HOME": root.path, "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin"])
         let choices = try await Task.detached { try client.choices(search: "") }.value
+        checkDropRanking(choices)
         defaults.set(try JSONEncoder().encode([topic: choices[0]]), forKey: "tasks.codex.destinations.v1")
         dragClient = CodexTaskHandoff(defaults: defaults, client: client) { dragOpens.append($0); return true }
     }
@@ -643,7 +661,11 @@ enum InboxSnapshots {
         }
     }
 
-    static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore) async throws {
+    final class DropRows {
+        var frames: [CodexDestination: CGRect] = [:]
+    }
+
+    static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore, rows: DropRows) async throws {
         let host = window.contentView!
         let root = temp.appendingPathComponent("drop")
         let record = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
@@ -651,7 +673,7 @@ enum InboxSnapshots {
         let initial = store.records
         let task = CGPoint(x: 405, y: 620 - 160)
         let star = CGPoint(x: 1015, y: 77)
-        let outside = CGPoint(x: 768, y: 210)
+        let outside = CGPoint(x: 684, y: 210)
         let mouse = dragEvents(in: window)
         func snapshot(_ name: String) async throws {
             try await Task.sleep(for: .milliseconds(380))
@@ -666,6 +688,17 @@ enum InboxSnapshots {
         precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
         try await mouse(.leftMouseDown, task)
         try await mouse(.leftMouseDragged, star)
+        for _ in 0..<100 where rows.frames.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
+        // A release over a different row than the one that lit up must not send.
+        let ordered = rows.frames.values.sorted { $0.midY < $1.midY }
+        guard ordered.count == 4 else { throw CocoaError(.validationMissingMandatoryProperty) }
+        let from = CGPoint(x: ordered[0].midX, y: host.bounds.height - ordered[0].midY)
+        let to = CGPoint(x: ordered[1].midX, y: host.bounds.height - ordered[1].midY)
+        try await mouse(.leftMouseDragged, from)
+        try await mouse(.leftMouseUp, to)
+        precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
+        try await mouse(.leftMouseDown, task)
+        try await mouse(.leftMouseDragged, star)
         guard let source = host.hitTest(host.superview?.convert(task, from: nil) ?? task) as? InboxRecordDragSurface.Surface else {
             print("FAIL expected task drag surface")
             throw CocoaError(.validationMissingMandatoryProperty)
@@ -675,18 +708,38 @@ enum InboxSnapshots {
         precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
         try await mouse(.leftMouseDown, task)
         try await mouse(.leftMouseDragged, outside)
-        // Release on the expanded area, well to the left of the original button.
+        // Keep the same drag alive from the launcher to a non-default conversation.
         let pill = CGPoint(x: 903, y: 83)
         try await mouse(.leftMouseDragged, pill)
+        for _ in 0..<100 where rows.frames.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
+        try await snapshot("conversations")
+        let targets = rows.frames.sorted { $0.value.midY < $1.value.midY }
+        guard targets.count == 4, targets[1].key.title == "移动端输入与交互" else {
+            print("FAIL expected four Codex conversations", targets.map { $0.key.title })
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let (destination, row) = targets[1]
+        let point = CGPoint(x: row.midX, y: host.bounds.height - row.midY)
+        try await mouse(.leftMouseDragged, point)
         try await snapshot("target")
-        try await mouse(.leftMouseUp, pill)
+        precondition(dragClient.request == nil && dragClient.receipts.isEmpty)
+        try await mouse(.leftMouseUp, point)
         for _ in 0..<100 where dragClient.receipts[record.id]?.phase != .queued {
             try await Task.sleep(for: .milliseconds(50))
         }
-        guard dragClient.receipts[record.id]?.phase == .queued else {
+        guard dragClient.receipts[record.id]?.phase == .queued,
+              dragClient.receipts[record.id]?.destination == destination, dragClient.request == nil else {
             print("FAIL task did not reach the offline queue")
             throw CocoaError(.validationMissingMandatoryProperty)
         }
+        let path = root.appendingPathComponent("deliveries.jsonl")
+        let payload = try JSONSerialization.jsonObject(with: Data(contentsOf: path)) as! [String: Any]
+        let message = (payload["input"] as! [[String: Any]])[0]["text"] as! String
+        precondition(payload["threadId"] as? String == destination.threadID)
+        precondition(message.contains(record.taskDisplayTitle) && message.contains(record.taskMarkdown!))
+        guard case .files(let urls) = record.attachment else { preconditionFailure("Missing fixture attachments") }
+        precondition(urls.count == 2 && urls.allSatisfy { message.contains($0.path) })
+        precondition(dragClient.preview(record, classifications: models)?.prior == targets[0].key)
         for (mode, phase) in [("desktop", CodexTaskReceipt.Phase.working), ("completed", .review)] {
             try mode.write(to: root.appendingPathComponent("mode"), atomically: true, encoding: .utf8)
             await dragClient.refresh()
@@ -698,10 +751,10 @@ enum InboxSnapshots {
         try await mouse(.leftMouseDragged, star)
         try await mouse(.leftMouseUp, star)
         for _ in 0..<60 where dragOpens.count == opens { try await Task.sleep(for: .milliseconds(25)) }
-        let sent = try Data(contentsOf: root.appendingPathComponent("deliveries.jsonl"))
-        precondition(sent.split(separator: 10).count == 1 && dragOpens.count == opens + 1)
+        let sent = try Data(contentsOf: path)
+        precondition(sent.split(separator: 10).count == 1 && dragOpens.count == opens + 1 && dragOpens.last == destination.threadURL)
         precondition(store.records == initial && models.topicID(for: record) == topic)
-        print("PASS AppKit task drag, exit, cancel, expanded target, running, review and duplicate drop")
+        print("PASS AppKit task drag, exit, cancel, second conversation, all attachments, running, review and duplicate drop")
     }
 
     // Never contact a real Codex process or launch the desktop app from snapshots.
@@ -789,7 +842,7 @@ enum InboxSnapshots {
         restored.errorMessage = nil
         // A previously unbound task moved to a bound topic during the drag.
         // A destination not shown to the user must never receive a silent drop.
-        precondition(restored.drop(unbound, store: store, classifications: models))
+        precondition(restored.drop(unbound, into: target, store: store, classifications: models))
         precondition(restored.request?.needsReconfirmation == true && restored.receipts[next.id] == nil)
         restored.request = nil
         var attached = next
@@ -838,9 +891,35 @@ enum InboxSnapshots {
         try await waitUntil { opened.last?.host == "new" }
         let prompt = URLComponents(url: opened.last!, resolvingAgainstBaseURL: false)?.queryItems?.first { $0.name == "prompt" }
         precondition(prompt?.value == item.taskDisplayTitle && restored.receipts[item.id] == nil)
-        let log = try Data(contentsOf: root.appendingPathComponent("deliveries.jsonl"))
+        let path = root.appendingPathComponent("deliveries.jsonl")
+        let log = try Data(contentsOf: path)
         precondition(log.split(separator: 10).count == 2)
         print("PASS isolated Codex picker, routing, duplicate suppression, stale changes, draft and manual task completion")
+
+        // One unavailable file must block the entire drop, even when another file is ready.
+        let paths = ["检查表.md", "报告.txt"].map { root.appendingPathComponent($0) }
+        try "测试".write(to: paths[0], atomically: true, encoding: .utf8)
+        let missing = store.add("核对文件", kindOverride: .task, attachment: .files(paths))!
+        let drop = restored.preview(missing, classifications: models)!
+        precondition(restored.drop(drop, into: target, store: store, classifications: models))
+        try await waitUntil { restored.errorMessage != nil }
+        let afterFailure = try Data(contentsOf: path)
+        precondition(afterFailure == log && restored.request == nil)
+
+        // Dropping on the launcher opens the full picker. Confirmation without
+        // explicitly checking any files still carries all of them.
+        restored.errorMessage = nil
+        try "测试".write(to: paths[1], atomically: true, encoding: .utf8)
+        let retry = restored.preview(missing, classifications: models)!
+        precondition(restored.drop(retry, into: nil, store: store, classifications: models))
+        confirm(restored, restored.request!, target)
+        try await waitUntil { restored.receipts[missing.id]?.phase == .queued }
+        let deliveries = try Data(contentsOf: path).split(separator: 10)
+        precondition(deliveries.count == 3)
+        let payload = try JSONSerialization.jsonObject(with: Data(deliveries[2])) as! [String: Any]
+        let sent = (payload["input"] as! [[String: Any]])[0]["text"] as! String
+        precondition(paths.allSatisfy { sent.contains($0.path) })
+        print("PASS missing file prevents partial submission, drop picker carries every attachment")
     }
 
     static func mobileSidebar() async throws {
@@ -952,10 +1031,13 @@ enum InboxSnapshots {
         let quick = QuickCaptureController(store: store, classifications: models)
         let audio = AutomaticAudioTranscription(store: store, detailSession: detail)
         let titles = ["整理工作台的图标与字号", "给窗台上的迷迭香浇水", "预约下一次复盘，检查移动端与电脑之间的同步是否及时", "确认新版本的发布计划", "订周末的车票", "阅读设计周报"]
+        let files = ["布局说明.md", "字号检查.txt"].map { temp.appendingPathComponent($0) }
+        for file in files { try file.lastPathComponent.write(to: file, atomically: true, encoding: .utf8) }
         for (i, title) in titles.enumerated().reversed() {
             let due = Calendar.current.date(byAdding: .day, value: [-2,0,1,12,3,30][i], to: Date())!
             let body = i == 0 ? "核对布局、间距和颜色。\n\n- 任务列表\n- 详情页" : i == 3 ? "周三前完成第一轮验收。" : ""
-            let saved = store.add(title, kindOverride: .task, fallbackDueDate: due, formattedBody: (title,body))!
+            let saved = store.add(title, kindOverride: .task, attachment: i == 0 ? .files(files) : nil,
+                                  fallbackDueDate: due, formattedBody: (title,body))!
             if i < 3 { models.addTopic(["👨🏻‍💻 工作","🌱 生活","阅读计划"][i], to: "task.topics", in: .task, assigning: saved) }
         }
         // Exercise the same reschedule mutation as a click in a list and a change in the inspector.
@@ -1043,7 +1125,9 @@ enum InboxSnapshots {
                                  inboxRequest: .constant(record.map { InboxNavigationRequest(target: .record($0.id)) }),
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,
                                  selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] : [:])
-            let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
+            let dropRows = DropRows()
+            let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light)
+                .onPreferenceChange(CodexDropRows.self) { dropRows.frames = $0 })
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = host
             window.setContentSize(frame.size)
@@ -1051,7 +1135,7 @@ enum InboxSnapshots {
             window.orderBack(nil)
             try await Task.sleep(for: .milliseconds(name == "light" ? 1800 : 580))
             try writeSnapshot(host, name: name)
-            if name == "codex" { try await inspectDrop(window, store: store, models: models) }
+            if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
             try await inspectInline(name, window: window, store: store, global: quick, journalDay: firstDay)
             if name == "light" {
                 try await rapidTaskSwitch(window, store: store, session: detail)

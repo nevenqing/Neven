@@ -44,7 +44,7 @@ enum CodexTransferError: LocalizedError {
         case .invalidDestination: "原项目或对话已不可用。请在「Codex 选项」中重新选择。"
         case .rejected: "Codex 没有接收任务。请检查对话和登录状态。"
         case .uncertain: "没有收到回执。请先在 Codex 中核对，避免重复提交。"
-        case .missingFile: "所选附件不可用。请确认文件已下载，或取消勾选后再试。"
+        case .missingFile: "附件不可用，任务未发送。请确认文件已下载后重试。"
         case .tooLarge: "内容太长，未发送。请缩短备注或使用附件。"
         case .cannotOpen: "无法打开 Codex，请确认已安装桌面应用。"
         }

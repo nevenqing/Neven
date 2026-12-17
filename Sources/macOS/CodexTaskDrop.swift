@@ -1,7 +1,5 @@
 import SwiftUI
 
-/// Describe the actual action before release. In particular, a new conversation
-/// receives an editable draft, whereas an existing conversation receives a turn.
 struct CodexDropLabel: Equatable {
     let title: String
     let release: String
@@ -12,24 +10,11 @@ struct CodexDropLabel: Equatable {
             title = "查看 Codex 对话"
             release = "松手查看对话"
             detail = receipt.destination.title
-        } else if let destination = request.directDestination {
-            if destination.threadID == nil {
-                title = "新建 Codex 草稿"
-                release = "松手打开草稿"
-                detail = destination.directory.isEmpty ? "新对话" : URL(fileURLWithPath: destination.directory).lastPathComponent
-            } else {
-                title = "交给 Codex"
-                release = "松手发送到 Codex"
-                detail = destination.title
-            }
         } else {
             title = "交给 Codex"
-            release = "松手打开选项"
-            if request.record.attachment != nil {
-                detail = "确认对话与附件"
-            } else {
-                detail = "选择 Codex 对话"
-            }
+            release = "选择对话"
+            let count = request.record.attachment?.count ?? 0
+            detail = count == 0 ? "拖近选择对话" : "拖近选择 · \(count) 个附件"
         }
     }
 }
@@ -150,5 +135,185 @@ struct RecordDragPreview: View {
             .animation(reduceMotion ? nil : .spring(duration: 0.2, bounce: 0.1), value: targeted || overlaps)
             .allowsHitTesting(false)
             .accessibilityHidden(true)
+    }
+}
+
+// Only rank conversations returned for the current account, never an old
+// receipt's cached title or a destination that is no longer writable.
+enum CodexDropHistory {
+    static let limit = 4
+    static func ranked(_ choices: [CodexDestination], prior: CodexDestination?,
+                       receipts: [UUID: CodexTaskReceipt], now: Date = Date()) -> [CodexDestination] {
+        var counts: [String: Int] = [:]
+        let cutoff = now.addingTimeInterval(-30 * 86400)
+        for receipt in receipts.values where receipt.created >= cutoff {
+            guard let id = receipt.destination.threadID,
+                  [.queued, .working, .review].contains(receipt.phase) else { continue }
+            counts[id, default: 0] += 1
+        }
+        var seen = Set<String>()
+        let current = choices.filter { choice in
+            guard let id = choice.threadID, choice.threadURL != nil else { return false }
+            return seen.insert(id).inserted
+        }
+        // Reserve a slot for the topic binding and one for a frequent
+        // conversation. Fill the rest in Codex's most-recently-updated order.
+        var list: [CodexDestination] = []
+        if let prior, let pinned = current.first(where: prior.matches) { list.append(pinned) }
+        let remaining = current.filter { !list.contains($0) }
+        if let frequent = remaining.max(by: { counts[$0.threadID ?? "", default: 0] < counts[$1.threadID ?? "", default: 0] }),
+           counts[frequent.threadID ?? "", default: 0] >= 2 {
+            list.append(frequent)
+        }
+        return Array((list + remaining.filter { !list.contains($0) }).prefix(limit))
+    }
+}
+
+struct CodexDropRows: PreferenceKey {
+    static let defaultValue: [CodexDestination: CGRect] = [:]
+    static func reduce(value: inout [CodexDestination: CGRect], nextValue: () -> [CodexDestination: CGRect]) {
+        value.merge(nextValue()) { _, frame in frame }
+    }
+}
+
+/// A non-interactive overlay: the original AppKit row owns mouse capture
+/// through release, including the gap between the launcher and a thread.
+struct CodexThreadPanel: View {
+    let request: CodexTaskRequest
+    let lookup: Task<[CodexDestination]?, Never>
+    let selected: CodexDestination?
+    let overMore: Bool
+    @State private var choices: [CodexDestination] = []
+    @State private var loading = true
+    @State private var unavailable = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityReduceTransparency) private var opaque
+
+    static let width: CGFloat = 316
+    // Keep the entire activation area in the footer. The final thread
+    // must never open under the pointer that revealed the panel.
+    static let footer = MacInsightLauncher.landingSize.height
+    static let rowHeight: CGFloat = 50
+    static let header: CGFloat = 62
+    static func frame(at anchor: CGRect, count: Int) -> CGRect {
+        let height = header + footer + CGFloat(max(count, 1)) * rowHeight
+        return CGRect(x: anchor.maxX - width, y: anchor.maxY - height, width: width, height: height)
+    }
+
+    private var blue: Color { SuishouTheme.workspaceUpcoming }
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 19, style: .continuous)
+        VStack(spacing: 0) {
+            VStack(alignment: .leading, spacing: 5) {
+                HStack(spacing: 6) {
+                    NevenActionIcon.ai.image(17).foregroundStyle(blue)
+                    Text("交给 Codex").font(.system(size: 13, weight: .semibold))
+                    Spacer(minLength: 0)
+                    let count = request.record.attachment?.count ?? 0
+                    if count > 0 {
+                        HStack(spacing: 3) {
+                            NevenActionIcon.attachment.image(13)
+                            Text("\(count) 个附件")
+                        }
+                        .font(.system(size: 11, weight: .medium))
+                        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    }
+                }
+                Text(request.record.taskDisplayTitle)
+                    .font(.system(size: 12))
+                    .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    .lineLimit(1)
+            }
+            .padding(.horizontal, 16)
+            .frame(height: Self.header)
+            if choices.isEmpty {
+                HStack(spacing: 8) {
+                    if loading { ProgressView().controlSize(.small) }
+                    Text(loading ? "正在读取最近对话…" : unavailable ? "暂时无法读取对话" : "暂无可用对话")
+                        .font(.system(size: 12))
+                }
+                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                .frame(height: Self.rowHeight)
+            } else {
+                ForEach(choices, id: \.threadID) { item in
+                    row(item)
+                }
+            }
+            HStack(spacing: 7) {
+                NevenActionIcon.search.image(15)
+            Text(overMore ? "松手查找其他对话" : "更多对话…")
+                Spacer(minLength: 0)
+                Text("Esc 取消").font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            }
+            .font(.system(size: 12, weight: .medium))
+            .foregroundStyle(overMore ? blue : SuishouTheme.workspaceSecondaryText)
+            .padding(.horizontal, 16)
+            .frame(height: Self.footer)
+            .overlay(alignment: .top) { Divider().padding(.horizontal, 12) }
+        }
+        .frame(width: Self.width)
+        .foregroundStyle(SuishouTheme.ink)
+        .background {
+            if opaque { shape.fill(SuishouTheme.panel) }
+            else { shape.fill(.regularMaterial).overlay(shape.fill(SuishouTheme.panel.opacity(0.6))) }
+        }
+        .overlay(shape.strokeBorder(.primary.opacity(0.1), lineWidth: 0.7))
+        .shadow(color: .black.opacity(0.14), radius: 18, y: 7)
+        .shadow(color: .black.opacity(0.08), radius: 3, y: 1)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+        .task {
+            let result = await lookup.value
+            guard !Task.isCancelled else { return }
+            choices = result ?? []
+            unavailable = result == nil
+            loading = false
+        }
+    }
+
+    private func row(_ item: CodexDestination) -> some View {
+        let active = selected == item
+        let bound = request.prior?.matches(item) == true
+        let folder = URL(fileURLWithPath: item.directory).lastPathComponent
+        let duplicate = choices.contains { $0 != item && $0.title == item.title &&
+            URL(fileURLWithPath: $0.directory).lastPathComponent == folder }
+        let subtitle = duplicate ? folder + " · " + (item.threadID ?? "").suffix(6) : folder
+        return HStack(spacing: 10) {
+            Image(systemName: active ? "arrow.up" : "bubble.left")
+                .font(.system(size: 13, weight: .semibold))
+                .foregroundStyle(active ? Color.white : SuishouTheme.workspaceSecondaryText)
+                .frame(width: 28, height: 28)
+                .background(active ? blue : SuishouTheme.workspaceHover, in: Circle())
+                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+            VStack(alignment: .leading, spacing: 3) {
+                Text(item.title).font(.system(size: 13, weight: .medium)).truncationMode(.middle)
+                Text(subtitle).font(.system(size: 11))
+                    .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            }
+            .lineLimit(1)
+            Spacer(minLength: 0)
+            if active {
+                Text("松手发送").font(.system(size: 11, weight: .semibold))
+                    .foregroundStyle(blue).fixedSize()
+            } else if bound {
+                Image(systemName: "pin.fill").font(.system(size: 11)).foregroundStyle(blue)
+            }
+        }
+        .padding(.horizontal, 10)
+        .frame(height: Self.rowHeight - 2)
+        .background {
+            RoundedRectangle(cornerRadius: 11, style: .continuous)
+                .fill(blue.opacity(active ? 0.13 : 0))
+        }
+        .padding(.horizontal, 6)
+        .frame(height: Self.rowHeight)
+        .background {
+            GeometryReader { geometry in
+                Color.clear.preference(key: CodexDropRows.self, value: [item: geometry.frame(in: .global)])
+            }
+        }
+        .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: active)
+        .sensoryFeedback(.alignment, trigger: active) { _, entered in entered && !reduceMotion }
     }
 }

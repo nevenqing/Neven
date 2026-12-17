@@ -24,11 +24,11 @@ struct CodexDestinationSheet: View {
         self.client = client
         self.forget = forget
         self.confirm = confirm
-        let initial = request.prior ?? request.existing?.destination
+        let initial = request.suggestedDestination
         _direct = State(initialValue: initial == nil || initial?.threadID != nil)
         _selected = State(initialValue: initial?.threadID == nil ? nil : initial)
         _project = State(initialValue: Self.folder(initial?.directory ?? ""))
-        _remember = State(initialValue: request.topic != nil)
+        _remember = State(initialValue: request.topic != nil && (!request.isDrop || request.prior == nil))
     }
 
     private static func folder(_ path: String) -> CodexDestination {
@@ -38,7 +38,7 @@ struct CodexDestinationSheet: View {
 
     private var choices: [CodexDestination] {
         // Keep the original destination in view without moving rows on selection.
-        guard search.isEmpty, !failed, let pinned = request.prior ?? request.existing?.destination,
+        guard search.isEmpty, !failed, let pinned = request.suggestedDestination,
               let id = pinned.threadID else { return recent }
         let first = recent.first { $0.threadID == id } ?? pinned
         return [first] + recent.filter { $0.threadID != id }
@@ -85,7 +85,10 @@ struct CodexDestinationSheet: View {
             }
             .pickerStyle(.segmented).labelsHidden()
             if direct { threadPicker } else { folderPicker }
-            if !request.attachmentNames.isEmpty { attachmentPicker }
+            if !request.attachmentNames.isEmpty {
+                if request.isDrop { attachedFiles }
+                else { attachmentPicker }
+            }
             Divider()
             HStack(spacing: 8) {
                 if request.topic != nil {
@@ -166,7 +169,7 @@ struct CodexDestinationSheet: View {
                 }
             }
             // Reserve two full rows beside the attachment options, three otherwise.
-            .frame(height: request.attachmentNames.isEmpty ? 136 : 90)
+            .frame(height: request.isDrop || request.attachmentNames.isEmpty ? 136 : 90)
             .scrollBounceBehavior(.basedOnSize)
             .overlay {
                 if choices.isEmpty || failed {
@@ -220,6 +223,19 @@ struct CodexDestinationSheet: View {
             Text("仅填入任务内容，在 Codex 中确认后再发送。")
                 .font(.callout).foregroundStyle(.secondary)
         }
+    }
+
+    private var attachedFiles: some View {
+        let names = request.attachmentNames
+        return HStack(spacing: 5) {
+            NevenActionIcon.attachment.image(14)
+            Text("随任务附带 \(names.count) 个附件").fixedSize()
+            Spacer(minLength: 6)
+            Text(names.joined(separator: "、")).lineLimit(1).truncationMode(.middle)
+        }
+        .font(.callout).foregroundStyle(.secondary)
+        .help("将附带以下文件的本机路径\n" + names.joined(separator: "\n"))
+        .accessibilityElement(children: .combine)
     }
 
     private var attachmentPicker: some View {

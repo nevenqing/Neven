@@ -323,6 +323,7 @@ struct InboxView: View {
     @State private var recordListRevision = 0
     @State private var recordDrag: RecordDrag?
     @State private var aiAnchor = CGRect.zero
+    @State private var threadRows: [CodexDestination: CGRect] = [:]
     @State private var recordDropAreas: [String: InboxRecordDropArea] = [:]
     @State private var recordReorderAreas: [UUID: InboxRecordReorderArea] = [:]
     @State private var deletionError: String?
@@ -384,11 +385,13 @@ struct InboxView: View {
         let pointer = RecordDragPointer()
         let request: CodexTaskRequest?
         var offersAI = false
+        var lookup: Task<[CodexDestination]?, Never>?
+        var choosingThread = false
         var target: DragTarget = .none
     }
 
     private enum DragTarget: Equatable {
-        case none, codex, topic(String), insertion(InboxRecordInsertion)
+        case none, codex, thread(CodexDestination), topic(String), insertion(InboxRecordInsertion)
     }
 
     private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
@@ -540,7 +543,7 @@ struct InboxView: View {
                     if !showingJournal { aiControl(size: geometry.size) }
                 }
                 .overlay(alignment: .topLeading) {
-                    if let drag = recordDrag {
+                    if let drag = recordDrag, !drag.choosingThread {
                         RecordDragPreview(pointer: drag.pointer, category: drag.category, title: drag.title,
                                           workspace: geometry.frame(in: .global),
                                           folder: highlightedTopic.flatMap { recordDropAreas[$0]?.frame },
@@ -551,7 +554,7 @@ struct InboxView: View {
                 .onPreferenceChange(InboxRecordDropAreas.self) { areas in
                     recordDropAreas = areas
                     // Hover expansion and edge scrolling can move rows under a stationary mouse.
-                    if var drag = recordDrag {
+                    if var drag = recordDrag, !drag.choosingThread {
                         let next = target(for: drag, at: drag.pointer.point)
                         if next != drag.target {
                             drag.target = next
@@ -1767,6 +1770,16 @@ struct InboxView: View {
     }
 
     private func target(for drag: RecordDrag, at point: CGPoint) -> DragTarget {
+        if drag.choosingThread {
+            // Never let a gap, header or loading row fall through to a list
+            // reorder or send to the task's previously bound conversation.
+            if let row = threadRows.first(where: { $0.value.contains(point) }) {
+                return .thread(row.key)
+            }
+            let panel = CodexThreadPanel.frame(at: aiAnchor, count: threadRows.count)
+            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer { return .codex }
+            return .none
+        }
         if drag.offersAI, MacInsightLauncher.accepts(point, at: aiAnchor) { return .codex }
         if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
             return .topic(topic)
@@ -1797,8 +1810,26 @@ struct InboxView: View {
                 if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
                     drag.offersAI = true
                 }
+                if drag.offersAI, let request = drag.request, request.revealReceipt == nil, !aiAnchor.isEmpty {
+                    let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
+                    // Begin the local metadata query on approach, not on every
+                    // classification drag. Keep the same ordering until mouse-up.
+                    if drag.lookup == nil, near.contains(point) ||
+                        (point.x > start.x + 30 && near.insetBy(dx: -155, dy: -160).contains(point)) {
+                        drag.lookup = Task.detached(priority: .userInitiated) { [client = codexTasks.client,
+                                receipts = codexTasks.receipts, prior = request.prior] in
+                            guard !Task.isCancelled, let choices = try? client.choices(search: "") else { return nil }
+                            return CodexDropHistory.ranked(choices, prior: prior, receipts: receipts)
+                        }
+                    }
+                    let region = CodexThreadPanel.frame(at: aiAnchor, count: CodexDropHistory.limit)
+                    drag.choosingThread = near.contains(point) ||
+                        (drag.choosingThread && region.insetBy(dx: -14, dy: -14).contains(point))
+                }
+                if drag.choosingThread != recordDrag?.choosingThread { threadRows = [:] }
                 let next = target(for: drag, at: point)
-                guard next != drag.target || drag.offersAI != recordDrag?.offersAI else { return }
+                guard next != drag.target || drag.offersAI != recordDrag?.offersAI ||
+                      drag.choosingThread != recordDrag?.choosingThread || drag.lookup != recordDrag?.lookup else { return }
                 drag.target = next
                 recordDrag = drag
             }, finish: { finishRecordDrag(record.id, at: $0) })
@@ -1808,14 +1839,19 @@ struct InboxView: View {
 
     private func finishRecordDrag(_ id: UUID, at point: CGPoint?) {
         guard let drag = recordDrag, drag.id == id else { return }
+        drag.lookup?.cancel()
+        defer { threadRows = [:] }
         recordDrag = nil
         guard let point else { return }
-        switch target(for: drag, at: point) {
-        case .codex:
-            guard drag.target == .codex, let request = drag.request else { return }
+        let final = target(for: drag, at: point)
+        switch final {
+        case .codex, .thread:
+            guard drag.target == final, let request = drag.request else { return }
+            let destination: CodexDestination?
+            if case .thread(let item) = final { destination = item } else { destination = nil }
             detailSession.flushRecord(id) { saved in
                 guard saved else { return }
-                if !codexTasks.drop(request, store: store, classifications: classifications) {
+                if !codexTasks.drop(request, into: destination, store: store, classifications: classifications) {
                     workspaceWarning = "任务状态已变化，未发送到 Codex。"
                 }
             }
@@ -1941,6 +1977,23 @@ struct InboxView: View {
 
     private var aiBottomInset: CGFloat { selectedRecord == nil ? 16 : 56 }
 
+    @ViewBuilder
+    private var threadPanel: some View {
+        if let drag = recordDrag, drag.choosingThread, let request = drag.request, let lookup = drag.lookup {
+            let selected: CodexDestination? = {
+                if case .thread(let item) = drag.target { return item }
+                return nil
+            }()
+            CodexThreadPanel(request: request, lookup: lookup, selected: selected, overMore: drag.target == .codex)
+                .onPreferenceChange(CodexDropRows.self) { frames in
+                    guard recordDrag?.request?.id == request.id, recordDrag?.choosingThread == true else { return }
+                    threadRows = frames
+                }
+                .id(request.id)
+                .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.91, anchor: .bottomTrailing).combined(with: .opacity))
+        }
+    }
+
     private func aiControl(size: CGSize) -> some View {
         let offer = recordDrag?.offersAI == true ? recordDrag?.request.map(CodexDropLabel.init) : nil
         let showChat = showingAI && offer == nil && codexTasks.request == nil
@@ -1989,9 +2042,12 @@ struct InboxView: View {
                     if usesListInsight { Button(insightHint, action: launchInsight) }
                     Button("打开 Neven AI 对话", action: toggleAI)
                 }
-                .opacity(showChat ? 0 : 1)
+                .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
                 .allowsHitTesting(!showChat)
                 .accessibilityHidden(showChat)
+                .overlay(alignment: .bottomTrailing) { threadPanel }
+                .animation(reduceWorkspaceMotion ? nil : .spring(duration: 0.2, bounce: 0.08),
+                           value: recordDrag?.choosingThread == true)
                 .padding(.bottom, aiBottomInset - 12)
         }
         .padding(.trailing, 14)
