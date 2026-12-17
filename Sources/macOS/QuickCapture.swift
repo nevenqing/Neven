@@ -672,7 +672,7 @@ struct QuickCaptureView: View {
                 Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
                 Spacer()
                 Button { controller.expanded.toggle() } label: {
-                    Image(systemName: controller.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                    (controller.expanded ? NevenActionIcon.collapse : .expand).image()
                         .frame(width: 26, height: 26)
                 }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
                 if let category = controller.categoryOverride {
@@ -680,7 +680,7 @@ struct QuickCaptureView: View {
                                            selection: $controller.destinationID)
                 }
                 Button(action: controller.addAttachments) {
-                    Label(controller.selectingAttachments ? "添加中…" : "添加附件", systemImage: "paperclip")
+                    NevenActionIcon.attachment.label(controller.selectingAttachments ? "添加中…" : "添加附件")
                         .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         .padding(.horizontal, 6).frame(height: 26)
                 }
@@ -798,7 +798,7 @@ struct QuickCaptureView: View {
         return Button {
             controller.showingDatePicker.toggle()
         } label: {
-            Label(label ?? "设置日期", systemImage: schedule.recurrence == nil ? "calendar" : "repeat")
+            (schedule.recurrence == nil ? NevenActionIcon.calendar : .recurrence).label(label ?? "设置日期")
                 .font(.system(size: 12, weight: .medium))
                 .foregroundStyle(schedule.date == nil ? SuishouTheme.workspaceSecondaryText : SuishouTheme.workspaceUpcoming)
                 .padding(.horizontal, 8).frame(height: 26)

@@ -403,7 +403,7 @@ struct PhoneVoiceCapture: View {
                 Spacer()
                 if !busy {
                     Button { dismiss() } label: {
-                        Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                        NevenActionIcon.close.image().foregroundStyle(.secondary)
                             .frame(width: 44, height: 44)
                     }.accessibilityLabel("关闭")
                 }

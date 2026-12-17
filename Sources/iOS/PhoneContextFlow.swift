@@ -110,7 +110,7 @@ struct PhoneContextFlow: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    Button("返回", systemImage: "chevron.backward") { dismiss() }
+                    Button { dismiss() } label: { NevenActionIcon.back.label("返回", size: 22) }
                 }
                 if !reduced {
                     ToolbarItem(placement: .topBarTrailing) {
@@ -141,7 +141,7 @@ struct PhoneContextFlow: View {
                                 let method = feed.methods[i]
                                 LabeledContent {
                                     Text("\(stats.count(method.origin, period)) 条").monospacedDigit()
-                                } label: { Label(method.title, systemImage: method.icon) }
+                                } label: { Label { Text(method.title) } icon: { NevenActionIcon.named(method.icon, size: 20) } }
                             }
                         } footer: {
                             Text("普通记录按首次收集日期统计，删除后保留次数。微信和飞书按已同步的日记日期统计，每条内容在同一来源只计一次，待确认的补充不计入。")

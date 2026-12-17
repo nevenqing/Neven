@@ -25,9 +25,7 @@ struct WorkspaceSearchButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "magnifyingglass")
-                .font(.system(size: 14, weight: .medium))
-                .frame(width: 28, height: 28)
+            NevenActionIcon.search.control()
                 .foregroundStyle(active ? SuishouTheme.workspaceUpcoming : SuishouTheme.workspaceSecondaryText)
                 .background(active ? SuishouTheme.accentWash : .clear,
                             in: RoundedRectangle(cornerRadius: 6, style: .continuous))
@@ -59,14 +57,14 @@ struct WorkspaceDeadlineButton: View {
             HStack(spacing: 5) {
                 if let date = record.dueDate {
                     if record.taskRecurrence != nil {
-                        Image(systemName: "repeat").foregroundStyle(SuishouTheme.muted)
+                        NevenActionIcon.recurrence.image(14).foregroundStyle(SuishouTheme.muted)
                     }
                     Text(record.completed ? Capture.deadlineLabel(for: date) : Capture.relativeDeadlineLabel(for: date) + suffix)
                         .monospacedDigit()
                         .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText :
                             record.deadlineIsOverdue ? SuishouTheme.workspaceOverdue : SuishouTheme.workspaceUpcoming)
                 } else {
-                    Image(systemName: "calendar").font(.system(size: 13))
+                    NevenActionIcon.calendar.image(16)
                         .foregroundStyle(SuishouTheme.muted)
                         .frame(width: 18)
                         .opacity(hovered || showingDate || focused ? 1 : 0)
@@ -103,7 +101,7 @@ struct WorkspaceEmptyMessage: View {
         VStack(spacing: 10) {
             Group {
                 if let module { module.glyph(32) }
-                else { Image(systemName: symbol).symbolRenderingMode(.hierarchical).font(.system(size: 28)) }
+                else { NevenActionIcon.named(symbol, size: 32).font(.system(size: 27, weight: .medium)) }
             }
                 .foregroundStyle(SuishouTheme.muted.opacity(0.65))
                 .accessibilityHidden(true)

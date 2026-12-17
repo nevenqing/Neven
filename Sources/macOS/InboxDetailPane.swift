@@ -437,7 +437,7 @@ struct InboxDetailPane: View {
                     Button {
                         editingWebRemark = true
                     } label: {
-                        Label("添加备注", systemImage: "plus")
+                        NevenActionIcon.add.label("添加备注")
                             .font(.system(size: 12))
                             .foregroundStyle(SuishouTheme.muted)
                             .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading)
@@ -704,7 +704,7 @@ struct InboxDetailPane: View {
             editingDeadline.toggle()
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "calendar").font(.system(size: 14))
+                NevenActionIcon.calendar.image()
                 if let dateLabel {
                     ViewThatFits(in: .horizontal) {
                         Text(dateLabel.standard).fixedSize()
@@ -716,7 +716,7 @@ struct InboxDetailPane: View {
                     Text("设置日期").lineLimit(1)
                 }
                 if draft.taskRecurrence != nil {
-                    Image(systemName: "repeat").font(.system(size: 11, weight: .medium))
+                    NevenActionIcon.recurrence.image(14)
                         .foregroundStyle(SuishouTheme.muted)
                 }
             }

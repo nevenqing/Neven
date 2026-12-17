@@ -11,7 +11,7 @@ struct CaptureDestinationMenu: View {
         let current = topics.first { $0.id == selection }
         let name = current?.name ?? fallback
         let label = HStack(spacing: 4) {
-            Image(systemName: "folder")
+            NevenActionIcon.folder.image()
             Text(name)
                 .font(.system(size: 13, weight: .medium))
                 .lineLimit(1).truncationMode(.tail)
@@ -38,8 +38,7 @@ struct CaptureDestinationMenu: View {
                 label
             }
             #if os(macOS)
-            .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-            .tint(current == nil ? SuishouTheme.workspaceSecondaryText : SuishouTheme.workspaceUpcoming)
+            .workspaceIconMenu(active: current != nil)
             .help("保存至「" + name + "」")
             #endif
             .accessibilityLabel("切换分类")

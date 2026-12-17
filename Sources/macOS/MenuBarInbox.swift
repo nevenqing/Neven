@@ -177,11 +177,9 @@ private struct MenuBarInboxView: View {
                 Divider()
                 Button("退出 Neven") { NSApp.terminate(nil) }
             } label: {
-                Image(systemName: "ellipsis").font(.system(size: 14, weight: .medium)).frame(width: 30, height: 30)
+                NevenActionIcon.more.image().frame(width: 30, height: 30)
             }
-            .menuStyle(.borderlessButton)
-            .menuIndicator(.hidden)
-            .fixedSize()
+            .workspaceIconMenu()
             .accessibilityLabel("更多操作")
         }
         .padding(.horizontal, 16)
@@ -202,8 +200,7 @@ private struct MenuBarInboxView: View {
             )
             .frame(height: 38)
             Button(action: addTask) {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .semibold))
+                NevenActionIcon.add.image()
                     .foregroundStyle(accent)
                     .frame(width: 28, height: 28)
                     .background(accent.opacity(0.13), in: RoundedRectangle(cornerRadius: 7))
@@ -288,7 +285,7 @@ private struct MenuBarInboxView: View {
             Label {
                 Text(title).font(.system(size: 13, weight: .medium))
             } icon: {
-                Image(systemName: icon).font(.system(size: 14))
+                NevenActionIcon.named(icon).font(.system(size: 14, weight: .medium))
             }
             .frame(maxWidth: .infinity, minHeight: 30)
             .contentShape(Rectangle())

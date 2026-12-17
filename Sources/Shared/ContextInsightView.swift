@@ -41,7 +41,7 @@ struct ContextInsightView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                Image(systemName: "sparkles").font(.title3).foregroundStyle(Color.accentColor)
+                NevenActionIcon.ai.image(22).foregroundStyle(Color.accentColor)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(request.mode.rawValue).font(.headline)
                     Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
@@ -52,7 +52,7 @@ struct ContextInsightView: View {
                         .buttonStyle(.borderless)
                 }
                 Button { dismiss() } label: {
-                    Image(systemName: "xmark.circle.fill").font(.title2).foregroundStyle(.secondary)
+                    NevenActionIcon.close.image().foregroundStyle(.secondary)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
             }.padding(.horizontal, 18).padding(.vertical, 12)
@@ -139,7 +139,7 @@ struct ContextInsightView: View {
                                 }
                                 if !text.isEmpty { Text(text).textSelection(.enabled) }
                                 if let attachment = record.attachment {
-                                    Label(attachment.title, systemImage: "paperclip").font(.subheadline).foregroundStyle(.secondary)
+                                    NevenActionIcon.attachment.label(attachment.title).font(.subheadline).foregroundStyle(.secondary)
                                 }
                                 if let link = record.link, ["http","https"].contains(link.scheme?.lowercased() ?? "") {
                                     Link("打开原网页", destination: link)

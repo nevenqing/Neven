@@ -10,8 +10,7 @@ struct InlineAddStrip: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 7) {
-                Image(systemName: "plus")
-                    .font(.system(size: 13, weight: .medium))
+                NevenActionIcon.add.image(17)
                     .foregroundStyle(SuishouTheme.workspaceUpcoming)
                 Text(label).font(.system(size: 13.5)).lineLimit(1)
                 Spacer(minLength: 0)

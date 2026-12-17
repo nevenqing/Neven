@@ -24,7 +24,7 @@ struct RecordEditorTimestamp: View {
             full.fixedSize()
             Text(date, format: .dateTime.month().day().hour().minute()).fixedSize()
             Text(date, format: .dateTime.month().day()).fixedSize()
-            Image(systemName: "clock")
+            NevenActionIcon.clock.image(15)
         }
         .lineLimit(1)
         .font(.system(size: 12)).monospacedDigit()
@@ -66,27 +66,27 @@ struct RecordEditorToolbar<Metadata: View>: View {
             let width = area.size.width
             let hasChecklist = width >= (compact ? 328 : 296)
             let hasTable = width >= (compact ? 364 : 332)
-            HStack(spacing: 2) {
-                if compact { icon("chevron.left", "返回记录列表", action: close).keyboardShortcut(.cancelAction) }
+            HStack(spacing: NevenActionIcon.spacing) {
+                if compact { icon(.back, "返回记录列表", action: close).keyboardShortcut(.cancelAction) }
                 metadata()
                 Spacer(minLength: 2)
                 Group {
                     formatMenu(checklist: !hasChecklist, table: !hasTable)
                     if hasChecklist {
-                        icon("checklist", "插入待办清单") { format(.checklist) }
+                        icon(.checklist, "插入待办清单") { format(.checklist) }
                             .accessibilityIdentifier("recordEditorChecklist")
                     }
                     if hasTable {
-                        icon("tablecells", "插入表格") { format(.table) }
+                        icon(.table, "插入表格") { format(.table) }
                             .accessibilityIdentifier("recordEditorTable")
                     }
-                    icon("paperclip", "添加附件", action: attach)
+                    icon(.attachment, "添加附件", action: attach)
                         .accessibilityIdentifier("recordAddAttachment")
                     moreMenu
                 }
                 .disabled(busy)
                 if !compact {
-                    icon("xmark", "关闭详情", action: close)
+                    icon(.close, "关闭详情", action: close)
                         .keyboardShortcut(.cancelAction)
                         .accessibilityIdentifier("recordEditorClose")
                 }
@@ -105,9 +105,9 @@ struct RecordEditorToolbar<Metadata: View>: View {
         Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
     }
 
-    private func icon(_ symbol: String, _ label: String, action: @escaping () -> Void) -> some View {
+    private func icon(_ symbol: NevenActionIcon, _ label: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol).frame(width: 28, height: 28)
+            symbol.control()
         }
         .accessibilityLabel(label).help(label)
     }
@@ -120,15 +120,14 @@ struct RecordEditorToolbar<Metadata: View>: View {
             Divider()
             Button("加粗") { format(.bold) }
             Button("项目符号") { format(.bullets) }
-            if checklist { Button("插入待办清单") { format(.checklist) } }
-            if table { Button("插入表格") { format(.table) } }
+            if checklist { Button { format(.checklist) } label: { NevenActionIcon.checklist.label("插入待办清单") } }
+            if table { Button { format(.table) } label: { NevenActionIcon.table.label("插入表格") } }
             Divider()
             Button("切换 Markdown 源码与排版") { format(.source) }
         } label: {
-            Image(systemName: "textformat").frame(width: 28, height: 28)
+            NevenActionIcon.format.control()
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .tint(SuishouTheme.workspaceSecondaryText)
+        .workspaceIconMenu()
         .accessibilityLabel("文本格式").help("文本格式")
         .accessibilityIdentifier("recordEditorFormat")
     }
@@ -143,20 +142,19 @@ struct RecordEditorToolbar<Metadata: View>: View {
                 Divider()
             }
             if let originalInput {
-                Button("复制原始输入", systemImage: "doc.on.doc") {
+                Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(originalInput, forType: .string)
-                }
+                } label: { NevenActionIcon.copy.label("复制原始输入") }
                 Divider()
             }
             ForEach(CaptureCategory.filingDestinations.filter { $0 != category }) { target in
-                Button("转为" + target.label, systemImage: target.symbol) { convert(target) }
+                Button { convert(target) } label: { target.moduleGlyph.label("转为" + target.label, size: 16) }
             }
         } label: {
-            Image(systemName: "ellipsis").frame(width: 28, height: 28)
+            NevenActionIcon.more.control()
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .tint(SuishouTheme.workspaceSecondaryText)
+        .workspaceIconMenu()
         .accessibilityLabel(category.label + "操作").help("更多操作")
         .accessibilityIdentifier("recordEditorMore")
     }

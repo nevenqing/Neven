@@ -92,6 +92,29 @@ struct WorkspaceControlStyle: ButtonStyle {
     }
 }
 
+// The borderless AppKit menu re-tints template images and changes their optical
+// bounds. Keep the native Menu behavior while sharing normal button geometry.
+private struct WorkspaceIconMenu: ViewModifier {
+    var active: Bool
+    @State private var hovering = false
+
+    func body(content: Content) -> some View {
+        content
+            .menuStyle(.button)
+            .menuIndicator(.hidden)
+            .buttonStyle(WorkspaceControlStyle())
+            .fixedSize()
+            .foregroundStyle(active || hovering ? SuishouTheme.workspaceUpcoming : SuishouTheme.workspaceSecondaryText)
+            .onHover { hovering = $0 }
+    }
+}
+
+extension View {
+    func workspaceIconMenu(active: Bool = false) -> some View {
+        modifier(WorkspaceIconMenu(active: active))
+    }
+}
+
 /// Limit animation to the highlight. Row text and the editor should never move with the pointer.
 struct WorkspaceRowHighlight: View {
     let selected: Bool
@@ -151,7 +174,7 @@ struct WorkspaceRailIcon: View {
             if let module {
                 module.glyph(22, selected: active)
             } else {
-                SidebarIcon.symbol(symbol).glyph(22, selected: active)
+                NevenActionIcon.named(symbol, size: 22).font(.system(size: 17, weight: .medium))
             }
         }
             .foregroundStyle(active ? SuishouTheme.railActive : SuishouTheme.railIcon)

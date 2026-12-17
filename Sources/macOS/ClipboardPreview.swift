@@ -182,7 +182,7 @@ final class AttachmentImageView: NSImageView {
             item.representedObject = command.rawValue
             item.target = self
             item.keyEquivalentModifierMask = []
-            if actions == nil { item.image = NSImage(systemSymbolName: "doc.on.doc", accessibilityDescription: nil) }
+            if actions == nil { item.image = NevenActionIcon.copy.template(16) }
             if #available(macOS 15, *), command == .file {
                 item.keyEquivalentModifierMask = .option
                 item.isAlternate = true
@@ -520,10 +520,10 @@ final class OutsideDismissPreview: ObservableObject {
 
         var body: some View {
             HStack(spacing: 8) {
-                Button { preview.stepFile(-1) } label: { Image(systemName: "chevron.left") }
+                Button { preview.stepFile(-1) } label: { NevenActionIcon.back.image(16) }
                     .disabled(preview.index == 0).accessibilityLabel("上一个附件")
                 Text("\(preview.index + 1) / \(preview.files.count)").monospacedDigit()
-                Button { preview.stepFile(1) } label: { Image(systemName: "chevron.right") }
+                Button { preview.stepFile(1) } label: { NevenActionIcon.forward.image(16) }
                     .disabled(preview.index + 1 >= preview.files.count).accessibilityLabel("下一个附件")
             }
             .buttonStyle(.borderless)

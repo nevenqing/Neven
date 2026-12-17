@@ -44,6 +44,10 @@ fixture_inputs = [Path("PhoneInboxView.swift"), Path("PhoneWatchVoiceInbox.swift
 fixture_inputs += [Path(path).relative_to(base) for path in sources.read_text().splitlines()]
 fixture_inputs += [Path("InboxSnapshots.app/MarkdownDocument.js"), Path("InboxSnapshots.app/markdown-it.min.js")]
 
+# Use the production module images in native menus, just like the screenshot fixture.
+shutil.copytree("iOS/NevenSymbols.xcassets", base / "NevenSymbols.xcassets", dirs_exist_ok=True)
+fixture_inputs.append(Path("NevenSymbols.xcassets"))
+
 make_movie = (not sys.argv[2:] or "testVideo" in sys.argv[2:]) and shutil.which("ffmpeg")
 if make_movie:
     # Silent synthetic test pattern. No files from the user library are read.
@@ -79,7 +83,7 @@ for name,test in [('Walkthrough',False),('WalkthroughUI',True)]:
     src=[];res=[]
     inputs = [Path("WalkthroughUI.swift")] if test else fixture_inputs
     for path in inputs:
-        f=put('PBXFileReference',lastKnownFileType='sourcecode.swift' if path.suffix=='.swift' else 'text',path=str(path),sourceTree='<group>')
+        f=put('PBXFileReference',lastKnownFileType={'.swift': 'sourcecode.swift', '.xcassets': 'folder.assetcatalog'}.get(path.suffix, 'text'),path=str(path),sourceTree='<group>')
         files.append(f)
         (src if path.suffix=='.swift' else res).append(put('PBXBuildFile',fileRef=f))
     phases=[put('PBX'+label+'BuildPhase',buildActionMask='2147483647',files=buildfiles,runOnlyForDeploymentPostprocessing='0') for label,buildfiles in [('Sources',src),('Frameworks',[]),('Resources',res)]]

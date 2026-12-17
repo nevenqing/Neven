@@ -55,8 +55,22 @@ enum NevenModule: String, CaseIterable {
             .accessibilityHidden(true)
     }
 
+    // A menu can flatten a modified icon and apply its accessibilityHidden
+    // to the entire row. Supply a plain Image with the requested intrinsic size.
     @MainActor func label(_ title: String, size: CGFloat = 18) -> some View {
-        Label { Text(title) } icon: { glyph(size) }
+        Label { Text(title) } icon: { labelImage(size) }
+    }
+
+    @MainActor private func labelImage(_ side: CGFloat) -> Image {
+        #if os(macOS)
+        guard let icon = menuImage().copy() as? NSImage else { return Image(systemName: fallback) }
+        icon.size = CGSize(width: side, height: side)
+        return Image(nsImage: icon).renderingMode(.template)
+        #else
+        guard let cg = UIImage(named: asset())?.cgImage else { return Image(systemName: fallback) }
+        let icon = UIImage(cgImage: cg, scale: CGFloat(cg.width) / side, orientation: .up)
+        return Image(uiImage: icon.withRenderingMode(.alwaysTemplate))
+        #endif
     }
 }
 
@@ -71,10 +85,19 @@ extension CaptureCategory {
 }
 
 /// Match the module art's 24-point grid, round strokes and two-point safe edge.
-enum SidebarIcon: Equatable {
+enum SidebarIcon: Hashable {
     case module(NevenModule), today, yesterday, sunrise, week(forward: Bool), month, undated
     case completed, overdue, tray, folder, web, photo, file
     case symbol(String)
+
+    static func media(_ symbol: String) -> SidebarIcon {
+        switch symbol {
+        case "globe": .web
+        case "photo", "photo.on.rectangle": .photo
+        case "doc", "doc.text": .file
+        default: .symbol(symbol)
+        }
+    }
 
     @MainActor @ViewBuilder
     func glyph(_ side: CGFloat, selected: Bool) -> some View {
@@ -96,6 +119,23 @@ enum SidebarIcon: Equatable {
             drawing(side, selected)
         }
     }
+
+    #if os(iOS)
+    // Native pickers require a plain image. Reuse the sidebar drawing, refreshing
+    // only the "today" entry when the calendar day changes.
+    @MainActor private static var menuCache: [SidebarIcon: (day: Int, image: Image)] = [:]
+
+    @MainActor func timeMenuImage() -> Image {
+        let day = self == .today ? Calendar.current.component(.day, from: .now) : 0
+        if let hit = Self.menuCache[self], hit.day == day { return hit.image }
+        let renderer = ImageRenderer(content: drawing(19, false, day: day).foregroundStyle(.black))
+        renderer.scale = 3
+        guard let mask = renderer.uiImage else { return NevenActionIcon.calendar.image(19) }
+        let icon = Image(uiImage: mask.withRenderingMode(.alwaysTemplate))
+        Self.menuCache[self] = (day, icon)
+        return icon
+    }
+    #endif
 
     private func drawing(_ side: CGFloat, _ selected: Bool, day: Int = 0) -> some View {
         Canvas { ctx, size in
@@ -181,20 +221,7 @@ enum SidebarIcon: Equatable {
                 line(.init(x: 4, y: 7), .init(x: 5.6, y: 8.6))
                 line(.init(x: 20, y: 7), .init(x: 18.4, y: 8.6))
             case .folder:
-                outline(Path { path in
-                    path.move(to: .init(x: 3, y: 16.5))
-                    path.addLine(to: .init(x: 3, y: 7))
-                    path.addQuadCurve(to: .init(x: 6, y: 4), control: .init(x: 3, y: 4))
-                    path.addLine(to: .init(x: 9, y: 4))
-                    path.addLine(to: .init(x: 11.6, y: 6.5))
-                    path.addLine(to: .init(x: 18, y: 6.5))
-                    path.addQuadCurve(to: .init(x: 21, y: 9.5), control: .init(x: 21, y: 6.5))
-                    path.addLine(to: .init(x: 21, y: 16.5))
-                    path.addQuadCurve(to: .init(x: 17.5, y: 20), control: .init(x: 21, y: 20))
-                    path.addLine(to: .init(x: 6.5, y: 20))
-                    path.addQuadCurve(to: .init(x: 3, y: 16.5), control: .init(x: 3, y: 20))
-                    path.closeSubpath()
-                })
+                outline(Path(NevenActionIcon.folderPath))
                 line(.init(x: 4, y: 10), .init(x: 20, y: 10))
             case .tray:
                 outline(Path { path in

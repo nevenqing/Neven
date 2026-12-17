@@ -301,22 +301,19 @@ struct ClipboardShelfView: View {
                             Button("删除「\(selection.displayName)」分组", role: .destructive) { deleteGroup(selection) }
                         }
                     } label: {
-                        Image(systemName: "ellipsis")
+                        NevenActionIcon.more.image(Int(size(17).rounded()))
                             .frame(width: menuWidth, height: max(28, size(24)))
                             .background(selection == nil ? .clear : ShelfColor.activeControl,
                                         in: RoundedRectangle(cornerRadius: size(5)))
                     }
-                    .menuStyle(.borderlessButton)
-                    .menuIndicator(.hidden)
-                    .fixedSize()
+                    .workspaceIconMenu()
                     .frame(width: menuWidth)
                     .accessibilityLabel("更多分组")
                     .accessibilityIdentifier("clipboardGroupOverflow")
                     .help(selection.map { "当前分组：" + $0.displayName } ?? "更多分组")
                 }
                 Button(action: beginNamingCollection) {
-                    Image(systemName: "plus")
-                        .font(ShelfType.controlIcon)
+                    NevenActionIcon.add.image(Int(size(17).rounded()))
                         .foregroundStyle(ShelfColor.secondary)
                         .frame(width: menuWidth, height: max(28, size(24)))
                         .contentShape(Rectangle())
@@ -390,7 +387,7 @@ struct ClipboardShelfView: View {
     private var searchField: some View {
         HStack(spacing: size(4)) {
             Button { focus = .search } label: {
-                Image(systemName: "magnifyingglass").font(ShelfType.controlIcon)
+                NevenActionIcon.search.image(Int(size(17).rounded()))
                     .foregroundStyle(ShelfColor.secondary)
                     .frame(width: 22, height: 24)
                     .contentShape(Rectangle())
@@ -485,7 +482,7 @@ struct ClipboardShelfView: View {
 
             if records.isEmpty {
                 VStack(spacing: size(6)) {
-                    Image(systemName: query.isEmpty ? "clipboard" : "magnifyingglass")
+                    NevenActionIcon.named(query.isEmpty ? "clipboard" : "magnifyingglass", size: 30)
                         .font(.system(size: 20, weight: .regular))
                     Text(query.isEmpty
                          ? "暂无剪贴板记录"

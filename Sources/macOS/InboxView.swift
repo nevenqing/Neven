@@ -286,8 +286,7 @@ struct MacInsightLauncher: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "sparkles")
-                .font(.system(size: 19, weight: .medium))
+            NevenActionIcon.ai.image(23)
                 .foregroundStyle(SuishouTheme.workspaceUpcoming)
                 .frame(width: 42, height: 42)
                 .background(SuishouTheme.panel, in: Circle())
@@ -466,10 +465,10 @@ struct InboxView: View {
                         Button((activeTime == option ? "✓ " : "") + option.title) { changeTime(option) }
                     }
                 } label: {
-                    Image(systemName: activeTime == nil ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
-                        .foregroundStyle(activeTime == nil ? SuishouTheme.muted : SuishouTheme.workspaceUpcoming)
-                        .frame(width: 28, height: 28)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                    NevenActionIcon.filter.control()
+                        .background(activeTime == nil ? Color.clear : SuishouTheme.accentWash,
+                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
+                }.workspaceIconMenu(active: activeTime != nil)
                     .help(activeTime.map { "按时间筛选 · " + $0.title } ?? "按时间筛选")
                     .accessibilityLabel("按时间筛选").accessibilityValue(activeTime?.title ?? "全部时间")
             }
@@ -855,7 +854,7 @@ struct InboxView: View {
             Button {
                 deletionError = nil
             } label: {
-                Image(systemName: "xmark")
+                NevenActionIcon.close.image(15)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("关闭删除失败提示")
@@ -1307,7 +1306,7 @@ struct InboxView: View {
             .font(.system(size: 12))
             .foregroundStyle(SuishouTheme.workspaceSecondaryText)
             if let folder {
-                Label(folder, systemImage: "folder")
+                NevenActionIcon.folder.label(folder)
                     .font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText).lineLimit(1)
             }
         }
@@ -1457,12 +1456,13 @@ struct InboxView: View {
                     }
                 }
             } label: {
-                Label(title, systemImage: "folder")
+                NevenActionIcon.folder.label(title)
                     .lineLimit(1).truncationMode(.tail)
             }
             .fixedSize(horizontal: false, vertical: true)
-            .menuStyle(.borderlessButton).menuIndicator(.hidden)
-            .tint(SuishouTheme.muted)
+            .menuStyle(.button).menuIndicator(.hidden)
+            .buttonStyle(WorkspaceControlStyle())
+            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
             .frame(maxWidth: 185, alignment: .leading)
             .accessibilityLabel(action)
             .accessibilityValue(current?.name ?? "")
@@ -1638,7 +1638,7 @@ struct InboxView: View {
             .fixedSize()
             .accessibilityIdentifier("noteBatchMove")
             Button(action: clearNoteSelection) {
-                Image(systemName: "xmark").frame(width: 18, height: 19)
+                NevenActionIcon.close.image(14).frame(width: 18, height: 19)
             }
             .buttonStyle(.plain)
             .accessibilityLabel("取消多选")
@@ -1981,15 +1981,14 @@ struct InboxView: View {
     }
 
     private func pageHeader(canDockCategories: Bool) -> some View {
-        HStack(spacing: 4) {
+        HStack(spacing: NevenActionIcon.spacing) {
             if let category = selectedCategory {
                 let toggleTitle = canDockCategories && categoriesVisible ? "收起分类栏" : "显示分类栏"
                 Button {
                     if canDockCategories { categoriesVisible.toggle() }
                     else { categoriesOpen.toggle() }
                 } label: {
-                    Image(systemName: canDockCategories && categoriesVisible ? "sidebar.leading" : "sidebar.left")
-                        .frame(width: 28, height: 28)
+                    NevenActionIcon.sidebar.control()
                 }
                     .keyboardShortcut("s", modifiers: [.command, .control])
                     .help(toggleTitle).accessibilityLabel(toggleTitle)
@@ -2015,7 +2014,7 @@ struct InboxView: View {
             timeMenu
             if selectedCategory == .task {
                 Button(action: showTaskCalendar) {
-                    Image(systemName: "calendar").frame(width: 28, height: 28)
+                    NevenActionIcon.calendar.control()
                 }
                 .help("日历视图").accessibilityLabel("日历视图").accessibilityIdentifier("macTaskCalendar")
             }
@@ -2357,7 +2356,7 @@ struct InboxView: View {
                                 let related = classifications.deletedRecords(for: item, store: store)
                                 HStack(spacing: 12) {
                                     trashCheckbox(item.id, title: item.name)
-                                    Image(systemName: item.itemID == nil ? "folder" : "tag")
+                                    NevenActionIcon.named(item.itemID == nil ? "folder" : "tag", size: 16)
                                         .foregroundStyle(SuishouTheme.muted).frame(width: 24)
                                     VStack(alignment: .leading, spacing: 4) {
                                         Text(item.name).lineLimit(2)
@@ -2395,11 +2394,9 @@ struct InboxView: View {
         Menu {
             purgeTrashButton(id)
         } label: {
-            Image(systemName: "ellipsis")
+            NevenActionIcon.more.control()
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .workspaceIconMenu()
         .accessibilityLabel("更多操作 · " + title)
     }
 
@@ -2652,7 +2649,7 @@ struct InboxView: View {
                     if record.category != .task {
                         Group {
                             if let symbol = record.workspaceListSymbol {
-                                Image(systemName: symbol).font(.system(size: 14))
+                                SidebarIcon.media(symbol).glyph(17, selected: false)
                             } else {
                                 record.category.moduleGlyph.glyph(17)
                             }
@@ -2877,7 +2874,7 @@ struct DeletedRecordNotice: View {
 
     var body: some View {
         HStack(spacing: 8) {
-            Image(systemName: "trash")
+            NevenActionIcon.trash.image(16)
             Text(title).lineLimit(1)
             Spacer(minLength: 4)
             TimelineView(.periodic(from: deadline.addingTimeInterval(-10), by: 1)) { tick in
@@ -2889,7 +2886,7 @@ struct DeletedRecordNotice: View {
             }
             Button("撤销", action: undo).buttonStyle(.borderless).fontWeight(.semibold)
             Button(action: dismiss) {
-                Image(systemName: "xmark").frame(width: 20, height: 20)
+                NevenActionIcon.close.image(15).frame(width: 20, height: 20)
             }
             .buttonStyle(.borderless)
             .accessibilityLabel("关闭删除提示")

@@ -37,8 +37,7 @@ struct InlineSubmitButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "arrow.up")
-                .font(.system(size: 13, weight: .semibold))
+            NevenActionIcon.send.image(16)
                 .foregroundStyle(enabled ? Color.white : SuishouTheme.muted)
                 .frame(width: 23, height: 23)
                 .background(enabled ? SuishouTheme.accent : SuishouTheme.muted.opacity(0.13), in: Circle())
@@ -136,12 +135,12 @@ struct InlineCaptureView: View {
 
     private func toolbar(deadline: CaptureClassifier.DeadlineMatch?) -> some View {
         ViewThatFits(in: .horizontal) {
-            HStack(spacing: 2) {
+            HStack(spacing: NevenActionIcon.spacing) {
                 editingTools(deadline: deadline)
                 filingTools
             }
             VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: 2) { editingTools(deadline: deadline) }
+                HStack(spacing: NevenActionIcon.spacing) { editingTools(deadline: deadline) }
                 filingTools
             }
         }
@@ -156,22 +155,22 @@ struct InlineCaptureView: View {
         if category == .task { dateControl(deadline) }
         if category != .collection { formatMenu }
         if category.unified == .idea {
-            tool("checklist", "待办清单") { input.setLinePrefix("- [ ] ") }
+            tool(.checklist, "待办清单") { input.setLinePrefix("- [ ] ") }
         }
         if controller.selectingAttachments {
-            ProgressView().controlSize(.small).frame(width: 26, height: 26)
+            ProgressView().controlSize(.small).frame(width: 28, height: 28)
         } else {
-            tool("paperclip", "添加附件", action: controller.addAttachments)
+            tool(.attachment, "添加附件", action: controller.addAttachments)
         }
     }
 
     private var filingTools: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: NevenActionIcon.spacing) {
             CaptureDestinationMenu(category: category, topics: controller.destinations,
                                    selection: $controller.destinationID)
             Spacer(minLength: 0)
             if showDetail {
-                tool("arrow.up.left.and.arrow.down.right", "保存并在详情中继续编辑") {
+                tool(.expand, "保存并在详情中继续编辑") {
                     submit(openDetail: true)
                 }
                 .accessibilityIdentifier("inlineCaptureOpenDetail")
@@ -185,8 +184,8 @@ struct InlineCaptureView: View {
         }
     }
 
-    private func tool(_ icon: String, _ help: String, action: @escaping () -> Void) -> some View {
-        Button(action: action) { Image(systemName: icon).frame(width: 26, height: 26) }
+    private func tool(_ icon: NevenActionIcon, _ help: String, action: @escaping () -> Void) -> some View {
+        Button(action: action) { icon.control() }
             .accessibilityLabel(help).help(help)
     }
 
@@ -199,10 +198,9 @@ struct InlineCaptureView: View {
                 Button("待办清单") { input.setLinePrefix("- [ ] ") }
             }
         } label: {
-            Image(systemName: "textformat").frame(width: 26, height: 26)
+            NevenActionIcon.format.control()
         }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .tint(SuishouTheme.workspaceSecondaryText)
+        .workspaceIconMenu()
         .accessibilityLabel("文本格式").help("文本格式")
     }
 
@@ -214,8 +212,7 @@ struct InlineCaptureView: View {
         let summary = [date, schedule.recurrence?.label].compactMap { $0 }.joined(separator: "，")
         return Button { controller.showingDatePicker.toggle() } label: {
             HStack(spacing: 0) {
-                Image(systemName: schedule.recurrence == nil ? "calendar" : "repeat")
-                    .frame(width: 26, height: 26)
+                (schedule.recurrence == nil ? NevenActionIcon.calendar : .recurrence).control()
                 if let date {
                     ViewThatFits(in: .horizontal) {
                         Text(date).font(.system(size: 12)).fixedSize().padding(.trailing, 4)

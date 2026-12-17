@@ -10,7 +10,7 @@ cp macOS/ContextFlow/*.icns "$work/ContextFlow/"
 cp macOS/Brand/*.png "$work/Brand/"
 xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -j 2 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache \
-    Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenIcons,WorkspaceModuleOrder,TaskCompletionMotion}.swift \
+    Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenIcons,NevenActionIcon,WorkspaceModuleOrder,TaskCompletionMotion}.swift \
     Sources/macOS/{IdeaSortPlan,SuishouTheme}.swift "$work/JournalTypes.swift" \
     Sources/ContextFlow/{Flow,Canvas,Branches,Paint,Models,Window,Statistics}.swift Tests/ContextFlow.swift \
     -o "$work/check"

@@ -94,7 +94,7 @@ struct CodexDestinationSheet: View {
     private var threadPicker: some View {
         VStack(alignment: .leading, spacing: 9) {
             HStack(spacing: 6) {
-                Image(systemName: "magnifyingglass").foregroundStyle(.secondary)
+                NevenActionIcon.search.image(16).foregroundStyle(.secondary)
                 TextField("搜索对话，或粘贴 Codex 对话链接", text: $search)
                     .textFieldStyle(.plain)
                     .onChange(of: search) { _, _ in
@@ -157,7 +157,7 @@ struct CodexDestinationSheet: View {
     private var folderPicker: some View {
         VStack(alignment: .leading, spacing: 10) {
             HStack {
-                Label("项目", systemImage: "folder")
+                NevenActionIcon.folder.label("项目")
                 Spacer()
                 Menu {
                     Button("在 Codex 里选择") { project = Self.folder("") }

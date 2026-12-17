@@ -607,7 +607,39 @@ enum InboxSnapshots {
         print("PASS isolated Codex picker, routing, duplicate suppression, stale changes, draft and manual task completion")
     }
 
+    static func checkActionIcons() {
+        // Native menus preserve the dimensions of a template. Transparent padding is
+        // deliberate: it keeps the same center as a plain button at each optical size.
+        for glyph in NevenActionIcon.allCases {
+            for side in [16, 18, 20, 22] {
+                let image = glyph.template(side)
+                precondition(image.isTemplate && image.size == CGSize(width: side, height: side))
+                precondition(image === glyph.template(side))
+                guard let cg = image.cgImage(forProposedRect: nil, context: nil, hints: nil) else {
+                    preconditionFailure("Missing action image: " + glyph.rawValue)
+                }
+                let rep = NSBitmapImageRep(cgImage: cg)
+                var bounds = CGRect.null
+                for y in 0..<rep.pixelsHigh {
+                    for x in 0..<rep.pixelsWide where (rep.colorAt(x: x, y: y)?.alphaComponent ?? 0) > 0.15 {
+                        bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+                precondition(!bounds.isNull && bounds.minX > 0 && bounds.minY > 0 &&
+                             bounds.maxX < CGFloat(rep.pixelsWide) && bounds.maxY < CGFloat(rep.pixelsHigh),
+                             "Empty or clipped: " + glyph.rawValue)
+                if glyph == .add {
+                    precondition(abs(bounds.midX - CGFloat(rep.pixelsWide) / 2) <= 0.5)
+                    precondition(abs(bounds.midY - CGFloat(rep.pixelsHigh) / 2) <= 0.5)
+                    precondition(abs(bounds.width - bounds.height) <= 1)
+                }
+            }
+        }
+        print("PASS action icon bounds, template reuse and centered plus at four sizes")
+    }
+
     static func snapshot() async throws {
+        checkActionIcons()
         try await codexHandoff()
         calendarFilters()
         try await inlineDrafts()

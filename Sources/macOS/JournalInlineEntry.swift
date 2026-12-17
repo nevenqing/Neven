@@ -166,7 +166,7 @@ struct JournalInlineEntry: View {
                 let parts = DiaryBrowser.calendar.dateComponents([.hour, .minute], from: .now)
                 draft.item.minuteOfDay = (parts.hour ?? 0) * 60 + (parts.minute ?? 0)
             } label: {
-                Image(systemName: "clock").frame(width: 26, height: 26)
+                NevenActionIcon.clock.control(target: 26)
             }
             .accessibilityLabel("设置发生时间").help("设置发生时间")
             .accessibilityIdentifier("journalInlineSetTime")

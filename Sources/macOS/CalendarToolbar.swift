@@ -112,15 +112,15 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
             .calendarControlOutline()
 
             if !overdue.isEmpty {
-                taskListButton("逾期", icon: "clock.badge.exclamationmark", tasks: overdue,
+                taskListButton("逾期", icon: .overdue, tasks: overdue,
                                color: SuishouTheme.overdue, isPresented: $showingOverdue)
             }
             if !undated.isEmpty {
-                taskListButton("未安排日期", icon: "tray", tasks: undated,
+                taskListButton("未安排日期", icon: .undated, tasks: undated,
                                color: SuishouTheme.muted, isPresented: $showingUndated)
             }
             Button(action: onList) {
-                Image(systemName: "list.bullet").font(.system(size: 14)).frame(width: 28, height: 28)
+                NevenActionIcon.list.control().foregroundStyle(SuishouTheme.workspaceSecondaryText)
             }
             .buttonStyle(WorkspaceControlStyle())
             .accessibilityLabel("返回任务列表").help("返回任务列表")
@@ -135,19 +135,18 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
             ? (direction < 0 ? "上一周" : "下一周")
             : (direction < 0 ? "上个月" : "下个月")
         return Button { selectedDay = period.step(direction, from: selectedDay) } label: {
-            Image(systemName: direction < 0 ? "chevron.left" : "chevron.right")
-                .font(.system(size: 12, weight: .medium))
+            (direction < 0 ? NevenActionIcon.back : .forward).image(16)
                 .frame(width: 26, height: 28).contentShape(Rectangle())
         }
         .buttonStyle(WorkspaceControlStyle())
         .accessibilityLabel(label).help(label)
     }
 
-    private func taskListButton(_ title: String, icon: String, tasks: [Capture],
+    private func taskListButton(_ title: String, icon: SidebarIcon, tasks: [Capture],
                                 color: Color, isPresented: Binding<Bool>) -> some View {
         Button { isPresented.wrappedValue.toggle() } label: {
             HStack(spacing: 4) {
-                Image(systemName: icon)
+                icon.glyph(17, selected: false)
                 Text(tasks.count.formatted()).monospacedDigit()
             }
             .padding(.horizontal, 6)

@@ -206,15 +206,11 @@ struct JournalItemRow: View {
             .disabled(sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             Button("删除", role: .destructive, action: remove)
         } label: {
-            Image(systemName: "ellipsis")
-                .font(.system(size: 14, weight: .medium))
-                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            NevenActionIcon.more.image()
                 .frame(width: 28, height: 26)
                 .contentShape(Rectangle())
         }
-        .menuStyle(.borderlessButton)
-        .menuIndicator(.hidden)
-        .fixedSize()
+        .workspaceIconMenu()
         .padding(.vertical, -3)
         .focused($menuFocused)
         // The borderless AppKit menu draws its own label. Fade the whole

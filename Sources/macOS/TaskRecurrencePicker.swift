@@ -147,7 +147,7 @@ struct TaskRecurrenceForm: View {
         VStack(alignment: .leading, spacing: 6) {
             Button(action: onBack) {
                 HStack(spacing: 8) {
-                    Image(systemName: "repeat").font(.system(size: 13, weight: .medium))
+                    NevenActionIcon.recurrence.image(17)
                     Text("自定义重复").fontWeight(.semibold)
                     Spacer()
                     Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
@@ -390,8 +390,7 @@ private struct RecurrencePageHeading: View {
     var body: some View {
         HStack(spacing: 7) {
             Button(action: action) {
-                Image(systemName: "chevron.left")
-                    .font(.system(size: 11, weight: .semibold))
+                NevenActionIcon.back.image(16)
                     .frame(width: 25, height: 25)
                     .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 6))
                     .contentShape(Rectangle())

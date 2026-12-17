@@ -231,7 +231,7 @@ struct PhoneProfileSheet: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
-                    Button("关闭", systemImage: "xmark") { dismiss() }
+                    Button { dismiss() } label: { NevenActionIcon.close.label("关闭", size: 22) }
                         .tint(PhonePalette.ink)
                         .accessibilityIdentifier("phoneProfileClose")
                 }
@@ -248,7 +248,8 @@ struct PhoneProfileSheet: View {
             Label {
                 Text(title).foregroundStyle(PhonePalette.ink)
             } icon: {
-                Image(systemName: symbol).foregroundStyle(PhonePalette.icon)
+                NevenActionIcon.named(symbol).font(.body.weight(.medium))
+                    .frame(width: 24, height: 24).foregroundStyle(PhonePalette.icon)
             }
         }
         .frame(minHeight: 32)

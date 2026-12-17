@@ -153,17 +153,14 @@ struct InboxClassificationSidebar: View {
                         }
                     }
                 } label: {
-                    Image(systemName: "plus").font(.system(size: 14, weight: .regular))
-                        .foregroundStyle(SuishouTheme.muted)
-                        .frame(width: 28, height: 28)
+                    NevenActionIcon.add.control(20)
                 }
-                .menuStyle(.borderlessButton)
-                .menuIndicator(.hidden)
-                .fixedSize()
+                .workspaceIconMenu()
+                .accessibilityIdentifier("sidebarAddCategory")
                 .accessibilityLabel("添加分区或分类")
                 .help("添加分区或分类")
             }
-            .padding(.horizontal, 14)
+            .padding(.leading, 14).padding(.trailing, 12)
             .frame(height: 44)
 
             ScrollViewReader { proxy in
@@ -273,8 +270,7 @@ struct InboxClassificationSidebar: View {
             if !section.reserved {
                 let visible = hoveredItemID == section.id || focusedAdd == section.id || voiceOver
                 Button { edit = .addTopic(section.id) } label: {
-                    Image(systemName: "plus")
-                        .font(.system(size: 12, weight: .medium))
+                    NevenActionIcon.add.image(17)
                         .opacity(visible ? 1 : 0)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible)
                         .frame(width: 26, height: 26)

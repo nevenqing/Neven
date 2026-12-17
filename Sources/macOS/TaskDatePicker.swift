@@ -106,8 +106,7 @@ struct TaskDatePicker: View {
     private var calendarPage: some View {
         VStack(alignment: .leading, spacing: 13) {
             HStack(spacing: 7) {
-                Image(systemName: "calendar")
-                    .font(.system(size: 13, weight: .medium))
+                NevenActionIcon.calendar.image(17)
                     .foregroundStyle(SuishouTheme.accent)
                     .accessibilityHidden(true)
                 Text("设置日期")
@@ -126,7 +125,7 @@ struct TaskDatePicker: View {
 
     private var clockRow: some View {
         HStack(spacing: 8) {
-            Image(systemName: "clock").foregroundStyle(SuishouTheme.muted)
+            NevenActionIcon.clock.image(17).foregroundStyle(SuishouTheme.muted)
             Text("时间").font(.system(size: 12, weight: .medium))
             Spacer(minLength: 4)
             if precision == .time {
@@ -155,7 +154,7 @@ struct TaskDatePicker: View {
             let summary = selectedRecurrence.map { $0.displayLabel(anchor: activeAnchor, calendar: calendar) } ?? "不重复"
             Button { page = .repeatOptions } label: {
                 HStack(spacing: 8) {
-                    Image(systemName: "repeat").font(.system(size: 13, weight: .medium))
+                    NevenActionIcon.recurrence.image(17)
                         .foregroundStyle(selectedRecurrence == nil ? SuishouTheme.muted : SuishouTheme.accent)
                     Text("重复").font(.system(size: 12, weight: .medium))
                     Spacer(minLength: 4)
@@ -208,21 +207,21 @@ struct TaskDatePicker: View {
 
     private var shortcuts: some View {
         HStack(spacing: 6) {
-            shortcut("今天", icon: "sun.max", offset: 0)
-            shortcut("明天", icon: "sunrise", offset: 1)
-            shortcut("7 天后", icon: "calendar.badge.plus", offset: 7)
+            shortcut("今天", icon: .today, offset: 0)
+            shortcut("明天", icon: .sunrise, offset: 1)
+            shortcut("7 天后", icon: .week(forward: true), offset: 7)
         }
         .padding(4)
         .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 10))
     }
 
-    private func shortcut(_ label: String, icon: String, offset: Int) -> some View {
+    private func shortcut(_ label: String, icon: SidebarIcon, offset: Int) -> some View {
         let today = calendar.startOfDay(for: Date())
         let target = calendar.date(byAdding: .day, value: offset, to: today) ?? today
         let selected = selectedDate == target
         return Button { select(target) } label: {
             VStack(spacing: 4) {
-                Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                icon.glyph(18, selected: selected)
                     .accessibilityHidden(true)
                 Text(label).font(.system(size: 11, weight: .medium))
             }
@@ -281,7 +280,7 @@ struct TaskDatePicker: View {
 
     private func navigationButton(_ title: String, symbol: String, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Image(systemName: symbol)
+            NevenActionIcon.named(symbol, size: 14)
                 .font(.system(size: 10, weight: .semibold))
                 .frame(width: 23, height: 23)
                 .contentShape(Rectangle())

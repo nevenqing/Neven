@@ -190,7 +190,7 @@ private struct RecordContextMenu: NSViewRepresentable {
             let deleteTitle = snapshot.deleteTitle
             let delete = makeItem(deleteTitle) { snapshot.onDelete(snapshot.id) }
             delete.attributedTitle = NSAttributedString(string: deleteTitle, attributes: [.foregroundColor: NSColor.systemRed])
-            delete.image = NSImage(systemSymbolName: "trash", accessibilityDescription: nil)
+            delete.image = NevenActionIcon.trash.template(16)
             menu.addItem(delete)
             return menu
         }
@@ -204,7 +204,7 @@ private struct RecordContextMenu: NSViewRepresentable {
                     let item = makeItem(title, action: run)
                     switch icon {
                     case .symbol(let name):
-                        item.image = NSImage(systemSymbolName: name, accessibilityDescription: nil)
+                        item.image = NevenActionIcon(rawValue: name)?.template(16) ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
                     case .image(let source):
                         let sized = source.copy() as? NSImage
                         sized?.size = NSSize(width: 16, height: 16)

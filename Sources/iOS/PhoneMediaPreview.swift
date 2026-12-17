@@ -65,8 +65,7 @@ struct PhoneWebArticle: View {
                 .accessibilityValue(url.host ?? url.absoluteString)
                 Spacer()
                 Button { switchViewport(to: true) } label: {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right")
-                        .font(.system(size: 16, weight: .medium))
+                    NevenActionIcon.expand.image(19)
                         .foregroundStyle(PhonePalette.icon)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())

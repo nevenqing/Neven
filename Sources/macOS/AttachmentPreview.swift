@@ -250,7 +250,7 @@ struct AttachmentPreview: View {
             .buttonStyle(.plain)
             .accessibilityLabel("\(actionTitle) \(url.lastPathComponent)")
             .help(actionTitle)
-            Button { showInFinder(url) } label: { Image(systemName: "folder") }
+            Button { showInFinder(url) } label: { NevenActionIcon.folder.image(16) }
                 .buttonStyle(.plain)
                 .foregroundStyle(SuishouTheme.muted)
                 .accessibilityLabel("在 Finder 中显示 \(url.lastPathComponent)")

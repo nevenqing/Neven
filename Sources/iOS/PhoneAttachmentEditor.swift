@@ -160,8 +160,7 @@ struct PhoneEditorAttachments: View {
                 .disabled(busy)
             }
         let close = Button { removeItem(index) } label: {
-            Image(systemName: "xmark")
-                .font(.system(size: visual ? 9 : 12, weight: .semibold))
+            NevenActionIcon.close.image(visual ? 12 : 16)
                 .foregroundStyle(visual ? Color.white : Color.secondary)
                 .frame(width: 16, height: 16)
                 .background(visual ? Color.black.opacity(0.55) : Color.clear, in: Circle())
@@ -212,17 +211,14 @@ struct PhoneAttachmentButton: View {
             Button {
                 prepare()
                 choosingFiles = true
-            } label: { Label("从文件选择", systemImage: "folder") }
+            } label: { NevenActionIcon.folder.label("从文件选择") }
         } label: {
             if draft.isImporting {
                 ProgressView().frame(width: 44, height: 44)
             } else if iconOnly {
-                Image(systemName: "paperclip")
-                    .font(.system(size: 18))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                NevenActionIcon.attachment.control()
             } else {
-                Label("添加附件", systemImage: "paperclip")
+                NevenActionIcon.attachment.label("添加附件")
                     .frame(minHeight: 44)
             }
         }

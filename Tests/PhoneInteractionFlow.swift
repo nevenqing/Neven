@@ -790,7 +790,11 @@ import XCTest
     verify("phoneSearchType")
     node("phoneSearchInput").typeText("abc")
     touch("phoneSearchType")
+    for type in ["all", "idea", "task", "collection"] {
+      verify("phoneSearchType-" + type)
+    }
     touch("phoneSearchType-task")
+    XCTAssertTrue(node("phoneSearchType").wait(for: \.label, toEqual: "任务", timeout: 3))
     touch("phoneClearSearchType")
     XCTAssertFalse(node("phoneSearchType").exists)
     XCTAssertEqual(node("phoneSearchInput").value as? String, "abc")

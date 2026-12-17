@@ -164,11 +164,12 @@ struct WeChatJournalView: View {
             }
             if !narrow || !showCompactDetail {
                 VStack(spacing: 0) {
-                    HStack(spacing: 6) {
+                    HStack(spacing: NevenActionIcon.spacing) {
                         Button {
                             if width >= 754 { showFilters.toggle() } else { filterPopover.toggle() }
                         } label: {
-                            Image(systemName: "sidebar.left").frame(width: 28, height: 28)
+                            NevenActionIcon.sidebar.control()
+                                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         }
                         .help("日记筛选").accessibilityLabel("日记筛选")
                         .popover(isPresented: $filterPopover) { filterPanel.frame(width: 200, height: 460) }
@@ -178,9 +179,8 @@ struct WeChatJournalView: View {
                             month = selectedDay
                             calendarMode.toggle()
                         } label: {
-                            Image(systemName: calendarMode ? "list.bullet" : "calendar")
-                                .frame(width: 28, height: 28)
-                                .foregroundStyle(SuishouTheme.ink)
+                            (calendarMode ? NevenActionIcon.list : .calendar).control()
+                                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         }
                         .help(calendarMode ? "列表视图" : "日历视图")
                         .accessibilityLabel(calendarMode ? "列表视图" : "日历视图")
@@ -234,7 +234,7 @@ struct WeChatJournalView: View {
                     HStack(spacing: 6) {
                         if narrow {
                             Button { showCompactDetail = false } label: {
-                                Image(systemName: "chevron.left").frame(width: 28, height: 28)
+                                NevenActionIcon.back.control()
                             }.accessibilityLabel("返回日记列表")
                         }
                         Text("时间线").font(.system(size:13,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
@@ -435,7 +435,7 @@ struct WeChatJournalView: View {
             if searchTerms.isEmpty {
                 NevenModule.diary.glyph(30)
             } else {
-                Image(systemName: "magnifyingglass").font(.system(size: 26)).accessibilityHidden(true)
+                NevenActionIcon.search.image(31).accessibilityHidden(true)
             }
             Text(filtered ? "没有符合条件的日记" : (calendarMode ? "本月没有日记" : "暂无日记"))
                 .font(.system(size: 13, weight: .medium))
@@ -672,7 +672,8 @@ struct WeChatJournalView: View {
 
     private var scheduleButton: some View {
         Button { showsSchedule.toggle() } label: {
-            Label("自动生成", systemImage: schedule.enabled ? "clock.fill" : "clock")
+            NevenActionIcon.clock.label("自动生成")
+                .foregroundStyle(schedule.enabled ? SuishouTheme.workspaceUpcoming : SuishouTheme.workspaceSecondaryText)
                 .fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
         }
         .help("自动生成日记设置")

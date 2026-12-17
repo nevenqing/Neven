@@ -95,7 +95,7 @@ struct WorkspaceAIPanel: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(systemName: "sparkles").foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+            NevenActionIcon.ai.image().foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
             Text("Neven AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if chat.canPreviewCleanup {
@@ -105,7 +105,7 @@ struct WorkspaceAIPanel: View {
                     .accessibilityIdentifier("workspaceAIPreviewCleanup")
             }
             Button(action: close) {
-                Image(systemName: "xmark").frame(width: 26, height: 26).contentShape(Rectangle())
+                NevenActionIcon.close.control(target: 26)
             }
             .buttonStyle(WorkspaceControlStyle())
             .help("关闭 AI 助手")
@@ -262,7 +262,7 @@ struct WorkspaceAIPanel: View {
                     Button("停止", action: chat.cancel).buttonStyle(.bordered)
                 } else {
                     Button(action: send) {
-                        Image(systemName: "arrow.up").frame(width: 15, height: 15)
+                        NevenActionIcon.send.image(15)
                     }
                     .buttonStyle(.borderedProminent)
                     .disabled(scopeTitle == nil || chat.progress != nil || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
@@ -305,7 +305,7 @@ struct WorkspaceAIPanel: View {
                 scopeOption("选中记录", currentRecord)
             }
         } label: {
-            Label(scopeTitle ?? "请选择读取范围", systemImage: "folder")
+            NevenActionIcon.folder.label(scopeTitle ?? "请选择读取范围")
                 .lineLimit(1).truncationMode(.middle)
         }
         .accessibilityLabel("读取范围")

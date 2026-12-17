@@ -179,7 +179,7 @@ private struct ShareCompose: View {
                     if let issue = session.failure { Text(issue).foregroundStyle(.red).font(.callout) }
                     if session.ready {
                         HStack(alignment:.top,spacing:12) {
-                            Image(systemName: session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote":"paperclip")
+                            NevenActionIcon.named(session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote" : "paperclip")
                                 .font(.title3).foregroundStyle(accent).frame(width:36,height:36)
                                 .background(accent.opacity(0.09),in:.rect(cornerRadius:10))
                             VStack(alignment:.leading,spacing:5) {

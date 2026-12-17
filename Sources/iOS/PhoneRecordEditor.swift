@@ -79,24 +79,21 @@ struct PhoneMarkdownFormatMenu: View {
                 Button("粗体", systemImage: "bold") { apply("bold") }
                 Button("斜体", systemImage: "italic") { apply("italic") }
                 if includeLists {
-                    Menu("列表", systemImage: "list.bullet") { PhoneListFormatActions(apply: apply) }
+                    Menu { PhoneListFormatActions(apply: apply) } label: { NevenActionIcon.list.label("列表") }
                 }
                 if includeTable {
                     if session.tableActions.isEmpty {
-                        Button("插入表格", systemImage: "tablecells") { apply("table") }
+                        Button { apply("table") } label: { NevenActionIcon.table.label("插入表格") }
                     } else {
-                        Menu("编辑表格", systemImage: "tablecells") {
+                        Menu {
                             PhoneTableActions(actions: session.tableActions, apply: apply)
-                        }
+                        } label: { NevenActionIcon.table.label("编辑表格") }
                     }
                 }
                 Divider()
                 Button("Markdown 源码", systemImage: "chevron.left.forwardslash.chevron.right") { apply("source") }
             } label: {
-                Image(systemName: "textformat")
-                    .font(.system(size: 18))
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                NevenActionIcon.format.control()
                     .accessibilityLabel("格式")
             }
             .confirmationDialog("编辑表格", isPresented: Binding(
@@ -119,9 +116,9 @@ struct PhoneListFormatActions: View {
     let apply: (String) -> Void
 
     var body: some View {
-        Button("项目符号", systemImage: "list.bullet") { apply("bullets") }
+        Button { apply("bullets") } label: { NevenActionIcon.list.label("项目符号") }
         Button("编号列表", systemImage: "list.number") { apply("ordered") }
-        Button("勾选清单", systemImage: "checklist") { apply("checklist") }
+        Button { apply("checklist") } label: { NevenActionIcon.checklist.label("勾选清单") }
         Divider()
         Button("增加缩进", systemImage: "increase.indent") { apply("indent") }
         Button("减少缩进", systemImage: "decrease.indent") { apply("outdent") }
@@ -135,13 +132,11 @@ struct PhoneEditorTools: View {
     let prepare: () -> Void
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: NevenActionIcon.spacing) {
             PhoneMarkdownFormatMenu(session: session, includeTable: false, prepare: prepare)
                 .accessibilityIdentifier(identifier + "Format")
             Button { apply("checklist") } label: {
-                Image(systemName: "checklist")
-                    .frame(width: 44, height: 44)
-                    .contentShape(Rectangle())
+                NevenActionIcon.checklist.control()
             }
             .disabled(session.isSource)
             .accessibilityLabel("插入勾选清单")
@@ -164,9 +159,7 @@ struct PhoneEditorTools: View {
     }
 
     private var tableIcon: some View {
-        Image(systemName: "tablecells")
-            .frame(width: 44, height: 44)
-            .contentShape(Rectangle())
+        NevenActionIcon.table.control()
     }
 
     private func apply(_ format: String) {
@@ -180,11 +173,7 @@ struct PhoneKeyboardDismissButton: View {
 
     var body: some View {
         Button(action: action) {
-            Image(systemName: "keyboard.chevron.compact.down")
-                .font(.system(size: 18))
-                .foregroundStyle(PhonePalette.icon)
-                .frame(width: 44, height: 44)
-                .contentShape(Rectangle())
+            NevenActionIcon.keyboard.control().foregroundStyle(PhonePalette.icon)
         }
         .accessibilityLabel("隐藏键盘")
     }
@@ -244,17 +233,17 @@ struct PhoneEditorBar: View {
     }
 
     var body: some View {
-        HStack(spacing: 2) {
+        HStack(spacing: NevenActionIcon.spacing) {
             if !editingTitle {
                 PhoneEditorTools(session: session, identifier: category == .idea ? "phoneMemo" : "phoneRecord",
                                  prepare: prepareFormat)
             } else if let editSchedule {
                 Button(action: editSchedule) {
                     ViewThatFits(in: .horizontal) {
-                        Label("日期与重复", systemImage: "calendar")
+                        NevenActionIcon.calendar.label("日期与重复")
                             .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 8)
-                        Image(systemName: "calendar").font(.system(size: 18))
+                        NevenActionIcon.calendar.image()
                     }
                     .frame(minWidth: 44, idealWidth: 136, maxWidth: 136, minHeight: 44, alignment: .leading)
                     .contentShape(Rectangle())
@@ -269,12 +258,12 @@ struct PhoneEditorBar: View {
             Button(action: move) {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 6) {
-                        Image(systemName: "folder")
+                        NevenActionIcon.folder.image()
                         Text(name).font(.subheadline.weight(.medium)).lineLimit(1)
                             .truncationMode(.tail).frame(minWidth: 44, alignment: .leading)
                     }
                     .padding(.horizontal, 6)
-                    Image(systemName: "folder").frame(width: 44)
+                    NevenActionIcon.folder.image().frame(width: 44)
                 }
                 .font(.system(size: 17))
                 .frame(minHeight: 44)
@@ -502,7 +491,7 @@ struct PhoneRecordView: View {
             ToolbarItem(placement: .topBarLeading) {
                 if !managingAttachments {
                     Button(action: returnToList) {
-                        Label("返回列表", systemImage: "chevron.backward")
+                        NevenActionIcon.back.label("返回列表", size: 22)
                             .labelStyle(.iconOnly)
                     }
                     .tint(PhonePalette.ink)
@@ -534,10 +523,10 @@ struct PhoneRecordView: View {
                         Button {
                             startEditing(record)
                             managingAttachments = true
-                        } label: { Label("管理附件", systemImage: "paperclip") }
+                        } label: { NevenActionIcon.attachment.label("管理附件") }
                     }
                     if record.category == .task, let source = record.originalTaskInput {
-                        Button("复制原始输入", systemImage: "doc.on.doc") { UIPasteboard.general.string = source }
+                        Button { UIPasteboard.general.string = source } label: { NevenActionIcon.copy.label("复制原始输入") }
                     }
                     Button {
                         saveChanges { showingOptions = true }
@@ -546,11 +535,11 @@ struct PhoneRecordView: View {
                         Button("放弃修改", role: .destructive, action: requestCancel)
                     } else {
                         Button(role: .destructive) { confirmingDeletion = true } label: {
-                            Label("移入最近删除", systemImage: "trash")
+                            NevenActionIcon.trash.label("移入最近删除")
                         }
                     }
                 } label: {
-                    Label("更多操作", systemImage: "ellipsis")
+                    NevenActionIcon.more.label("更多操作", size: 22)
                 }
                 .tint(PhonePalette.ink)
                 .disabled(isSaving || attachments.isImporting)
@@ -746,12 +735,12 @@ struct PhoneRecordView: View {
                 deadlineText(brief, rule: record.taskRecurrence, tone: tone, showCalendar: false)
                 HStack(spacing: 5) {
                     Text(brief).monospacedDigit()
-                    if record.taskRecurrence != nil { Image(systemName: "repeat") }
+                    if record.taskRecurrence != nil { NevenActionIcon.recurrence.image(16) }
                 }
                 .foregroundStyle(tone)
                 .minimumScaleFactor(0.8)
             } else {
-                Image(systemName: "calendar").foregroundStyle(tone)
+                NevenActionIcon.calendar.image().foregroundStyle(tone)
             }
         }
         .lineLimit(1)
@@ -763,11 +752,11 @@ struct PhoneRecordView: View {
     private func deadlineText(_ title: String, rule: TaskRecurrence?, tone: Color,
                               showCalendar: Bool = true) -> some View {
         HStack(spacing: 5) {
-            if showCalendar { Image(systemName: "calendar") }
+            if showCalendar { NevenActionIcon.calendar.image(20) }
             Text(title).monospacedDigit()
             if let rule {
                 HStack(spacing: 3) {
-                    Image(systemName: "repeat")
+                    NevenActionIcon.recurrence.image(16)
                     Text(rule.label)
                 }
                 .font(.footnote)

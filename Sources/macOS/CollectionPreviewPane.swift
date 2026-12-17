@@ -49,7 +49,7 @@ struct CollectionPreviewPane: View {
             Spacer(minLength: 4)
             if let expandPreview {
                 Button(action: expandPreview) {
-                    Image(systemName: "arrow.up.left.and.arrow.down.right").frame(width: 26, height: 26)
+                    NevenActionIcon.expand.control(target: 26)
                 }
                 .buttonStyle(.plain)
                 .foregroundStyle(SuishouTheme.accent)

@@ -750,7 +750,7 @@ struct PhoneInboxView: View {
                 if !searching && page != .all {
                     ToolbarItem(placement: .topBarLeading) {
                         Button { setCategories(open: true) } label: {
-                            Label(page == .idea ? "切换主题" : "切换分类", systemImage: "line.3.horizontal")
+                            NevenActionIcon.menu.label(page == .idea ? "切换主题" : "切换分类", size: 22)
                         }
                         .tint(PhonePalette.ink)
                         .accessibilityIdentifier("phoneBrowseCategories")
@@ -764,7 +764,7 @@ struct PhoneInboxView: View {
                         }
                     }
                     Button(action: toggleSearch) {
-                        Label(searching ? "关闭搜索" : "搜索", systemImage: searching ? "xmark" : "magnifyingglass")
+                        (searching ? NevenActionIcon.close : .search).label(searching ? "关闭搜索" : "搜索", size: 22)
                     }
                     .tint(searching ? PhonePalette.accent : PhonePalette.ink)
                     .accessibilityIdentifier("phoneSearch")
@@ -803,7 +803,8 @@ struct PhoneInboxView: View {
             })) {
                 Text(standalone ? InboxSmartFilter.initial(for: category).title : "全部时间").tag(InboxSmartFilter?.none)
                 ForEach(options, id: \.rawValue) { filter in
-                    Text(filter.title).tag(Optional(filter)).accessibilityIdentifier("phoneTime-" + filter.rawValue)
+                    Label { Text(filter.title) } icon: { filter.sidebarIcon.timeMenuImage() }
+                        .tag(Optional(filter)).accessibilityIdentifier("phoneTime-" + filter.rawValue)
                 }
             }
         }
@@ -926,7 +927,7 @@ struct PhoneInboxView: View {
 
     private var searchBar: some View {
         HStack(spacing: 9) {
-            Image(systemName: "magnifyingglass").foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+            NevenActionIcon.search.image(20).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
             TextField(searchType == .all ? "搜索笔记、任务、收藏" : "搜索关键词", text: $search)
                 .focused($searchFocused)
                 .submitLabel(.search)
@@ -952,7 +953,7 @@ struct PhoneInboxView: View {
                         searchType = .all
                         searchFocused = true
                     } label: {
-                        Image(systemName: "xmark").font(.system(size: 10, weight: .semibold))
+                        NevenActionIcon.close.image(14)
                             .frame(width: 44, height: 44).contentShape(Rectangle())
                     }
                     .accessibilityLabel("移除类型筛选，搜索全部记录")
@@ -1331,7 +1332,7 @@ private struct PhoneCaptureButton: View {
             Circle().fill(LinearGradient(colors: [PhonePalette.action, Color(red: 0.24, green: 0.38, blue: 0.91)],
                                          startPoint: .top, endPoint: .bottom))
             Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1)
-            Image(systemName: "plus").font(.system(size: 25, weight: .medium))
+            NevenActionIcon.add.image(30)
                 .opacity(1 - morph).scaleEffect(reduceMotion ? 1 : 1 - morph * 0.35)
             Image(systemName: "mic.fill").font(.system(size: 24, weight: .medium))
                 .opacity(morph).scaleEffect(reduceMotion ? 1 : 0.65 + morph * 0.35)
@@ -1498,6 +1499,7 @@ private struct PhoneEmptyState {
     enum Action { case create, clearTime, showAll, clearQuery, endSearch }
     let symbol: String
     private var module: NevenModule?
+    private var filterIcon: SidebarIcon?
     let title: String
     let label: String
     let action: Action
@@ -1517,6 +1519,7 @@ private struct PhoneEmptyState {
         } else if let smart, [.taskCompleted, .taskOverdue, .taskNextSeven, .ideaYesterday, .collectionYesterday,
                               .collectionWeb, .collectionImage, .collectionFile].contains(smart) {
             symbol = smart.symbol
+            filterIcon = smart.sidebarIcon
             switch smart {
             case .taskCompleted: title = "还没有已完成的任务"
             case .taskOverdue: title = "没有逾期任务"
@@ -1551,7 +1554,8 @@ private struct PhoneEmptyState {
         VStack(spacing: 10) {
             Group {
                 if let module { module.glyph(32) }
-                else { Image(systemName: symbol).font(.title.weight(.regular)) }
+                else if let filterIcon { filterIcon.glyph(32, selected: false) }
+                else { NevenActionIcon.named(symbol, size: 32).font(.title.weight(.regular)) }
             }
                 .foregroundStyle(PhonePalette.icon)
                 .accessibilityHidden(true)
@@ -1716,16 +1720,16 @@ private struct PhoneRecordList: View {
                 .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                     // Trailing actions are laid out from the outside edge inward.
                     Button(role: .destructive) { remove(record.id) } label: {
-                        Label("删除", systemImage: "trash")
+                        NevenActionIcon.trash.label("删除")
                     }
                     .tint(.red)
                     Button { edit(.move(record.id)) } label: {
-                        Label("移动", systemImage: "folder")
+                        NevenActionIcon.folder.label("移动")
                     }
                     .tint(PhonePalette.icon)
                     if record.category == .task && record.archivedTaskStatus == nil && !record.completed {
                         Button { edit(.schedule(record.id)) } label: {
-                            Label("改日期", systemImage: "calendar")
+                            NevenActionIcon.calendar.label("改日期")
                         }
                         .tint(PhonePalette.accent)
                     }
@@ -1912,7 +1916,7 @@ private struct PhoneRecordRow: View {
                                 layout {
                                     Text(record.createdAt, format: creationFormat).monospacedDigit().layoutPriority(1)
                                     if record.attachment != nil && record.category == .idea {
-                                        Image(systemName: "paperclip").accessibilityLabel("有附件")
+                                        NevenActionIcon.attachment.image(15).accessibilityLabel("有附件")
                                     }
                                     if let topic {
                                         Text(topic).lineLimit(1).frame(maxWidth: .infinity,
@@ -1962,8 +1966,7 @@ private struct PhoneRecordRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             if canSchedule && !dated {
                 Button(action: schedule) {
-                    Image(systemName: "calendar.badge.plus")
-                        .font(.system(size: 15))
+                    NevenActionIcon.calendar.image(19)
                         .foregroundStyle(PhonePalette.tertiaryText)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -2002,7 +2005,7 @@ private struct PhoneRecordRow: View {
         return HStack(spacing: 8) {
             Text(label).monospacedDigit()
             if record.taskRecurrence != nil && (!muted || justCompleted) {
-                Image(systemName: "repeat").font(.caption)
+                NevenActionIcon.recurrence.image(15)
                     .foregroundStyle(PhonePalette.tertiaryText).accessibilityHidden(true)
             }
         }
@@ -2035,7 +2038,7 @@ private struct PhoneRowIcon: View {
                     .clipShape(.rect(cornerRadius: 6))
                     .overlay { RoundedRectangle(cornerRadius: 6).strokeBorder(PhonePalette.line, lineWidth: 0.5) }
             } else if let symbol = record.phoneListSymbol {
-                Image(systemName: symbol).font(.body.weight(.regular)).foregroundStyle(PhonePalette.icon)
+                SidebarIcon.media(symbol).glyph(20, selected: false).foregroundStyle(PhonePalette.icon)
             } else {
                 record.category.moduleGlyph.glyph(20).foregroundStyle(PhonePalette.icon)
             }
@@ -2081,7 +2084,7 @@ struct PhoneScheduleSheet: View {
                 Toggle(isOn: Binding(get: { precision == .time }, set: { enabled in
                     precision = enabled ? .time : .allDay
                 })) {
-                    Label("时间", systemImage: "clock")
+                    NevenActionIcon.clock.label("时间", size: 20)
                 }.toggleStyle(.switch).fixedSize().accessibilityIdentifier("phoneDueTime")
                 Spacer(minLength: 4)
                 if precision == .time {
@@ -2107,7 +2110,7 @@ struct PhoneScheduleSheet: View {
                 }
             } label: {
                 HStack {
-                    Label("重复", systemImage: "repeat").foregroundStyle(.primary)
+                    NevenActionIcon.recurrence.label("重复", size: 20).foregroundStyle(.primary)
                     Spacer()
                     Text(recurrence?.label ?? "不重复")
                     Image(systemName: "chevron.up.chevron.down").font(.caption)
@@ -2123,8 +2126,8 @@ struct PhoneScheduleSheet: View {
                 VStack(spacing: 10) {
                     let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(spacing: 10)) : AnyLayout(HStackLayout(spacing: 10))
                     layout {
-                        shortcut("今天", symbol: "sun.max", offset: 0)
-                        shortcut("明天", symbol: "sunrise", offset: 1)
+                        shortcut("今天", icon: .today, offset: 0)
+                        shortcut("明天", icon: .sunrise, offset: 1)
                     }
                     DatePicker("日期", selection: $day, displayedComponents: .date)
                         .datePickerStyle(.graphical)
@@ -2179,12 +2182,12 @@ struct PhoneScheduleSheet: View {
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(646), .large])
     }
 
-    private func shortcut(_ title: String, symbol: String, offset: Int) -> some View {
+    private func shortcut(_ title: String, icon: SidebarIcon, offset: Int) -> some View {
         Button {
             let today = calendar.startOfDay(for: Date())
             if let target = calendar.date(byAdding: .day, value: offset, to: today) { apply(target) }
         } label: {
-            Label(title, systemImage: symbol)
+            Label { Text(title) } icon: { icon.glyph(21, selected: false) }
                 .font(.callout.weight(.medium))
                 .foregroundStyle(PhonePalette.accent)
                 .frame(maxWidth: .infinity, minHeight: 48)
@@ -2861,12 +2864,12 @@ struct PhoneTrashView: View {
                         .contentShape(Rectangle())
                         .swipeActions(edge: .trailing, allowsFullSwipe: false) {
                             Button(role: .destructive) { pending = entry } label: {
-                                Label("彻底删除", systemImage: "trash")
+                                NevenActionIcon.trash.label("彻底删除")
                             }.accessibilityLabel("彻底删除")
                         }
                         .contextMenu {
                             Button(role: .destructive) { pending = entry } label: {
-                                Label("彻底删除", systemImage: "trash")
+                                NevenActionIcon.trash.label("彻底删除")
                             }
                         }
                     }
@@ -3054,8 +3057,7 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
                 .scrollBounceBehavior(.basedOnSize)
                 .frame(height: 44)
                 Button(action: save) {
-                    Image(systemName: "arrow.up")
-                        .font(.system(size: 18, weight: .semibold))
+                    NevenActionIcon.send.image(21)
                         .foregroundStyle(.white)
                         .frame(width: 32, height: 32)
                         .background(PhonePalette.action.opacity(canSave ? 1 : 0.27), in: Circle())
@@ -3237,7 +3239,7 @@ private struct PhoneNewEntry: View {
         if category == .task {
             Button { markdown.dismissKeyboard(); scheduling = true } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: suggested.recurrence == nil ? "calendar" : "repeat")
+                    (suggested.recurrence == nil ? NevenActionIcon.calendar : .recurrence).image()
                     if let dateLabel = suggested.label {
                         Text(dateLabel).font(.subheadline.weight(.medium)).fixedSize()
                     }
@@ -3274,7 +3276,7 @@ private struct PhoneNewEntry: View {
             Menu {
                 PhoneListFormatActions { markdown.apply($0) }
             } label: {
-                Image(systemName: "list.bullet").frame(width: 44, height: 44).contentShape(Rectangle())
+                NevenActionIcon.list.control()
             }
             .disabled(markdown.isSource)
             .accessibilityLabel("列表")
@@ -3438,12 +3440,12 @@ private struct PhoneInsightButton: View {
             ViewThatFits(in: .horizontal) {
                 if let caption, !typeSize.isAccessibilitySize, pageTitle.count <= 8 {
                     HStack(spacing: 4) {
-                        Image(systemName: "sparkles").font(.body)
+                        NevenActionIcon.ai.image(20)
                         Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
-                Image(systemName: "sparkles")
+                NevenActionIcon.ai.image()
             }
         }
         .tint(PhonePalette.accent)
@@ -3685,7 +3687,7 @@ private struct PhoneDiary: View {
                             if searchText.isEmpty {
                                 NevenModule.diary.label(calendarMode ? "本月没有日记" : "暂无日记", size: 44)
                             } else {
-                                Label("没有找到相关日记", systemImage: "magnifyingglass")
+                                NevenActionIcon.search.label("没有找到相关日记")
                             }
                         } description: {
                             if sync.folderName == nil { Text("连接与 Mac 相同的同步文件夹，即可查看日记。") }
@@ -3721,7 +3723,7 @@ private struct PhoneDiary: View {
                 if !calendarMode { month = DiaryBrowser.date(keys.contains(lastDay) ? lastDay : (keys.first ?? "")) ?? now }
                 calendarMode.toggle()
             } label: {
-                Label(calendarMode ? "列表视图" : "日历视图", systemImage: calendarMode ? "list.bullet" : "calendar")
+                (calendarMode ? NevenActionIcon.list : .calendar).label(calendarMode ? "列表视图" : "日历视图")
             }
             .accessibilityIdentifier("phoneDiaryToggle")
             Divider()
@@ -3729,7 +3731,7 @@ private struct PhoneDiary: View {
                 ForEach(HistoryWindow.allCases, id: \.self) { option in
                     Group {
                         if option == .all { NevenModule.diary.label(option.rawValue) }
-                        else { Label(option.rawValue, systemImage: option.glyphFilter.symbol) }
+                        else { Label { Text(option.rawValue) } icon: { option.glyphFilter.sidebarIcon.timeMenuImage() } }
                     }.tag(option)
                 }
             }
@@ -3738,7 +3740,7 @@ private struct PhoneDiary: View {
         .safeAreaInset(edge: .top, spacing: 0) {
             if searching {
                 HStack(spacing: 8) {
-                    Image(systemName: "magnifyingglass").foregroundStyle(PhonePalette.secondaryText)
+                    NevenActionIcon.search.image(20).foregroundStyle(PhonePalette.secondaryText)
                     TextField("搜索日记", text: $searchText).focused($queryFocused)
                         .textInputAutocapitalization(.never).autocorrectionDisabled()
                         .submitLabel(.search).onSubmit { queryFocused = false }
@@ -3754,7 +3756,7 @@ private struct PhoneDiary: View {
         }
         .toolbar {
             ToolbarItem(placement: .topBarLeading) {
-                Button { showDrawer(true) } label: { Image(systemName: "line.3.horizontal") }
+                Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
@@ -3763,7 +3765,7 @@ private struct PhoneDiary: View {
                 Button {
                     searching = true
                     queryFocused = true
-                } label: { Label("搜索日记", systemImage: "magnifyingglass") }
+                } label: { NevenActionIcon.search.label("搜索日记", size: 22) }
                     .accessibilityIdentifier("phoneDiarySearch")
                     .tint(searching ? PhonePalette.accent : PhonePalette.ink)
             }
@@ -3779,7 +3781,7 @@ private struct PhoneDiary: View {
                 let date = range == .yesterday ? DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: now) ?? now : now
                 add(DiaryBrowser.key(date))
             } label: {
-                Image(systemName: "plus").font(.system(size: 25, weight: .medium))
+                NevenActionIcon.add.image(30)
                     .frame(width: 60, height: 60).foregroundStyle(.white)
                     .background(PhonePalette.action, in: Circle())
                     .shadow(color: PhonePalette.action.opacity(0.2), radius: 8, y: 4)
@@ -3899,7 +3901,7 @@ private struct PhoneDiary: View {
                     .accessibilityIdentifier("phoneJournalTaskMenu")
                 }
                 PhoneInsightButton(action: { review([day], days, title: day) }).disabled(lines.isEmpty)
-                Button { add(day) } label: { Label("补记", systemImage: "plus") }.tint(PhonePalette.ink)
+                Button { add(day) } label: { NevenActionIcon.add.label("补记") }.tint(PhonePalette.ink)
             }
         }
     }
@@ -4042,7 +4044,7 @@ private struct PhoneDiaryComposer: View {
                 selectingDate = true
             } label: {
                 HStack(spacing: 7) {
-                    Image(systemName: "calendar")
+                    NevenActionIcon.calendar.image(18)
                     Text(dayLabel).font(.subheadline.weight(.medium))
                     if draft.timed { Text(draft.date, style: .time).font(.subheadline.monospacedDigit()) }
                 }

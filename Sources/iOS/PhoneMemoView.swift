@@ -341,7 +341,7 @@ struct PhoneMemoView: View {
             Button {
                 saveAndPerform { leave(toMemoList: false) }
             } label: {
-                Label("返回列表", systemImage: "chevron.backward").labelStyle(.iconOnly)
+                NevenActionIcon.back.label("返回列表", size: 22).labelStyle(.iconOnly)
             }
             .tint(PhonePalette.ink)
             .accessibilityIdentifier("phoneMemoBrowse")
@@ -368,7 +368,7 @@ struct PhoneMemoView: View {
                     } label: { category.moduleGlyph.label("转为" + category.label) }
                 }
             } label: {
-                Label("更多操作", systemImage: "ellipsis")
+                NevenActionIcon.more.label("更多操作", size: 22)
             }
             .tint(PhonePalette.ink)
             .disabled(saving || attachments.isImporting || memo.isEmpty)

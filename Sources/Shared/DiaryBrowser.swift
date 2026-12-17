@@ -216,13 +216,13 @@ struct DiaryMonthView: View {
                     .font(.system(size: numeral + 1, weight: .semibold))
                 Spacer(minLength: 0)
                 Button { changeMonth(-1) } label: {
-                    Image(systemName: "chevron.left").frame(width: cell, height: cell).contentShape(Rectangle())
+                    NevenActionIcon.back.control(target: cell)
                 }.accessibilityLabel("上个月")
                 Button { month = now } label: {
                     Text("本月").font(.system(size: numeral - 1)).frame(height: cell).contentShape(Rectangle())
                 }.disabled(calendar.isDate(month, equalTo: now, toGranularity: .month))
                 Button { changeMonth(1) } label: {
-                    Image(systemName: "chevron.right").frame(width: cell, height: cell).contentShape(Rectangle())
+                    NevenActionIcon.forward.control(target: cell)
                 }.disabled(start >= DiaryBrowser.monthStart(now)).accessibilityLabel("下个月")
             }.buttonStyle(.plain)
             LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 0), count: 7), spacing: 1) {
