@@ -2,6 +2,33 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>UIApplicationShortcutItems</key>
+    <array>
+        <dict>
+            <key>UIApplicationShortcutItemType</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER).addNote</string>
+            <key>UIApplicationShortcutItemTitle</key>
+            <string>添加笔记</string>
+            <key>UIApplicationShortcutItemIconFile</key>
+            <string>NevenNote</string>
+        </dict>
+        <dict>
+            <key>UIApplicationShortcutItemType</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER).addTask</string>
+            <key>UIApplicationShortcutItemTitle</key>
+            <string>添加任务</string>
+            <key>UIApplicationShortcutItemIconFile</key>
+            <string>NevenTask</string>
+        </dict>
+        <dict>
+            <key>UIApplicationShortcutItemType</key>
+            <string>$(PRODUCT_BUNDLE_IDENTIFIER).addBookmark</string>
+            <key>UIApplicationShortcutItemTitle</key>
+            <string>添加收藏</string>
+            <key>UIApplicationShortcutItemIconFile</key>
+            <string>NevenBookmark</string>
+        </dict>
+    </array>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>CFBundleURLTypes</key>

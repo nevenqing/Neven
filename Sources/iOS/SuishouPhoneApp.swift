@@ -4,6 +4,7 @@ import UIKit
 
 @main
 struct SuishouPhoneApp: App {
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
     @StateObject private var store: CaptureStore
     @StateObject private var folderSync: CaptureFolderSync
     @StateObject private var shares = PhoneShareReceiver()

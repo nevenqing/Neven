@@ -29,6 +29,7 @@
 		A10000000000000000000031 /* PhoneMemoView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000031 /* PhoneMemoView.swift */; };
 		A10000000000000000000017 /* PhoneCaptureSelection.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000017 /* PhoneCaptureSelection.swift */; };
 		A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000015 /* PhoneCaptureShortcut.swift */; };
+		A100000000000000000000FA /* PhoneEntryCommands.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000FA /* PhoneEntryCommands.swift */; };
 		A10000000000000000000016 /* PhoneCaptureSource.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000016 /* PhoneCaptureSource.swift */; };
 		A10000000000000000000014 /* CaptureBrowseCatalog.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000014 /* CaptureBrowseCatalog.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
@@ -97,6 +98,7 @@
 		A20000000000000000000031 /* PhoneMemoView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneMemoView.swift; sourceTree = "<group>"; };
 		A20000000000000000000017 /* PhoneCaptureSelection.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureSelection.swift; sourceTree = "<group>"; };
 		A20000000000000000000015 /* PhoneCaptureShortcut.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureShortcut.swift; sourceTree = "<group>"; };
+		A200000000000000000000FA /* PhoneEntryCommands.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneEntryCommands.swift; sourceTree = "<group>"; };
 		A20000000000000000000016 /* PhoneCaptureSource.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneCaptureSource.swift; sourceTree = "<group>"; };
 		A20000000000000000000014 /* CaptureBrowseCatalog.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureBrowseCatalog.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
@@ -280,6 +282,7 @@
 			children = (
 				A20000000000000000000001 /* SuishouPhoneApp.swift */,
 				A20000000000000000000015 /* PhoneCaptureShortcut.swift */,
+				A200000000000000000000FA /* PhoneEntryCommands.swift */,
 				A20000000000000000000016 /* PhoneCaptureSource.swift */,
 				A20000000000000000000017 /* PhoneCaptureSelection.swift */,
 				A20000000000000000000002 /* PhoneInboxView.swift */,
@@ -549,6 +552,7 @@
 				A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */,
 				A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */,
 				A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */,
+				A100000000000000000000FA /* PhoneEntryCommands.swift in Sources */,
 				A10000000000000000000016 /* PhoneCaptureSource.swift in Sources */,
 				A10000000000000000000017 /* PhoneCaptureSelection.swift in Sources */,
 				A10000000000000000000002 /* PhoneInboxView.swift in Sources */,

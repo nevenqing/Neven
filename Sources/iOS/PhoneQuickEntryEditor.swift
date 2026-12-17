@@ -10,6 +10,7 @@ struct PhoneQuickEntryEditor: View {
     let deadlineToken: String?
     let onDeadlineTap: () -> Void
     @State private var transfer: PhoneEntryTransfer?
+    @State private var composing = false
 
     var body: some View {
         if let transfer {
@@ -17,8 +18,20 @@ struct PhoneQuickEntryEditor: View {
                                 placeholder: placeholder, compact: true, deadlineToken: deadlineToken,
                                 onDeadlineTap: onDeadlineTap, entryTransfer: transfer)
         } else {
-            PlainEntry(text: $text, session: session, placeholder: placeholder,
+            PlainEntry(text: $text, session: session, composing: $composing,
                        deadlineToken: deadlineToken, onDeadlineTap: onDeadlineTap) { transfer = $0 }
+                // UIKit may cover a label inside UITextView with its text canvas.
+                // Mirror the first line's inset without intercepting taps or the caret.
+                .overlay(alignment: .topLeading) {
+                    if text.isEmpty && !composing {
+                        Text(placeholder)
+                            .font(.body)
+                            .foregroundStyle(Color(uiColor: .placeholderText))
+                            .padding(.top, PlainEntry.topInset)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
+                }
                 .onChange(of: text, initial: true) { _, value in
                     guard let editor = session.coordinator as? PlainEntry.Coordinator,
                           !value.isEmpty, Self.markup.firstMatch(in: value, range: NSRange(value.startIndex..., in: value)) != nil
@@ -33,9 +46,10 @@ struct PhoneQuickEntryEditor: View {
 }
 
 private struct PlainEntry: UIViewRepresentable {
+    static let topInset: CGFloat = 4
     @Binding var text: String
     let session: PhoneMarkdownSession
-    let placeholder: String
+    @Binding var composing: Bool
     let deadlineToken: String?
     let onDeadlineTap: () -> Void
     let handoff: (PhoneEntryTransfer) -> Void
@@ -48,16 +62,10 @@ private struct PlainEntry: UIViewRepresentable {
         view.adjustsFontForContentSizeCategory = true
         view.backgroundColor = .clear
         view.textContainer.lineFragmentPadding = 0
-        view.textContainerInset = UIEdgeInsets(top: 4, left: 0, bottom: 9, right: 0)
+        view.textContainerInset = UIEdgeInsets(top: Self.topInset, left: 0, bottom: 9, right: 0)
         view.contentInsetAdjustmentBehavior = .never
         view.keyboardDismissMode = .interactive
         view.accessibilityIdentifier = "phoneNewRecordText"
-        view.hint.text = placeholder
-        view.hint.font = .preferredFont(forTextStyle: .body)
-        view.hint.adjustsFontForContentSizeCategory = true
-        view.hint.textColor = .placeholderText
-        view.hint.isAccessibilityElement = false
-        view.addSubview(view.hint)
         let coordinator = context.coordinator
         session.coordinator = coordinator
         view.delegate = coordinator
@@ -81,7 +89,6 @@ private struct PlainEntry: UIViewRepresentable {
             editor.displayed = text
             view.text = text
             view.selectedRange = NSRange(location: text.utf16.count, length: 0)
-            view.hint.isHidden = view.hasText
         }
         editor.highlight(deadlineToken)
     }
@@ -97,12 +104,9 @@ private struct PlainEntry: UIViewRepresentable {
     }
 
     final class EntryTextView: UITextView {
-        let hint = UILabel()
         var onLayout: (() -> Void)?
         override func layoutSubviews() {
             super.layoutSubviews()
-            hint.frame = CGRect(x: 0, y: textContainerInset.top, width: bounds.width,
-                                height: ceil(hint.intrinsicContentSize.height))
             onLayout?()
         }
     }
@@ -159,8 +163,9 @@ private struct PlainEntry: UIViewRepresentable {
         }
 
         func textViewDidChange(_ textView: UITextView) {
-            view?.hint.isHidden = textView.hasText
-            guard textView.markedTextRange == nil else { repeats.reset(); return }
+            let marked = textView.markedTextRange != nil
+            if parent.composing != marked { parent.composing = marked }
+            guard !marked else { repeats.reset(); return }
             guard let value = textView.text, value != displayed else { return }
             displayed = value
             parent.text = value

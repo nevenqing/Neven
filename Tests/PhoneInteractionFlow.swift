@@ -283,6 +283,69 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  func testHomeScreenCapture() {
+    start("today")
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    let icon = springboard.icons["Walkthrough"].firstMatch
+    let actions = ["笔记", "任务", "收藏"]
+    for (index, category) in (actions + ["笔记"]).enumerated() {
+      XCUIDevice.shared.press(.home)
+      XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+      // Exercise both scene connection and return to an existing scene.
+      if index == 0 { app.terminate() }
+      for _ in 0..<3 {
+        if icon.exists && icon.isHittable { break }
+        springboard.swipeLeft()
+      }
+      guard icon.exists && icon.isHittable else {
+        XCTFail("Missing Walkthrough icon on the simulator Home Screen")
+        return
+      }
+      icon.press(forDuration: 1.2)
+      for name in actions {
+        let item = springboard.descendants(matching: .any)["添加" + name].firstMatch
+        XCTAssertTrue(item.waitForExistence(timeout: 4), "Missing 添加" + name)
+      }
+      if index == 0 {
+        let menu = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+        menu.name = "Home Screen actions"
+        menu.lifetime = .keepAlways
+        add(menu)
+      }
+      springboard.descendants(matching: .any)["添加" + category].firstMatch.tap()
+      XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+      let save = node("phoneSaveNewRecord")
+      XCTAssertTrue(save.wait(for: \.label, toEqual: "保存" + category, timeout: 8))
+      XCTAssertTrue(app.textViews["phoneNewRecordText"].firstMatch.waitForExistence(timeout: 8))
+      if index == actions.count {
+        verifyEntryText("123")
+        XCTAssertTrue(save.isEnabled)
+        save.tap()
+        XCTAssertTrue(save.waitForNonExistence(timeout: 5))
+        touch("phoneTab-idea")
+        verifyRow("123")
+        return
+      }
+      XCTAssertFalse(save.isEnabled)
+      let topic = node("phoneEntryTopic")
+      // Categories use a menu with a value. With no categories the same
+      // destination is exposed as the label of a noninteractive view.
+      let expected = category == "任务" ? "未分类" : "待整理"
+      XCTAssertTrue(topic.label == expected || topic.value as? String == expected, topic.debugDescription)
+      if category == "任务" {
+        // The fixture starts on Today. A Home Screen task must not inherit that date.
+        XCTAssertEqual(node("phoneEntryDate").value as? String, "自动识别")
+      }
+      typeInEntry(["123", "456", "789"][index])
+      XCTAssertTrue(save.isEnabled)
+      // Leave the note in the editor. An incoming task must preserve it
+      // before opening the other editor, and restoring it must not send it.
+      if index == 0 { continue }
+      tapOutsideEntry()
+      XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 4))
+    }
+  }
+
   func testEntryDestination() {
     start("tasks")
     _ = openEntryFromCenter()

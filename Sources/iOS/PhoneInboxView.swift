@@ -234,9 +234,16 @@ private struct PhoneListReveal: Identifiable, Equatable {
 struct PhoneSaveFeedback: Identifiable {
     let recordID: UUID
     let message: String
-    var offersView = false
-    var offersAnother = false
+    let offersView: Bool
+    fileprivate var repeatScope: PhoneBrowseScope?
+    var offersAnother: Bool { repeatScope != nil }
     let id = UUID()
+
+    init(recordID: UUID, message: String, offersView: Bool = false) {
+        self.recordID = recordID
+        self.message = message
+        self.offersView = offersView
+    }
 
     static func dateMessage(_ record: Capture) -> String {
         guard let date = record.dueDate else { return "日期已清除" }
@@ -263,9 +270,7 @@ struct PhoneInboxView: View {
     @Environment(\.scenePhase) private var scenePhase
     @State private var todayActivity = PhoneTodayActivity.shared
     @State private var pendingClockID: UUID?
-    #if NEVEN_PHONE
     @ObservedObject private var commands = PhoneEntryCommands.shared
-    #endif
     @State private var showingProfile = false
     @State private var pendingToday = false
     @State private var filingNotice: FilingReceipt?
@@ -403,24 +408,10 @@ struct PhoneInboxView: View {
         .sheet(isPresented: $showingProfile) {
             PhoneProfileSheet(store: store, sync: folderSync, watch: watchVoice, today: todayActivity)
         }
-        #if NEVEN_PHONE
-        .onChange(of: didRestoreWorkspace && scenePhase == .active ? commands.pending?.id : nil, initial: true) { _, id in
-            guard let id, let request = commands.pending, request.id == id else { return }
+        .onChange(of: readyCommand?.id, initial: true) { _, id in
+            guard let id, let request = readyCommand, request.id == id else { return }
             commands.pending = nil
-            guard Date().timeIntervalSince(request.issued) < 6 else { return }
-            guard canRouteToday else {
-                commands.result = "请先结束当前编辑，再快速录入"
-                return
-            }
-            clearSearch()
-            setCategories(open: false)
-            switch request.target {
-            case .note:
-                creation = EntryRequest(scope: PhoneBrowseScope(page: .idea, catalog: folderSync.browseCatalog,
-                                        selection: InboxSmartFilter.ideaUnsorted.rawValue, now: Date(), calendar: calendar))
-            case .voice: showingPhoneVoice = true
-            case .clipboard: break
-            }
+            openCommand(request)
         }
         .background {
             if let result = commands.result {
@@ -431,7 +422,6 @@ struct PhoneInboxView: View {
                     }
             }
         }
-        #endif
         .onOpenURL { url in
             guard url.scheme == "suishouji" else { return }
             if url.host == "today", url.path.isEmpty {
@@ -475,7 +465,7 @@ struct PhoneInboxView: View {
                 PhoneNewEntry(target: request.scope, store: store, sync: folderSync, close: {
                     if creation?.id == request.id { creation = nil }
                 }) { record in
-                    showSaved(record, message: "已保存" + record.category.label, another: true)
+                    showSaved(record, message: "已保存" + record.category.label, another: request.scope)
                 }
                 .id(request.id)
                 .zIndex(1)
@@ -574,6 +564,38 @@ struct PhoneInboxView: View {
             Button("好", role: .cancel, action: store.clearError)
         } message: {
             Text(store.errorMessage ?? "")
+        }
+    }
+
+    private var readyCommand: PhoneEntryCommands.Request? {
+        guard didRestoreWorkspace, scenePhase == .active, let request = commands.pending else { return nil }
+        // A text editor can overlay a restored detail without popping its navigation
+        // stack. Wait for modal work and any previous quick draft to finish first.
+        if case .entry = request.target,
+           creation != nil || showingProfile || showingPhoneVoice || showingSync || insight != nil || rowAction != nil {
+            return nil
+        }
+        return request
+    }
+
+    private func openCommand(_ request: PhoneEntryCommands.Request) {
+        switch request.target {
+        case .entry(let filter):
+            guard let destination = PhonePage(rawValue: filter.category.rawValue) else { return }
+            searchFocused = false
+            diaryQueryFocused = false
+            setCategories(open: false)
+            creation = EntryRequest(scope: PhoneBrowseScope(page: destination, catalog: folderSync.browseCatalog,
+                                    selection: filter.rawValue, now: Date(), calendar: calendar))
+        case .voice:
+            guard Date().timeIntervalSince(request.issued) < 6 else { return }
+            guard canRouteToday else {
+                commands.result = "请先结束当前编辑，再快速录入"
+                return
+            }
+            clearSearch()
+            setCategories(open: false)
+            showingPhoneVoice = true
         }
     }
 
@@ -867,12 +889,14 @@ struct PhoneInboxView: View {
         groupVisibility[offset == 0 ? .today : .tomorrow] = true
     }
 
-    private func showSaved(_ record: Capture, message: String, another: Bool = false) {
+    private func showSaved(_ record: Capture, message: String, another: PhoneBrowseScope? = nil) {
         postponed = nil
         PhoneFeedback.confirm()
         let scope = scope
         let visible = scope.matches(record, in: scope.item, dates: scope.dates) && scope.matchesSearch(record, terms: searchTerms)
-        feedback = PhoneSaveFeedback(recordID: record.id, message: message, offersView: !visible, offersAnother: another)
+        var notice = PhoneSaveFeedback(recordID: record.id, message: message, offersView: !visible)
+        notice.repeatScope = another
+        feedback = notice
         reveal = nil
         if visible { revealRecord(record) }
     }
@@ -1046,9 +1070,9 @@ struct PhoneInboxView: View {
                 guard self.feedback?.id == feedback.id else { return }
                 viewSavedRecord(feedback.recordID)
             }, another: {
-                guard self.feedback?.id == feedback.id else { return }
+                guard self.feedback?.id == feedback.id, let target = feedback.repeatScope else { return }
                 self.feedback = nil
-                creation = EntryRequest(scope: scope)
+                creation = EntryRequest(scope: target)
             })
         } else if let receipt = filingNotice {
             return .undo(receipt.id.uuidString, "已整理 \(receipt.count) 条", symbol: "sparkles") {
@@ -3124,6 +3148,7 @@ private struct PhoneEntryPanel<Content: View, Tools: View>: View {
 
 private struct PhoneNewEntry: View {
     let target: PhoneBrowseScope
+    @ObservedObject private var commands = PhoneEntryCommands.shared
     let store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     let journal: JournalTaskDraft?
@@ -3364,6 +3389,17 @@ private struct PhoneNewEntry: View {
             PhoneMarkdownEditor.prepareBlankEditor(inset: PhoneEditorLayout.inset)
         }
         .onChange(of: phase) { _, next in if next != .active { persist() } }
+        .onChange(of: phase == .active && !scheduling && !files.isImporting ? commands.pending?.id : nil) { _, id in
+            guard close != nil, let id, let request = commands.pending, request.id == id,
+                  case .entry(let filter) = request.target else { return }
+            if category == filter.category {
+                commands.pending = nil
+                markdown.focus()
+            } else {
+                // The parent consumes the new action only once this draft is safe.
+                closeKeepingDraft()
+            }
+        }
         .onChange(of: markdown.focused) { _, focused in if !focused { persist() } }
         .onDisappear { persist() }
         .confirmationDialog("已识别任务日期", isPresented: $showToken) {

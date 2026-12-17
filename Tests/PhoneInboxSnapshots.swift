@@ -2,9 +2,10 @@ import SwiftUI
 import WebKit
 
 // The simulator harness runs from a unique, unsigned test bundle with no app groups,
-// cloud session, incoming shares, voice capture, or shortcuts enabled.
+// cloud session, incoming shares, voice capture, or App Intents enabled.
 @main @MainActor
 struct PhoneInboxSnapshots: App {
+    @UIApplicationDelegateAdaptor(PhoneAppDelegate.self) private var appDelegate
     static let scene = ProcessInfo.processInfo.environment["SNAPSHOT_SCENE"] ?? "today"
     static let dark = ProcessInfo.processInfo.environment["SNAPSHOT_STYLE"] == "dark"
     static let documents = URL.documentsDirectory

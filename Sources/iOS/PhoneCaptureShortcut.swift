@@ -67,26 +67,18 @@ struct NoteCaptureShortcut: AppIntent {
     }
 }
 
-@MainActor
-final class PhoneEntryCommands: ObservableObject {
-    static let shared = PhoneEntryCommands()
-    struct Request {
-        let id = UUID()
-        let target: NevenCaptureTarget
-        let issued = Date()
-    }
-    @Published var pending: Request?
-    @Published var result: String?
-    private var collecting = false
+extension PhoneEntryCommands {
+    private static var collecting = false
 
     func invoke(_ target: NevenCaptureTarget) async throws {
-        guard target == .clipboard else {
-            pending = Request(target: target)
-            return
+        switch target {
+        case .note: pending = Request(target: .entry(.ideaUnsorted)); return
+        case .voice: pending = Request(target: .voice); return
+        case .clipboard: break
         }
-        guard !collecting else { return }
-        collecting = true
-        defer { collecting = false }
+        guard !Self.collecting else { return }
+        Self.collecting = true
+        defer { Self.collecting = false }
         for _ in 0..<40 where UIApplication.shared.applicationState != .active {
             try await Task.sleep(for: .milliseconds(100))
         }

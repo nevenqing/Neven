@@ -5,6 +5,7 @@ import threading
 import json
 import os
 from pathlib import Path
+import plistlib
 import shutil
 import subprocess
 import sys
@@ -47,6 +48,12 @@ fixture_inputs += [Path("InboxSnapshots.app/MarkdownDocument.js"), Path("InboxSn
 # Use the production module images in native menus, just like the screenshot fixture.
 shutil.copytree("iOS/NevenSymbols.xcassets", base / "NevenSymbols.xcassets", dirs_exist_ok=True)
 fixture_inputs.append(Path("NevenSymbols.xcassets"))
+
+# Exercise the same static menu SpringBoard will read, without production
+# background modes, app groups or URL handlers in the isolated test app.
+items = plistlib.loads(Path("iOS/Phone-Info.plist").read_bytes())["UIApplicationShortcutItems"]
+assert [item["UIApplicationShortcutItemTitle"] for item in items] == ["添加笔记", "添加任务", "添加收藏"]
+(base / "HomeActions.plist").write_bytes(plistlib.dumps({"UIApplicationShortcutItems": items}))
 
 make_movie = (not sys.argv[2:] or "testVideo" in sys.argv[2:]) and shutil.which("ffmpeg")
 if make_movie:
@@ -94,7 +101,7 @@ for name,test in [('Walkthrough',False),('WalkthroughUI',True)]:
         deps=[put('PBXTargetDependency',target=targets[0],targetProxy=proxy)]
         settings['TEST_TARGET_NAME']='Walkthrough'
     else:
-        settings.update(INFOPLIST_KEY_UIApplicationSceneManifest_Generation='YES',INFOPLIST_KEY_UILaunchScreen_Generation='YES')
+        settings.update(INFOPLIST_FILE='HomeActions.plist',INFOPLIST_KEY_UIApplicationSceneManifest_Generation='YES',INFOPLIST_KEY_UILaunchScreen_Generation='YES')
     t=put('PBXNativeTarget',buildConfigurationList=configs(settings),buildPhases=phases,dependencies=deps,name=name,productName=name,productReference=productID,productType='com.apple.product-type.'+('bundle.ui-testing' if test else 'application'))
     targets.append(t)
 objects[project]['attributes']={'TargetAttributes':{targets[1]:{'TestTargetID':targets[0]}}}
