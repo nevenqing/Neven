@@ -283,6 +283,26 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  func testEntryDestination() {
+    start("tasks")
+    _ = openEntryFromCenter()
+    let topic = node("phoneEntryTopic")
+    XCTAssertTrue(topic.waitForExistence(timeout: 5))
+    XCTAssertEqual(topic.value as? String, "未分类")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
+    app.typeText("Draft")
+    menuAction("阅读清单", "阅读清单", via: .button("phoneEntryTopic"))
+    XCTAssertEqual(topic.value as? String, "阅读清单")
+    tapOutsideEntry()
+    _ = openEntryFromCenter()
+    XCTAssertTrue(topic.waitForExistence(timeout: 5))
+    XCTAssertEqual(topic.value as? String, "阅读清单")
+    verifyEntryText("Draft")
+    menuAction("未分类", "未分类", via: .button("phoneEntryTopic"))
+    XCTAssertEqual(topic.value as? String, "未分类")
+    verifyEntryText("Draft")
+  }
+
   func testEntryHeldDelete() {
     start("entryDelete")
     let key = app.keyboards.keys["delete"].firstMatch

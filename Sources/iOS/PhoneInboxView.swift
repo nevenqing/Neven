@@ -3233,25 +3233,6 @@ private struct PhoneNewEntry: View {
         target.sections.flatMap(\.items).filter { $0.smart == nil }
     }
 
-    private var destination: some View {
-        let topics = topics
-        let selected = topics.first { $0.id == topicID }
-        return Menu {
-            Picker("保存位置", selection: $topicID) {
-                Text(category == .task ? "未分类" : "待整理").tag(nil as String?)
-                ForEach(topics) { item in Text(item.name).tag(Optional(item.id)) }
-            }
-        } label: {
-            HStack(spacing: 4) {
-                Image(systemName: "folder")
-                if let selected, category != .task {
-                    Text(selected.name).font(.footnote).lineLimit(1).frame(maxWidth: 88)
-                }
-            }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
-        }.accessibilityLabel("保存位置").accessibilityValue(selected?.name ?? (category == .task ? "未分类" : "待整理"))
-            .accessibilityIdentifier("phoneEntryTopic")
-    }
-
     @ViewBuilder private func entryTools(_ suggested: TaskSchedule) -> some View {
         if category == .task {
             Button { markdown.dismissKeyboard(); scheduling = true } label: {
@@ -3285,6 +3266,8 @@ private struct PhoneNewEntry: View {
                 .accessibilityLabel("粘贴链接或文字")
                 .accessibilityIdentifier("phoneEntryPaste")
         }
+        CaptureDestinationMenu(category: category, topics: topics, selection: $topicID)
+            .accessibilityIdentifier("phoneEntryTopic")
         PhoneMarkdownFormatMenu(session: markdown, includeLists: category != .idea, prepare: {})
             .accessibilityIdentifier("phoneNewRecordFormat")
         if category == .idea {
@@ -3299,7 +3282,6 @@ private struct PhoneNewEntry: View {
         }
         PhoneAttachmentButton(draft: files, directory: store.localDirectory, iconOnly: true,
                               allowsCamera: true, prepare: { markdown.dismissKeyboard() }, resumeEditing: { markdown.focus() })
-        destination.foregroundStyle(topicID == nil ? PhonePalette.icon : PhonePalette.accent)
     }
 
     var body: some View {

@@ -675,20 +675,9 @@ struct QuickCaptureView: View {
                     Image(systemName: controller.expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
                         .frame(width: 26, height: 26)
                 }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
-                if let category = controller.categoryOverride, !controller.destinations.isEmpty {
-                    Menu {
-                        Picker("保存位置", selection: $controller.destinationID) {
-                            Text(category == .task ? "未分类" : "待整理").tag(nil as String?)
-                            ForEach(controller.destinations) { topic in Text(topic.name).tag(Optional(topic.id)) }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Image(systemName: "folder")
-                            if let name = controller.destinations.first(where: { $0.id == controller.destinationID })?.name {
-                                Text(name).lineLimit(1).frame(maxWidth: 88)
-                            }
-                        }.frame(minWidth: 26, minHeight: 26)
-                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize().help("保存位置")
+                if let category = controller.categoryOverride {
+                    CaptureDestinationMenu(category: category, topics: controller.destinations,
+                                           selection: $controller.destinationID)
                 }
                 Button(action: controller.addAttachments) {
                     Label(controller.selectingAttachments ? "添加中…" : "添加附件", systemImage: "paperclip")

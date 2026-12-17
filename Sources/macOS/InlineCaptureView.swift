@@ -141,9 +141,7 @@ struct InlineCaptureView: View {
                 filingTools
             }
             VStack(alignment: .leading, spacing: 2) {
-                if category != .collection {
-                    HStack(spacing: 2) { editingTools(deadline: deadline) }
-                }
+                HStack(spacing: 2) { editingTools(deadline: deadline) }
                 filingTools
             }
         }
@@ -160,16 +158,17 @@ struct InlineCaptureView: View {
         if category.unified == .idea {
             tool("checklist", "待办清单") { input.setLinePrefix("- [ ] ") }
         }
+        if controller.selectingAttachments {
+            ProgressView().controlSize(.small).frame(width: 26, height: 26)
+        } else {
+            tool("paperclip", "添加附件", action: controller.addAttachments)
+        }
     }
 
     private var filingTools: some View {
         HStack(spacing: 2) {
-            if controller.selectingAttachments {
-                ProgressView().controlSize(.small).frame(width: 26, height: 26)
-            } else {
-                tool("paperclip", "添加附件", action: controller.addAttachments)
-            }
-            if !controller.destinations.isEmpty { folderMenu }
+            CaptureDestinationMenu(category: category, topics: controller.destinations,
+                                   selection: $controller.destinationID)
             Spacer(minLength: 0)
             if showDetail {
                 tool("arrow.up.left.and.arrow.down.right", "保存并在详情中继续编辑") {
@@ -205,24 +204,6 @@ struct InlineCaptureView: View {
         .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
         .tint(SuishouTheme.workspaceSecondaryText)
         .accessibilityLabel("文本格式").help("文本格式")
-    }
-
-    private var folderMenu: some View {
-        let fallback = category == .task ? "未分类" : "待整理"
-        let name = controller.destinations.first(where: { $0.id == controller.destinationID })?.name
-        return Menu {
-            Picker("保存位置", selection: $controller.destinationID) {
-                Text(fallback).tag(nil as String?)
-                ForEach(controller.destinations) { topic in Text(topic.name).tag(Optional(topic.id)) }
-            }
-        } label: {
-            Image(systemName: name == nil ? "folder" : "folder.fill")
-                .foregroundStyle(name == nil ? SuishouTheme.workspaceSecondaryText : SuishouTheme.workspaceUpcoming)
-                .frame(width: 26, height: 26)
-        }
-        .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-        .accessibilityLabel("保存位置").accessibilityValue(name ?? fallback)
-        .help("保存至「" + (name ?? fallback) + "」")
     }
 
     private func dateControl(_ inferred: CaptureClassifier.DeadlineMatch?) -> some View {
