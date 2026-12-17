@@ -516,6 +516,133 @@ enum InboxSnapshots {
         dragClient = CodexTaskHandoff(defaults: defaults, client: client) { dragOpens.append($0); return true }
     }
 
+    static func dragEvents(in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> (NSEvent.EventType, CGPoint) async throws -> Void {
+        { kind, point in
+            let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: modifiers,
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
+            window.sendEvent(event)
+            try await Task.sleep(for: .milliseconds(55))
+        }
+    }
+
+    static func inspectFiling(_ filter: InboxSmartFilter, clipboard: ClipboardStore) async throws {
+        let category = filter.category
+        let root = temp.appendingPathComponent("filing-" + category.rawValue)
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let models = InboxClassificationStore(directory: root)
+        let section = category.rawValue + ".topics"
+        let topic = models.addTopic("旅行", to: section, in: category)!
+        let record = store.add("出行计划", kindOverride: category == .idea ? .thought : .article,
+                               formattedBody: ("出行计划", "地图与行程"))!
+        let session = InboxDetailSession()
+        let view = InboxView(store: store, quickCapture: QuickCaptureController(store: store, classifications: models),
+                             classifications: models, audioTranscription: AutomaticAudioTranscription(store: store, detailSession: session),
+                             detailSession: session, clipboardStore: clipboard, openClipboardHistory: {},
+                             weekRequest: .constant(nil), inboxRequest: .constant(nil), module: category.rawValue,
+                             selections: [category: filter.rawValue])
+        // Measure the actual topic: bookmarks also have a media-type section.
+        final class Target {
+            var areas: [String: InboxRecordDropArea] = [:]
+            var id = ""
+            var frame: CGRect { areas[id]?.frame ?? .zero }
+        }
+        let target = Target()
+        target.id = topic
+        let host = NSHostingView(rootView: view.onPreferenceChange(InboxRecordDropAreas.self) {
+            target.areas = $0
+        })
+        let frame = NSRect(x: -15000, y: -15000, width: 1050, height: 620)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.setContentSize(frame.size)
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(650))
+        let start = CGPoint(x: 405, y: frame.height - 160)
+        guard let surface = host.hitTest(host.superview?.convert(start, from: nil) ?? start) as? InboxRecordDragSurface.Surface,
+              !target.frame.isEmpty else {
+            try writeSnapshot(host, name: "missing-drop-" + category.rawValue)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let destination = CGPoint(x: target.frame.midX, y: frame.height - target.frame.midY)
+        let overview = CGPoint(x: destination.x, y: frame.height - 106)
+        let mouse = dragEvents(in: window)
+        try await mouse(.leftMouseDown, start)
+        try await mouse(.leftMouseDragged, destination)
+        surface.cancelOperation(nil)
+        try await mouse(.leftMouseUp, destination)
+        try await mouse(.leftMouseDown, start)
+        try await mouse(.leftMouseDragged, overview)
+        try await mouse(.leftMouseUp, overview)
+        precondition(models.topicID(for: record) == nil)
+
+        if category == .idea {
+            models.toggleSection(section, in: category)
+            for _ in 0..<40 where !target.frame.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(target.frame.isEmpty)
+        }
+        try await mouse(.leftMouseDown, start)
+        if category == .idea {
+            // A collapsed parent should spring open without releasing the row.
+            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: destination.y + 35))
+            for _ in 0..<60 where target.frame.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(!target.frame.isEmpty)
+        }
+        try await mouse(.leftMouseDragged, destination)
+        try writeSnapshot(host, name: "filing-" + category.rawValue)
+        try await mouse(.leftMouseUp, destination)
+        for _ in 0..<100 where models.topicID(for: record) == nil { try await Task.sleep(for: .milliseconds(40)) }
+        precondition(InboxClassificationStore(directory: root).topicID(for: record) == topic)
+        precondition(!models.includes(record, in: category, selection: filter.rawValue))
+        precondition(store.records == [record] && dragClient.request == nil && dragClient.receipts.isEmpty)
+        print("PASS AppKit left drag, cancellation, smart filter rejection and persistent filing", category.rawValue)
+
+        if category == .idea {
+            precondition(models.sections(in: category).first { $0.id == section }?.collapsed == true)
+            models.toggleSection(section, in: category)
+            let a = store.add("路线", kindOverride: .thought)!
+            let b = store.add("车票", kindOverride: .thought)!
+            try await Task.sleep(for: .milliseconds(350))
+            try await mouse(.leftMouseDown, start)
+            try await mouse(.leftMouseUp, start)
+            let command = dragEvents(in: window, modifiers: .command)
+            let second = CGPoint(x: start.x, y: start.y - 58)
+            try await command(.leftMouseDown, second)
+            try await command(.leftMouseUp, second)
+            try await Task.sleep(for: .milliseconds(250))
+            // The batch toolbar shifts the selected rows down.
+            try await mouse(.leftMouseDown, second)
+            try await mouse(.leftMouseDragged, destination)
+            try writeSnapshot(host, name: "filing-batch")
+            try await mouse(.leftMouseUp, destination)
+            for _ in 0..<60 where models.topicID(for: a) == nil { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(models.topicID(for: a) == topic && models.topicID(for: b) == topic)
+            print("PASS AppKit command-select and file multiple notes")
+        } else {
+            // Reach an initially clipped bookmark destination without dropping the row.
+            let extra = store.add("地图", kindOverride: .article)!
+            for n in 1...5 { target.id = models.addTopic("清单\(n)", to: section, in: category)! }
+            try await Task.sleep(for: .milliseconds(350))
+            precondition(target.frame.isEmpty)
+            let icon = CGPoint(x: 302, y: start.y)
+            try await mouse(.leftMouseDown, icon)
+            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: 7))
+            for _ in 0..<100 where target.frame.height < 30 { try await Task.sleep(for: .milliseconds(35)) }
+            guard target.frame.height >= 30 else {
+                try writeSnapshot(host, name: "missing-edge")
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+            let end = CGPoint(x: target.frame.midX, y: frame.height - target.frame.midY)
+            try await mouse(.leftMouseDragged, end)
+            try await mouse(.leftMouseUp, end)
+            for _ in 0..<60 where models.topicID(for: extra) == nil { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(models.topicID(for: extra) == target.id)
+            print("PASS AppKit bookmark edge scroll and offscreen filing")
+        }
+    }
+
     static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore) async throws {
         let host = window.contentView!
         let root = temp.appendingPathComponent("drop")
@@ -525,13 +652,7 @@ enum InboxSnapshots {
         let task = CGPoint(x: 405, y: 620 - 160)
         let star = CGPoint(x: 1015, y: 77)
         let outside = CGPoint(x: 768, y: 210)
-        func mouse(_ kind: NSEvent.EventType, _ point: CGPoint) async throws {
-            let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: [],
-                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseUp ? 0 : 1)!
-            window.sendEvent(event)
-            try await Task.sleep(for: .milliseconds(55))
-        }
+        let mouse = dragEvents(in: window)
         func snapshot(_ name: String) async throws {
             try await Task.sleep(for: .milliseconds(380))
             try writeSnapshot(host, name: "codex-" + name)
@@ -857,6 +978,8 @@ enum InboxSnapshots {
         let dragRecord = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
         defer { UserDefaults(suiteName: dragSuite)?.removePersistentDomain(forName: dragSuite) }
         try await prepareDrop(models.topicID(for: dragRecord)!)
+        try await inspectFiling(.ideaUnsorted, clipboard: clipboard)
+        try await inspectFiling(.collectionUnsorted, clipboard: clipboard)
         let note = store.add("花市记录", kindOverride: .inbox,
                              formattedBody: ("花市记录", "浇水与日照"), quickMemoText: "花市记录\n浇水与日照\n\n- 兰花\n- 迷迭香")!
         let bookmark = store.add("周末阅读", kindOverride: .article,

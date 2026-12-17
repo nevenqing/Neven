@@ -18,6 +18,35 @@ private struct ClassificationDrop: Equatable {
     let after: Bool
 }
 
+// Track the mouse in a small overlay, without re-rendering the entire list
+// for every drag event. Row frames and the scroll viewport are sidebar-local.
+private struct SidebarFilingHover: View {
+    @ObservedObject var pointer: RecordDragPointer
+    let viewport: CGRect
+    let folders: [String: CGRect]
+    @Binding var direction: Int
+    @Binding var revealed: Set<String>
+
+    var body: some View {
+        GeometryReader { geometry in
+            let origin = geometry.frame(in: .global).origin
+            let point = CGPoint(x: pointer.point.x - origin.x, y: pointer.point.y - origin.y)
+            let inside = viewport.contains(point)
+            let edge = !inside ? 0 : point.y < viewport.minY + 16 ? -1 : point.y > viewport.maxY - 16 ? 1 : 0
+            let folder = inside ? folders.first(where: { $0.value.contains(point) })?.key : nil
+            Color.clear
+                .onChange(of: edge, initial: true) { _, value in direction = value }
+                .task(id: folder) {
+                    guard let folder else { return }
+                    do { try await Task.sleep(for: .milliseconds(450)) } catch { return }
+                    revealed.insert(folder)
+                }
+        }
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+}
+
 /// Keep every label on one axis, including imported names with a leading emoji.
 struct SidebarItemLabel: View {
     let item: InboxClassificationItem
@@ -107,7 +136,9 @@ struct InboxClassificationSidebar: View {
     @Binding var selection: String?
     let deleteItem: (InboxClassificationItem, Set<UUID>?) -> Void
     let recordDropTarget: String?
+    let recordPointer: RecordDragPointer?
 
+    @State private var revealedSections: Set<String> = []
     @State private var edit: ClassificationEdit?
     @Namespace private var dragSpace
     @State private var frames: [String: CGRect] = [:]
@@ -171,7 +202,8 @@ struct InboxClassificationSidebar: View {
                                 .buttonStyle(.link)
                                 .padding(.leading, 6)
                         }
-                        ForEach(sections) { section in
+                        ForEach(sections) { original in
+                            let section = displayedSection(original)
                             VStack(alignment: .leading, spacing: 2) {
                                 if !section.isUngrouped {
                                     sectionHeader(section, sections: sections.filter { !$0.isUngrouped })
@@ -210,6 +242,18 @@ struct InboxClassificationSidebar: View {
                         proxy.scrollTo(rows[index].id, anchor: edgeDirection < 0 ? .top : .bottom)
                     }
                 }
+            }
+        }
+        .overlay {
+            if let recordPointer, let viewport = frames[viewportID] {
+                SidebarFilingHover(pointer: recordPointer, viewport: viewport,
+                                   folders: closedFolders(sections), direction: $edgeDirection, revealed: $revealedSections)
+            }
+        }
+        .onChange(of: recordPointer == nil) { _, ended in
+            if ended {
+                edgeDirection = 0
+                revealedSections.removeAll()
             }
         }
         .coordinateSpace(name: dragSpace)
@@ -463,8 +507,24 @@ struct InboxClassificationSidebar: View {
         }
     }
 
+    private func closedFolders(_ sections: [InboxClassificationSection]) -> [String: CGRect] {
+        var folders: [String: CGRect] = [:]
+        for section in sections where section.collapsed && !section.reserved && !section.items.isEmpty &&
+            !revealedSections.contains(section.id) {
+            folders[section.id] = frames[section.id]
+        }
+        return folders
+    }
+
+    // Peeking into a folder while filing must not change its stored collapse setting.
+    private func displayedSection(_ section: InboxClassificationSection) -> InboxClassificationSection {
+        var copy = section
+        if revealedSections.contains(section.id) { copy.collapsed = false }
+        return copy
+    }
+
     private func visibleRows() -> [ClassificationRow] {
-        model.sections(in: category).flatMap { section in
+        model.sections(in: category).map(displayedSection).flatMap { section in
             let header = section.isUngrouped ? [] : [ClassificationRow(id: section.id, section: section.id)]
             let items = section.isUngrouped || !section.collapsed ? section.items : []
             return header + items.map { ClassificationRow(id: $0.id, section: section.id) }

@@ -379,6 +379,7 @@ struct InboxView: View {
         let id: UUID
         let category: CaptureCategory
         let title: String
+        let selectedNotes: Set<UUID>
         let group: Int
         let pointer = RecordDragPointer()
         let request: CodexTaskRequest?
@@ -542,11 +543,22 @@ struct InboxView: View {
                     if let drag = recordDrag {
                         RecordDragPreview(pointer: drag.pointer, category: drag.category, title: drag.title,
                                           workspace: geometry.frame(in: .global),
+                                          folder: highlightedTopic.flatMap { recordDropAreas[$0]?.frame },
                                           landing: drag.offersAI ? MacInsightLauncher.landingFrame(at: aiAnchor) : .zero,
                                           targeted: drag.target == .codex)
                     }
                 }
-                .onPreferenceChange(InboxRecordDropAreas.self) { recordDropAreas = $0 }
+                .onPreferenceChange(InboxRecordDropAreas.self) { areas in
+                    recordDropAreas = areas
+                    // Hover expansion and edge scrolling can move rows under a stationary mouse.
+                    if var drag = recordDrag {
+                        let next = target(for: drag, at: drag.pointer.point)
+                        if next != drag.target {
+                            drag.target = next
+                            recordDrag = drag
+                        }
+                    }
+                }
                 .onPreferenceChange(InboxRecordReorderAreas.self) { recordReorderAreas = $0 }
                 .onChange(of: geometry.size.width, initial: true) { _, width in
                     let initial = hostedWidth == 0
@@ -1172,7 +1184,9 @@ struct InboxView: View {
                 }
                 .buttonStyle(.plain)
                 .overlay {
-                    if record.canHandOffTask { dragSurface(record, title: preview.title, group: 0) }
+                    if record.category == .idea || record.canHandOffTask {
+                        dragSurface(record, title: preview.title, group: 0)
+                    }
                 }
                 // Global search from the notes module also includes tasks.
                 if record.canHandOffTask {
@@ -1708,7 +1722,8 @@ struct InboxView: View {
                                          in: category, replacingRemovedFilter: true)
                 }
             }
-        }, recordDropTarget: highlightedTopic)
+        }, recordDropTarget: highlightedTopic,
+           recordPointer: recordDrag?.category == category ? recordDrag?.pointer : nil)
         .background(SuishouTheme.sidebar)
     }
 
@@ -1763,14 +1778,17 @@ struct InboxView: View {
         return .none
     }
 
-    private func dragSurface(_ record: Capture, title: String, group: Int) -> some View {
+    private func dragSurface(_ record: Capture, title: @autoclosure @escaping () -> String, group: Int) -> some View {
         GeometryReader { geometry in
             InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
                                    activate: { activateRecord(record, modifiers: $0) }, drag: { start, point, first in
                 if first {
-                    let request = codexTasks.preview(record, classifications: classifications)
-                    recordDrag = RecordDrag(id: record.id, category: record.category, title: title,
-                                            group: group, request: request)
+                    let request = record.canHandOffTask ? codexTasks.preview(record, classifications: classifications) : nil
+                    let selection = record.category == .idea ? activeNoteSelection : []
+                    let batch = selection.count > 1 && selection.contains(record.id) ? selection : []
+                    recordDrag = RecordDrag(id: record.id, category: record.category,
+                                            title: batch.isEmpty ? title() : "\(batch.count) 条笔记",
+                                            selectedNotes: batch, group: group, request: request)
                 }
                 guard var drag = recordDrag, drag.id == record.id else { return }
                 drag.pointer.point = point
@@ -1802,7 +1820,11 @@ struct InboxView: View {
                 }
             }
         case .topic(let topic):
-            moveDraggedRecord(id, to: topic, in: drag.category)
+            if drag.selectedNotes.isEmpty {
+                moveDraggedRecord(id, to: topic, in: drag.category)
+            } else if drag.selectedNotes == activeNoteSelection {
+                organizeNotes(moveTo: topic)
+            }
         case .insertion(let insertion):
             classifications.reorderRecord(id, at: insertion, in: recordOrderScope, records: scopedRecords)
         case .none: break
@@ -2604,6 +2626,13 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
                 .modifier(RecordSelectionStyle(id: record.id, highlights: rowHighlights, hovered: hovered))
+                .overlay {
+                    // Bookmarks have no checkbox or date control. The whole row,
+                    // including the thumbnail and margins, can start the drag.
+                    if record.category == .collection {
+                        dragSurface(record, title: self.previewText(record), group: group)
+                    }
+                }
             }
                 .background {
                     GeometryReader { geometry in
@@ -2703,7 +2732,9 @@ struct InboxView: View {
                 .contentShape(Rectangle()).multilineTextAlignment(.leading)
             }
             .buttonStyle(.plain)
-            .overlay { dragSurface(record, title: title, group: group) }
+            .overlay {
+                if record.category != .collection { dragSurface(record, title: title, group: group) }
+            }
             if record.kind == .task && record.archivedTaskStatus == nil {
                 if record.dueDate != nil || !record.completed {
                     WorkspaceDeadlineButton(record: record, hovered: hovered) { schedule in
@@ -2728,9 +2759,9 @@ struct InboxView: View {
             .lineLimit(1).strikethrough(record.completed)
             .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText : SuishouTheme.ink)
             .animation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
-        if record.category == .task, let topic = classifications.topicID(for: record),
-           topic != selection || searchAll, classifications.hasItem(topic, in: .task) {
-            let name = classifications.title(in: .task, selection: topic)
+        if let topic = classifications.topicID(for: record),
+           topic != selection || searchAll, classifications.hasItem(topic, in: record.category) {
+            let name = classifications.title(in: record.category, selection: topic)
             // Drop the secondary label before truncating the title on narrow lists.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {

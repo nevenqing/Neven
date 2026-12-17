@@ -14,8 +14,12 @@ struct InboxRecordDropAreas: PreferenceKey {
     }
 
     static func target(at point: CGPoint, category: CaptureCategory, in areas: [String: InboxRecordDropArea]) -> String? {
-        let matches = areas.filter { $0.value.category == category && $0.value.frame.contains(point) }
-        return matches.count == 1 ? matches.first?.key : nil
+        var match: String?
+        for (id, area) in areas where area.category == category && area.frame.contains(point) {
+            guard match == nil else { return nil }
+            match = id
+        }
+        return match
     }
 }
 

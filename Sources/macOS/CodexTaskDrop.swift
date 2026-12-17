@@ -110,7 +110,7 @@ struct MacInsightLauncher: View {
     }
 }
 
-/// Only this small overlay observes every mouse event. The workspace updates
+/// Only the preview and sidebar edge tracking observe every mouse event. The workspace updates
 /// when a different row, folder or the AI target becomes active.
 final class RecordDragPointer: ObservableObject {
     @Published var point: CGPoint = .zero
@@ -121,14 +121,17 @@ struct RecordDragPreview: View {
     let category: CaptureCategory
     let title: String
     let workspace: CGRect
+    let folder: CGRect?
     let landing: CGRect
     let targeted: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
         let width = min(220, workspace.width - 16)
-        let x = min(max(8, pointer.point.x - workspace.minX + 12), workspace.width - width - 8)
-        let y = min(max(8, pointer.point.y - workspace.minY + 10), workspace.height - 36)
+        // Keep the highlighted folder, including its name and count, unobscured.
+        let x = min(max(8, (folder?.maxX ?? pointer.point.x) - workspace.minX + 12), workspace.width - width - 8)
+        let top = folder.map { $0.midY - 14 } ?? (pointer.point.y + 10)
+        let y = min(max(8, top - workspace.minY), workspace.height - 36)
         let overlaps = !landing.isEmpty && CGRect(x: workspace.minX + x, y: workspace.minY + y,
                                                   width: width, height: 28).intersects(landing.insetBy(dx: -6, dy: -6))
         let above = landing.minY - workspace.minY - 38
