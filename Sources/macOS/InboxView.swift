@@ -292,6 +292,10 @@ struct InboxView: View {
     @StateObject private var listCache = InboxListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
     @StateObject private var codexTasks = CodexTaskHandoff()
+    @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var taskConnection = true
+    @AppStorage(WorkspaceConfiguration.analysisKey) private var workspaceAnalysis = true
+
+    private var canOpenChat: Bool { workspaceAnalysis && WorkspaceIntelligence.provider != nil }
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @SceneStorage("journal.selectedDay") private var journalDay = ""
     @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
@@ -540,7 +544,9 @@ struct InboxView: View {
         GeometryReader { geometry in
             workspace(width: geometry.size.width)
                 .overlay(alignment: .bottomTrailing) {
-                    if !showingJournal { aiControl(size: geometry.size) }
+                    if !showingJournal && (usesListInsight || canOpenChat || recordDrag?.offersAI == true) {
+                        aiControl(size: geometry.size)
+                    }
                 }
                 .overlay(alignment: .topLeading) {
                     if let drag = recordDrag, !drag.choosingThread {
@@ -739,6 +745,20 @@ struct InboxView: View {
 
     var body: some View {
         workspaceWithSelection
+        .onChange(of: taskConnection) { _, enabled in
+            if !enabled, recordDrag?.request != nil {
+                recordDrag?.lookup?.cancel()
+                recordDrag = nil
+                threadRows = [:]
+            }
+            codexTasks.setEnabled(enabled)
+        }
+        .onChange(of: workspaceAnalysis) { _, enabled in
+            if !enabled {
+                showingAI = false
+                aiChats.values.forEach { $0.cancel() }
+            }
+        }
         .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset) { id in
             listIndex.record(id)?.canHandOffTask == true
         }
@@ -764,7 +784,7 @@ struct InboxView: View {
         .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
             if let folderSync {
                 ContextInsightView(request: request, sync: folderSync, store: store,
-                                   onOpenChat: showingJournal ? nil : openInsightChat)
+                                   onOpenChat: showingJournal || !canOpenChat ? nil : openInsightChat)
             }
         }
         .sheet(item: $trashDetail) { entry in
@@ -1814,9 +1834,9 @@ struct InboxView: View {
                     let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
                     // Begin the local metadata query on approach, not on every
                     // classification drag. Keep the same ordering until mouse-up.
-                    if drag.lookup == nil, near.contains(point) ||
+                    if let client = codexTasks.client, drag.lookup == nil, near.contains(point) ||
                         (point.x > start.x + 30 && near.insetBy(dx: -155, dy: -160).contains(point)) {
-                        drag.lookup = Task.detached(priority: .userInitiated) { [client = codexTasks.client,
+                        drag.lookup = Task.detached(priority: .userInitiated) { [client,
                                 receipts = codexTasks.receipts, prior = request.prior] in
                             guard !Task.isCancelled, let choices = try? client.choices(search: "") else { return nil }
                             return CodexDropHistory.ranked(choices, prior: prior, receipts: receipts)
@@ -1968,6 +1988,7 @@ struct InboxView: View {
     }
 
     private func toggleAI() {
+        guard canOpenChat else { return }
         if !showingAI {
             followsDefaultAIScope = true
             selectAIScope(defaultAIScope)
@@ -2035,12 +2056,12 @@ struct InboxView: View {
                 .allowsHitTesting(showChat)
                 .accessibilityHidden(!showChat)
             }
-            MacInsightLauncher(hint: selectedCategory == .task ? insightHint + "，拖入任务交给 Codex" : insightHint,
+            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务交给 Codex" : insightHint,
                                action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .contextMenu {
                     if usesListInsight { Button(insightHint, action: launchInsight) }
-                    Button("打开 Neven AI 对话", action: toggleAI)
+                    if canOpenChat { Button("打开 Neven AI 对话", action: toggleAI) }
                 }
                 .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
                 .allowsHitTesting(!showChat)
@@ -2861,7 +2882,7 @@ struct InboxView: View {
     }
 
     private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
-        guard record.canHandOffTask else { return nil }
+        guard codexTasks.isEnabled, record.canHandOffTask else { return nil }
         // The menu can outlive the row. Read back the committed task after both
         // the title and the Markdown editor have saved, including remote edits.
         return { [id = record.id] configure in

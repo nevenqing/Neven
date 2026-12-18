@@ -37,6 +37,7 @@ enum WeChatJournalSource {
     }
 
     static var currentSourceLabel: String {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return "本机随手记" }
         if exportIsPreferred { return customFolderURL?.lastPathComponent ?? "所选来源文件夹不可用" }
         if WeChatJournalDatabaseSettings.hasSelectedSource { return "所选微信数据库" }
         let home = FileManager.default.homeDirectoryForCurrentUser
@@ -83,9 +84,10 @@ enum WeChatJournalSource {
     }
 
     static func load(day: Date) async throws -> WeChatJournalSourceDay {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw JournalSourceError("当前日记仅使用本机随手记内容。") }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let live = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/WeChatJournal/live", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/WeChatJournal/live", isDirectory: true)
         let worker = Task.detached(priority: .utility) {
             if exportIsPreferred {
                 guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「微信来源」中重新选择。") }

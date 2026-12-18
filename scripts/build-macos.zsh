@@ -3,7 +3,15 @@ set -euo pipefail
 
 project_dir=${0:A:h:h}
 output_dir=${1:-"$project_dir/build"}
-if [[ -z "${NEVEN_RELEASE_ACTIVE:-}" && "$(git -C "$project_dir" config --local --bool --get neven.autoPublish 2>/dev/null || true)" == true ]]; then
+# Separate development profile for exercising the app without personal services.
+# Its output is never promoted over the installed personal application.
+profile=${2:-personal}
+case "$profile" in
+    personal) profile_flags=() ;;
+    --standalone) profile_flags=(-D NEVEN_STANDALONE) ;;
+    *) print -u2 "Unknown build profile"; exit 2 ;;
+esac
+if [[ "$profile" == personal && -z "${NEVEN_RELEASE_ACTIVE:-}" && "$(git -C "$project_dir" config --local --bool --get neven.autoPublish 2>/dev/null || true)" == true ]]; then
     exec python3 "$project_dir/scripts/release.py" prepare-mac "$output_dir"
 fi
 mkdir -p "$output_dir"
@@ -11,10 +19,18 @@ output_dir=${output_dir:A}
 
 info_plist="$project_dir/macOS/Info.plist"
 display_name=$(plutil -extract CFBundleDisplayName raw "$info_plist")
+if [[ "$profile" == --standalone ]]; then
+    display_name="Neven Standalone"
+    [[ ! -e "$output_dir/$display_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
+fi
 app="$output_dir/$display_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCache"
 cp "$info_plist" "$app/Contents/Info.plist"
-if [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
+if [[ "$profile" == --standalone ]]; then
+    plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "$display_name" "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "$display_name" "$app/Contents/Info.plist"
+elif [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
     preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
     plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"
     plutil -insert SuishouFeishuInboxEnabledAt -string "$preset_start" "$app/Contents/Info.plist"
@@ -38,13 +54,13 @@ cp "$project_dir"/macOS/ContextFlow/*.icns "$app/Contents/Resources/ContextFlow/
 sdk_path=$(xcrun --sdk macosx --show-sdk-path)
 zstd_flags=()
 for library in /opt/homebrew/lib/libzstd.a /usr/local/lib/libzstd.a; do
-    if [[ -f "$library" ]] && lipo "$library" -verify_arch "$(uname -m)" 2>/dev/null; then
+    if [[ "$profile" == personal && -f "$library" ]] && lipo "$library" -verify_arch "$(uname -m)" 2>/dev/null; then
         zstd_flags=(-D WECHAT_ZSTD "$library")
         break
     fi
 done
 xcrun --sdk macosx swiftc \
-    "${zstd_flags[@]}" \
+    "${profile_flags[@]}" "${zstd_flags[@]}" \
     -I "$project_dir/Sources/FlomoArchive" \
     -swift-version 5 \
     -parse-as-library \
@@ -57,11 +73,13 @@ xcrun --sdk macosx swiftc \
     "$project_dir"/Sources/macOS/*.swift \
     -o "$app/Contents/MacOS/SuishouInbox"
 
-zsh "$project_dir/scripts/build-journal-sqlcipher.zsh" "$app" "$output_dir"
-xcrun --sdk macosx swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
-    -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
-    "$project_dir/Sources/JournalDailyOpen/main.swift" -o "$app/Contents/Helpers/journal-daily-open"
-codesign --force --sign - "$app/Contents/Helpers/journal-daily-open"
+if [[ "$profile" == personal ]]; then
+    zsh "$project_dir/scripts/build-journal-sqlcipher.zsh" "$app" "$output_dir"
+    xcrun --sdk macosx swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
+        -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
+        "$project_dir/Sources/JournalDailyOpen/main.swift" -o "$app/Contents/Helpers/journal-daily-open"
+    codesign --force --sign - "$app/Contents/Helpers/journal-daily-open"
+fi
 codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 print -r -- "$app"

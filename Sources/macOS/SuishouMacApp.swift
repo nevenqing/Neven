@@ -27,8 +27,17 @@ struct SuishouMacApp: App {
 
     init() {
         let store = CaptureStore()
-        let shelf = ClipboardShelfController(store: ClipboardStore(), inbox: store)
+        let history = store.localDirectory.appendingPathComponent("Clipboard/history.json")
+        let shelf = ClipboardShelfController(store: ClipboardStore(storageURL: history), inbox: store)
         let classifications = InboxClassificationStore(directory: store.localDirectory)
+        if !WorkspaceConfiguration.current.localJournalSourcesEnabled {
+            JournalDocumentStore.shared.localRecords = { [weak store] in store?.readableRecords }
+            JournalDocumentStore.shared.localSection = { [weak classifications] record in
+                guard let classifications, let topic = classifications.topicID(for: record) else { return nil }
+                let title = classifications.title(in: record.category, selection: topic)
+                return JournalSection.allCases.first { title.hasSuffix($0.rawValue) }
+            }
+        }
         classifications.separateImportedTaskHistory(records: store.records)
         store.recurringTaskTopic = { [weak classifications] task in classifications?.topicID(for: task) }
         let capture = QuickCaptureController(store: store, classifications: classifications)
@@ -105,7 +114,7 @@ struct SuishouMacApp: App {
                     quickCapture.registerShortcut(NativeShortcutAction.quick.saved)
                     clipboardShelf.start(shortcut: NativeShortcutAction.clipboard.saved)
                     selectionCapture.start()
-                    feishuInbox.start()
+                    if WorkspaceConfiguration.current.allowsPersonalConnections { feishuInbox.start() }
                     store.removeExpiredSnapshotsIfNeeded()
                     if let batch = classifications.latestIdeaSort, batch.pendingAudio == true {
                         if store.applyIdeaSortAudio(batch.audio) {
@@ -141,15 +150,22 @@ struct SuishouMacApp: App {
                 Form {
                     Toggle("跟随系统外观", isOn: $followsSystemAppearance)
                         .onChange(of: followsSystemAppearance) { _, follow in setAppearance(follow) }
+                    ClipboardHistorySettings(store: clipboardShelf.clipboardStore)
                 }
                 .formStyle(.grouped)
                 .tabItem { Label("通用", systemImage: "gearshape") }
                 CaptureSyncSettings(sync: folderSync)
                     .tabItem { Label("同步", systemImage: "icloud") }
-                FeishuSettingsView(inbox: feishuInbox)
-                    .tabItem { Label("飞书", systemImage: "bubble.left.and.bubble.right") }
-                JournalConnectionSettings()
-                    .tabItem { NevenModule.diary.label("日记", size: 16) }
+                if WorkspaceConfiguration.current.allowsPersonalConnections {
+                    WorkspaceConnectionSettings()
+                        .tabItem { Label("AI 与连接", systemImage: "sparkles") }
+                    FeishuSettingsView(inbox: feishuInbox)
+                        .tabItem { Label("飞书", systemImage: "bubble.left.and.bubble.right") }
+                }
+                if WorkspaceConfiguration.current.localJournalSourcesEnabled {
+                    JournalConnectionSettings()
+                        .tabItem { NevenModule.diary.label("日记", size: 16) }
+                }
                 NativeShortcutSettingsView(quick: quickCapture, clipboard: clipboardShelf, selection: selectionCapture)
                     .tabItem { Label("快捷键", systemImage: "keyboard") }
             }

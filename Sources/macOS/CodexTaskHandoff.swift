@@ -6,6 +6,7 @@ import UniformTypeIdentifiers
 /// Bindings are local to this Mac. A time filter (e.g. 今天) is never a routing key.
 struct CodexTaskRequest: Identifiable {
     let id = UUID()
+    let connectionID: UUID
     let record: Capture
     let topic: String?
     let categoryName: String
@@ -80,27 +81,48 @@ struct CodexTaskRequest: Identifiable {
 final class CodexTaskHandoff: ObservableObject {
     @Published var request: CodexTaskRequest?
     @Published var errorMessage: String?
-    @Published private(set) var receipts: [UUID: CodexTaskReceipt]
-    private var destinations: [String: CodexDestination]
+    @Published private var history: [UUID: CodexTaskReceipt] = [:]
+    @Published private(set) var client: CodexTaskExecutor?
+    private var destinations: [String: CodexDestination] = [:]
+    private var historyLoaded = false
+    private var connectionID = UUID()
     private let destinationsKey = "tasks.codex.destinations.v1"
     private let receiptsKey = "tasks.codex.receipts.v1"
     private let defaults: UserDefaults
-    let client: CodexTaskClient
+    private let preferredClient: CodexTaskExecutor?
+    var isEnabled: Bool { client != nil }
+    var receipts: [UUID: CodexTaskReceipt] { isEnabled ? history : [:] }
     private let openURL: (URL) -> Bool
     private var inFlight: Set<UUID> = []
+    private var submissions: [UUID: Task<CodexTaskReceipt, Error>] = [:]
 
-    init(defaults: UserDefaults = .standard, client: CodexTaskClient = CodexTaskClient(),
+    init(defaults: UserDefaults = .standard, client: CodexTaskExecutor? = CodexTaskClient.configured(),
          openURL: @escaping (URL) -> Bool = { NSWorkspace.shared.open($0) }) {
         self.defaults = defaults
-        self.client = client
+        preferredClient = client
         self.openURL = openURL
+        setEnabled(client != nil)
+    }
+
+    func setEnabled(_ enabled: Bool) {
+        let connect = enabled && WorkspaceConfiguration.current.allowsPersonalConnections
+        guard connect != isEnabled else { return }
+        connectionID = UUID()
+        request = nil
+        errorMessage = nil
+        if !connect { for submission in submissions.values { submission.cancel() } }
+        client = connect ? (preferredClient ?? CodexTaskClient()) : nil
+        // History stays private when disconnected. Keep it in memory for late
+        // acknowledgements and never reload a still-pending send as a failure.
+        guard connect, !historyLoaded else { return }
+        historyLoaded = true
         destinations = defaults.data(forKey: destinationsKey).flatMap {
             try? JSONDecoder().decode([String: CodexDestination].self, from: $0)
         } ?? [:]
         let saved = defaults.data(forKey: receiptsKey).flatMap {
             try? JSONDecoder().decode([UUID: CodexTaskReceipt].self, from: $0)
         } ?? [:]
-        receipts = saved.mapValues(\.restored)
+        history = saved.mapValues(\.restored)
     }
 
     private func topic(of record: Capture, in classifications: InboxClassificationStore) -> String? {
@@ -108,11 +130,11 @@ final class CodexTaskHandoff: ObservableObject {
     }
 
     func preview(_ record: Capture, classifications: InboxClassificationStore) -> CodexTaskRequest? {
-        guard record.category == .task, !record.completed, record.archivedTaskStatus == nil,
+        guard isEnabled, record.category == .task, !record.completed, record.archivedTaskStatus == nil,
               request == nil, !inFlight.contains(record.id) else { return nil }
         let topic = topic(of: record, in: classifications)
         let name = topic.map { classifications.title(in: .task, selection: $0) } ?? "未分类"
-        return CodexTaskRequest(record: record, topic: topic, categoryName: name,
+        return CodexTaskRequest(connectionID: connectionID, record: record, topic: topic, categoryName: name,
                                 prior: topic.flatMap { destinations[$0] }, existing: receipts[record.id])
     }
 
@@ -126,7 +148,8 @@ final class CodexTaskHandoff: ObservableObject {
     @discardableResult
     func drop(_ expected: CodexTaskRequest, into destination: CodexDestination? = nil,
               store: CaptureStore, classifications: InboxClassificationStore) -> Bool {
-        guard let fresh = store.records.first(where: { $0.id == expected.record.id }),
+        guard expected.connectionID == connectionID,
+              let fresh = store.records.first(where: { $0.id == expected.record.id }),
               var action = preview(fresh, classifications: classifications) else { return false }
         action.isDrop = true
         action.droppedDestination = destination
@@ -160,7 +183,7 @@ final class CodexTaskHandoff: ObservableObject {
 
     func confirm(_ action: CodexTaskRequest, store: CaptureStore, classifications: InboxClassificationStore,
                  destination: CodexDestination, files: Set<Int>, remember: Bool) {
-        guard request?.id == action.id else { return }
+        guard isEnabled, request?.id == action.id else { return }
         request = nil
         guard let fresh = store.records.first(where: { $0.id == action.record.id }), fresh == action.record,
               let current = preview(fresh, classifications: classifications),
@@ -173,13 +196,14 @@ final class CodexTaskHandoff: ObservableObject {
     }
 
     func forget(_ action: CodexTaskRequest) {
-        guard let topic = action.topic else { return }
+        guard isEnabled, action.connectionID == connectionID, let topic = action.topic else { return }
         destinations.removeValue(forKey: topic)
         defaults.set(try? JSONEncoder().encode(destinations), forKey: destinationsKey)
         request = nil
     }
 
     func reveal(_ receipt: CodexTaskReceipt) {
+        guard isEnabled else { return }
         guard let url = receipt.destination.threadURL, openURL(url) else {
             errorMessage = CodexTransferError.cannotOpen.localizedDescription
             return
@@ -188,31 +212,40 @@ final class CodexTaskHandoff: ObservableObject {
 
     private func saveReceipts() {
         // Retain routing and IDs only. Never store another copy of the task or prompt.
-        defaults.set(try? JSONEncoder().encode(receipts), forKey: receiptsKey)
+        defaults.set(try? JSONEncoder().encode(history), forKey: receiptsKey)
     }
 
     private func submit(_ action: CodexTaskRequest, destination: CodexDestination, files: Set<Int>, remember: Bool) {
         let id = action.record.id
-        guard inFlight.insert(id).inserted else { return }
+        guard let client, action.connectionID == connectionID, inFlight.insert(id).inserted else { return }
         let receipt = CodexTaskReceipt(destination: destination)
         if destination.threadID != nil {
-            receipts[id] = receipt
+            history[id] = receipt
             saveReceipts()
         }
         Task {
-            defer { inFlight.remove(id) }
+            defer {
+                submissions.removeValue(forKey: id)
+                inFlight.remove(id)
+            }
             do {
+                guard action.connectionID == connectionID else { throw CancellationError() }
                 let prompt = try await Task.detached(priority: .userInitiated) {
                     try action.prompt(including: files)
                 }.value
+                guard action.connectionID == connectionID else { throw CancellationError() }
                 if destination.threadID == nil {
                     guard openURL(try destination.draftURL(prompt)) else { throw CodexTransferError.cannotOpen }
                 } else {
-                    let queued = try await Task.detached(priority: .userInitiated) { [client] in
-                        try client.submit(receipt, prompt: prompt)
-                    }.value
-                    receipts[id] = queued
+                    let submission = Task.detached(priority: .userInitiated) { [client] in
+                        try Task.checkCancellation()
+                        return try client.submit(receipt, prompt: prompt)
+                    }
+                    submissions[id] = submission
+                    let queued = try await submission.value
+                    history[id] = queued
                     saveReceipts()
+                    guard action.connectionID == connectionID else { return }
                     // Without a running shared server, opening the exact thread
                     // gives the desktop client a chance to consume its local queue.
                     if queued.needsOpen { reveal(queued) }
@@ -221,33 +254,41 @@ final class CodexTaskHandoff: ObservableObject {
                     destinations[topic] = destination
                     defaults.set(try? JSONEncoder().encode(destinations), forKey: destinationsKey)
                 }
+            } catch is CancellationError {
+                if destination.threadID != nil {
+                    history[id] = action.existing
+                    saveReceipts()
+                }
             } catch {
                 if case CodexTransferError.uncertain = error {
                     var unknown = receipt
                     unknown.phase = .uncertain
-                    receipts[id] = unknown
+                    history[id] = unknown
                 } else if destination.threadID != nil {
                     // Only a confirmed refusal is retryable. Preserve the previous
                     // thread when a deliberate second submission fails.
                     var failed = receipt
                     failed.phase = .failed
-                    receipts[id] = action.existing ?? failed
+                    history[id] = action.existing ?? failed
                 }
                 saveReceipts()
+                guard action.connectionID == connectionID else { return }
                 errorMessage = (error as? CodexTransferError)?.localizedDescription ?? "未能交给 Codex，请检查附件与本机应用。"
             }
         }
     }
 
     func refresh(only ids: Set<UUID>? = nil) async {
+        guard let client else { return }
+        let connection = connectionID
         let pending = receipts.filter { $0.value.phase.pending && (ids?.contains($0.key) ?? true) }
         guard !pending.isEmpty,
               let updates = try? await Task.detached(priority: .utility, operation: { [client] in
                   try client.check(pending)
-              }).value, !Task.isCancelled else { return }
-        var latest = receipts
+              }).value, !Task.isCancelled, connection == connectionID else { return }
+        var latest = history
         for (id, receipt) in updates where latest[id] == pending[id] { latest[id] = receipt }
-        if receipts != latest { receipts = latest; saveReceipts() }
+        if history != latest { history = latest; saveReceipts() }
     }
 }
 
@@ -338,9 +379,11 @@ private struct CodexTaskPresentation: ViewModifier {
                 Color.clear.frame(width: 42, height: 42)
                     .allowsHitTesting(false)
                     .popover(item: $handoff.request, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { request in
-                        CodexDestinationSheet(request: request, client: handoff.client, forget: { handoff.forget(request) }) {
-                            handoff.confirm(request, store: store, classifications: classifications,
-                                            destination: $0, files: $1, remember: $2)
+                        if let client = handoff.client {
+                            CodexDestinationSheet(request: request, client: client, forget: { handoff.forget(request) }) {
+                                handoff.confirm(request, store: store, classifications: classifications,
+                                                destination: $0, files: $1, remember: $2)
+                            }
                         }
                     }
                     .padding(.trailing, 14).padding(.bottom, bottomInset)

@@ -10,8 +10,15 @@ cat > "$work/offline-cli" <<'SH'
 exec /usr/bin/python3 -B "${0:A:h}/CodexTaskProtocol.py" "$@"
 SH
 chmod 700 "$work/offline-cli"
-xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 2 \
+flags=()
+if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
+# Exercise the actual handoff without the SwiftUI presentation or AI generation providers.
+sed '/^struct CodexTaskStatusLine:/,$d' Sources/macOS/CodexTaskHandoff.swift > "$work/CodexTaskHandoff.swift"
+xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 2 \
     -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$work/ModuleCache" \
-    Sources/macOS/{WorkspaceCodex,CodexTaskClient}.swift Tests/CodexTaskClientTests.swift \
+    Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenActionIcon}.swift \
+    Sources/macOS/{IdeaSortPlan,InboxClassificationStore,InboxRecordDrag,RecordContextMenu}.swift \
+    Sources/macOS/{WorkspaceConfiguration,WorkspaceTaskExecutor,CodexCLI,CodexTaskClient}.swift \
+    "$work/CodexTaskHandoff.swift" Tests/CodexTaskClientTests.swift \
     -o "$work/check"
 "$work/check" "${work:A}"

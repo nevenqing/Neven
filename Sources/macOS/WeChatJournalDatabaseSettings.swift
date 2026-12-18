@@ -155,6 +155,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
     }
 
     private nonisolated static func load() throws -> WeChatJournalDatabaseGrant? {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return nil }
         var query = self.query
         query[kSecReturnData as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -190,6 +191,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
     }
 
     nonisolated static var hasSelectedSource: Bool {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return false }
         var query = self.query
         query[kSecReturnAttributes as String] = true
         query[kSecMatchLimit as String] = kSecMatchLimitOne
@@ -221,6 +223,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
     }
 
     @discardableResult func chooseSource() -> Bool {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return false }
         status = ""
         let panel = NSOpenPanel()
         panel.canChooseDirectories = true
@@ -295,6 +298,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
     }
 
     @discardableResult func forgetSource() -> Bool {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return false }
         status = ""
         let previousRoots = Self.cacheRootsOfSelection()
         let code = SecItemDelete(Self.query as CFDictionary)

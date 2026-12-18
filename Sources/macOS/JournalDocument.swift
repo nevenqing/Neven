@@ -2,6 +2,24 @@ import Combine
 import CryptoKit
 import Foundation
 
+/// Distinguish a missing export from analysis that can be retried using the
+/// same evidence. Never store a raw transcript or model error on the timeline.
+enum JournalSourceResult: Sendable {
+    case ready, needsSource, needsAnalysis, needsSave
+
+    var stage: CaptureBrowseCatalog.DiaryStatus.PendingStage? {
+        switch self {
+        case .ready, .needsSource: nil
+        case .needsAnalysis: .analysis
+        case .needsSave: .save
+        }
+    }
+}
+
+struct JournalAnalysisFailure: LocalizedError {
+    var errorDescription: String? { "资料已读取，AI 整理待重试。" }
+}
+
 private func journalSentence(text: String, title: String) -> String {
     text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? title : text
 }
@@ -317,7 +335,7 @@ enum JournalInput {
         let value = DateFormatter()
         value.locale = Locale(identifier: "en_US_POSIX")
         value.calendar = Calendar(identifier: .gregorian)
-        value.timeZone = TimeZone(identifier: "Asia/Shanghai")
+        value.timeZone = DiaryBrowser.calendar.timeZone
         value.dateFormat = "yyyy-MM-dd"
         return value
     }()
@@ -328,15 +346,23 @@ final class JournalDocumentStore: ObservableObject {
     static let shared = JournalDocumentStore()
     @Published private(set) var days: [String: JournalDay] = [:]
     @Published private(set) var unsavedDays: Set<String> = []
+    var localRecords: (() -> [Capture]?)?
+    var localSection: ((Capture) -> JournalSection?)?
     private let directory: URL
     private var unreadableDays: Set<String> = []
+    struct FeishuPipeline {
+        var document: (URL) async throws -> String = FeishuAccountChatClient.journalMarkdown
+        var verify: ([JournalItem], String) async throws -> FeishuJournalVerification.Check = FeishuJournalVerification.check
+    }
     typealias FeishuReader = (String) async throws -> (rows: [FeishuDailySource.Row], coverage: String)
     private let readFeishu: FeishuReader
+    private let feishu: FeishuPipeline
 
-    init(directory: URL? = nil, readFeishu: @escaping FeishuReader = FeishuDailySource.read) {
+    init(directory: URL? = nil, feishu: FeishuPipeline = .init(), readFeishu: @escaping FeishuReader = FeishuDailySource.read) {
+        self.feishu = feishu
         self.readFeishu = readFeishu
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/JournalPages", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/JournalPages", isDirectory: true)
         for file in (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)) ?? [] {
             let day = file.deletingPathExtension().lastPathComponent
             guard file.pathExtension == "json", JournalInput.validDay(day) else { continue }
@@ -353,10 +379,19 @@ final class JournalDocumentStore: ObservableObject {
 
     @discardableResult
     func recordRun(day: String, wechat: Bool, feishu: Bool, latest: Date?) -> Bool {
+        recordRun(day: day, wechat: wechat ? .ready : .needsSource,
+                  feishu: feishu ? .ready : .needsSource, latest: latest)
+    }
+
+    @discardableResult
+    func recordRun(day: String, wechat: JournalSourceResult, feishu: JournalSourceResult,
+                   latest: Date?, localReady: Bool = true) -> Bool {
         guard JournalInput.validDay(day), !unreadableDays.contains(day) else { return false }
         update(day) {
-            $0.generation = .init(waitingForWeChat: !wechat, waitingForFeishu: !feishu,
-                                  latestWeChatDay: wechat ? nil : latest.map { WeChatJournalStore.dayKey(for: $0) })
+            $0.generation = .init(waitingForWeChat: wechat != .ready, waitingForFeishu: feishu != .ready,
+                                  latestWeChatDay: wechat == .needsSource ? latest.map { WeChatJournalStore.dayKey(for: $0) } : nil,
+                                  wechatStage: wechat.stage, feishuStage: feishu.stage,
+                                  waitingForLocal: localReady ? nil : true)
         }
         if unsavedDays.contains(day) { save(day) }
         return !unsavedDays.contains(day)
@@ -373,12 +408,10 @@ final class JournalDocumentStore: ObservableObject {
         try Task.checkCancellation()
         guard fetchingDays.insert(day).inserted else { throw IdeaSortFailure("当天飞书记录正在读取。") }
         defer { fetchingDays.remove(day) }
-        do {
-            try await loadFeishu(day: day, document: document)
-            if days[day]?.generation?.waitingForFeishu == true {
-                update(day) { $0.generation?.waitingForFeishu = false }
-            }
-        } catch is CancellationError { throw CancellationError() }
+        // Completion for both channels is recorded together by the scheduler.
+        do { try await loadFeishu(day: day, document: document) }
+        catch is CancellationError { throw CancellationError() }
+        catch let error as JournalAnalysisFailure { throw error }
         catch {
             try Task.checkCancellation()
             if !unsavedDays.contains(day) {
@@ -392,17 +425,21 @@ final class JournalDocumentStore: ObservableObject {
         // Keep one source per day so a delayed document cannot duplicate a direct import.
         // A zero-row fallback must not permanently mask a later daily document.
         if let document, days[day]?.directFeishuKeys?.isEmpty != false {
+            let parsed: (items: [JournalItem], coverage: String)?
             do {
-                let markdown = try await FeishuAccountChatClient.journalMarkdown(at: document)
+                let markdown = try await feishu.document(document)
                 try Task.checkCancellation()
-                let parsed = try JournalInput.feishu(markdown, day: day, document: document)
-                if !parsed.items.isEmpty {
-                    try await verifyDocument(parsed.items, coverage: parsed.coverage, day: day, document: document)
-                    return
-                }
+                parsed = try JournalInput.feishu(markdown, day: day, document: document)
             } catch is CancellationError { throw CancellationError() }
             catch {
                 if unsavedDays.contains(day) || days[day]?.feishuRevision != nil { throw error }
+                parsed = nil
+            }
+            // Only a missing document can fall back to direct messages. Once a
+            // document exists, a verification or storage failure must retry it.
+            if let parsed, !parsed.items.isEmpty {
+                try await verifyDocument(parsed.items, coverage: parsed.coverage, day: day, document: document)
+                return
             }
         }
         try Task.checkCancellation()
@@ -413,9 +450,16 @@ final class JournalDocumentStore: ObservableObject {
         let links = Set(existing.flatMap { $0.evidence }.flatMap { $0.links }.map { $0.url.absoluteString })
         let seen = previous.directFeishuKeys ?? []
         let fresh = source.rows.filter { !seen.contains($0.key) && !links.contains($0.key) }
-        let facts = try await FeishuDailySource.summarize(fresh, existing: existing.filter {
-            $0.evidence.contains { $0.source == .feishu }
-        }.map(\.sentence))
+        let facts: [JournalItem]
+        if fresh.isEmpty { facts = [] }
+        else {
+            do {
+                facts = try await FeishuDailySource.summarize(fresh, existing: existing.filter {
+                    $0.evidence.contains { $0.source == .feishu }
+                }.map(\.sentence))
+            } catch is CancellationError { throw CancellationError() }
+            catch { throw JournalAnalysisFailure() }
+        }
         try Task.checkCancellation()
         update(day) {
             $0.incorporate(facts, verifiedFeishu: true)
@@ -433,11 +477,12 @@ final class JournalDocumentStore: ObservableObject {
         }
         let revision = SHA256.hash(data: Data(fingerprint.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
         if days[day]?.feishuRevision == revision, days[day]?.coverage["飞书"]?.hasPrefix("读取未完成") != true, !unsavedDays.contains(day) { return }
-        let checked = try await FeishuJournalVerification.check(parsed.items, day: day)
+        let checked = try await feishu.verify(parsed.items, day)
         try Task.checkCancellation()
         try saveFeishu(checked.items, coverage: parsed.coverage, day: day, verified: true,
-                       revision: checked.needsRetry ? nil : revision)
-        if checked.needsRetry { throw IdeaSortFailure("部分飞书原始记录暂未核验，将在下次重试。") }
+                       revision: checked.needsSource || checked.needsAnalysis ? nil : revision)
+        if checked.needsAnalysis { throw JournalAnalysisFailure() }
+        if checked.needsSource { throw IdeaSortFailure("部分飞书原始记录暂未核验，将在下次重试。") }
     }
 
     private func saveFeishu(_ items: [JournalItem], coverage: String, day: String,
@@ -493,7 +538,7 @@ final class JournalDocumentStore: ObservableObject {
         return true
     }
 
-    private func update(_ day: String, _ change: (inout JournalDay) -> Void) {
+    func update(_ day: String, _ change: (inout JournalDay) -> Void) {
         var page = days[day] ?? JournalDay()
         change(&page)
         guard page != days[day] else { return }
@@ -520,6 +565,7 @@ final class JournalDocumentStore: ObservableObject {
 
 extension FeishuAccountChatClient {
     static func journalMarkdown(at document: URL) async throws -> String {
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机随手记内容。") }
         struct Response: Decodable {
             struct Payload: Decodable {
                 struct Document: Decodable { let content: String }

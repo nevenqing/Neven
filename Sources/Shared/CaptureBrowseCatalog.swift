@@ -192,22 +192,38 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
     }
     // Separate from diary lines: never count a source delay as a personal event.
     struct DiaryStatus: Codable, Equatable, Sendable {
+        // Existing clients still see an outstanding channel. Newer clients can
+        // explain the reason without putting provider diagnostics into iCloud.
+        enum PendingStage: String, Codable, Sendable { case analysis, save }
         var waitingForWeChat: Bool
         var waitingForFeishu: Bool
         var latestWeChatDay: String?
-        var incomplete: Bool { waitingForWeChat || waitingForFeishu }
+        var wechatStage: PendingStage? = nil
+        var feishuStage: PendingStage? = nil
+        var waitingForLocal: Bool? = nil
+        var incomplete: Bool { waitingForWeChat || waitingForFeishu || waitingForLocal == true }
 
         var label: String {
+            if waitingForLocal == true { return "本机日记待生成" }
+            func reason(_ stage: PendingStage?) -> String {
+                switch stage {
+                case .analysis: "待 AI 整理"
+                case .save: "待保存"
+                case nil: "待补全"
+                }
+            }
             switch (waitingForWeChat, waitingForFeishu) {
-            case (true, true): "微信和飞书待补全"
-            case (true, false): "微信待补全"
-            case (false, true): "飞书待补全"
-            case (false, false): "已核对，暂无可整理的记录"
+            case (true, true):
+                if wechatStage == feishuStage { return "微信和飞书" + reason(wechatStage) }
+                return "微信" + reason(wechatStage) + " · 飞书" + reason(feishuStage)
+            case (true, false): return "微信" + reason(wechatStage)
+            case (false, true): return "飞书" + reason(feishuStage)
+            case (false, false): return "已核对，暂无可整理的记录"
             }
         }
 
         var detail: String {
-            guard waitingForWeChat, let latestWeChatDay else { return label }
+            guard waitingForWeChat, wechatStage == nil, let latestWeChatDay else { return label }
             return label + " · 微信记录截至 " + latestWeChatDay
         }
     }

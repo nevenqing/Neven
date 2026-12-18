@@ -58,7 +58,8 @@ final class FeishuInbox: ObservableObject {
         lastCheckedAt = preferences.object(forKey: Self.checkedKey) as? Date
         lastCapturedAt = preferences.object(forKey: Self.capturedKey) as? Date
         self.mediaDirectory = mediaDirectory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/Imports/Feishu", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/Imports/Feishu", isDirectory: true)
+        guard WorkspaceConfiguration.current.allowsPersonalConnections else { return }
         retryObserver = NotificationCenter.default.addObserver(forName: Self.retryNotification, object: nil, queue: .main) { [weak self] event in
             guard let messageID = event.userInfo?["messageID"] as? String,
                   let key = event.userInfo?["key"] as? String else { return }
@@ -84,6 +85,7 @@ final class FeishuInbox: ObservableObject {
     }
 
     func configure(appID: String, secret: String, chatID: String, identity: FeishuIdentity = .bot) throws {
+        guard WorkspaceConfiguration.current.allowsPersonalConnections else { throw FeishuFailure.configuration }
         let appID = identity == .bot ? appID.trimmingCharacters(in: .whitespacesAndNewlines) : ""
         let chatID = chatID.trimmingCharacters(in: .whitespacesAndNewlines)
         guard Self.validChatID(chatID) else {
@@ -145,7 +147,7 @@ final class FeishuInbox: ObservableObject {
     }
 
     func start() {
-        guard syncTask == nil, let configuration else { return }
+        guard WorkspaceConfiguration.current.allowsPersonalConnections, syncTask == nil, let configuration else { return }
         let client: any FeishuHistorySource
         switch configuration.resolvedIdentity {
         case .account:

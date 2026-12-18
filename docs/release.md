@@ -38,3 +38,9 @@
 使用 Python 3.9 及以上版本、Git 和已签名的 Xcode 环境。远端为 `https://github.com/nevenqing/Neven.git`，使用已登录且有推送权限的 GitHub 账号和 GitHub noreply 提交邮箱。用 `git config --local neven.autoPublish true` 启用旧版 Mac 脚本的发布联动。旧入口会在编译时记录源码树和安装包摘要，在本地应用启动验证通过后调用统一发布流程。单独编译不会触发推送。
 
 流程本身的离线测试可用 `python3 -B -m unittest discover -s Tests -p 'test_release*.py'` 执行。测试使用临时 Git 仓库和模拟设备响应。
+
+## 验证独立配置
+
+日常发布仍使用个人配置。独立配置用于在无本机账号、无聊天导出、无 Codex 的场景中测试。使用全新临时目录运行 `zsh scripts/build-macos.zsh "$out" --standalone`，输出的应用使用独立的 bundle ID 和数据目录，不注册个人版日记代理，不包含日记数据库和后台启动辅助程序。此构建只供测试，不进入安装或正式构建轮换。
+
+修改接入层时运行 `zsh scripts/test-workspace-intelligence.zsh`，同时核对两种配置的内容提供方、权限及剪贴板行为。运行 `zsh scripts/test-diary-flow.zsh` 和 `zsh scripts/test-codex-tasks.zsh`，再分别附加 `--standalone` 验证断开外部连接后的行为。测试使用隔离的替代服务，不向真实对话发送任务。

@@ -105,7 +105,7 @@ enum RecordAttachmentPicker {
             guard let support = manager.urls(for: .applicationSupportDirectory, in: .userDomainMask).first else {
                 throw ImportError.storageUnavailable
             }
-            attachments = support.appendingPathComponent("SuishouInbox/Attachments", isDirectory: true)
+            attachments = support.appendingPathComponent("\(NevenStorage.folder)/Attachments", isDirectory: true)
         }
 
         let identifier = UUID().uuidString

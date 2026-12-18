@@ -28,7 +28,7 @@ enum WeChatJournalLocalDatabase {
     private static let manager = FileManager.default
     private static var appCache: URL {
         manager.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/WeChatJournal/DatabaseCache", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/WeChatJournal/DatabaseCache", isDirectory: true)
     }
 
     private static func area(for root: URL, in cache: URL) -> URL {

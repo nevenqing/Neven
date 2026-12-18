@@ -131,14 +131,14 @@ private extension String {
 final class ClipboardStore: ObservableObject {
     @Published private(set) var entries: [ClipboardEntry] = []
     @Published private(set) var collections: [ClipboardCollection] = []
-    @Published private(set) var isRecording = true
+    @Published private(set) var isRecording: Bool
     @Published private(set) var errorMessage: String?
     @Published private(set) var undoEntryCount = 0
 
     private struct Archive: Codable {
         var entries: [ClipboardEntry] = []
         var collections: [ClipboardCollection] = []
-        var isRecording = true
+        var isRecording: Bool
         var removedEntries: [ClipboardEntry]?
 
         private enum LegacyEntryKey: String, CodingKey { case isFavorite }
@@ -179,29 +179,34 @@ final class ClipboardStore: ObservableObject {
 
     private let storageURL: URL
     private var imagesDirectory: URL { storageURL.appendingPathExtension("images") }
-    private let pasteboard: NSPasteboard
+    private lazy var pasteboard = NSPasteboard.general
     private let sourceApplication: () -> NSRunningApplication?
-    private var archive = Archive()
+    private var archive: Archive
     private var canWrite = true
+    private var started = false
     private var lastChangeCount: Int?
     private var pollingTask: Task<Void, Never>?
 
     init(
-        storageURL: URL? = nil,
+        storageURL: URL,
         pasteboard: NSPasteboard? = nil,
+        recordByDefault: Bool = WorkspaceConfiguration.current.clipboardCaptureByDefault,
         sourceApplication: @escaping () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
     ) {
-        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-        self.storageURL = storageURL ?? support.appendingPathComponent("SuishouInbox/Clipboard/history.json")
-        self.pasteboard = pasteboard ?? .general
+        self.storageURL = storageURL
         self.sourceApplication = sourceApplication
+        // The installation default applies only if no saved preference exists.
+        self.archive = Archive(isRecording: recordByDefault)
+        self.isRecording = recordByDefault
+        if let pasteboard { self.pasteboard = pasteboard }
         load()
     }
 
     var currentChangeCount: Int { pasteboard.changeCount }
 
     func start() {
-        guard pollingTask == nil else { return }
+        started = true
+        guard isRecording, pollingTask == nil else { return }
         lastChangeCount = pasteboard.changeCount
         pollingTask = Task { [weak self] in
             while !Task.isCancelled {
@@ -214,15 +219,32 @@ final class ClipboardStore: ObservableObject {
     }
 
     func toggleRecording() {
-        lastChangeCount = pasteboard.changeCount
+        setRecording(!isRecording)
+    }
+
+    func setRecording(_ enabled: Bool) {
+        guard enabled != isRecording else { return }
         var next = archive
-        next.isRecording.toggle()
-        // Stop reading immediately even if saving the pause state fails.
-        if !next.isRecording { isRecording = false }
-        if !commit(next) && !next.isRecording { archive.isRecording = false }
+        next.isRecording = enabled
+        if enabled {
+            guard commit(next) else { return }
+            // Never pick up a copy made before consent, including while paused.
+            if started { start() } else { lastChangeCount = pasteboard.changeCount }
+        } else {
+            // Stop even when the disk cannot persist the new preference.
+            pollingTask?.cancel()
+            pollingTask = nil
+            lastChangeCount = nil
+            isRecording = false
+            if !commit(next) {
+                archive.isRecording = false
+                errorMessage = "本次已暂停记录，但未能保存设置。下次打开时请检查。"
+            }
+        }
     }
 
     func checkForChanges() {
+        guard isRecording, canWrite else { return }
         let changeCount = pasteboard.changeCount
         guard let previous = lastChangeCount else {
             lastChangeCount = changeCount
@@ -230,8 +252,6 @@ final class ClipboardStore: ObservableObject {
         }
         guard changeCount != previous else { return }
         lastChangeCount = changeCount
-        guard isRecording, canWrite else { return }
-
         let source = sourceApplication()
         let sourceID = source?.bundleIdentifier?.lowercased()
         guard sourceID.map({ !Self.ignoredApplicationIDs.contains($0) }) ?? true else { return }
@@ -290,6 +310,35 @@ final class ClipboardStore: ObservableObject {
 
     func clearHistory() {
         removeEntries(archive.entries.filter { $0.collectionIDs.isEmpty })
+    }
+
+    var hasUngroupedHistory: Bool {
+        entries.contains { $0.collectionIDs.isEmpty } ||
+        archive.removedEntries?.contains { $0.collectionIDs.isEmpty } == true
+    }
+
+    // Permanently clear ungrouped history, including its undo copies. Keep
+    // grouped clips and never delete the files users originally copied.
+    func eraseLocalHistory() async {
+        guard hasUngroupedHistory else { return }
+        let files = (archive.entries + (archive.removedEntries ?? []))
+            .filter { $0.collectionIDs.isEmpty && $0.kind == .image }.map(imageURL(for:))
+        var next = archive
+        next.entries.removeAll { $0.collectionIDs.isEmpty }
+        next.removedEntries?.removeAll { $0.collectionIDs.isEmpty }
+        if next.removedEntries?.isEmpty == true { next.removedEntries = nil }
+        guard commit(next) else { return }
+        if isRecording { lastChangeCount = pasteboard.changeCount }
+        let removed = await Task.detached(priority: .utility) {
+            var success = true
+            for file in files {
+                do { try FileManager.default.removeItem(at: file) }
+                catch let error as CocoaError where error.code == .fileNoSuchFile { continue }
+                catch { success = false }
+            }
+            return success
+        }.value
+        if !removed { errorMessage = "历史记录已清空，部分本机图片副本未能移除。" }
     }
 
     @discardableResult
@@ -423,6 +472,7 @@ final class ClipboardStore: ObservableObject {
 
     @discardableResult
     func register(_ entry: ClipboardEntry) -> Bool {
+        guard isRecording, canWrite else { return false }
         var updated = entry
         var next = archive
         if let imageData = updated.imageData {

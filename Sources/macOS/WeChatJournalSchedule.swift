@@ -4,15 +4,18 @@ import Foundation
 @MainActor
 final class WeChatJournalSchedule: ObservableObject {
     enum Sources: String {
-        case wechat, feishu, both
+        case wechat, feishu, both, local
 
-        var usesWeChat: Bool { self != .feishu }
-        var usesFeishu: Bool { self != .wechat }
+        var usesWeChat: Bool { self == .wechat || self == .both }
+        var usesFeishu: Bool { self == .feishu || self == .both }
     }
 
     static let documentKey = "journal.feishu.document"
-    static let shared = WeChatJournalSchedule(defaults: .standard, store: .shared,
-                                              launchAgent: WeChatJournalLaunchAgent.forCurrentBundle())
+    static let shared = WeChatJournalSchedule(
+        defaults: .standard, store: .shared,
+        launchAgent: WorkspaceConfiguration.current.localJournalSourcesEnabled
+            ? WeChatJournalLaunchAgent.forCurrentBundle() : nil
+    )
 
     private struct Progress: Codable {
         var session: UUID
@@ -23,6 +26,7 @@ final class WeChatJournalSchedule: ObservableObject {
         var nextReviewAt: Date
         var checksSourceCoverage: Bool?
         var feishuChecked: [String: Date]?
+        var wechatChecked: [String: Date]?
     }
 
     @Published private(set) var enabled: Bool
@@ -34,12 +38,12 @@ final class WeChatJournalSchedule: ObservableObject {
     private var registrationRevision = 0
     private let defaults: UserDefaults
     private let store: WeChatJournalStore
-    private let refreshFeishu: @MainActor (String) async -> Bool
+    private let refreshFeishu: @MainActor (String) async -> JournalSourceResult
     private let now: () -> Date
     private let calendar: Calendar
     private let dateParser: DateFormatter
-    private let settingsKey = "journal.wechat.dailySchedule.v1"
-    private static let timeKey = "journal.daily.startMinute"
+    private let settingsKey: String
+    private let timeKey: String
     private static let sourcesKey = "journal.daily.sources"
     private let reviewInterval: TimeInterval = 6 * 60 * 60
     private var progress: Progress?
@@ -49,26 +53,39 @@ final class WeChatJournalSchedule: ObservableObject {
 
     init(defaults: UserDefaults, store: WeChatJournalStore,
          launchAgent: WeChatJournalLaunchAgent? = nil, now: @escaping () -> Date = { .now },
+         localJournalSourcesEnabled: Bool = WorkspaceConfiguration.current.localJournalSourcesEnabled,
          refreshFeishu: (@MainActor (String) async -> Bool)? = nil) {
         self.defaults = defaults
         self.store = store
         self.now = now
-        self.launchAgent = launchAgent
-        self.refreshFeishu = refreshFeishu ?? { day in
-            guard let documents = store.documents, !Task.isCancelled else { return false }
+        // The current launchd label/helper belongs to the personal app only.
+        self.launchAgent = localJournalSourcesEnabled ? launchAgent : nil
+        self.refreshFeishu = { day in
+            if let refreshFeishu { return await refreshFeishu(day) ? .ready : .needsSource }
+            guard let documents = store.documents, !Task.isCancelled else { return .needsSource }
             let value = defaults.string(forKey: Self.documentKey)?.trimmingCharacters(in: .whitespacesAndNewlines) ?? ""
             do {
                 try await documents.refreshFeishu(day: day, document: value.isEmpty ? nil : URL(string: value))
-                return true
-            } catch { return false }
+                return .ready
+            } catch is JournalAnalysisFailure { return .needsAnalysis }
+            catch { return documents.unsavedDays.contains(day) ? .needsSave : .needsSource }
         }
-        let stored = defaults.object(forKey: Self.timeKey) as? Int
+        // A local-only build cannot inherit an enabled connector, consume its
+        // retry backlog or overwrite the personal schedule when the user opts in.
+        settingsKey = localJournalSourcesEnabled ? "journal.wechat.dailySchedule.v1" : "journal.local.dailySchedule.v1"
+        timeKey = localJournalSourcesEnabled ? "journal.daily.startMinute" : "journal.local.startMinute"
+        let stored = defaults.object(forKey: timeKey) as? Int
         minuteOfDay = stored.flatMap { (0..<1440).contains($0) ? $0 : nil } ?? WeChatJournalLaunchAgent.defaultMinuteOfDay
         // Old schedules only accessed Feishu when a document was configured.
-        let hasDocument = defaults.string(forKey: Self.documentKey)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
-        sources = defaults.string(forKey: Self.sourcesKey).flatMap(Sources.init(rawValue:)) ?? (hasDocument ? .both : .wechat)
+        if localJournalSourcesEnabled {
+            let hasDocument = defaults.string(forKey: Self.documentKey)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
+            let saved = defaults.string(forKey: Self.sourcesKey).flatMap(Sources.init(rawValue:))
+            sources = saved.flatMap { $0 == .local ? nil : $0 } ?? (hasDocument ? .both : .wechat)
+        } else {
+            sources = .local
+        }
         var calendar = Calendar(identifier: .gregorian)
-        calendar.timeZone = WeChatJournalStore.timeZone
+        calendar.timeZone = localJournalSourcesEnabled ? WeChatJournalStore.timeZone : .current
         self.calendar = calendar
         let parser = DateFormatter()
         parser.locale = Locale(identifier: "en_US_POSIX")
@@ -78,7 +95,7 @@ final class WeChatJournalSchedule: ObservableObject {
         dateParser = parser
         progress = defaults.data(forKey: settingsKey).flatMap { try? JSONDecoder().decode(Progress.self, from: $0) }
         enabled = progress != nil
-        if enabled && defaults.string(forKey: Self.sourcesKey) == nil {
+        if enabled && sources != .local && defaults.string(forKey: Self.sourcesKey) == nil {
             defaults.set(sources.rawValue, forKey: Self.sourcesKey)
         }
         // Earlier versions advanced past days outside an old snapshot without leaving a retry.
@@ -139,7 +156,7 @@ final class WeChatJournalSchedule: ObservableObject {
     func setStartMinute(_ minute: Int) {
         guard (0..<1440).contains(minute), minuteOfDay != minute else { return }
         minuteOfDay = minute
-        defaults.set(minute, forKey: Self.timeKey)
+        defaults.set(minute, forKey: timeKey)
         if !processingDay {
             worker?.cancel()
             worker = nil
@@ -149,7 +166,7 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     func setSources(_ selection: Sources) {
-        guard sources != selection else { return }
+        guard sources != .local, selection != .local, sources != selection else { return }
         defaults.set(selection.rawValue, forKey: Self.sourcesKey)
         sources = selection
         guard var state = progress else { return }
@@ -159,6 +176,7 @@ final class WeChatJournalSchedule: ObservableObject {
         let yesterday = day(before: calendar.startOfDay(for: current))
         state.session = UUID()
         state.feishuChecked = nil
+        state.wechatChecked = nil
         state.pending = state.pending.mapValues { _ in current }
         if yesterday >= state.firstDay && yesterday < state.nextDay {
             state.pending[yesterday] = current
@@ -173,7 +191,7 @@ final class WeChatJournalSchedule: ObservableObject {
         guard value != enabled else { return }
         enabled = value
         if value {
-            defaults.set(sources.rawValue, forKey: Self.sourcesKey)
+            if sources != .local { defaults.set(sources.rawValue, forKey: Self.sourcesKey) }
             let current = now()
             let yesterday = day(before: calendar.startOfDay(for: current))
             save(Progress(session: UUID(), firstDay: yesterday, nextDay: yesterday, pending: [:],
@@ -197,17 +215,19 @@ final class WeChatJournalSchedule: ObservableObject {
         for key in days {
             guard let date = dateParser.date(from: key), dateParser.string(from: date) == key,
                   state.firstDay <= date, date < today else { continue }
+            state.wechatChecked?.removeValue(forKey: key)
             // Coalesce a burst of scrolling without postponing an already queued refresh.
             if let queued = state.pending[date], queued > current, queued <= current.addingTimeInterval(120) { continue }
             state.pending[date] = current.addingTimeInterval(120)
         }
-        if state.pending != previous { save(state) }
+        if state.pending != previous || state.wechatChecked != progress?.wechatChecked { save(state) }
     }
 
     func exportFolderDidChange() {
         guard sources.usesWeChat, var state = progress else { return }
         state.session = UUID()
         state.feishuChecked = nil
+        state.wechatChecked = nil
         state.nextDay = state.firstDay
         save(state)
     }
@@ -278,24 +298,43 @@ final class WeChatJournalSchedule: ObservableObject {
         processingDay = true
         defer { processingDay = false }
         let key = dateParser.string(from: next)
-        // A delayed export shouldn't cause full Feishu API scans every 15 minutes.
+        // Preserve a completed channel while its sibling is retrying. A dated
+        // export change explicitly invalidates the corresponding WeChat check.
         let selection = sources
-        let checked = state.feishuChecked?[key]
-        let reuseFeishu = selection.usesFeishu && checked.map { current >= $0 && current.timeIntervalSince($0) < reviewInterval } == true
-            && store.documents?.days[key]?.generation?.waitingForFeishu == false
-        // A deselected channel contributes neither data nor a pending/retry flag.
-        async let feishu = selection.usesFeishu && !reuseFeishu ? refreshFeishu(key) : true
-        let wechatReady = selection.usesWeChat ? await store.generate(for: next) : true
-        let latest = selection.usesWeChat ? store.lastSourceDate : nil
-        let feishuReady = await feishu
+        func fresh(_ check: Date?) -> Bool {
+            check.map { current >= $0 && current.timeIntervalSince($0) < reviewInterval } == true
+        }
+        let prior = store.documents?.days[key]?.generation
+        let reuseFeishu = fresh(state.feishuChecked?[key]) && prior?.waitingForFeishu == false
+        let reuseWeChat = fresh(state.wechatChecked?[key]) && prior?.waitingForWeChat == false
+        var localReady = true
+        if selection == .local {
+            do {
+                guard let documents = store.documents else { throw CocoaError(.fileReadUnknown) }
+                try await documents.importLocalTimeline(day: key)
+            } catch { localReady = false }
+        }
+        async let feishu = selection.usesFeishu && !reuseFeishu ? refreshFeishu(key) : JournalSourceResult.ready
+        let wechat = selection.usesWeChat && !reuseWeChat ? await store.generate(for: next, now: current) : .ready
+        let latest = selection.usesWeChat && !reuseWeChat ? store.lastSourceDate : nil
+        let feishuResult = await feishu
         guard !Task.isCancelled, var updated = progress, updated.session == state.session else { return false }
-        let saved = store.documents?.recordRun(day: key, wechat: wechatReady, feishu: feishuReady, latest: latest) ?? true
-        let success = wechatReady && feishuReady && saved
-        if selection.usesFeishu, !wechatReady, feishuReady, !reuseFeishu, store.documents?.days[key]?.coverage["飞书"] != nil {
+        let saved = store.documents?.recordRun(day: key, wechat: wechat, feishu: feishuResult,
+                                               latest: latest, localReady: localReady) ?? true
+        let success = wechat == .ready && feishuResult == .ready && localReady && saved
+        if saved, selection == .both, wechat != .ready, feishuResult == .ready,
+           !reuseFeishu, store.documents?.days[key]?.coverage["飞书"] != nil {
             if updated.feishuChecked == nil { updated.feishuChecked = [:] }
             updated.feishuChecked?[key] = current
-        } else if wechatReady || !feishuReady {
+        } else if wechat == .ready || feishuResult != .ready || !saved {
             updated.feishuChecked?.removeValue(forKey: key)
+        }
+        if saved, selection == .both, feishuResult != .ready, wechat == .ready, !reuseWeChat,
+           updated.pending[next] == pendingBeforeRead {
+            if updated.wechatChecked == nil { updated.wechatChecked = [:] }
+            updated.wechatChecked?[key] = current
+        } else if feishuResult == .ready || wechat != .ready || !saved {
+            updated.wechatChecked?.removeValue(forKey: key)
         }
         if updated.nextDay == next { updated.nextDay = day(after: next) }
         if !success {

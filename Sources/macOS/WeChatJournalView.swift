@@ -112,8 +112,9 @@ struct WeChatJournalView: View {
         sourceFilter.isEmpty ? nil : JournalSource(rawValue: sourceFilter)
     }
     private var sourceOptions: [JournalSource] {
-        let additional = Set(documents.days.values.flatMap(\.items).flatMap(\.evidence).map(\.source)).subtracting([.wechat, .feishu])
-        return [.wechat, .feishu] + additional.sorted { $0.rawValue < $1.rawValue }
+        let defaults: [JournalSource] = schedule.sources == .local ? [] : [.wechat, .feishu]
+        let additional = Set(documents.days.values.flatMap(\.items).flatMap(\.evidence).map(\.source)).subtracting(defaults)
+        return defaults + additional.sorted { $0.rawValue < $1.rawValue }
     }
 
     var body: some View {
@@ -334,7 +335,7 @@ struct WeChatJournalView: View {
                     filterRow("全部来源", value: "", icon: "square.stack", filter: $sourceFilter)
                     ForEach(sourceOptions, id: \.self) { source in
                         filterRow(source.rawValue, value: source.rawValue,
-                                  icon: source == .wechat ? "bubble.left.and.bubble.right" : "paperplane", filter: $sourceFilter)
+                                  icon: source == .wechat ? "bubble.left.and.bubble.right" : source == .feishu ? "paperplane" : "book.closed", filter: $sourceFilter)
                     }
                     filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: "square.and.pencil", filter: $sourceFilter)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
@@ -554,7 +555,7 @@ struct WeChatJournalView: View {
                     Label(status.detail, systemImage: status.incomplete ? "clock" : "checkmark.circle")
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     if status.incomplete, let retry = schedule.retryDate(for: day) {
-                        Text(retry > .now ? "下次补读约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动补读")
+                        Text(retry > .now ? "下次重试约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.callout).padding(.top, 8)

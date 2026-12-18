@@ -3,7 +3,7 @@ import SwiftUI
 
 struct CodexDestinationSheet: View {
     let request: CodexTaskRequest
-    let client: CodexTaskClient
+    let client: CodexTaskExecutor
     let forget: () -> Void
     let confirm: (CodexDestination, Set<Int>, Bool) -> Void
     @Environment(\.dismiss) private var dismiss
@@ -18,7 +18,7 @@ struct CodexDestinationSheet: View {
     @State private var failed = false
     @State private var reload = 0
 
-    init(request: CodexTaskRequest, client: CodexTaskClient, forget: @escaping () -> Void,
+    init(request: CodexTaskRequest, client: CodexTaskExecutor, forget: @escaping () -> Void,
          confirm: @escaping (CodexDestination, Set<Int>, Bool) -> Void) {
         self.request = request
         self.client = client

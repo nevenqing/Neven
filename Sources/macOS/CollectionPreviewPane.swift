@@ -99,7 +99,7 @@ actor CollectionPreviewCache {
 
     init(directory: URL? = nil, fetch: @escaping @Sendable (URL) async -> SharePreview? = { await SharePreview.fetch($0) }) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/LinkPreviews", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/LinkPreviews", isDirectory: true)
         self.fetch = fetch
     }
 

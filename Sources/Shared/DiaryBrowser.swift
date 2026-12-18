@@ -20,7 +20,11 @@ enum DiaryBrowser {
     typealias Line = CaptureBrowseCatalog.DiaryLine
     static let calendar: Calendar = {
         var result = Calendar(identifier: .gregorian)
+        #if NEVEN_STANDALONE
+        result.timeZone = .current
+        #else
         result.timeZone = TimeZone(identifier: "Asia/Shanghai")!
+        #endif
         result.firstWeekday = 2
         return result
     }()

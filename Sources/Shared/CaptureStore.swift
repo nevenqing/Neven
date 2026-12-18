@@ -4,6 +4,16 @@ import ImageIO
 import UniformTypeIdentifiers
 import Foundation
 
+/// Keep development builds with no personal connectors out of the existing
+/// application's record, attachment, clipboard and journal directories.
+enum NevenStorage {
+    #if NEVEN_STANDALONE
+    static let folder = "NevenStandalone"
+    #else
+    static let folder = "SuishouInbox"
+    #endif
+}
+
 enum CaptureAttachment: Codable, Hashable, Sendable {
     case image(Data)
     case files([URL])
@@ -405,11 +415,12 @@ final class CaptureStore: ObservableObject {
     }
     private let fileURL: URL
     private var canWrite = false
+    var readableRecords: [Capture]? { canWrite ? records : nil }
 
     init(fileURL: URL? = nil) {
         let supportDirectory = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
         self.fileURL = fileURL ?? supportDirectory
-            .appendingPathComponent("SuishouInbox", isDirectory: true)
+            .appendingPathComponent(NevenStorage.folder, isDirectory: true)
             .appendingPathComponent("captures.json", isDirectory: false)
         load()
     }

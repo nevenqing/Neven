@@ -245,7 +245,7 @@ struct WorkspaceAIPanel: View {
         VStack(spacing: 7) {
             HStack(spacing: 8) {
                 scopeMenu
-                Text("匹配的文本将交给 Codex").font(.caption2).foregroundStyle(SuishouTheme.muted)
+                Text("匹配的文本将交给 \(WorkspaceIntelligence.provider?.name ?? "AI")").font(.caption2).foregroundStyle(SuishouTheme.muted)
                     .lineLimit(1).fixedSize()
                 Spacer(minLength: 0)
             }

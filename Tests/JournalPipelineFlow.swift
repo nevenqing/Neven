@@ -1,0 +1,195 @@
+import Foundation
+
+/// No launch agent, local account, database, external executable or model.
+@main
+@MainActor
+struct JournalPipelineFlowTest {
+    private actor FixtureProvider: WorkspaceContentProvider {
+        nonisolated let name = "日记测试"
+        private var wechat = 0, feishu = 0
+        var calls: [Int] { [wechat, feishu] }
+
+        func response(for request: WorkspaceAnalysisRequest) async throws -> Data {
+            switch request.purpose {
+            case .journal:
+                precondition(request.prompt.contains("微信原文"))
+                wechat += 1
+                if wechat == 1 { throw WorkspaceIntelligenceError.unavailable }
+                return Data(#"{"facts":["【工作】我确认了收货。"]}"#.utf8)
+            case .journalFeishuSummary:
+                precondition(request.prompt.contains("飞书原文"))
+                feishu += 1
+                if feishu == 1 { throw WorkspaceIntelligenceError.failed }
+                if feishu == 2 { return Data(#"{"facts":[{"text":"无效引用","refs":[999]}]}"#.utf8) }
+                return Data(#"{"facts":[{"text":"核对版本。","refs":[0]}]}"#.utf8)
+            default: preconditionFailure("定时日记不能发起其他类型的 AI 调用")
+            }
+        }
+    }
+
+    private static let day = "2024-09-10"
+    private static let morning = ISO8601DateFormatter().date(from: "2024-09-11T08:00:00+08:00")!
+    private static let document = URL(string: "https://example.feishu.cn/docx/fixture")!
+
+    static func main() async throws {
+        NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
+        #if NEVEN_STANDALONE
+        precondition(WorkspaceIntelligence.provider == nil && !WorkspaceConfiguration.current.localJournalSourcesEnabled)
+        precondition(NevenStorage.folder != "SuishouInbox")
+        #else
+        precondition(WorkspaceIntelligence.provider != nil && WorkspaceConfiguration.current.localJournalSourcesEnabled)
+        precondition(NevenStorage.folder == "SuishouInbox")
+        #endif
+        let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: root) }
+        let suite = "JournalPipeline." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let old = try JSONDecoder().decode(CaptureBrowseCatalog.DiaryStatus.self, from: Data(
+            #"{"waitingForWeChat":true,"waitingForFeishu":false,"latestWeChatDay":"2024-09-09"}"#.utf8))
+        precondition(old.detail == "微信待补全 · 微信记录截至 2024-09-09")
+        let provider = FixtureProvider()
+        try await WorkspaceIntelligence.$provider.withValue(provider) {
+            try await verifyAnalysis(root, defaults, provider)
+        }
+        try await WorkspaceIntelligence.$provider.withValue(nil) {
+            try await verifyWriteRecovery(root, defaults)
+            try await verifyDocument(root, defaults)
+            try await verifyLocalOnly(root, defaults)
+        }
+        print("通过：来源与 AI 失败分离、重试只读未完成来源、飞书核验降级、本机日记与个人定时设置隔离。")
+    }
+
+    private static func verifyAnalysis(_ root: URL, _ defaults: UserDefaults, _ provider: FixtureProvider) async throws {
+        var now = morning
+        var wechatReads = 0, feishuReads = 0
+        let pages = root.appendingPathComponent("pages")
+        let journals = root.appendingPathComponent("summaries")
+        func scheduler() -> WeChatJournalSchedule {
+            let documents = JournalDocumentStore(directory: pages) { key in
+                precondition(key == day)
+                feishuReads += 1
+                return ([.init(time: "10:10", source: "我发送", text: "飞书原文", url: document)], "完整")
+            }
+            let store = WeChatJournalStore(directory: journals, documents: documents, loadDay: { date in
+                wechatReads += 1
+                let message = WeChatJournalMessage(time: date.addingTimeInterval(9 * 3600), chat: "同事",
+                                                    speaker: "我", isSelf: true, text: "微信原文")
+                return .init(messages: [message], latest: message.time, coverage: "完整")
+            })
+            return WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)
+        }
+        func page() -> JournalDay { JournalDocumentStore(directory: pages).days[day]! }
+        var schedule = scheduler()
+        schedule.setSources(.both)
+        schedule.setEnabled(true)
+        var done = await schedule.processNextDay()
+        precondition(!done && page().visibleStatus?.detail == "微信和飞书待 AI 整理")
+        precondition(page().directFeishuKeys == nil && page().items.isEmpty)
+        let payload = try String(contentsOf: pages.appendingPathComponent(day + ".json"), encoding: .utf8)
+        precondition(!payload.contains("微信原文") && !payload.contains("飞书原文"))
+        precondition(!FileManager.default.fileExists(atPath: journals.appendingPathComponent(day + ".json").path))
+        now.addTimeInterval(900)
+        done = await schedule.processNextDay()
+        precondition(!done && page().visibleStatus?.label == "飞书待 AI 整理" && page().items.count == 1)
+        precondition(schedule.retryDate(for: day) == now.addingTimeInterval(900))
+        let edited = JournalDocumentStore(directory: pages)
+        edited.edit(day) { $0.items[0].text = "已人工修订。" }
+        // Restart while the successful source is cached and a sibling is awaiting AI.
+        schedule = scheduler()
+        now.addTimeInterval(900)
+        done = await schedule.processNextDay()
+        precondition(done && page().visibleStatus == nil && schedule.retryDate(for: day) == nil)
+        precondition(page().items.map(\.text) == ["已人工修订。", "核对版本。"])
+        precondition(wechatReads == 2 && feishuReads == 3)
+        schedule.sourceDidChange(days: [day])
+        now.addTimeInterval(120)
+        done = await schedule.processNextDay()
+        let calls = await provider.calls
+        precondition(done && page().items.count == 2 && calls == [2, 3])
+        schedule.setEnabled(false)
+    }
+
+    private static func verifyWriteRecovery(_ root: URL, _ defaults: UserDefaults) async throws {
+        var now = morning
+        var reads = 0
+        let documents = JournalDocumentStore(directory: root.appendingPathComponent("late")) { _ in
+            reads += 1
+            return ([], "已核对")
+        }
+        let blocked = root.appendingPathComponent("blocked")
+        try Data().write(to: blocked)
+        let store = WeChatJournalStore(directory: blocked, documents: documents, readArchive: false) { date in
+            let row = WeChatJournalMessage(time: date, chat: "同事", speaker: "我", isSelf: true, text: "测试原文")
+            return .init(messages: [row], latest: row.time, coverage: "完整")
+        } writeFacts: { _ in ["【工作】确认交付时间。"] }
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)
+        schedule.setSources(.both)
+        schedule.setEnabled(true)
+        var done = await schedule.processNextDay()
+        precondition(!done && documents.days[day]?.visibleStatus?.label == "微信待保存")
+        try FileManager.default.removeItem(at: blocked)
+        now.addTimeInterval(900)
+        done = await schedule.processNextDay()
+        precondition(done && reads == 1 && documents.days[day]?.items.count == 1)
+        schedule.setEnabled(false)
+    }
+
+    private static func verifyDocument(_ root: URL, _ defaults: UserDefaults) async throws {
+        var now = morning
+        var reviews = 0
+        defaults.set(document.absoluteString, forKey: WeChatJournalSchedule.documentKey)
+        let pipeline = JournalDocumentStore.FeishuPipeline(document: { _ in
+            "# \(day)\n## 工作\n- 确认了发版。"
+        }, verify: { items, _ in
+            reviews += 1
+            if reviews == 1 { return .init(items: items, needsAnalysis: true) }
+            var timed = items
+            timed[0].minuteOfDay = 560
+            return .init(items: timed)
+        })
+        let documents = JournalDocumentStore(directory: root.appendingPathComponent("verified"), feishu: pipeline) { _ in
+            preconditionFailure("时间核验失败不应触发额外的消息和日程扫描")
+        }
+        let store = WeChatJournalStore(directory: root, documents: documents, readArchive: false, loadDay: { _ in
+            preconditionFailure("仅选飞书时不应读取微信")
+        })
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)
+        schedule.setSources(.feishu)
+        schedule.setEnabled(true)
+        var done = await schedule.processNextDay()
+        precondition(!done && documents.days[day]?.visibleStatus?.label == "飞书待 AI 整理")
+        precondition(documents.days[day]?.items.count == 1 && documents.days[day]?.items.first?.minuteOfDay == nil)
+        now.addTimeInterval(900)
+        done = await schedule.processNextDay()
+        precondition(done && reviews == 2 && documents.days[day]?.items.count == 1)
+        precondition(documents.days[day]?.items.first?.minuteOfDay == 560)
+        schedule.setStartMinute(32)
+    }
+
+    private static func verifyLocalOnly(_ root: URL, _ defaults: UserDefaults) async throws {
+        let documents = JournalDocumentStore(directory: root.appendingPathComponent("local")) { _ in
+            preconditionFailure("本机模式不能读取飞书")
+        }
+        var reads = 0
+        documents.localRecords = { reads += 1; return [] }
+        let store = WeChatJournalStore(directory: root, documents: documents, readArchive: false) { _ in
+            preconditionFailure("本机模式不能读取微信")
+        } writeFacts: { _ in preconditionFailure("本机时间线不应调用 AI") }
+        #if NEVEN_STANDALONE
+        let local = WeChatJournalSchedule(defaults: defaults, store: store, now: { morning })
+        #else
+        let local = WeChatJournalSchedule(defaults: defaults, store: store, now: { morning }, localJournalSourcesEnabled: false)
+        #endif
+        precondition(local.sources == .local && !local.enabled)
+        local.setSources(.both)
+        local.setStartMinute(75)
+        local.setEnabled(true)
+        let done = await local.processNextDay()
+        precondition(done && local.sources == .local && reads == 1 && documents.days[day]?.visibleStatus?.incomplete == false)
+        local.setEnabled(false)
+        let personal = WeChatJournalSchedule(defaults: defaults, store: store, now: { morning },
+                                             localJournalSourcesEnabled: true)
+        precondition(personal.enabled && personal.sources == .feishu && personal.minuteOfDay == 32)
+    }
+}

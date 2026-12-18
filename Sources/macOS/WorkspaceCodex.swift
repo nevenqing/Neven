@@ -1,27 +1,25 @@
 import Foundation
 
-struct IdeaSortFailure: LocalizedError {
-    let message: String
-    init(_ message: String) { self.message = message }
-    var errorDescription: String? { message }
+enum WorkspaceProviders {
+    #if NEVEN_STANDALONE
+    static let content: (any WorkspaceContentProvider)? = nil
+    #else
+    static let content: (any WorkspaceContentProvider)? = CodexContentProvider()
+    #endif
 }
 
-enum WorkspaceCodex {
-    static let model = "gpt-6.2-sol"
+#if !NEVEN_STANDALONE
+/// Personal read-only adapter. Existing diary schedules retain their own
+/// authorization independently of interactive analysis and task delivery.
+struct CodexContentProvider: WorkspaceContentProvider {
+    let name = "Codex"
+    var executable: @Sendable () throws -> URL = { try CodexCLI.executable() }
 
-    static func executable() throws -> URL {
-        let manager = FileManager.default
-        let bundlePaths = ["/Applications", manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
-        let candidates = bundlePaths.map {
-            $0 + "/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
-        } + ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
-        guard let path = candidates.first(where: { manager.isExecutableFile(atPath: $0) }) else {
-            throw IdeaSortFailure("找不到 Codex。请安装并登录 Mac 版 Codex 后重试。")
-        }
-        return URL(fileURLWithPath: path)
-    }
-
-    static func run<Response: Decodable>(_ prompt: String, schema: String, as type: Response.Type, model: String = WorkspaceCodex.model) async throws -> Response {
+    func response(for request: WorkspaceAnalysisRequest) async throws -> Data {
+        let config = WorkspaceConfiguration.current
+        guard request.purpose.isJournal ? config.localJournalSourcesEnabled : config.workspaceAnalysisEnabled
+        else { throw WorkspaceIntelligenceError.unavailable }
+        let model = request.purpose == .journalFeishuSummary ? "gpt-6.2-astra" : "gpt-6.2-sol"
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("suishou-ai-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -31,15 +29,16 @@ enum WorkspaceCodex {
         let inputFile = folder.appendingPathComponent("input")
         let eventsFile = folder.appendingPathComponent("events")
         let outputFile = folder.appendingPathComponent("result.json")
-        try schema.write(to: schemaFile, atomically: true, encoding: .utf8)
-        try prompt.write(to: inputFile, atomically: true, encoding: .utf8)
+        try request.schema.write(to: schemaFile, atomically: true, encoding: .utf8)
+        try request.prompt.write(to: inputFile, atomically: true, encoding: .utf8)
         try Data().write(to: eventsFile)
         let input = try FileHandle(forReadingFrom: inputFile)
         let events = try FileHandle(forWritingTo: eventsFile)
         defer { try? input.close(); try? events.close() }
 
         let process = Process()
-        process.executableURL = try executable()
+        do { process.executableURL = try executable() }
+        catch let error as CodexCLI.Unavailable { throw WorkspaceIntelligenceError.service(error.localizedDescription) }
         process.currentDirectoryURL = folder
         process.environment = [
             "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
@@ -64,7 +63,7 @@ enum WorkspaceCodex {
             while process.isRunning {
                 try await Task.sleep(for: .milliseconds(250))
                 if started.duration(to: .now) > .seconds(360) {
-                    throw IdeaSortFailure("Codex 等待超过 6 分钟。请重试。")
+                    throw WorkspaceIntelligenceError.service("Codex 等待超过 6 分钟。请重试。")
                 }
             }
         } catch {
@@ -72,16 +71,16 @@ enum WorkspaceCodex {
             throw error
         }
         guard process.terminationStatus == 0 else {
-            throw IdeaSortFailure(failureMessage(at: eventsFile))
+            throw WorkspaceIntelligenceError.service(failureMessage(at: eventsFile))
         }
         do {
-            return try JSONDecoder().decode(type, from: Data(contentsOf: outputFile))
+            return try Data(contentsOf: outputFile)
         } catch {
-            throw IdeaSortFailure("Codex 未返回可用结果，请重试。")
+            throw WorkspaceIntelligenceError.service("Codex 未返回可用结果，请重试。")
         }
     }
 
-    private static func failureMessage(at events: URL) -> String {
+    private func failureMessage(at events: URL) -> String {
         let output = (try? String(contentsOf: events, encoding: .utf8))?.lowercased() ?? ""
         if output.contains("usage limit") || output.contains("rate limit") || output.contains("quota") {
             return "Codex 额度暂不可用。请在 Codex 中查看额度后重试。"
@@ -92,3 +91,4 @@ enum WorkspaceCodex {
         return "Codex 请求失败。请检查网络与 Codex 中的模型可用性后重试。"
     }
 }
+#endif

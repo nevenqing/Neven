@@ -6,11 +6,13 @@ cd "${0:A:h:h}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/suishou-diary.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 mkdir -p build/ModuleCache
+flags=()
+if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
 sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sed '/^@main$/d' Sources/macOS/SuishouMacApp.swift > "$work/SuishouMacApp.swift"
-for f in Tests/{JournalDocumentFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,WeChatDailyExport}.swift; do
-    sed '/^@main$/d' "$f" > "$work/${f:t}"
+for f in Tests/{JournalDocumentFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
+    sed 's/^@main[[:space:]]*//' "$f" > "$work/Test${f:t}"
 done
 cat > "$work/Run.swift" <<'SWIFT'
 @main @MainActor enum DiaryFixtures {
@@ -18,12 +20,16 @@ cat > "$work/Run.swift" <<'SWIFT'
         try JournalDocumentFlowTest.main()
         try WeChatDailyExportTest.main()
         try JournalPublishedSnapshotTests.main()
+        #if !NEVEN_STANDALONE
         try await JournalPortableFlowTest.main()
+        #endif
+        try await JournalPipelineFlowTest.main()
+        try await JournalLocalTimelineTest.main()
         try await JournalDailyLaunchTest.main()
     }
 }
 SWIFT
-xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 3 -target "$(uname -m)-apple-macosx14.0" \
+xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 3 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \
     Sources/Shared/*.swift Sources/ContextFlow/*.swift "${sources[@]}" "$work"/*.swift -o "$work/check"
 "$work/check"

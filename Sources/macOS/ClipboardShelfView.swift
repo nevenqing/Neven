@@ -55,6 +55,33 @@ private struct ClipboardSavedMark: View {
 }
 
 @MainActor
+struct ClipboardHistorySettings: View {
+    @ObservedObject var store: ClipboardStore
+    @State private var confirmErase = false
+    static let disclosure = "开启后，Neven 会在本机保存新复制的文字、链接、图片和文件路径。关闭后保留已有历史。"
+
+    var body: some View {
+        Section {
+            Toggle("记录剪贴板历史", isOn: Binding(get: { store.isRecording }, set: { store.setRecording($0) }))
+            if store.hasUngroupedHistory {
+                Button("清空未分组历史…", role: .destructive) { confirmErase = true }
+                    .confirmationDialog("永久清空未分组的剪贴板历史？", isPresented: $confirmErase, titleVisibility: .visible) {
+                        Button("永久清空", role: .destructive) { Task { await store.eraseLocalHistory() } }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("包括最近删除的未分组记录。保留分组中的记录、原文件和已另存到 Neven 的内容。此操作无法撤销。")
+                    }
+            }
+            if let message = store.errorMessage {
+                Text(message).font(.caption).foregroundStyle(.red)
+            }
+        } footer: {
+            Text(Self.disclosure)
+        }
+    }
+}
+
+@MainActor
 struct ClipboardShelfView: View {
     @ObservedObject var store: ClipboardStore
     let openToken: UUID
@@ -95,6 +122,7 @@ struct ClipboardShelfView: View {
     @State private var renamingID: UUID?
     @State private var collectionName = ""
     @State private var confirmClear = false
+    @State private var confirmRecording = false
     @State private var savedEntryID: UUID?
 
     private func size(_ amount: CGFloat) -> CGFloat { amount * scale }
@@ -162,6 +190,7 @@ struct ClipboardShelfView: View {
             isNamingCollection = false
             renamingID = nil
             confirmClear = false
+            confirmRecording = false
             selectedID = store.entries.first?.id
             await Task.yield()
             if !Task.isCancelled { focus = .cards }
@@ -174,6 +203,12 @@ struct ClipboardShelfView: View {
             Button("取消", role: .cancel) {}
         } message: {
             Text("已加入分组的记录会保留。")
+        }
+        .confirmationDialog("开启剪贴板历史？", isPresented: $confirmRecording, titleVisibility: .visible) {
+            Button("开启记录") { store.setRecording(true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text(ClipboardHistorySettings.disclosure)
         }
     }
 
@@ -438,7 +473,13 @@ struct ClipboardShelfView: View {
             }
             .pickerStyle(.inline)
         }
-        Button(store.isRecording ? "暂停记录" : "继续记录", action: store.toggleRecording)
+        if store.isRecording {
+            Button("暂停记录") { store.setRecording(false) }
+        } else if store.entries.isEmpty && !WorkspaceConfiguration.current.clipboardCaptureByDefault {
+            Button("开启剪贴板历史…") { confirmRecording = true }
+        } else {
+            Button("继续记录") { store.setRecording(true) }
+        }
         Divider()
         Button("清除历史记录…", role: .destructive) { confirmClear = true }
             .disabled(!store.entries.contains { $0.collectionIDs.isEmpty })
@@ -480,7 +521,17 @@ struct ClipboardShelfView: View {
                 }
             }
 
-            if records.isEmpty {
+            if store.entries.isEmpty && !store.isRecording && scope == .history && query.isEmpty && kind == nil {
+                VStack(spacing: size(8)) {
+                    Text(ClipboardHistorySettings.disclosure)
+                        .font(ShelfType.status)
+                        .foregroundStyle(ShelfColor.secondary)
+                        .multilineTextAlignment(.center)
+                    Button("开启剪贴板历史") { store.setRecording(true) }
+                        .buttonStyle(.borderedProminent)
+                }
+                .padding(.horizontal, size(17))
+            } else if records.isEmpty {
                 VStack(spacing: size(6)) {
                     NevenActionIcon.named(query.isEmpty ? "clipboard" : "magnifyingglass", size: 30)
                         .font(.system(size: 20, weight: .regular))

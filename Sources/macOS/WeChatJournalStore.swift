@@ -13,7 +13,8 @@ struct WeChatJournalEntry: Codable, Identifiable, Equatable {
 
 @MainActor
 final class WeChatJournalStore: ObservableObject {
-    static let shared = WeChatJournalStore(documents: .shared)
+    static let shared = WeChatJournalStore(documents: .shared,
+                                           readArchive: WorkspaceConfiguration.current.localJournalSourcesEnabled)
     @Published private(set) var entries: [WeChatJournalEntry] = []
     @Published private(set) var isWorking = false
     @Published private(set) var status = ""
@@ -47,7 +48,7 @@ final class WeChatJournalStore: ObservableObject {
     let documents: JournalDocumentStore?
     private let loadDay: (Date) async throws -> WeChatJournalSourceDay
     private let writeFacts: (String) async throws -> [String]
-    nonisolated static let timeZone = TimeZone(identifier: "Asia/Shanghai")!
+    nonisolated static let timeZone = DiaryBrowser.calendar.timeZone
 
     static func dayKey(for date: Date) -> String {
         let formatter = DateFormatter()
@@ -58,15 +59,15 @@ final class WeChatJournalStore: ObservableObject {
         return formatter.string(from: date)
     }
 
-    init(directory: URL? = nil, documents: JournalDocumentStore? = nil,
+    init(directory: URL? = nil, documents: JournalDocumentStore? = nil, readArchive: Bool = true,
          loadDay: @escaping (Date) async throws -> WeChatJournalSourceDay = { try await WeChatJournalSource.load(day: $0) },
          writeFacts: @escaping (String) async throws -> [String] = WeChatJournalStore.generateFacts) {
         self.directory = directory ?? FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
-            .appendingPathComponent("SuishouInbox/Journals", isDirectory: true)
+            .appendingPathComponent("\(NevenStorage.folder)/Journals", isDirectory: true)
         self.documents = documents
         self.loadDay = loadDay
         self.writeFacts = writeFacts
-        guard FileManager.default.fileExists(atPath: self.directory.path) else { return }
+        guard readArchive, FileManager.default.fileExists(atPath: self.directory.path) else { return }
         do {
             let files = try FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)
             for file in files where file.pathExtension == "json" {
@@ -82,12 +83,12 @@ final class WeChatJournalStore: ObservableObject {
     }
 
     @discardableResult
-    func generate(for date: Date) async -> Bool {
-        guard !isWorking else { return false }
+    func generate(for date: Date, now: Date = .now) async -> JournalSourceResult {
+        guard !isWorking else { return .needsSource }
         let day = Self.dayKey(for: date)
         statusDay = day
         lastSourceDate = nil
-        guard day <= Self.dayKey(for: .now) else { status = "请选今天或更早的日期。"; return false }
+        guard day <= Self.dayKey(for: now) else { status = "请选今天或更早的日期。"; return .needsSource }
         isWorking = true
         defer { isWorking = false }
         status = "正在更新微信来源…"
@@ -96,19 +97,17 @@ final class WeChatJournalStore: ObservableObject {
         // completion, including after a crash between writing the summary and the timeline.
         if let documents, !Task.isCancelled {
             if let entry = entries.first(where: { $0.day == day }) { documents.importWeChat([entry]) }
-            if let prior = documents.days[day]?.generation, prior.waitingForWeChat && ready {
-                _ = documents.recordRun(day: day, wechat: true, feishu: !prior.waitingForFeishu, latest: nil)
-            }
             if documents.unsavedDays.contains(day) { documents.save(day) }
             if documents.unsavedDays.contains(day) {
                 status = "微信摘要已保留，日记合并未保存。"
-                return false
+                return .needsSave
             }
         }
         return ready
     }
 
-    private func readAndWrite(_ date: Date, day: String) async -> Bool {
+    private func readAndWrite(_ date: Date, day: String) async -> JournalSourceResult {
+        var stage: JournalSourceResult = .needsSave
         do {
             let url = directory.appendingPathComponent(day + ".json")
             let previous: Page?
@@ -118,6 +117,7 @@ final class WeChatJournalStore: ObservableObject {
                 guard previous?.entry.day == day else { throw IdeaSortFailure("日记文件日期不匹配，请检查文件。") }
             } else { previous = nil }
 
+            stage = .needsSource
             let source = try await loadDay(date)
             try Task.checkCancellation()
             lastSourceDate = source.latest
@@ -128,14 +128,14 @@ final class WeChatJournalStore: ObservableObject {
             try Task.checkCancellation()
             guard !evidence.isEmpty else {
                 status = (source.needsSourceRefresh ? "当前来源尚不足以核对这一天。" : "这一天的可读消息中没有可整理的具体内容。") + coverage
-                return !source.needsSourceRefresh
+                return source.needsSourceRefresh ? .needsSource : .ready
             }
 
             let oldKeys = previous?.processed ?? []
             let newEvidence = evidence.filter { !oldKeys.contains($0.key) }
             guard !newEvidence.isEmpty else {
                 status = "当天已读内容没有变化。" + coverage
-                return !source.needsSourceRefresh
+                return source.needsSourceRefresh ? .needsSource : .ready
             }
             let previousText = previous?.entry.text ?? ""
             // Include a small amount of already-seen context around incoming replies.
@@ -157,6 +157,7 @@ final class WeChatJournalStore: ObservableObject {
                 line.reference = String(row.key.prefix(12))
                 return line
             }
+            stage = .needsAnalysis
             let batches = try Self.encodedBatches(lines)
             var facts: [String] = []
             for (n, batch) in batches.enumerated() {
@@ -177,6 +178,7 @@ final class WeChatJournalStore: ObservableObject {
                     + Self.previousContext(previousText) + "\n" + material)
             }
             try Task.checkCancellation()
+            stage = .needsSave
             let rendered = Self.renderFacts(facts, using: lines, previous: previous?.entry)
             let result = rendered.text
             let text = result.isEmpty ? previousText : result
@@ -195,13 +197,13 @@ final class WeChatJournalStore: ObservableObject {
             }
             status = (text.isEmpty ? "当日素材里没有足够明确的事情可以记录。" :
                       text == previousText ? "已核对新消息，日记内容没有变化。" : "日记已保存。") + coverage
-            return !source.needsSourceRefresh
+            return source.needsSourceRefresh ? .needsSource : .ready
         } catch is CancellationError {
             status = "已取消本次生成。"
         } catch {
             status = "日记更新失败。\(error.localizedDescription)"
         }
-        return false
+        return stage
     }
 
     private nonisolated static func selectEvidence(_ messages: [WeChatJournalMessage], day: String) async -> [Evidence] {
@@ -322,6 +324,6 @@ final class WeChatJournalStore: ObservableObject {
     nonisolated static func generateFacts(_ prompt: String) async throws -> [String] {
         struct Response: Decodable { let facts: [String] }
         let schema = #"{"type":"object","additionalProperties":false,"properties":{"facts":{"type":"array","items":{"type":"string"}}},"required":["facts"]}"#
-        return try await WorkspaceCodex.run(prompt, schema: schema, as: Response.self).facts
+        return try await WorkspaceIntelligence.run(prompt, schema: schema, as: Response.self, purpose: .journal).facts
     }
 }

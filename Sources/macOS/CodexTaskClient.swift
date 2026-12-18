@@ -170,7 +170,13 @@ private final class CodexTaskRPC {
     }
 }
 
-struct CodexTaskClient: Sendable {
+typealias CodexTaskExecutor = any WorkspaceTaskExecutor<CodexDestination, CodexTaskReceipt>
+
+struct CodexTaskClient: WorkspaceTaskExecutor {
+    static func configured(enabled: Bool = WorkspaceConfiguration.current.codexTasksEnabled) -> CodexTaskExecutor? {
+        enabled && WorkspaceConfiguration.current.allowsPersonalConnections ? CodexTaskClient() : nil
+    }
+
     private typealias Object = [String: Any]
     var executable: URL?
     var arguments = ["app-server", "--stdio"]
@@ -181,7 +187,8 @@ struct CodexTaskClient: Sendable {
     ]
 
     private func connection(_ options: [String]? = nil) throws -> CodexTaskRPC {
-        guard let url = executable ?? (try? WorkspaceCodex.executable()) else { throw CodexTransferError.unavailable }
+        guard WorkspaceConfiguration.current.allowsPersonalConnections,
+              let url = executable ?? (try? CodexCLI.executable()) else { throw CodexTransferError.unavailable }
         let rpc = try CodexTaskRPC(executable: url, arguments: options ?? arguments, environment: environment)
         if options == nil {
             do { try rpc.bootstrap() }
@@ -226,6 +233,9 @@ struct CodexTaskClient: Sendable {
         defer { rpc.close() }
         let choices = try threads(rpc, ids: [threadID])
         guard choices.contains(where: original.destination.matches) else { throw CodexTransferError.invalidDestination }
+        // The connection may have been switched off while verifying this thread.
+        // Once the queue operation starts we must finish reading its receipt.
+        try Task.checkCancellation()
         var receipt = original
         // With a shared server, the official CLI arbitrates session ownership
         // and resumes idle threads without creating a second worker.

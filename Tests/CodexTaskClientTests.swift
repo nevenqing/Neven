@@ -59,24 +59,169 @@ private struct Fixture {
     }
 }
 
+/// Exercises task handoff without a CLI, model or signed-in account.
+private struct OfflineExecutor: WorkspaceTaskExecutor {
+    struct Gate: Sendable {
+        let alreadySent: Bool
+        let entered = DispatchSemaphore(value: 0)
+        let resume = DispatchSemaphore(value: 0)
+
+        func waitForSubmission() async -> Bool {
+            await withCheckedContinuation { continuation in
+                DispatchQueue.global().async {
+                    continuation.resume(returning: entered.wait(timeout: .now() + 3) == .success)
+                }
+            }
+        }
+    }
+
+    let destination: CodexDestination
+    let files: [URL]
+    var gate: Gate?
+
+    func choices(search: String) -> [CodexDestination] { [destination] }
+
+    func submit(_ original: CodexTaskReceipt, prompt: String) throws -> CodexTaskReceipt {
+        guard original.destination == destination,
+              files.allSatisfy({ prompt.contains($0.path) }) else { throw CodexTransferError.rejected }
+        if let gate {
+            gate.entered.signal()
+            guard gate.resume.wait(timeout: .now() + 5) == .success else { throw CodexTransferError.uncertain }
+            if !gate.alreadySent { try Task.checkCancellation() }
+        }
+        var queued = original
+        queued.phase = .queued
+        queued.needsOpen = gate != nil
+        queued.submissionID = "offline"
+        return queued
+    }
+
+    func check(_ receipts: [UUID: CodexTaskReceipt]) -> [UUID: CodexTaskReceipt] {
+        receipts.mapValues {
+            var updated = $0
+            updated.phase = .working
+            return updated
+        }
+    }
+}
+
 @main
 private enum CodexTaskClientTests {
     static let prompt = "-检查 C++ 和 Swift，🌿\nhttps://example.org/a?x=1&y=a+b#片段\n第二段 100% &path=/wrong"
 
-    static func main() {
+    static func main() async {
         do {
             let folder = URL(fileURLWithPath: CommandLine.arguments[1])
             try links(folder)
+            try await isolation(Fixture(folder))
+            #if !NEVEN_STANDALONE
             try validation(Fixture(folder))
             try lifecycle(Fixture(folder), shared: false)
             try lifecycle(Fixture(folder, shared: true), shared: true)
             try recovery(Fixture(folder), mode: "lost")
             try recovery(Fixture(folder), mode: "badack")
             try batch(Fixture(folder, shared: true))
+            #endif
         } catch {
             fputs("FAIL \(error)\n", stderr)
             exit(1)
         }
+    }
+
+    @MainActor
+    static func isolation(_ f: Fixture) async throws {
+        let suite = "Neven.TaskExecutionTests." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let store = CaptureStore(fileURL: f.root.appendingPathComponent("captures.json"))
+        let topics = InboxClassificationStore(directory: f.root)
+        let files = ["记录.txt", "示例附件.md"].map { f.root.appendingPathComponent($0) }
+        for file in files { try Data("sample".utf8).write(to: file) }
+        let task = store.add("离线任务", kindOverride: .task, attachment: .files(files))!
+        let topic = topics.addTopic("测试", to: "task.topics", in: .task, assigning: task)!
+        let routesKey = "tasks.codex.destinations.v1"
+        let receiptsKey = "tasks.codex.receipts.v1"
+        let routes = try JSONEncoder().encode([topic: f.destination])
+        defaults.set(routes, forKey: routesKey)
+        var opens = 0
+        func handoff(_ executor: CodexTaskExecutor?) -> CodexTaskHandoff {
+            CodexTaskHandoff(defaults: defaults, client: executor) { _ in opens += 1; return true }
+        }
+
+        let adapter = OfflineExecutor(destination: f.destination, files: files)
+        let enabled = handoff(adapter)
+        #if NEVEN_STANDALONE
+        enabled.setEnabled(true)
+        try check(CodexTaskClient.configured(enabled: true) == nil && !enabled.isEnabled,
+                  "a standalone build must refuse inherited settings and injection")
+        try check(enabled.preview(task, classifications: topics) == nil, "no task lookup or drag target")
+        let original = CodexTaskReceipt(destination: f.destination)
+        try expect(.unavailable) { try f.client.choices(search: "") }
+        try expect(.unavailable) { try f.client.submit(original, prompt: prompt) }
+        try expect(.unavailable) { try f.client.check([task.id: original]) }
+        try check(f.log("requests").isEmpty, "standalone transport must not start the CLI")
+        print("PASS standalone build refuses personal execution, direct lookups, submission and polling")
+        return
+        #else
+        guard let target = try enabled.client?.choices(search: "").first,
+              let action = enabled.preview(task, classifications: topics),
+              enabled.drop(action, into: target, store: store, classifications: topics)
+        else { throw Failure("Enabled execution should allow a drop") }
+        for _ in 0..<100 where enabled.receipts[task.id]?.phase == .sending {
+            try await Task.sleep(for: .milliseconds(20))
+        }
+        guard let receipt = enabled.receipts[task.id], receipt.phase == .queued,
+              receipt.submissionID == "offline", let saved = defaults.data(forKey: receiptsKey)
+        else { throw Failure("Executor never received the task and all its attachments") }
+
+        let disabled = handoff(CodexTaskClient.configured(enabled: false))
+        try check(!disabled.isEnabled && disabled.receipts.isEmpty, "no cached task polling while disconnected")
+        try check(disabled.preview(task, classifications: topics) == nil, "disabled handoff should hide the drag target")
+        try check(!disabled.drop(action, into: target, store: store, classifications: topics), "reject stale drop")
+        disabled.send(task, classifications: topics, configure: true)
+        disabled.reveal(receipt)
+        disabled.forget(action)
+        await disabled.refresh()
+        try check(opens == 0 && disabled.request == nil && disabled.errorMessage == nil, "disabled task side effects")
+        try check(defaults.data(forKey: routesKey) == routes && defaults.data(forKey: receiptsKey) == saved,
+                  "disabled execution must preserve personal history")
+
+        let restored = handoff(adapter)
+        try check(restored.preview(task, classifications: topics)?.prior == target, "recover prior topic binding")
+        try check(restored.receipts[task.id] == receipt, "recover queue receipt after re-enabling")
+        await restored.refresh()
+        try check(restored.receipts[task.id]?.phase == .working, "poll restored receipt through the injected executor")
+        restored.send(task, classifications: topics)
+        try check(opens == 1 && restored.receipts[task.id]?.phase == .working, "open existing delivery, never resubmit")
+        print("PASS independent task executor, all attachments, disabled isolation and receipt recovery")
+
+        for sent in [false, true] {
+            let gate = OfflineExecutor.Gate(alreadySent: sent)
+            let live = handoff(OfflineExecutor(destination: target, files: files, gate: gate))
+            let item = store.add("切换连接", kindOverride: .task, attachment: .files(files))!
+            let drop = live.preview(item, classifications: topics)!
+            try check(live.drop(drop, into: target, store: store, classifications: topics), "start drop")
+            try check(await gate.waitForSubmission(), "executor must reach gate before switching off")
+            live.setEnabled(false)
+            gate.resume.signal()
+            for _ in 0..<100 {
+                let data = defaults.data(forKey: receiptsKey)!
+                let stored = try JSONDecoder().decode([UUID: CodexTaskReceipt].self, from: data)
+                if stored[item.id]?.phase != .sending { break }
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            try check(live.receipts.isEmpty && live.errorMessage == nil && opens == 1, "late response must stay silent")
+            live.setEnabled(true)
+            try check(live.receipts[item.id]?.phase == (sent ? .queued : nil), "keep delivered receipt only")
+            try check(!live.drop(drop, into: target, store: store, classifications: topics), "reject pre-disconnect drag")
+            try check(handoff(adapter).receipts[item.id] == live.receipts[item.id], "restore exact receipt after restart")
+            if sent {
+                live.send(item, classifications: topics)
+                try check(opens == 2, "reconnected task opens existing thread instead of resending")
+            }
+        }
+        print("PASS disconnect during validation or after delivery, preserve delayed acknowledgement without reopening")
+        #endif
     }
 
     static func links(_ folder: URL) throws {

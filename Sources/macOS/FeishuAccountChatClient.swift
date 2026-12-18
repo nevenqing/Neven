@@ -13,6 +13,7 @@ actor FeishuAccountChatClient: FeishuHistorySource {
     }
 
     static func findExecutable() -> URL? {
+        guard WorkspaceConfiguration.current.allowsPersonalConnections else { return nil }
         let home = FileManager.default.homeDirectoryForCurrentUser.path
         let systemPath = ProcessInfo.processInfo.environment["PATH"] ?? ""
         let directories = systemPath.split(separator: ":").map(String.init) + [
@@ -58,7 +59,8 @@ actor FeishuAccountChatClient: FeishuHistorySource {
     }
 
     static func request(_ executable: URL, arguments: [String], directory: URL? = nil, timeoutSeconds: Int = 25) async throws -> Data {
-        try await withCheckedThrowingContinuation { continuation in
+        guard WorkspaceConfiguration.current.allowsPersonalConnections else { throw FeishuFailure.accountToolMissing }
+        return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let command = Process()
                 let output = Pipe()

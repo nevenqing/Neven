@@ -476,7 +476,7 @@ struct CaptureFolderExchange {
 
     static func relocatedImportedFile(for file: URL, localDirectory: URL) -> URL? {
         let parts = file.standardizedFileURL.pathComponents
-        let attachmentPath = ["Library", "Application Support", "SuishouInbox", "Attachments"]
+        let attachmentPath = ["Library", "Application Support", NevenStorage.folder, "Attachments"]
         let parent = parts.dropLast(3)
         let container = parent.dropLast(attachmentPath.count).suffix(3)
         guard file.isFileURL, parent.suffix(attachmentPath.count).elementsEqual(attachmentPath),
@@ -497,7 +497,7 @@ struct CaptureFolderExchange {
         let components = file.standardizedFileURL.pathComponents
         let cacheComponents = cacheDirectory.standardizedFileURL.pathComponents
         let parentComponents = components.dropLast(2)
-        let relativeCachePath = ["Library", "Application Support", "SuishouInbox", "Attachments", "同步附件"]
+        let relativeCachePath = ["Library", "Application Support", NevenStorage.folder, "Attachments", "同步附件"]
         let container = parentComponents.dropLast(relativeCachePath.count).suffix(3)
         let isPhoneCache = parentComponents.suffix(relativeCachePath.count).elementsEqual(relativeCachePath) &&
             container.dropLast().elementsEqual(["Data", "Application"]) &&

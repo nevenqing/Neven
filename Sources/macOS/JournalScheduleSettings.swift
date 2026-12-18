@@ -39,18 +39,31 @@ struct JournalScheduleSettings: View {
                         .accessibilityIdentifier("journalDailyStartTime")
                         .help("按 Mac 本机时间运行")
                 }
-                HStack {
-                    Text("日记来源")
-                    Spacer()
-                    Picker("日记来源", selection: $sources) {
-                        Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
-                        Text("飞书").tag(WeChatJournalSchedule.Sources.feishu)
-                        Text("两者").tag(WeChatJournalSchedule.Sources.both)
+                if sources == .local {
+                    LabeledContent("日记来源", value: "本机随手记")
+                    Text("应用运行时自动生成，错过的日记会在下次打开时补齐。")
+                        .font(.caption).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                } else {
+                    HStack {
+                        Text("日记来源")
+                        Spacer()
+                        Picker("日记来源", selection: $sources) {
+                            Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
+                            Text("飞书").tag(WeChatJournalSchedule.Sources.feishu)
+                            Text("两者").tag(WeChatJournalSchedule.Sources.both)
+                        }
+                        .labelsHidden()
+                        .pickerStyle(.segmented)
+                        .fixedSize()
+                        .accessibilityIdentifier("journalDailySources")
                     }
-                    .labelsHidden()
-                    .pickerStyle(.segmented)
-                    .fixedSize()
-                    .accessibilityIdentifier("journalDailySources")
+                    if !schedule.enabled || sources != schedule.sources {
+                        let provider = WorkspaceIntelligence.provider?.name ?? "AI"
+                        Text("生成时会将所选来源的相关消息、日程或文档片段交给 \(provider) 整理。")
+                            .font(.caption).foregroundStyle(.secondary)
+                            .fixedSize(horizontal: false, vertical: true)
+                    }
                 }
             }
 
