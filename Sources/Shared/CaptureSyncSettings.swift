@@ -9,43 +9,69 @@ struct CaptureSyncSettings: View {
     @State private var folderError = false
 
     private var isSyncing: Bool { sync.state == .syncing }
+    #if os(iOS)
+    private let otherDevice = "在 Mac 点头像 → 连接与设置 → iCloud 同步，选择同一个文件夹。"
+    #else
+    private let otherDevice = "在 iPhone 打开 Neven，点侧栏头像 → 同步，选择同一个文件夹。"
+    #endif
+
+    private var folderHint: String {
+        if sync.folderName == nil {
+            return "首次连接会合并已有内容。能访问该文件夹的人也能查看其中的记录和附件。"
+        }
+        if case .failed = sync.state {
+            return "可点「立即同步」重试。若需更换文件夹或重新授权，请先断开本机同步，再选择文件夹。"
+        }
+        if sync.hasPeerSnapshot == true {
+            return "打开 Neven 时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
+        }
+        return otherDevice + "请勿选自动生成的「随手记同步数据」子文件夹。"
+    }
 
     var body: some View {
         Form {
             Section {
                 if let name = sync.folderName {
                     LabeledContent("同步文件夹", value: name)
+                } else {
+                    Label("通过 iCloud 云盘同步", systemImage: "icloud")
+                        .font(.headline)
+                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「Neven」。")
+                    Text(otherDevice)
+                        .foregroundStyle(.secondary)
                 }
                 switch sync.state {
-                case .ready:
-                    if sync.folderName == nil {
-                        Button("选择 iCloud 云盘文件夹…") { choosingFolder = true }
-                    }
+                case .ready: EmptyView()
                 case .syncing:
                     HStack {
                         ProgressView().controlSize(.small)
-                        Text("正在同步")
+                        Text("正在检查同步文件…")
                     }
                 case .finished(let date):
-                    LabeledContent("最近同步", value: date.formatted(date: .omitted, time: .shortened))
+                    LabeledContent("本机最近检查", value: date.formatted(date: .omitted, time: .shortened))
+                    if let seen = sync.hasPeerSnapshot {
+                        Label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件",
+                              systemImage: seen ? "checkmark.circle" : "clock")
+                            .foregroundStyle(.secondary)
+                    }
                 case .failed(let message):
                     Text(message).foregroundStyle(.red)
-                    if sync.folderName == nil {
-                        Button("重新选择文件夹…") { choosingFolder = true }
-                    }
                 }
-                if sync.folderName != nil {
-                    Button("立即同步", action: sync.syncNow).disabled(isSyncing)
-                    Button("断开本机同步", role: .destructive) { confirmDisconnect = true }.disabled(isSyncing)
+                if sync.folderName == nil {
+                    Button("选择 iCloud 云盘文件夹…") { choosingFolder = true }
+                        .disabled(isSyncing)
                 }
             } footer: {
-                Text("请在 Mac 和 iPhone 上选择同一个私人 iCloud 云盘文件夹。同步内容包括任务、笔记、收藏、附件、分类和日记（含待采纳的补充）。")
+                Text(folderHint)
             }
             if sync.folderName != nil {
                 Section {
-                    Text("打开应用时自动检查更新。两端同时编辑时会尝试合并，无法合并的正文或附件改动可能生成副本。")
-                        .foregroundStyle(.secondary)
+                    Button("立即同步", action: sync.syncNow)
+                    Button("断开本机同步", role: .destructive) { confirmDisconnect = true }
+                } footer: {
+                    Text("两端同时编辑时会尝试合并，无法合并的正文或附件改动可能生成副本。")
                 }
+                .disabled(isSyncing)
             }
         }
         .formStyle(.grouped)
@@ -63,7 +89,7 @@ struct CaptureSyncSettings: View {
             Button("连接并合并") { sync.connect(to: folder) }
             Button("取消", role: .cancel) {}
         } message: { folder in
-            Text("Neven 会将任务、笔记、收藏、附件、分类和日记写入「\(folder.lastPathComponent)」，并合并其中已有的同步数据。能访问此文件夹的人也可能看到这些内容。请确认这是你的私人文件夹。")
+            Text("Neven 会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
         }
         .confirmationDialog("断开本机同步？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("断开同步", role: .destructive, action: sync.disconnect)

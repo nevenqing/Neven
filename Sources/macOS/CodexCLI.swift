@@ -23,3 +23,46 @@ enum CodexCLI {
         #endif
     }
 }
+
+extension CodexCLI {
+    enum Login: Equatable {
+        case notInstalled, installed, signedIn, notConfirmed
+    }
+
+    /// The status command only checks the local login. Never surface raw
+    /// CLI output (it can include account details) or submit a test prompt.
+    static func checkLogin(tool: () throws -> URL = executable) async -> Login {
+        guard WorkspaceConfiguration.current.allowsPersonalConnections,
+              let url = try? tool() else { return .notInstalled }
+        let process = Process()
+        let pipe = Pipe()
+        process.executableURL = url
+        process.arguments = ["login", "status"]
+        process.currentDirectoryURL = FileManager.default.temporaryDirectory
+        process.environment = [
+            "HOME": FileManager.default.homeDirectoryForCurrentUser.path,
+            "PATH": "/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
+            "TMPDIR": FileManager.default.temporaryDirectory.path
+        ]
+        process.standardOutput = pipe
+        process.standardError = pipe
+        process.standardInput = FileHandle.nullDevice
+        defer { try? pipe.fileHandleForReading.close() }
+        do {
+            try process.run()
+            let deadline = ContinuousClock.now.advanced(by: .seconds(6))
+            while process.isRunning {
+                if ContinuousClock.now >= deadline { throw CancellationError() }
+                try await Task.sleep(for: .milliseconds(80))
+            }
+            guard process.terminationStatus == 0,
+                  let data = try pipe.fileHandleForReading.read(upToCount: 4096),
+                  String(decoding: data, as: UTF8.self).localizedCaseInsensitiveContains("Logged in using ChatGPT")
+            else { return .notConfirmed }
+            return .signedIn
+        } catch {
+            if process.isRunning { process.terminate() }
+            return .notConfirmed
+        }
+    }
+}

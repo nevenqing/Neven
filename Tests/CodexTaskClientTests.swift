@@ -1,4 +1,4 @@
-import Foundation
+import AppKit
 
 private typealias Object = [String: Any]
 
@@ -129,6 +129,34 @@ private enum CodexTaskClientTests {
     }
 
     @MainActor
+    static func taskClipboard(_ original: Capture) throws {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        var task = original
+        task.originalTaskInput = "旧输入"
+        try check(TaskClipboard.text(for: task) == "离线任务", "no attachment paths or hidden metadata")
+        let date = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 17, hour: 14, minute: 5))!
+        task.applyWorkspaceSchedule(date, recurrence: .init(frequency: .daily), precision: .time)
+        task.taskMarkdown = "- 复核清单\n- 确认报价"
+        try check(TaskClipboard.write(task, to: board), "copy a task without a connection")
+        let copied = board.string(forType: .string)
+        try check(copied == "离线任务\n截止 " + Capture.exactDeadlineLabel(for: date) +
+                  " 14:05\n重复 每天\n\n- 复核清单\n- 确认报价", "absolute deadline and intact Markdown")
+        try check(board.types?.contains(.init("org.nspasteboard.TransientType")) == true &&
+                  board.string(forType: .fileURL) == nil, "do not capture task copies in clipboard history")
+        task.applyWorkspaceSchedule(date, recurrence: nil, precision: .period("下午"))
+        try check(TaskClipboard.text(for: task)?.contains(" 下午\n") == true, "preserve approximate time")
+        task.applyWorkspaceSchedule(date, recurrence: nil, precision: .allDay)
+        try check(TaskClipboard.text(for: task)?.contains("00:00") == false, "all-day tasks have no clock")
+        task.completed = true
+        try check(!TaskClipboard.write(task, to: board) && board.string(forType: .string) == copied,
+                  "a changed task should not replace the clipboard")
+        task.changeCategory(to: .idea)
+        try check(TaskClipboard.text(for: task) == nil, "only active tasks can be copied for AI")
+        print("PASS local plain-text task copy, deadlines and transient clipboard")
+    }
+
+    @MainActor
     static func isolation(_ f: Fixture) async throws {
         let suite = "Neven.TaskExecutionTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -138,6 +166,7 @@ private enum CodexTaskClientTests {
         let files = ["记录.txt", "示例附件.md"].map { f.root.appendingPathComponent($0) }
         for file in files { try Data("sample".utf8).write(to: file) }
         let task = store.add("离线任务", kindOverride: .task, attachment: .files(files))!
+        try taskClipboard(task)
         let topic = topics.addTopic("测试", to: "task.topics", in: .task, assigning: task)!
         let routesKey = "tasks.codex.destinations.v1"
         let receiptsKey = "tasks.codex.receipts.v1"

@@ -220,6 +220,7 @@ struct CaptureFolderExchange {
         let browseCatalog: CaptureBrowseCatalog?
         let diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]
         let sidebarAdditions: [SidebarAddition]
+        let hasPeerSnapshot: Bool
     }
 
     let folder: URL
@@ -430,7 +431,8 @@ struct CaptureFolderExchange {
             try snapshot.write(to: own)
             if nextBases.isEmpty && previous?.editParents != nil { try? FileManager.default.removeItem(at: baseURL) }
         }
-        return Result(document: incoming, browseCatalog: received, diaryAdditions: additions, sidebarAdditions: sidebar)
+        return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
+                      sidebarAdditions: sidebar, hasPeerSnapshot: !snapshots.isEmpty)
     }
 
     private func storeInlineImage(_ bytes: Data, in assets: URL) throws -> (reference: URL, local: URL)? {
@@ -690,6 +692,8 @@ private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
 final class CaptureFolderSync: ObservableObject {
     @Published private(set) var folderName: String?
     @Published private(set) var state: State = .ready
+    // This only describes the snapshots we successfully read, not delivery.
+    @Published private(set) var hasPeerSnapshot: Bool?
     private(set) var diaryRevision = 0
     @Published private(set) var browseCatalog: CaptureBrowseCatalog? {
         didSet { if oldValue?.diary != browseCatalog?.diary { diaryRevision &+= 1 } }
@@ -887,6 +891,7 @@ final class CaptureFolderSync: ObservableObject {
             loadSidebarQueue()
             preferences.set(url.lastPathComponent, forKey: folderNameKey)
             folderName = url.lastPathComponent
+            hasPeerSnapshot = nil
             observeFolder(url)
             syncNow()
         } catch {
@@ -906,6 +911,7 @@ final class CaptureFolderSync: ObservableObject {
         updateBrowseCatalog(nil)
         loadSidebarQueue()
         folderName = nil
+        hasPeerSnapshot = nil
         state = .ready
     }
 
@@ -1025,6 +1031,7 @@ final class CaptureFolderSync: ObservableObject {
                         shouldRepeat = true
                     }
                 }
+                if hasPeerSnapshot != incoming.hasPeerSnapshot { hasPeerSnapshot = incoming.hasPeerSnapshot }
                 retryIndex = 0
                 state = .finished(Date())
             } catch let error as CaptureFolderError {

@@ -1498,6 +1498,20 @@ struct InboxView: View {
         detailSession.leave { showingContextFlow = true }
     }
 
+    @AppStorage(WorkspaceConfiguration.setupHintKey) private var showSetupHint = false
+    @Environment(\.openSettings) private var openSettings
+
+    @ViewBuilder private var profileActions: some View {
+        Button(action: showContextFlow) { Label(flowTitle, systemImage: "chart.bar") }
+        Button { openSettings() } label: {
+            Label("连接与设置…", systemImage: "gearshape")
+        }.accessibilityIdentifier("openWorkspaceSetup")
+        Divider()
+        Button { quickCapture.show() } label: { Label("快速记录", systemImage: "square.and.pencil") }
+        Button(action: openClipboardHistory) { Label("剪贴板历史", systemImage: "clipboard") }
+            .accessibilityIdentifier("openClipboardHistory")
+    }
+
     private var moduleRail: some View {
         let entries: [(id: String, label: String, module: NevenModule)] = [
             (id: "task", label: "任务", module: NevenModule.task),
@@ -1507,24 +1521,21 @@ struct InboxView: View {
         ]
         let defaults = entries.map(\.id)
         return VStack(spacing: 5) {
-            Button {
-                showContextFlow()
+            Menu {
+                profileActions
             } label: {
                 Image(nsImage: SuishouBrand.mark).resizable().scaledToFit().frame(width: 26, height: 26)
                     .frame(width: 40, height: 40)
+                    .overlay(alignment: .topTrailing) {
+                        if showSetupHint { Circle().fill(.tint).frame(width: 6, height: 6).padding(3) }
+                    }
             }
+            .menuStyle(.button).menuIndicator(.hidden)
             .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius))
-            .help("打开" + flowTitle + " · 右键查看更多")
-            .accessibilityLabel("打开" + flowTitle)
+            .help("个人菜单 · 连接与设置")
+            .accessibilityLabel("个人菜单")
             .accessibilityIdentifier("contextFlow")
-            .contextMenu {
-                Button("快速记录") { quickCapture.show() }
-                Button("剪贴板历史", action: openClipboardHistory)
-                    .accessibilityIdentifier("openClipboardHistory")
-                Button(flowTitle) {
-                    showContextFlow()
-                }
-            }
+            .contextMenu { profileActions }
             WorkspaceModuleList(axis: .vertical, spacing: 9, order: $moduleOrder, defaults: defaults) { id in
                 if let entry = entries.first(where: { $0.id == id }) {
                     railButton(entry.label, module: entry.module, active: module == id && !searchAll,
@@ -2899,6 +2910,22 @@ struct InboxView: View {
         if let send = handOffAction(record) {
             actions.append(RecordMenuAction("交给 Codex", symbol: "terminal") { send(false) })
             actions.append(RecordMenuAction("Codex 选项…", symbol: "slider.horizontal.3") { send(true) })
+        }
+        if record.canHandOffTask {
+            actions.append(RecordMenuAction("复制给 AI", symbol: "doc.on.doc") { [id = record.id] in
+                detailSession.flushRecord(id) { saved in
+                    guard saved else { return }
+                    guard let latest = store.records.first(where: { $0.id == id }), latest.canHandOffTask else {
+                        workspaceWarning = "任务状态已变化，未复制。"
+                        return
+                    }
+                    guard TaskClipboard.write(latest, to: .general) else {
+                        workspaceWarning = "未能复制任务，请重试。"
+                        return
+                    }
+                    ClipboardPasteFeedback.play()
+                }
+            })
         }
         return actions + [classifications.recordMenu(for: record),
          RecordMenuAction("更改类型", children: CaptureCategory.filingDestinations.map { category in

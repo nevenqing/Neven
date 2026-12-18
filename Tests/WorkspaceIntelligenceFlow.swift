@@ -26,6 +26,10 @@ enum WorkspaceIntelligenceFlow {
         // Invoke this fixture itself as the personal adapter's CLI. No login,
         // real conversation, local account, installed CLI or network is used.
         let args = CommandLine.arguments
+        if args.dropFirst().elementsEqual(["login", "status"]) {
+            FileHandle.standardError.write(Data("Logged in using ChatGPT".utf8))
+            return
+        }
         if args.count > 1 {
             precondition(args[1...3] == ["-a", "never", "exec"])
             func value(_ option: String) -> String { args[args.firstIndex(of: option)! + 1] }
@@ -42,6 +46,7 @@ enum WorkspaceIntelligenceFlow {
         let defaults = UserDefaults(suiteName: id)!
         defer { defaults.removePersistentDomain(forName: id) }
         let config = WorkspaceConfiguration.current
+        try await verifySetup(config)
         let analysis = WorkspaceConfiguration.analysisKey
         let delivery = WorkspaceConfiguration.taskConnectionKey
         #if NEVEN_STANDALONE
@@ -93,5 +98,54 @@ enum WorkspaceIntelligenceFlow {
             } catch WorkspaceIntelligenceError.unavailable {}
         }
         print("PASS scoped AI provider, batched requests, no implicit fallback, independent permissions and cancellation")
+    }
+
+    static func verifySetup(_ config: WorkspaceConfiguration) async throws {
+        let name = "Setup." + UUID().uuidString
+        let suite = UserDefaults(suiteName: name)!
+        defer { suite.removePersistentDomain(forName: name) }
+        let analysis = WorkspaceConfiguration.analysisKey
+        let delivery = WorkspaceConfiguration.taskConnectionKey
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: suite)
+        precondition(!config.enabled(analysis, defaults: suite) && !config.enabled(delivery, defaults: suite))
+        precondition(!config.allowsLegacyDefaults(suite) && suite.bool(forKey: WorkspaceConfiguration.setupHintKey))
+        suite.set(true, forKey: delivery)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
+        precondition(config.enabled(delivery, defaults: suite) == config.allowsPersonalConnections)
+        precondition(!config.enabled(analysis, defaults: suite) && !config.allowsLegacyDefaults(suite))
+        suite.removePersistentDomain(forName: name)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
+        precondition(config.allowsLegacyDefaults(suite) == config.allowsPersonalConnections)
+        precondition(config.enabled(analysis, defaults: suite) == config.allowsPersonalConnections)
+        precondition(suite.object(forKey: delivery) == nil && !suite.bool(forKey: WorkspaceConfiguration.setupHintKey))
+        suite.removePersistentDomain(forName: name)
+        suite.set(false, forKey: analysis)
+        suite.set(true, forKey: delivery)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: suite)
+        precondition(suite.bool(forKey: delivery) && !suite.bool(forKey: analysis))
+
+        var wizard = WorkspaceSetup(personal: config.allowsPersonalConnections)
+        precondition(wizard.page == .home && wizard.step == nil)
+        wizard.advance()
+        precondition(wizard.page == .sync && wizard.step == 1)
+        wizard.back()
+        precondition(wizard.page == .home && wizard.step == nil)
+        for (index, page) in wizard.steps.enumerated() {
+            wizard.advance()
+            precondition(wizard.page == page && wizard.step == index + 1)
+        }
+        wizard.advance()
+        precondition(wizard.page == .home && wizard.step == nil)
+        precondition(wizard.steps.contains(.sources) == config.allowsPersonalConnections)
+        precondition(wizard.steps.contains(.feishu) == config.allowsPersonalConnections)
+        precondition(wizard.steps.contains(.schedule) && wizard.steps.contains(.ai))
+        let status = await CodexCLI.checkLogin {
+            precondition(config.allowsPersonalConnections)
+            return Bundle.main.executableURL!
+        }
+        precondition(status == (config.allowsPersonalConnections ? .signedIn : .notInstalled))
+        let missing = await CodexCLI.checkLogin { throw CodexCLI.Unavailable() }
+        precondition(missing == .notInstalled)
+        print("通过：首次启动、偏好保留、引导往返、服务隔离与本地登录检查。")
     }
 }

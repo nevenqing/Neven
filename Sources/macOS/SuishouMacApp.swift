@@ -26,6 +26,9 @@ struct SuishouMacApp: App {
     @AppStorage("suishou.followSystemAppearance") private var followsSystemAppearance = true
 
     init() {
+        let support = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
+        let directory = support.appendingPathComponent(NevenStorage.folder, isDirectory: true)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: FileManager.default.fileExists(atPath: directory.path))
         let store = CaptureStore()
         let history = store.localDirectory.appendingPathComponent("Clipboard/history.json")
         let shelf = ClipboardShelfController(store: ClipboardStore(storageURL: history), inbox: store)
@@ -146,30 +149,10 @@ struct SuishouMacApp: App {
         }
 
         Settings {
-            TabView {
-                Form {
-                    Toggle("跟随系统外观", isOn: $followsSystemAppearance)
-                        .onChange(of: followsSystemAppearance) { _, follow in setAppearance(follow) }
-                    ClipboardHistorySettings(store: clipboardShelf.clipboardStore)
-                }
-                .formStyle(.grouped)
-                .tabItem { Label("通用", systemImage: "gearshape") }
-                CaptureSyncSettings(sync: folderSync)
-                    .tabItem { Label("同步", systemImage: "icloud") }
-                if WorkspaceConfiguration.current.allowsPersonalConnections {
-                    WorkspaceConnectionSettings()
-                        .tabItem { Label("AI 与连接", systemImage: "sparkles") }
-                    FeishuSettingsView(inbox: feishuInbox)
-                        .tabItem { Label("飞书", systemImage: "bubble.left.and.bubble.right") }
-                }
-                if WorkspaceConfiguration.current.localJournalSourcesEnabled {
-                    JournalConnectionSettings()
-                        .tabItem { NevenModule.diary.label("日记", size: 16) }
-                }
-                NativeShortcutSettingsView(quick: quickCapture, clipboard: clipboardShelf, selection: selectionCapture)
-                    .tabItem { Label("快捷键", systemImage: "keyboard") }
-            }
-            .frame(width: 510, height: 330)
+            WorkspaceSettings(sync: folderSync, feishu: feishuInbox, quick: quickCapture,
+                              clipboard: clipboardShelf, selection: selectionCapture,
+                              followsSystemAppearance: $followsSystemAppearance)
+                .onChange(of: followsSystemAppearance) { _, follow in setAppearance(follow) }
         }
     }
 

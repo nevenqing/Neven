@@ -67,7 +67,8 @@ final class FeishuInbox: ObservableObject {
         }
         if let data = preferences.data(forKey: Self.configurationKey) {
             configuration = try? JSONDecoder().decode(Configuration.self, from: data)
-        } else if !preferences.bool(forKey: Self.presetDisabledKey),
+        } else if WorkspaceConfiguration.current.allowsLegacyDefaults(preferences),
+                  !preferences.bool(forKey: Self.presetDisabledKey),
                   let chatID = bundle.object(forInfoDictionaryKey: "SuishouFeishuInboxChatID") as? String,
                   Self.validChatID(chatID) {
             let enabledAtText = bundle.object(forInfoDictionaryKey: "SuishouFeishuInboxEnabledAt") as? String

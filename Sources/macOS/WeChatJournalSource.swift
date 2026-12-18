@@ -33,14 +33,20 @@ private struct JournalSourceError: LocalizedError {
 enum WeChatJournalSource {
     private static let bookmarkKey = "journal.wechat.exportFolderBookmark"
     private static let preferExportKey = "journal.wechat.preferExportFolder"
-    private static var hasExportFolder: Bool { UserDefaults.standard.data(forKey: bookmarkKey) != nil }
+    // A stale bookmark must still be removable in Settings.
+    static var hasExportFolder: Bool { UserDefaults.standard.data(forKey: bookmarkKey) != nil }
     static var exportIsPreferred: Bool {
         hasExportFolder && (UserDefaults.standard.bool(forKey: preferExportKey) || !WeChatJournalDatabaseSettings.hasSelectedSource)
     }
 
     static var currentSourceLabel: String {
         guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return "本机随手记" }
-        if exportIsPreferred { return customFolderURL?.lastPathComponent ?? "所选来源文件夹不可用" }
+        if exportIsPreferred {
+            guard let url = customFolderURL, FileManager.default.isReadableFile(atPath: url.path) else {
+                return "所选来源文件夹不可用"
+            }
+            return url.lastPathComponent
+        }
         if WeChatJournalDatabaseSettings.hasSelectedSource { return "所选微信数据库" }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let control = home.appendingPathComponent(".vchat/data")

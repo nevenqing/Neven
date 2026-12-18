@@ -33,6 +33,7 @@ final class WeChatJournalSchedule: ObservableObject {
     @Published private(set) var wakeError = ""
     @Published private(set) var minuteOfDay: Int
     @Published private(set) var sources: Sources
+    var supportsBackgroundLaunch: Bool { launchAgent != nil }
     private let launchAgent: WeChatJournalLaunchAgent?
     private var registration: Task<Void, Never>?
     private var registrationRevision = 0

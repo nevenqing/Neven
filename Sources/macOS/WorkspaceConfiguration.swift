@@ -14,7 +14,29 @@ struct WorkspaceConfiguration: Sendable {
 
     let allowsPersonalConnections: Bool
     var localJournalSourcesEnabled: Bool { allowsPersonalConnections }
-    var clipboardCaptureByDefault: Bool { allowsPersonalConnections }
+    private static let localFirstKey = "neven.install.localFirst"
+    static let setupHintKey = "neven.install.showSetup"
+
+    // Run before constructing clipboard, chat or delivery services. Prior users
+    // may have never opened Settings and still rely on the original defaults.
+    static func prepareInstallation(hasLocalData: Bool, defaults: UserDefaults = .standard) {
+        guard defaults.object(forKey: localFirstKey) == nil else { return }
+        let existingKeys = [taskConnectionKey, analysisKey, "feishuInbox.configuration",
+                            "journal.wechat.dailySchedule.v1", "journal.local.dailySchedule.v1"]
+        let isNew = !hasLocalData && !existingKeys.contains { defaults.object(forKey: $0) != nil }
+        if isNew {
+            defaults.set(false, forKey: taskConnectionKey)
+            defaults.set(false, forKey: analysisKey)
+            defaults.set(true, forKey: setupHintKey)
+        }
+        defaults.set(isNew, forKey: localFirstKey)
+    }
+
+    func allowsLegacyDefaults(_ defaults: UserDefaults) -> Bool {
+        allowsPersonalConnections && !defaults.bool(forKey: Self.localFirstKey)
+    }
+
+    var clipboardCaptureByDefault: Bool { allowsLegacyDefaults(.standard) }
     var codexTasksEnabled: Bool { enabled(Self.taskConnectionKey) }
     var workspaceAnalysisEnabled: Bool { enabled(Self.analysisKey) }
 

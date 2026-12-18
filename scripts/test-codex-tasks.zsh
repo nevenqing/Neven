@@ -17,7 +17,7 @@ sed '/^struct CodexTaskStatusLine:/,$d' Sources/macOS/CodexTaskHandoff.swift > "
 xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 2 \
     -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$work/ModuleCache" \
     Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenActionIcon}.swift \
-    Sources/macOS/{IdeaSortPlan,InboxClassificationStore,InboxRecordDrag,RecordContextMenu}.swift \
+    Sources/macOS/{IdeaSortPlan,InboxClassificationStore,InboxRecordDrag,RecordContextMenu,TaskClipboard}.swift \
     Sources/macOS/{WorkspaceConfiguration,WorkspaceTaskExecutor,CodexCLI,CodexTaskClient}.swift \
     "$work/CodexTaskHandoff.swift" Tests/CodexTaskClientTests.swift \
     -o "$work/check"

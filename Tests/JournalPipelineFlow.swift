@@ -32,6 +32,14 @@ struct JournalPipelineFlowTest {
     private static let document = URL(string: "https://example.feishu.cn/docx/fixture")!
 
     static func main() async throws {
+        let empty = WeChatJournalSourceDay(messages: [], latest: nil, coverage: "完整")
+        precondition(JournalSourceProbe.interpret(empty).ready)
+        let message = WeChatJournalMessage(time: morning, chat: "测试", speaker: "甲", isSelf: true, text: "测试")
+        let incomplete = WeChatJournalSourceDay(messages: [message], latest: morning,
+                                                 coverage: "部分", needsSourceRefresh: true)
+        precondition(!JournalSourceProbe.interpret(incomplete).ready)
+        let invalid = try await JournalSourceProbe.feishu(morning, document: "https://example.invalid/docx/fixture")
+        precondition(!invalid.ready)
         NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         #if NEVEN_STANDALONE
         precondition(WorkspaceIntelligence.provider == nil && !WorkspaceConfiguration.current.localJournalSourcesEnabled)

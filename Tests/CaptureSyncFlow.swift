@@ -898,6 +898,7 @@ struct CaptureSyncFlow {
         sync.stopWatching()
         await sync.flushPendingChanges()
         guard case .finished = sync.state else { fatalError("Background exchange failed") }
+        precondition(sync.hasPeerSnapshot == false, "本机写入不代表其他设备已连接")
         try b.sync()
         precondition(b.store.records.first?.completed == true)
         let memo = a.store.add("手表速记", kindOverride: .inbox, quickMemoText: "手表速记")!
@@ -909,6 +910,8 @@ struct CaptureSyncFlow {
         sync.syncNow()
         await sync.flushPendingChanges()
         precondition(a.store.records.first { $0.id == first.id }?.completed == false)
+        precondition(sync.hasPeerSnapshot == true)
         sync.disconnect()
+        precondition(sync.hasPeerSnapshot == nil)
     }
 }
