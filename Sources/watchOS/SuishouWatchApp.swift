@@ -14,7 +14,7 @@ struct SuishouWatchApp: App {
 
     init() {
         // Existing faces use a static timeline. Refresh it once after the artwork upgrade.
-        let key = "watch.nevenMonogramRefreshed"
+        let key = "watch.porcelainMonogramRefreshed"
         if !UserDefaults.standard.bool(forKey: key) {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
             UserDefaults.standard.set(true, forKey: key)
@@ -142,6 +142,8 @@ private struct WatchVoiceView: View {
 private struct RecordingPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
     @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var arrived = false
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .body) private var clockSize = 26
     @ScaledMetric(relativeTo: .footnote) private var statusSize = 13
@@ -164,16 +166,31 @@ private struct RecordingPanel: View {
                                    center: UnitPoint(x: 0.5, y: 0.55), startRadius: 0, endRadius: width * 0.64)
                 }
 
+                let statusX = width * 0.275
+                let statusY = width < 172 ? height * 0.084 : height * 0.102
+                let landed = arrived || dimmed || reduceMotion || paused || phase != .active
                 HStack(spacing: 5) {
-                    Circle().fill(paused ? WatchPalette.glow : WatchPalette.recording).frame(width: 6, height: 6)
+                    Circle()
+                        .fill(landed ? (paused ? WatchPalette.glow : WatchPalette.recording) : WatchPalette.action)
+                        .frame(width: 6, height: 6)
+                        .scaleEffect(landed ? 1 : 3.1)
+                        .offset(x: landed ? 0 : width * 0.5 - (statusX - width * 0.18 + 3),
+                                y: landed ? 0 : height * 0.5 - statusY)
+                        .allowsHitTesting(false)
                     Text(paused ? "已暂停" : "录音中")
                         .font(.system(size: min(statusSize, width * 0.077), weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
                 }
                 .frame(width: width * 0.36, alignment: .leading)
-                .position(x: width * 0.275, y: width < 172 ? height * 0.084 : height * 0.102)
+                .position(x: statusX, y: statusY)
+                .zIndex(1)
                 .accessibilityElement(children: .combine)
+                .onAppear {
+                    // The recorder is already running. Never gate audio or controls on motion.
+                    if landed { arrived = true }
+                    else { withAnimation(.smooth(duration: 0.32)) { arrived = true } }
+                }
 
                 Group {
                     if paused {

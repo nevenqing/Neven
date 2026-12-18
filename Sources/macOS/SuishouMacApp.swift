@@ -205,6 +205,7 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     var openInbox: (() -> Void)?
     var menuBar: MenuBarInboxController?
     weak var inboxWindow: NSWindow?
+    let launchMotion = InboxLaunchMotion()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         WeChatJournalSchedule.shared.start()
@@ -221,6 +222,7 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
+        launchMotion.reopen()
         menuBar?.close()
         dismissShelf?()
         if restoreMinimizedInbox() { return false }
@@ -316,7 +318,10 @@ private struct InboxWindowControls: NSViewRepresentable {
 
         func installControls() {
             guard let window, let closeButton = window.standardWindowButton(.closeButton) else { return }
-            handler?.inboxWindow = window
+            if handler?.inboxWindow !== window {
+                handler?.inboxWindow = window
+                handler?.launchMotion.attach(to: window)
+            }
             closeButton.target = window
             closeButton.action = #selector(NSWindow.miniaturize(_:))
             closeButton.toolTip = "最小化"
