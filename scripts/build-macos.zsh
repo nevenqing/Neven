@@ -39,7 +39,11 @@ fi
 
 icon="$project_dir/macOS/AppIcon.icns"
 if [[ -f "$icon" ]]; then
-    cp "$icon" "$app/Contents/Resources/AppIcon.icns"
+    # A replacement at the same bundle path can retain an old Dock icon.
+    # Change its resource name only when the artwork changes.
+    icon_id=$(shasum -a 256 "$icon" | cut -c1-12)
+    plutil -replace CFBundleIconFile -string "AppIcon-$icon_id" "$app/Contents/Info.plist"
+    cp "$icon" "$app/Contents/Resources/AppIcon-$icon_id.icns"
 else
     plutil -remove CFBundleIconFile "$app/Contents/Info.plist"
 fi

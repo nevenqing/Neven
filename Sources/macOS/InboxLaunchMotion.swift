@@ -125,11 +125,9 @@ final class DockModuleView: NSView {
     private var scale: CGFloat = 1
     private var transition: Task<Void, Never>?
 
-    func show(_ module: NevenModule) {
-        guard plate != nil, let next = Self.marks[module], Self.blue != nil else {
-            restore()
-            return
-        }
+    func show(_ module: NevenModule?) {
+        guard plate != nil, Self.blue != nil else { return }
+        let next = module.flatMap { Self.marks[$0] }
         let dock = NSApp.dockTile
         guard dock.contentView !== self || mark !== next else { return }
         transition?.cancel()
@@ -139,7 +137,7 @@ final class DockModuleView: NSView {
             autoresizingMask = [.width, .height]
             dock.contentView = self
         }
-        let animate = !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
+        let animate = next != nil && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion
         scale = animate ? 0.7 : 1
         dock.display()
         guard animate else { return }
@@ -156,25 +154,30 @@ final class DockModuleView: NSView {
     }
 
     func restore() {
-        transition?.cancel()
-        transition = nil
-        guard NSApp.dockTile.contentView === self else { return }
-        NSApp.dockTile.contentView = nil
-        NSApp.dockTile.display()
+        // Draw the idle state from the same plate instead of falling back to
+        // the possibly cached icon of a previous installation.
+        show(nil)
     }
 
     override func draw(_ dirtyRect: NSRect) {
-        guard let ctx = NSGraphicsContext.current?.cgContext, let mark, let blue = Self.blue else { return }
+        guard let ctx = NSGraphicsContext.current?.cgContext, let blue = Self.blue else { return }
         ctx.clear(bounds)
         ctx.interpolationQuality = .high
         plate?.draw(in: bounds)
-        let side = min(bounds.width, bounds.height) * 0.35 * scale
+        // Dot diameter in the 320-unit artwork, including the Mac tile inset.
+        let diameter = 61.0 / 320 * 0.971 * 0.806
+        let side = min(bounds.width, bounds.height) * (mark == nil ? diameter : 0.35 * scale)
         let rect = CGRect(x: bounds.midX - side/2, y: bounds.midY - side/2, width: side, height: side)
         ctx.saveGState()
         ctx.setShadow(offset: CGSize(width: 0, height: -side * 0.045), blur: side * 0.07,
                       color: NSColor(srgbRed: 0.11, green: 0.27, blue: 0.8, alpha: 0.21).cgColor)
         ctx.beginTransparencyLayer(auxiliaryInfo: nil)
-        ctx.clip(to: rect, mask: mark)
+        if let mark {
+            ctx.clip(to: rect, mask: mark)
+        } else {
+            ctx.addEllipse(in: rect)
+            ctx.clip()
+        }
         ctx.drawLinearGradient(blue, start: CGPoint(x: rect.midX, y: rect.maxY),
                                end: CGPoint(x: rect.midX, y: rect.minY), options: [])
         ctx.endTransparencyLayer()

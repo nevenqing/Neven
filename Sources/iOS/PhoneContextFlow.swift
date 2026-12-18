@@ -28,10 +28,12 @@ private struct SourceGlyph: View {
 }
 
 struct PhoneContextFlow: View {
+    private static let dotRatio: CGFloat = 0.1805
+
     // A native menu needs a single image. Use the same mark, including the dot, as the center of the flow.
     static let menuMark: UIImage = {
         let side: CGFloat = 22
-        let dot = side * 0.125
+        let dot = side * dotRatio
         let size = CGSize(width: side, height: side)
         return UIGraphicsImageRenderer(size: size).image { renderer in
             UIImage(named: "NevenBase")?.draw(in: CGRect(origin: .zero, size: size))
@@ -172,7 +174,7 @@ struct PhoneContextFlow: View {
                 }
             }
         }
-        let diameter = side * 0.125
+        let diameter = side * Self.dotRatio
         return ZStack {
             Image("NevenBase").resizable().scaledToFit()
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 4)

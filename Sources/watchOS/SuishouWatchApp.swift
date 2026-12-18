@@ -14,7 +14,7 @@ struct SuishouWatchApp: App {
 
     init() {
         // Existing faces use a static timeline. Refresh it once after the artwork upgrade.
-        let key = "watch.porcelainMonogramRefreshed"
+        let key = "watch.parenthesesMonogramRefreshed"
         if !UserDefaults.standard.bool(forKey: key) {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
             UserDefaults.standard.set(true, forKey: key)
