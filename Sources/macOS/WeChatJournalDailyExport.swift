@@ -146,6 +146,8 @@ enum WeChatJournalDailyExport {
                                                 isSelf: selfFlag, text: text)
             message.conversationID = account + "/" + chat
             message.isGroup = group
+            message.serverID = string(row["server_id"]).flatMap { $0 == "0" ? nil : $0 }
+            message.senderID = senderID
             if let previous = found[unique] {
                 if previous != message { invalid += 1 } else { duplicates += 1 }
             } else { found[unique] = message }

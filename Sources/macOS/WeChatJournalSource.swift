@@ -11,6 +11,8 @@ struct WeChatJournalMessage: Hashable {
     let text: String
     var conversationID: String? = nil
     var isGroup = false
+    var serverID: String? = nil
+    var senderID: String? = nil
 }
 
 struct WeChatJournalSourceDay {
@@ -647,7 +649,8 @@ private struct JournalSnapshot {
                                  sequence: sqlite3_column_int64(row, 4), text: cleaned)
                     let message = WeChatJournalMessage(time: Date(timeIntervalSince1970: Double(seconds)), chat: name,
                                                        speaker: speaker, isSelf: mine, text: cleaned,
-                                                       conversationID: chatID, isGroup: chatID?.hasSuffix("@chatroom") == true)
+                                                       conversationID: chatID, isGroup: chatID?.hasSuffix("@chatroom") == true,
+                                                       serverID: serverID == 0 ? nil : String(serverID), senderID: sender)
                     if ownUsername == nil, message.isGroup, let sender {
                         unresolvedGroups.append((message, sender, identity))
                     } else {
@@ -665,7 +668,8 @@ private struct JournalSnapshot {
             guard let inferredOwner else { result.add(message, identity: identity); continue }
             let mine = inferredOwner == sender
             let resolved = WeChatJournalMessage(time: message.time, chat: message.chat, speaker: mine ? "我" : message.speaker,
-                                                isSelf: mine, text: message.text, conversationID: message.conversationID, isGroup: true)
+                                                isSelf: mine, text: message.text, conversationID: message.conversationID, isGroup: true,
+                                                serverID: message.serverID, senderID: sender)
             result.add(resolved, identity: identity)
         }
         if !foundChats && !allowEmpty { throw JournalSourceError("微信历史副本没有可识别的会话。") }

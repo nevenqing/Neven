@@ -46,20 +46,12 @@ struct JournalPortableFlowTest {
             WeChatJournalStore(directory: journals, documents: documents) { day in
                 fetches.append(WeChatJournalStore.dayKey(for: day))
                 return try WeChatJournalSource.readAutomatic(day: day, home: root, live: root.appendingPathComponent("live"))
-            } writeFacts: { prompt in
-                let events = ["寄出样品", "确认收货"].filter { prompt.contains($0) }
-                precondition(events.count == 1)
-                summaries.append(events[0])
-                if events[0] == "寄出样品" {
-                    let messages = prompt.components(separatedBy: .newlines).compactMap { line in
-                        (try? JSONSerialization.jsonObject(with: Data(line.utf8))) as? [String: String]
-                    }
-                    let reference = messages.first!["reference"]!
-                    return ["【工作】@\(reference)｜样品｜我寄出样品。",
-                            "【工作】@\(reference)~下午｜寄送｜下午寄出样品。",
-                            "【工作】@\(reference)~凌晨｜寄送｜凌晨寄出样品。"]
-                }
-                return ["【工作】12:20｜收货｜我确认收货。"]
+            } writeEvents: { events in
+                precondition(events.count == 1 && events[0].messages.count == 1)
+                let fact = events[0].messages[0].text
+                precondition(fact == "寄出样品" || fact == "确认收货")
+                summaries.append(fact)
+                return [events[0].item(text: "我" + fact + "。")]
             }
         }
         let store = newStore()
@@ -101,11 +93,8 @@ struct JournalPortableFlowTest {
         precondition(store.entries.map(\.day) == ["2024-09-11", "2024-09-10"])
         let reopened = newStore()
         precondition(reopened.entries == store.entries)
-        precondition(reopened.entries.map(\.text) == ["【工作】收货｜我确认收货。", """
-        【工作】17:00｜样品｜我寄出样品。
-        【工作】~下午｜寄送｜下午寄出样品。
-        【工作】寄送｜凌晨寄出样品。
-        """])
+        precondition(reopened.entries.map(\.text) == ["【工作】17:00｜我确认收货。", "【工作】17:00｜我寄出样品。"])
+        precondition(reopened.entries.last?.items.first?.id == recovered?.items.first?.id)
         precondition(reopened.entries.last?.contexts?.values.first == "同事")
         precondition(feishuFetches == fetches)
         defaults.removeObject(forKey: "journal.daily.sources") // Simulate a pre-selection schedule.
@@ -158,7 +147,7 @@ struct JournalPortableFlowTest {
         let store = WeChatJournalStore(directory: root.appendingPathComponent("Journals"), documents: documents) { date in
             wechatReads.append(WeChatJournalStore.dayKey(for: date))
             return .init(messages: [], latest: nil, coverage: "完整")
-        } writeFacts: { _ in preconditionFailure("空导出不应请求摘要") }
+        } writeEvents: { _ in preconditionFailure("空导出不应请求摘要") }
         func scheduler() -> WeChatJournalSchedule {
             WeChatJournalSchedule(defaults: defaults, store: store, now: { now })
         }

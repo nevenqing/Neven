@@ -48,10 +48,14 @@ struct JournalEvidence: Codable, Equatable {
     let links: [Link]
     var context: String? = nil
     var isGroup: Bool? = nil
+    // Planned events are identified by their source anchors, never the AI wording.
+    var eventID: String? = nil
+    var eventKeys: [String]? = nil
 
     var sentence: String { journalSentence(text: text, title: title) }
 
     var key: String {
+        if let eventID { return "event:" + eventID }
         let input = [source.rawValue, title, text].joined(separator: "\n")
         return SHA256.hash(data: Data(input.utf8)).map { String(format: "%02x", $0) }.joined()
     }
@@ -86,6 +90,15 @@ struct JournalItem: Codable, Equatable, Identifiable {
     var minuteOfDay: Int?
     var timePeriod: JournalTimePeriod?
 
+    /// Stable UUIDv8 for the same source event, even on a clean rebuild.
+    static func plannedID(_ eventID: String) -> UUID {
+        let b = Array(SHA256.hash(data: Data(("neven:journal:" + eventID).utf8)))
+        return UUID(uuid: (
+            b[0], b[1], b[2], b[3], b[4], b[5], (b[6] & 0x0f) | 0x80, b[7],
+            (b[8] & 0x3f) | 0x80, b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+        ))
+    }
+
     var sentence: String { journalSentence(text: text, title: title) }
     var timeLabel: String? { minuteOfDay.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) } ?? timePeriod?.rawValue }
     private var timeRange: ClosedRange<Int>? { minuteOfDay.map { $0...$0 } ?? timePeriod?.minutes }
@@ -112,11 +125,12 @@ struct JournalItem: Codable, Equatable, Identifiable {
     }
 
     static func chronological(_ items: [Self]) -> [Self] {
-        items.enumerated().sorted { lhs, rhs in
-            let first = lhs.element.timelineOrder
-            let second = rhs.element.timelineOrder
-            return first == second ? lhs.offset < rhs.offset : first < second
-        }.map(\.element)
+        // A stable sort preserves manual and legacy ties. Give them a common
+        // first slot so interleaving planned events cannot break transitivity.
+        items.sorted { lhs, rhs in
+            if lhs.timelineOrder != rhs.timelineOrder { return lhs.timelineOrder < rhs.timelineOrder }
+            return (lhs.evidence.first?.eventID ?? "") < (rhs.evidence.first?.eventID ?? "")
+        }
     }
 
     func passages(for source: JournalSource) -> [JournalEvidence] {
@@ -145,34 +159,62 @@ struct JournalDay: Codable, Equatable {
     mutating func incorporate(_ incoming: [JournalItem], verifiedFeishu: Bool = false) {
         for item in incoming {
             guard let evidence = item.evidence.first else { continue }
-            if let existing = items.firstIndex(where: { $0.evidence.contains(where: { $0.key == evidence.key }) }) {
-                if let index = items[existing].evidence.firstIndex(where: { $0.key == evidence.key }) {
+            let key = evidence.key
+            let needsReview = manuallyEdited && !(verifiedFeishu && item.timeLabel != nil)
+            if let eventID = evidence.eventID {
+                // Late evidence can extend a published or pending event in
+                // place. Never overwrite a user's wording or move the event.
+                func refresh(_ current: inout JournalItem) {
+                    guard let prior = current.evidence.first, let old = prior.eventKeys,
+                          let new = evidence.eventKeys, new != old,
+                          Set(new).isStrictSuperset(of: Set(old)) else { return }
+                    if current.text == prior.text && current.title == prior.title {
+                        current.text = item.text
+                    }
+                    current.evidence[0] = evidence
+                }
+                let unseen = seenEvidence.insert(key).inserted
+                if let index = items.firstIndex(where: { $0.evidence.first?.eventID == eventID }) {
+                    refresh(&items[index])
+                } else if let index = pending.firstIndex(where: { $0.evidence.first?.eventID == eventID }) {
+                    refresh(&pending[index])
+                } else if unseen {
+                    if needsReview { pending.append(item) } else { items.append(item) }
+                }
+                continue
+            }
+            if let existing = items.firstIndex(where: { $0.evidence.contains(where: { $0.key == key }) }) {
+                if let index = items[existing].evidence.firstIndex(where: { $0.key == key }) {
                     var refreshed = evidence
                     refreshed.context = refreshed.context ?? items[existing].evidence[index].context
                     refreshed.isGroup = refreshed.isGroup ?? items[existing].evidence[index].isGroup
                     items[existing].evidence[index] = refreshed
                 }
                 if !manuallyEdited || verifiedFeishu { items[existing].fillTime(from: item) }
-                seenEvidence.insert(evidence.key)
+                seenEvidence.insert(key)
                 continue
             }
             if verifiedFeishu, item.timeLabel != nil,
-               let prior = pending.firstIndex(where: { $0.evidence.contains(where: { $0.key == evidence.key }) }) {
+               let prior = pending.firstIndex(where: { $0.evidence.contains(where: { $0.key == key }) }) {
                 var promoted = pending.remove(at: prior)
                 promoted.fillTime(from: item)
                 promoted.evidence = item.evidence
                 items.append(promoted)
+                seenEvidence.insert(key)
                 continue
             }
-            guard seenEvidence.insert(evidence.key).inserted else { continue }
+            guard seenEvidence.insert(key).inserted else { continue }
             let text = Self.normalized(evidence.text)
-            // Collapse only content supported by both sources. Keep uncertain matches for review.
+            // Text matching is only for legacy evidence. Two separate events
+            // can easily receive the same one-sentence summary.
             if !text.isEmpty, let index = items.firstIndex(where: { existing in
-                existing.agreesInTime(with: item) && existing.evidence.contains { $0.source != evidence.source && Self.normalized($0.text) == text }
+                existing.agreesInTime(with: item) && existing.evidence.contains {
+                    $0.eventID == nil && $0.source != evidence.source && Self.normalized($0.text) == text
+                }
             }) {
                 items[index].evidence.append(evidence)
                 if !manuallyEdited || verifiedFeishu { items[index].fillTime(from: item) }
-            } else if manuallyEdited && !(verifiedFeishu && item.timeLabel != nil) {
+            } else if needsReview {
                 pending.append(item)
             } else {
                 items.append(item)
@@ -373,7 +415,7 @@ final class JournalDocumentStore: ObservableObject {
 
     func importWeChat(_ entries: [WeChatJournalEntry]) {
         for entry in entries where JournalInput.validDay(entry.day) {
-            update(entry.day) { $0.incorporate(JournalInput.wechat(entry.text, contexts: entry.contexts ?? [:], groupFlags: entry.groupFlags ?? [:])) }
+            update(entry.day) { $0.incorporate(entry.items) }
         }
     }
 
@@ -454,9 +496,17 @@ final class JournalDocumentStore: ObservableObject {
         if fresh.isEmpty { facts = [] }
         else {
             do {
-                facts = try await FeishuDailySource.summarize(fresh, existing: existing.filter {
-                    $0.evidence.contains { $0.source == .feishu }
-                }.map(\.sentence))
+                // Historical URL-only rows stay imported. Reopen only planned
+                // sessions when an additional message arrives for this date.
+                let plannedLinks = Set(existing.flatMap(\.evidence).filter { $0.eventID != nil }
+                    .flatMap(\.links).map { $0.url.absoluteString })
+                let candidates = fresh + source.rows.filter { plannedLinks.contains($0.key) }
+                let plan = FeishuDailySource.plan(candidates, day: day)
+                let changes = JournalEvent.pending(plan, existing: existing) { ambiguous in
+                    let affected = fresh.filter { ambiguous.contains(FeishuDailySource.memberKey($0, day: day)) }
+                    return FeishuDailySource.plan(affected, day: day)
+                }
+                facts = try await JournalEventWriter.write(changes, purpose: .journalFeishuSummary)
             } catch is CancellationError { throw CancellationError() }
             catch { throw JournalAnalysisFailure() }
         }
@@ -472,8 +522,8 @@ final class JournalDocumentStore: ObservableObject {
 
     private func verifyDocument(_ items: [JournalItem], coverage: String, day: String, document: URL) async throws {
         let parsed = (items: items, coverage: coverage)
-        let fingerprint = ["period-aware", document.absoluteString, parsed.coverage] + parsed.items.flatMap { item in
-            item.evidence.flatMap { row in [row.key] + row.links.map { $0.url.absoluteString + " " + $0.title } }
+        let fingerprint = ["anchored-v1", document.absoluteString, parsed.coverage] + parsed.items.flatMap { item in
+            [item.section.rawValue, item.timeLabel ?? ""] + item.evidence.flatMap { row in [row.key] + row.links.map { $0.url.absoluteString + " " + $0.title } }
         }
         let revision = SHA256.hash(data: Data(fingerprint.joined(separator: "\n").utf8)).map { String(format: "%02x", $0) }.joined()
         if days[day]?.feishuRevision == revision, days[day]?.coverage["飞书"]?.hasPrefix("读取未完成") != true, !unsavedDays.contains(day) { return }

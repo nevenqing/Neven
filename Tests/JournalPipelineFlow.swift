@@ -15,13 +15,13 @@ struct JournalPipelineFlowTest {
                 precondition(request.prompt.contains("微信原文"))
                 wechat += 1
                 if wechat == 1 { throw WorkspaceIntelligenceError.unavailable }
-                return Data(#"{"facts":["【工作】我确认了收货。"]}"#.utf8)
+                return Data(#"{"sentences":[{"id":0,"text":"我确认了收货。"}]}"#.utf8)
             case .journalFeishuSummary:
                 precondition(request.prompt.contains("飞书原文"))
                 feishu += 1
                 if feishu == 1 { throw WorkspaceIntelligenceError.failed }
-                if feishu == 2 { return Data(#"{"facts":[{"text":"无效引用","refs":[999]}]}"#.utf8) }
-                return Data(#"{"facts":[{"text":"核对版本。","refs":[0]}]}"#.utf8)
+                if feishu == 2 { return Data(#"{"sentences":[{"id":999,"text":"无效引用"}]}"#.utf8) }
+                return Data(#"{"sentences":[{"id":0,"text":"核对版本。"}]}"#.utf8)
             default: preconditionFailure("定时日记不能发起其他类型的 AI 调用")
             }
         }
@@ -122,7 +122,7 @@ struct JournalPipelineFlowTest {
         let store = WeChatJournalStore(directory: blocked, documents: documents, readArchive: false) { date in
             let row = WeChatJournalMessage(time: date, chat: "同事", speaker: "我", isSelf: true, text: "测试原文")
             return .init(messages: [row], latest: row.time, coverage: "完整")
-        } writeFacts: { _ in ["【工作】确认交付时间。"] }
+        } writeEvents: { events in events.map { $0.item(text: "确认交付时间。") } }
         let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)
         schedule.setSources(.both)
         schedule.setEnabled(true)
@@ -175,7 +175,7 @@ struct JournalPipelineFlowTest {
         documents.localRecords = { reads += 1; return [] }
         let store = WeChatJournalStore(directory: root, documents: documents, readArchive: false) { _ in
             preconditionFailure("本机模式不能读取微信")
-        } writeFacts: { _ in preconditionFailure("本机时间线不应调用 AI") }
+        } writeEvents: { _ in preconditionFailure("本机时间线不应调用 AI") }
         #if NEVEN_STANDALONE
         let local = WeChatJournalSchedule(defaults: defaults, store: store, now: { morning })
         #else
