@@ -238,39 +238,64 @@ struct JournalItemRow: View {
     }
 }
 
+private struct JournalDisclosureButton: View {
+    let title: String
+    let label: String
+    @Binding var expanded: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        Button { expanded.toggle() } label: {
+            HStack(spacing: 6) {
+                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    .rotationEffect(.degrees(expanded ? 90 : 0))
+                    .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: expanded)
+                Text(title).monospacedDigit()
+            }
+            .frame(minHeight: 22).padding(.trailing, 8)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(.plain)
+        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        .accessibilityLabel(label)
+        .accessibilityValue(expanded ? "已展开" : "已收起")
+    }
+}
+
 struct JournalEvidenceDisclosure: View {
     let entries: [JournalEvidence]
     let reveal: Bool
     @State private var expanded = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            VStack(alignment: .leading, spacing: 9) {
-                ForEach(entries.indices, id: \.self) { index in
-                    let entry = entries[index]
-                    HStack(alignment: .top, spacing: 6) {
-                        JournalSourceIcon(source: entry.source, evidence: [entry])
-                        if let time = entry.displayTime {
-                            Text(time).monospacedDigit().fixedSize()
-                        }
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(entry.sentence).lineSpacing(2).textSelection(.enabled)
-                                .fixedSize(horizontal: false, vertical: true)
-                            JournalSourceLinks(links: entry.links)
+        VStack(alignment: .leading, spacing: 0) {
+            JournalDisclosureButton(title: "\(entries.count) 条", label: "\(entries.count) 条来源记录",
+                                    expanded: $expanded)
+                .accessibilityIdentifier("journalEvidence")
+            if expanded {
+                VStack(alignment: .leading, spacing: 9) {
+                    ForEach(entries.indices, id: \.self) { index in
+                        let entry = entries[index]
+                        HStack(alignment: .top, spacing: 6) {
+                            JournalSourceIcon(source: entry.source, evidence: [entry])
+                            if let time = entry.displayTime {
+                                Text(time).monospacedDigit().fixedSize()
+                            }
+                            VStack(alignment: .leading, spacing: 3) {
+                                Text(entry.sentence).lineSpacing(2).textSelection(.enabled)
+                                    .fixedSize(horizontal: false, vertical: true)
+                                JournalSourceLinks(links: entry.links)
+                            }
                         }
                     }
                 }
+                .padding(.vertical, 6)
+                .frame(maxWidth: .infinity, alignment: .leading)
             }
-            .padding(.vertical, 6)
-            .frame(maxWidth: .infinity, alignment: .leading)
-        } label: {
-            Text("\(entries.count) 条").monospacedDigit()
-                .accessibilityLabel("\(entries.count) 条来源记录")
         }
         .font(.system(size: 12))
         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
         .onChange(of: reveal, initial: true) { _, value in expanded = value }
-        .accessibilityIdentifier("journalEvidence")
     }
 }
 
@@ -302,38 +327,39 @@ struct JournalOtherRecords: View {
     @State private var expanded = false
 
     var body: some View {
-        DisclosureGroup(isExpanded: $expanded) {
-            LazyVStack(alignment: .leading, spacing: 16) {
-                ForEach(entries) { entry in
-                    VStack(alignment: .leading, spacing: 5) {
-                        HStack(spacing: 6) {
-                            if let time = entry.timeLabel { Text(time).monospacedDigit() }
-                            ForEach(entry.icons, id: \.self) { source in
-                                JournalSourceIcon(source: source, evidence: entry.evidence)
+        let title = "其他记录 · \(entries.count)"
+        VStack(alignment: .leading, spacing: 0) {
+            JournalDisclosureButton(title: title, label: title, expanded: $expanded)
+                .font(.callout).accessibilityIdentifier("journalOtherRecords")
+            if expanded {
+                VStack(alignment: .leading, spacing: 16) {
+                    ForEach(entries) { entry in
+                        VStack(alignment: .leading, spacing: 5) {
+                            HStack(spacing: 6) {
+                                if let time = entry.timeLabel { Text(time).monospacedDigit() }
+                                ForEach(entry.icons, id: \.self) { source in
+                                    JournalSourceIcon(source: source, evidence: entry.evidence)
+                                }
+                                Text(entry.item.section.rawValue)
+                                Spacer(minLength: 4)
+                                Button("移入正文") { promote(entry.id) }
+                                    .buttonStyle(.link)
+                                    .accessibilityIdentifier("journalPromoteOther")
                             }
-                            Text(entry.item.section.rawValue)
-                            Spacer(minLength: 4)
-                            Button("移入正文") { promote(entry.id) }
-                                .buttonStyle(.link)
-                                .accessibilityIdentifier("journalPromoteOther")
-                        }
-                        .font(.system(size: 12)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        Text(entry.sentence).font(.system(size: 14)).lineSpacing(2)
-                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
-                        if entry.item.evidence.count > 1 {
-                            JournalEvidenceDisclosure(entries: entry.evidence, reveal: !searchTerms.isEmpty)
-                        } else if let source = entry.evidence.first {
-                            JournalSourceLinks(links: source.links).font(.caption)
+                            .font(.system(size: 12)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                            Text(entry.sentence).font(.system(size: 14)).lineSpacing(2)
+                                .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                            if entry.item.evidence.count > 1 {
+                                JournalEvidenceDisclosure(entries: entry.evidence, reveal: !searchTerms.isEmpty)
+                            } else if let source = entry.evidence.first {
+                                JournalSourceLinks(links: source.links).font(.caption)
+                            }
                         }
                     }
-                }
-            }.padding(.top, 10)
-        } label: {
-            Text("其他记录 · \(entries.count)")
-                .font(.callout).monospacedDigit().foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                }.padding(.top, 10)
+            }
         }
         .onChange(of: searchTerms, initial: true) { _, terms in expanded = !terms.isEmpty }
-        .accessibilityIdentifier("journalOtherRecords")
     }
 }
 

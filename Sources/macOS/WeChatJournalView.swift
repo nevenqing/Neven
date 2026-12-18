@@ -604,7 +604,9 @@ struct WeChatJournalView: View {
         let items = filteredTimeline(page.items, day: day)
         let pending = filteredTimeline(page.pending, day: day)
         let others = filteredTimeline(page.otherRecords ?? [], day: day)
-        return LazyVStack(alignment: .leading, spacing: 14) {
+        // An outer lazy stack estimates the height of the expanded footer.
+        // On collapse, it may leave the clip view beyond the last journal row.
+        return VStack(alignment: .leading, spacing: 14) {
             if documents.unsavedDays.contains(day) {
                 Button("草稿未保存 · 重试") { documents.save(day) }.buttonStyle(.link).font(.caption)
             }
@@ -632,11 +634,14 @@ struct WeChatJournalView: View {
                 .padding(.top, 8)
             }
             if !items.isEmpty {
-                LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(items) { entry in
-                        timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
-                            .id(entry.id)
-                    }
+                let rows = ForEach(items) { entry in
+                    timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
+                        .id(entry.id)
+                }
+                if items.count > 40 {
+                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                } else {
+                    VStack(alignment: .leading, spacing: 0) { rows }
                 }
             }
             if !pending.isEmpty {
