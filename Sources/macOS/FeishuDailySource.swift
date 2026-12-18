@@ -171,7 +171,8 @@ enum FeishuDailySource {
                 JournalEvidence.Link(title: ref.row.minute == nil ? "飞书来源" : ref.row.time, url: ref.row.url)
             }
             return JournalEvent(day: day, source: .feishu, keys: group.map(\.identity).sorted(), section: .work,
-                                minuteOfDay: first.minute, context: first.source, links: links, messages: messages)
+                                minuteOfDay: first.minute, context: first.source, links: links, messages: messages,
+                                conversationID: first.chatID, threadID: first.threadID)
         }
     }
 }

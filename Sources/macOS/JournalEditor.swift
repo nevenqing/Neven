@@ -113,12 +113,11 @@ struct JournalEditor: NSViewRepresentable {
 }
 
 struct JournalItemRow: View {
-    let item: JournalItem
-    let sourceSentence: String?
-    let activeSource: JournalSource?
+    let entry: JournalVisibleEntry
     let isFirst: Bool
     let isLast: Bool
     let compact: Bool
+    let revealEvidence: Bool
     let save: (String) -> Void
     let remove: () -> Void
     let makeTask: (String) -> Void
@@ -130,7 +129,7 @@ struct JournalItemRow: View {
 
     private var markerX: CGFloat { compact ? 4 : 52 }
     private let markerY: CGFloat = 24
-    private var sentence: String { sourceSentence ?? item.sentence }
+    private var sentence: String { entry.sentence }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
@@ -149,7 +148,7 @@ struct JournalItemRow: View {
             if compact {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        if item.timeLabel != nil { time }
+                        if entry.timeLabel != nil { time }
                         sourceIcons
                         Spacer(minLength: 0)
                         actions
@@ -178,23 +177,28 @@ struct JournalItemRow: View {
     }
 
     private var editor: some View {
-        JournalEditor(
-            text: Binding(get: { sentence }, set: save),
-            font: .systemFont(ofSize: 15),
-            placeholder: "写一句日记",
-            editable: sourceSentence == nil,
-            selectionChanged: { selectedText = $0 },
-            makeTask: makeTask
-        )
-        .frame(maxWidth: .infinity, alignment: .leading)
+        VStack(alignment: .leading, spacing: 4) {
+            JournalEditor(
+                text: Binding(get: { sentence }, set: save),
+                font: .systemFont(ofSize: 15),
+                placeholder: "写一句日记",
+                editable: !entry.isExcerpt,
+                selectionChanged: { selectedText = $0 },
+                makeTask: makeTask
+            )
+            .frame(maxWidth: .infinity, alignment: .leading)
+            if entry.item.evidence.count > 1 {
+                JournalEvidenceDisclosure(entries: entry.evidence, reveal: revealEvidence)
+            }
+        }
     }
 
     private var time: some View {
-        Text(item.timeLabel ?? "")
+        Text(entry.timeLabel ?? "")
             .font(.system(size: 12, weight: .medium).monospacedDigit())
             .foregroundStyle(SuishouTheme.workspaceSecondaryText)
             .frame(height: 20)
-            .accessibilityLabel(item.timeLabel.map { "发生时间 \($0)" } ?? "未记录时间")
+            .accessibilityLabel(entry.timeLabel.map { "发生时间 \($0)" } ?? "未记录时间")
     }
 
     private var actions: some View {
@@ -224,14 +228,9 @@ struct JournalItemRow: View {
     }
 
     private var sourceIcons: some View {
-        let entries = item.evidence.filter { activeSource == nil || $0.source == activeSource }
-        let sources = Set(entries.map(\.source)).sorted { $0.rawValue < $1.rawValue }
-        return VStack(spacing: 3) {
-            ForEach(sources, id: \.self) { source in
-                let descriptions = entries.filter { $0.source == source }.flatMap { row in
-                    [row.context].compactMap { $0 } + row.links.map(\.title)
-                }
-                JournalSourceIcon(source: source, details: NSOrderedSet(array: descriptions).array as? [String] ?? descriptions)
+        VStack(spacing: 3) {
+            ForEach(entry.icons, id: \.self) { source in
+                JournalSourceIcon(source: source, evidence: entry.evidence)
             }
         }
         .frame(width: 17)
@@ -239,10 +238,117 @@ struct JournalItemRow: View {
     }
 }
 
+struct JournalEvidenceDisclosure: View {
+    let entries: [JournalEvidence]
+    let reveal: Bool
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            VStack(alignment: .leading, spacing: 9) {
+                ForEach(entries.indices, id: \.self) { index in
+                    let entry = entries[index]
+                    HStack(alignment: .top, spacing: 6) {
+                        JournalSourceIcon(source: entry.source, evidence: [entry])
+                        if let time = entry.displayTime {
+                            Text(time).monospacedDigit().fixedSize()
+                        }
+                        VStack(alignment: .leading, spacing: 3) {
+                            Text(entry.sentence).lineSpacing(2).textSelection(.enabled)
+                                .fixedSize(horizontal: false, vertical: true)
+                            JournalSourceLinks(links: entry.links)
+                        }
+                    }
+                }
+            }
+            .padding(.vertical, 6)
+            .frame(maxWidth: .infinity, alignment: .leading)
+        } label: {
+            Text("\(entries.count) 条").monospacedDigit()
+                .accessibilityLabel("\(entries.count) 条来源记录")
+        }
+        .font(.system(size: 12))
+        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        .onChange(of: reveal, initial: true) { _, value in expanded = value }
+        .accessibilityIdentifier("journalEvidence")
+    }
+}
+
+private struct JournalSourceLinks: View {
+    let links: [JournalEvidence.Link]
+
+    var body: some View {
+        let valid = links.filter { JournalInput.validFeishuURL($0.url) }
+        if valid.count > 1 {
+            Menu {
+                ForEach(valid.indices, id: \.self) { index in
+                    Link(valid[index].title, destination: valid[index].url)
+                }
+            } label: {
+                Text("查看原文 · \(valid.count)")
+            }
+            .menuStyle(.borderlessButton)
+            .fixedSize()
+        } else if let link = valid.first {
+            Link("查看原文", destination: link.url).help(link.title)
+        }
+    }
+}
+
+struct JournalOtherRecords: View {
+    let entries: [JournalVisibleEntry]
+    let searchTerms: [String]
+    let promote: (UUID) -> Void
+    @State private var expanded = false
+
+    var body: some View {
+        DisclosureGroup(isExpanded: $expanded) {
+            LazyVStack(alignment: .leading, spacing: 16) {
+                ForEach(entries) { entry in
+                    VStack(alignment: .leading, spacing: 5) {
+                        HStack(spacing: 6) {
+                            if let time = entry.timeLabel { Text(time).monospacedDigit() }
+                            ForEach(entry.icons, id: \.self) { source in
+                                JournalSourceIcon(source: source, evidence: entry.evidence)
+                            }
+                            Text(entry.item.section.rawValue)
+                            Spacer(minLength: 4)
+                            Button("移入正文") { promote(entry.id) }
+                                .buttonStyle(.link)
+                                .accessibilityIdentifier("journalPromoteOther")
+                        }
+                        .font(.system(size: 12)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                        Text(entry.sentence).font(.system(size: 14)).lineSpacing(2)
+                            .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+                        if entry.item.evidence.count > 1 {
+                            JournalEvidenceDisclosure(entries: entry.evidence, reveal: !searchTerms.isEmpty)
+                        } else if let source = entry.evidence.first {
+                            JournalSourceLinks(links: source.links).font(.caption)
+                        }
+                    }
+                }
+            }.padding(.top, 10)
+        } label: {
+            Text("其他记录 · \(entries.count)")
+                .font(.callout).monospacedDigit().foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        }
+        .onChange(of: searchTerms, initial: true) { _, terms in expanded = !terms.isEmpty }
+        .accessibilityIdentifier("journalOtherRecords")
+    }
+}
+
 @MainActor
 private struct JournalSourceIcon: View {
     let source: JournalSource
-    let details: [String]
+    let evidence: [JournalEvidence]
+
+    private var title: String {
+        let details = evidence.filter { $0.source == source }.flatMap { row in
+            [row.context].compactMap { $0 } + row.links.map(\.title)
+        }
+        var seen = Set<String>()
+        return ([source.rawValue] + details).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " · ")
+    }
 
     private static let wechat = appIcon("com.tencent.xinWeChat")
     private static let feishu = appIcon("com.electron.lark") ?? appIcon("com.bytedance.ee.lark")
@@ -253,7 +359,7 @@ private struct JournalSourceIcon: View {
     }
 
     var body: some View {
-        let title = ([source.rawValue] + details.filter { !$0.isEmpty }).joined(separator: " · ")
+        let title = self.title
         let icon = source == .wechat ? Self.wechat : source == .feishu ? Self.feishu : nil
         Group {
             if let icon {

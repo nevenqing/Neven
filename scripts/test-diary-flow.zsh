@@ -11,7 +11,7 @@ if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
 sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sed '/^@main$/d' Sources/macOS/SuishouMacApp.swift > "$work/SuishouMacApp.swift"
-for f in Tests/{JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
+for f in Tests/{JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalDigestFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
     sed 's/^@main[[:space:]]*//' "$f" > "$work/Test${f:t}"
 done
 cat > "$work/Run.swift" <<'SWIFT'
@@ -21,6 +21,7 @@ cat > "$work/Run.swift" <<'SWIFT'
         try await FeishuEventPlanTest.main()
         try await JournalIdentityFlowTest.main()
         try await JournalEventFlowTest.main()
+        try await JournalDigestFlowTest.main()
         try WeChatDailyExportTest.main()
         try JournalPublishedSnapshotTests.main()
         #if !NEVEN_STANDALONE

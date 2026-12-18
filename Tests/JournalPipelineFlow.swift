@@ -69,12 +69,12 @@ struct JournalPipelineFlowTest {
             let documents = JournalDocumentStore(directory: pages) { key in
                 precondition(key == day)
                 feishuReads += 1
-                return ([.init(time: "10:10", source: "我发送", text: "飞书原文", url: document)], "完整")
+                return ([.init(time: "10:10", source: "我发送", text: "飞书原文：已经完成版本核对", url: document)], "完整")
             }
             let store = WeChatJournalStore(directory: journals, documents: documents, loadDay: { date in
                 wechatReads += 1
                 let message = WeChatJournalMessage(time: date.addingTimeInterval(9 * 3600), chat: "同事",
-                                                    speaker: "我", isSelf: true, text: "微信原文")
+                                                    speaker: "我", isSelf: true, text: "微信原文：确认收货")
                 return .init(messages: [message], latest: message.time, coverage: "完整")
             })
             return WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)
@@ -120,7 +120,7 @@ struct JournalPipelineFlowTest {
         let blocked = root.appendingPathComponent("blocked")
         try Data().write(to: blocked)
         let store = WeChatJournalStore(directory: blocked, documents: documents, readArchive: false) { date in
-            let row = WeChatJournalMessage(time: date, chat: "同事", speaker: "我", isSelf: true, text: "测试原文")
+            let row = WeChatJournalMessage(time: date, chat: "同事", speaker: "我", isSelf: true, text: "测试原文：确认交付时间")
             return .init(messages: [row], latest: row.time, coverage: "完整")
         } writeEvents: { events in events.map { $0.item(text: "确认交付时间。") } }
         let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now }, localJournalSourcesEnabled: true)

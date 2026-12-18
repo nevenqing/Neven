@@ -171,6 +171,7 @@ enum WeChatEventPlan {
         let messages = rows.map { JournalEvent.Message(time: String($0.line.time.suffix(8).prefix(5)),
                                                      speaker: $0.line.speaker, text: $0.line.text) }
         return JournalEvent(day: day, source: .wechat, keys: rows.map(\.key), section: section(rows),
-                            minuteOfDay: minute, context: context, isGroup: first.group, messages: messages)
+                            minuteOfDay: minute, context: context, isGroup: first.group, messages: messages,
+                            conversationID: conversation(first.message))
     }
 }

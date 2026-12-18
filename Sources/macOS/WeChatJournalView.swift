@@ -1,5 +1,61 @@
 import SwiftUI
 
+/// Keep the saved item intact when showing a single source of a merged event.
+struct JournalVisibleEntry: Identifiable {
+    let item: JournalItem
+    let evidence: [JournalEvidence]
+    let sentence: String
+    let timeLabel: String?
+    var id: UUID { item.id }
+    var isExcerpt: Bool { evidence.count != item.evidence.count }
+    var icons: [JournalSource] { Set(evidence.map(\.source)).sorted { $0.rawValue < $1.rawValue } }
+    var sources: [String] { icons.map(\.rawValue) }
+
+    init?(_ item: JournalItem, source: JournalSource?) {
+        self.item = item
+        if source?.rawValue == DiaryBrowser.manual {
+            guard item.evidence.isEmpty else { return nil }
+            evidence = []
+        } else if let source {
+            evidence = item.passages(for: source)
+            guard !evidence.isEmpty else { return nil }
+        } else {
+            evidence = item.evidence
+        }
+        if evidence.count != item.evidence.count {
+            sentence = evidence.map(\.sentence).joined(separator: "\n")
+            if let anchor = JournalItem.digestAnchor(evidence) {
+                timeLabel = anchor.displayTime
+            } else {
+                // Legacy entries may only have a time on the shared item.
+                timeLabel = evidence.compactMap(\.displayTime).min()
+                    ?? (item.evidence.allSatisfy { $0.eventMinute == nil } ? item.timeLabel : nil)
+            }
+        } else {
+            sentence = item.sentence
+            timeLabel = item.timeLabel
+        }
+    }
+
+    func matchesSummary(day: String, terms: [String]) -> Bool {
+        terms.isEmpty || DiaryBrowser.matches(terms, day: day, sentence: sentence, time: timeLabel,
+                                              section: item.section.rawValue, sources: sources)
+    }
+
+    func matches(day: String, terms: [String]) -> Bool {
+        if matchesSummary(day: day, terms: terms) { return true }
+        guard item.evidence.count > 1 else { return false }
+        return evidence.contains { entry in
+            DiaryBrowser.matches(terms, day: day, sentence: entry.sentence, time: entry.displayTime,
+                                 section: item.section.rawValue, sources: [entry.source.rawValue])
+        }
+    }
+}
+
+extension JournalEvidence {
+    var displayTime: String? { eventMinute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) } }
+}
+
 @MainActor
 struct WeChatJournalView: View {
     @ObservedObject var documents: JournalDocumentStore
@@ -13,6 +69,7 @@ struct WeChatJournalView: View {
     @State private var taskDraft: JournalTaskDraft?
     @State private var createdTask: UUID?
     @State private var openSupplements: Set<String> = []
+    @State private var editedMatch: UUID?
     @State private var revealItem: UUID?
     @State private var entryFocus: UUID?
     @State private var hoveredDay: String?
@@ -42,11 +99,11 @@ struct WeChatJournalView: View {
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
     private var searchTerms: [String] { searchText.split(whereSeparator: \.isWhitespace).map(String.init) }
-    private func matchesQuery(_ item: JournalItem, day: String, terms: [String]) -> Bool {
-        guard !terms.isEmpty else { return true }
-        return DiaryBrowser.matches(terms, day: day, sentence: sourceExcerpt(for: item) ?? item.sentence,
-                                    time: item.timeLabel, section: item.section.rawValue,
-                                    sources: activeSource.map { [$0.rawValue] } ?? item.evidence.map { $0.source.rawValue })
+    private func visibleEntry(_ item: JournalItem, day: String, terms: [String]) -> JournalVisibleEntry? {
+        guard activeCategory == nil || item.section == activeCategory,
+              let entry = JournalVisibleEntry(item, source: activeSource),
+              entry.id == editedMatch || entry.matches(day: day, terms: terms) else { return nil }
+        return entry
     }
 
     private func closeSearch() {
@@ -58,10 +115,11 @@ struct WeChatJournalView: View {
     private var dateGroups: [HistoryWindow.DayGroup] {
         let terms = searchTerms
         let keys = documents.days.compactMap { day, page -> String? in
-            let hasLine = (page.items + page.pending).contains {
-                (activeCategory == nil || $0.section == activeCategory) && matchesSource($0)
-                    && !$0.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
-                    && matchesQuery($0, day: day, terms: terms)
+            let hasLine = [page.items, page.pending, page.otherRecords ?? []].contains { records in
+                records.contains {
+                    guard let entry = visibleEntry($0, day: day, terms: terms) else { return false }
+                    return !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
+                }
             }
             let showStatus = terms.isEmpty && categoryFilter.isEmpty && sourceFilter.isEmpty && page.visibleStatus != nil
             return hasLine || showStatus ? day : nil
@@ -71,29 +129,21 @@ struct WeChatJournalView: View {
 
     private func previewLines(_ day: String) -> [DiaryBrowser.Line] {
         guard let document = documents.days[day] else { return [] }
-        let terms = searchTerms
         func lines(_ items: [JournalItem], supplemental: Bool) -> [DiaryBrowser.Line] {
-            filteredTimeline(items).compactMap { item in
-                guard matchesQuery(item, day: day, terms: terms) else { return nil }
-                let text = sourceExcerpt(for: item) ?? item.sentence
-                guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
-                let sources = activeSource.map { [$0.rawValue] } ?? Set(item.evidence.map { $0.source.rawValue }).sorted()
-                return .init(id: item.id, time: item.timeLabel, section: item.section.rawValue,
-                             sentence: text, sources: sources, supplemental: supplemental)
+            filteredTimeline(items, day: day).compactMap { entry in
+                guard !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                return .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
+                             sentence: entry.sentence, sources: entry.sources, supplemental: supplemental)
             }
         }
         return lines(document.items, supplemental: false) + lines(document.pending, supplemental: true)
     }
 
-    private func filteredTimeline(_ items: [JournalItem]) -> [JournalItem] {
-        JournalItem.chronological(items.filter {
-            (activeCategory == nil || $0.section == activeCategory) && matchesSource($0)
-        })
-    }
-
-    private func matchesSource(_ item: JournalItem) -> Bool {
-        if sourceFilter == DiaryBrowser.manual { return item.evidence.isEmpty }
-        return activeSource.map { !item.passages(for: $0).isEmpty } ?? true
+    private func filteredTimeline(_ items: [JournalItem], day: String) -> [JournalVisibleEntry] {
+        let terms = searchTerms
+        let entries = JournalItem.chronological(items).compactMap { visibleEntry($0, day: day, terms: terms) }
+        guard entries.contains(where: \.isExcerpt) else { return entries }
+        return entries.sorted { DiaryBrowser.timeRank($0.timeLabel) < DiaryBrowser.timeRank($1.timeLabel) }
     }
 
     private func reviewJournal() {
@@ -113,7 +163,13 @@ struct WeChatJournalView: View {
     }
     private var sourceOptions: [JournalSource] {
         let defaults: [JournalSource] = schedule.sources == .local ? [] : [.wechat, .feishu]
-        let additional = Set(documents.days.values.flatMap(\.items).flatMap(\.evidence).map(\.source)).subtracting(defaults)
+        var additional = Set<JournalSource>()
+        for document in documents.days.values {
+            for items in [document.items, document.pending, document.otherRecords ?? []] {
+                for item in items { additional.formUnion(item.evidence.map(\.source)) }
+            }
+        }
+        additional.subtract(defaults)
         return defaults + additional.sorted { $0.rawValue < $1.rawValue }
     }
 
@@ -200,7 +256,7 @@ struct WeChatJournalView: View {
                                 .textFieldStyle(.plain).focused($searchFocused)
                                 .accessibilityIdentifier("journalSearchField")
                                 .onAppear { searchFocused = true }
-                                .onChange(of: searchText) { _, _ in resetSelection() }
+                                .onChange(of: searchText) { _, _ in editedMatch = nil; resetSelection() }
                                 .onExitCommand(perform: closeSearch)
                             Button(action: closeSearch) {
                                 Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
@@ -258,7 +314,10 @@ struct WeChatJournalView: View {
             closeSearch()
             entryFocus = request
         }
-        .onChange(of: [dayKey, categoryFilter, sourceFilter]) { _, _ in entryFocus = nil }
+        .onChange(of: [dayKey, categoryFilter, sourceFilter]) { _, _ in
+            entryFocus = nil
+            editedMatch = nil
+        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
             clock = .now
             if windowFilter == .today || windowFilter == .yesterday { resetSelection() }
@@ -468,6 +527,11 @@ struct WeChatJournalView: View {
                     DiarySummaryText(lines: lines)
                         .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
+                } else if let other = documents.days[day]?.otherRecords {
+                    let count = filteredTimeline(other, day: day).count
+                    if count > 0 {
+                        Text("其他记录 · \(count)").font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    }
                 }
                 let hint = categoryFilter.isEmpty && sourceFilter.isEmpty && searchTerms.isEmpty ? documents.days[day]?.visibleStatus?.label : nil
                 let metadata = [DiaryBrowser.breakdown(lines, source: sourceFilter), hint].compactMap { $0 }.filter { !$0.isEmpty }
@@ -504,17 +568,7 @@ struct WeChatJournalView: View {
             .frame(maxWidth: .infinity)
             ScrollViewReader { scroll in
                 ScrollView {
-                    Group {
-                        if !searchTerms.isEmpty && previewLines(dayKey).isEmpty {
-                            VStack(spacing: 10) {
-                                Text("当前日期没有匹配的记录")
-                                    .font(.system(size: 13, weight: .medium)).foregroundStyle(SuishouTheme.muted)
-                                Button("清除搜索", action: closeSearch).buttonStyle(.link)
-                            }.frame(maxWidth: .infinity).padding(.top, 30)
-                        } else {
-                            timelineDay(compact: compact)
-                        }
-                    }
+                    timelineDay(compact: compact)
                         .background(InboxScrollAnchor(memory: scrollMemory, section: "journal/" + dayKey + "/" + sourceFilter + "/" + categoryFilter))
                         .frame(maxWidth: maxWidth, alignment: .leading)
                         .padding(.horizontal, inset).padding(.bottom, 72)
@@ -536,7 +590,10 @@ struct WeChatJournalView: View {
     }
 
     private var emptyTimelineLabel: String {
-        if page.items.isEmpty && page.pending.isEmpty { return "这一天还没有日记" }
+        if !searchTerms.isEmpty { return "当前日期没有匹配的记录" }
+        if page.items.isEmpty && page.pending.isEmpty && (page.otherRecords ?? []).isEmpty {
+            return "这一天还没有日记"
+        }
         let category = activeCategory.map(\.rawValue) ?? ""
         if let activeSource { return "当天没有来自\(activeSource.rawValue)的\(category)记录" }
         return "当天没有\(category)记录"
@@ -544,8 +601,9 @@ struct WeChatJournalView: View {
 
     private func timelineDay(compact: Bool) -> some View {
         let day = dayKey
-        let items = filteredTimeline(page.items)
-        let pending = filteredTimeline(page.pending)
+        let items = filteredTimeline(page.items, day: day)
+        let pending = filteredTimeline(page.pending, day: day)
+        let others = filteredTimeline(page.otherRecords ?? [], day: day)
         return LazyVStack(alignment: .leading, spacing: 14) {
             if documents.unsavedDays.contains(day) {
                 Button("草稿未保存 · 重试") { documents.save(day) }.buttonStyle(.link).font(.caption)
@@ -559,11 +617,13 @@ struct WeChatJournalView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.callout).padding(.top, 8)
-            } else if items.isEmpty && pending.isEmpty {
+            } else if items.isEmpty && pending.isEmpty && others.isEmpty {
                 HStack(spacing: 10) {
                     Text(emptyTimelineLabel)
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    if !page.items.isEmpty || !page.pending.isEmpty {
+                    if !searchTerms.isEmpty {
+                        Button("清除搜索", action: closeSearch).buttonStyle(.link)
+                    } else if !categoryFilter.isEmpty || !sourceFilter.isEmpty {
                         Button("显示全部") { sourceFilter = ""; categoryFilter = "" }
                             .buttonStyle(.link)
                     }
@@ -571,10 +631,12 @@ struct WeChatJournalView: View {
                 .font(.callout)
                 .padding(.top, 8)
             }
-            LazyVStack(alignment: .leading, spacing: 0) {
-                ForEach(items) { item in
-                    timelineItem(item, day: day, compact: compact, isFirst: item.id == items.first?.id, isLast: item.id == items.last?.id)
-                        .id(item.id)
+            if !items.isEmpty {
+                LazyVStack(alignment: .leading, spacing: 0) {
+                    ForEach(items) { entry in
+                        timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
+                            .id(entry.id)
+                    }
                 }
             }
             if !pending.isEmpty {
@@ -593,24 +655,23 @@ struct WeChatJournalView: View {
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                 }
             }
+            if !others.isEmpty {
+                JournalOtherRecords(entries: others, searchTerms: searchTerms) { id in
+                    documents.edit(day) { $0.promoteOther(id) }
+                    revealItem = id
+                }
+            }
         }
         .padding(.top, 4)
     }
 
-    private func sourceExcerpt(for item: JournalItem) -> String? {
-        activeSource.flatMap { source -> String? in
-            guard item.evidence.contains(where: { $0.source != source }),
-                  let excerpt = item.passages(for: source).first?.sentence,
-                  excerpt != item.sentence else { return nil }
-            return excerpt
-        }
-    }
-
-    private func timelineItem(_ item: JournalItem, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
-        return JournalItemRow(item: item, sourceSentence: sourceExcerpt(for: item), activeSource: activeSource, isFirst: isFirst, isLast: isLast,
-                              compact: compact,
-                              save: { sentence in
-            guard sentence != item.sentence else { return }
+    private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
+        let item = entry.item
+        let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
+        return JournalItemRow(entry: entry, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
+            guard !entry.isExcerpt, sentence != item.sentence else { return }
+            // Keep the active editor alive even if an edit removes the search term.
+            if !searchTerms.isEmpty { editedMatch = item.id }
             documents.edit(day) {
                 if let index = $0.items.firstIndex(where: { $0.id == item.id }) {
                     $0.items[index].text = sentence
@@ -686,14 +747,18 @@ struct WeChatJournalView: View {
         }
     }
 
-    private func pendingRecords(_ items: [JournalItem], day: String) -> some View {
+    private func pendingRecords(_ items: [JournalVisibleEntry], day: String) -> some View {
         return VStack(alignment: .leading, spacing: 8) {
-            ForEach(items) { item in
+            ForEach(items) { entry in
+                let item = entry.item
                 VStack(alignment: .leading, spacing: 4) {
-                    Text([item.timeLabel, item.evidence.first?.source.rawValue, item.section.rawValue]
+                    Text([entry.timeLabel, entry.sources.first, item.section.rawValue]
                         .compactMap { $0 }.joined(separator: " · "))
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText).font(.caption)
-                    Text(item.sentence).textSelection(.enabled)
+                    Text(entry.sentence).textSelection(.enabled)
+                    if item.evidence.count > 1 {
+                        JournalEvidenceDisclosure(entries: entry.evidence, reveal: !searchTerms.isEmpty)
+                    }
                     HStack {
                         Button("加入日记") {
                             documents.edit(day) {

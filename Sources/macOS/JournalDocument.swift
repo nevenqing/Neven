@@ -51,6 +51,8 @@ struct JournalEvidence: Codable, Equatable {
     // Planned events are identified by their source anchors, never the AI wording.
     var eventID: String? = nil
     var eventKeys: [String]? = nil
+    var eventMinute: Int? = nil
+    var signal: JournalSignal? = nil
 
     var sentence: String { journalSentence(text: text, title: title) }
 
@@ -89,6 +91,10 @@ struct JournalItem: Codable, Equatable, Identifiable {
     var evidence: [JournalEvidence] = []
     var minuteOfDay: Int?
     var timePeriod: JournalTimePeriod?
+
+    // Only automatically grouped items have a generated sentence to refresh.
+    var digestText: String? = nil
+    var keepInTimeline: Bool? = nil
 
     /// Stable UUIDv8 for the same source event, even on a clean rebuild.
     static func plannedID(_ eventID: String) -> UUID {
@@ -141,6 +147,7 @@ struct JournalItem: Codable, Equatable, Identifiable {
 struct JournalDay: Codable, Equatable {
     var items: [JournalItem] = []
     var pending: [JournalItem] = []
+    var otherRecords: [JournalItem]? = nil
     var seenEvidence: Set<String> = []
     var manuallyEdited = false
     var coverage: [String: String] = [:]
@@ -157,8 +164,9 @@ struct JournalDay: Codable, Equatable {
     var acceptedMobileEntries: Set<UUID>?
 
     mutating func incorporate(_ incoming: [JournalItem], verifiedFeishu: Bool = false) {
+        incorporateSignals(incoming.filter { $0.evidence.first?.signal != nil }, verifiedFeishu: verifiedFeishu)
         for item in incoming {
-            guard let evidence = item.evidence.first else { continue }
+            guard let evidence = item.evidence.first, evidence.signal == nil else { continue }
             let key = evidence.key
             let needsReview = manuallyEdited && !(verifiedFeishu && item.timeLabel != nil)
             if let eventID = evidence.eventID {
@@ -488,7 +496,7 @@ final class JournalDocumentStore: ObservableObject {
         let source = try await readFeishu(day)
         try Task.checkCancellation()
         let previous = days[day] ?? JournalDay()
-        let existing = previous.items + previous.pending
+        let existing = previous.sourceComponents
         let links = Set(existing.flatMap { $0.evidence }.flatMap { $0.links }.map { $0.url.absoluteString })
         let seen = previous.directFeishuKeys ?? []
         let fresh = source.rows.filter { !seen.contains($0.key) && !links.contains($0.key) }

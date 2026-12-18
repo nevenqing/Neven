@@ -315,9 +315,31 @@ final class WeChatJournalSchedule: ObservableObject {
             } catch { localReady = false }
         }
         async let feishu = selection.usesFeishu && !reuseFeishu ? refreshFeishu(key) : JournalSourceResult.ready
-        let wechat = selection.usesWeChat && !reuseWeChat ? await store.generate(for: next, now: current) : .ready
+        var wechat = selection.usesWeChat && !reuseWeChat ? await store.generate(for: next, now: current) : .ready
         let latest = selection.usesWeChat && !reuseWeChat ? store.lastSourceDate : nil
-        let feishuResult = await feishu
+        var feishuResult = await feishu
+        guard !Task.isCancelled, progress?.session == state.session else { return false }
+        // Wait for both sources. Do not resend an excluded channel or include
+        // another day's text, even if the user changes settings mid-run.
+        if selection != .local, let documents = store.documents {
+            let groups = documents.days[key]?.items.filter { item in
+                item.needsDigestSentence && item.evidence.allSatisfy { e in
+                    (e.source == .wechat && selection.usesWeChat) || (e.source == .feishu && selection.usesFeishu)
+                }
+            } ?? []
+            if !groups.isEmpty {
+                do {
+                    let text = try await JournalEventWriter.combine(groups)
+                    guard !Task.isCancelled, progress?.session == state.session else { return false }
+                    documents.update(key) { $0.applyDigestSentences(text, originals: groups) }
+                } catch {
+                    for source in Set(groups.flatMap(\.evidence).map(\.source)) {
+                        if source == .wechat && wechat == .ready { wechat = .needsAnalysis }
+                        if source == .feishu && feishuResult == .ready { feishuResult = .needsAnalysis }
+                    }
+                }
+            }
+        }
         guard !Task.isCancelled, var updated = progress, updated.session == state.session else { return false }
         let saved = store.documents?.recordRun(day: key, wechat: wechat, feishu: feishuResult,
                                                latest: latest, localReady: localReady) ?? true
