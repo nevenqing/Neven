@@ -100,7 +100,8 @@ struct SuishouMacApp: App {
                 openClipboardHistory: clipboardShelf.show,
                 weekRequest: $weekRequest,
                 inboxRequest: $inboxRequest,
-                folderSync: folderSync
+                folderSync: folderSync,
+                onDockModuleChange: reopenHandler.launchMotion.select
             )
                 .frame(minWidth: 490, minHeight: 460)
                 .modifier(InboxWindowActions(

@@ -85,7 +85,7 @@ extension FlowFrame {
             show(markBase, tile, side)
         }
         let dot = l.markDot
-        let size = (0.137 + 0.037*pulse) * side
+        let size = (0.1805 + 0.037*pulse) * side
         if pulse > 0.02 {
             bloom(dot,48*u,48*u,col(0x537eff,pulse*0.50))
             ellipse(dot,33*u,33*u,.clear,col(0x7295ff,pulse*0.52),1)

@@ -282,6 +282,7 @@ struct InboxView: View {
     @Binding var weekRequest: UUID?
     @Binding var inboxRequest: InboxNavigationRequest?
     var folderSync: CaptureFolderSync? = nil
+    var onDockModuleChange: ((NevenModule?) -> Void)? = nil
     @State private var insightRequest: ContextInsightRequest?
     @SceneStorage("inbox.workspace.module") private var module = CaptureCategory.task.rawValue
     @AppStorage("inbox.workspace.moduleOrder") private var moduleOrder = ""
@@ -399,6 +400,10 @@ struct InboxView: View {
     }
 
     private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
+    private var dockModule: NevenModule? {
+        guard !searchAll, !showingContextFlow else { return nil }
+        return showingJournal ? .diary : selectedCategory?.moduleGlyph
+    }
     private var showingTrash: Bool { module == "trash" }
     private var showingJournal: Bool { module == "journal" }
     private var selection: String? {
@@ -745,6 +750,7 @@ struct InboxView: View {
 
     var body: some View {
         workspaceWithSelection
+        .onChange(of: dockModule, initial: true) { _, value in onDockModuleChange?(value) }
         .onChange(of: taskConnection) { _, enabled in
             if !enabled, recordDrag?.request != nil {
                 recordDrag?.lookup?.cancel()

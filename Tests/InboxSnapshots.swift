@@ -94,6 +94,7 @@ enum InboxSnapshots {
     }
 
     static var state = ""
+    static var dockModule: NevenModule?
     // Drive the actual sidebar, bypassing neither the inspector nor its save barrier.
     static func rapidTaskSwitch(_ window: NSWindow, store: CaptureStore, session: InboxDetailSession) async throws {
         let original = store.records.first { $0.kind == .task && $0.taskMarkdown?.contains("核对布局") == true }!
@@ -155,7 +156,7 @@ enum InboxSnapshots {
     // Send AppKit events directly to the isolated 1050 × 620 test window. Never
     // use the system event stream or a foreground application for this check.
     static func inspect(_ window: NSWindow) async throws {
-        func click(_ x: CGFloat, _ y: CGFloat, expect: String) async throws {
+        func click(_ x: CGFloat, _ y: CGFloat, expect: String, dock: NevenModule?) async throws {
             for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
                 let event = NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: 620 - y),
                     modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
@@ -169,17 +170,20 @@ enum InboxSnapshots {
                 print("FAIL click expected \(expect), got \(state)")
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
+            precondition(dockModule == dock, "Dock did not follow \(expect)")
             if let host = window.contentView, ["calendar", "search"].contains(state) {
                 try writeSnapshot(host, name: "task-" + state)
             }
             print("PASS AppKit click " + state)
         }
-        try await click(36, 145, expect: "idea")
-        try await click(36, 190, expect: "collection")
-        try await click(36, 235, expect: "journal")
-        try await click(36, 100, expect: "task")
-        try await click(590, 34, expect: "calendar")
-        try await click(36, 288, expect: "search")
+        precondition(dockModule == .task)
+        try await click(36, 145, expect: "idea", dock: .note)
+        try await click(36, 190, expect: "collection", dock: .bookmark)
+        try await click(36, 235, expect: "journal", dock: .diary)
+        try await click(36, 100, expect: "task", dock: .task)
+        try await click(590, 34, expect: "calendar", dock: .task)
+        try await click(36, 288, expect: "search", dock: nil)
+        print("PASS Dock follows sidebar and global search")
     }
 
     static func writeSnapshot(_ host: NSView, name: String) throws {
@@ -1123,6 +1127,7 @@ enum InboxSnapshots {
                                  audioTranscription: audio, detailSession: detail, clipboardStore: clipboard,
                                  openClipboardHistory: {}, weekRequest: .constant(nil),
                                  inboxRequest: .constant(record.map { InboxNavigationRequest(target: .record($0.id)) }),
+                                 onDockModuleChange: { dockModule = $0 },
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,
                                  selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] : [:])
             let dropRows = DropRows()
