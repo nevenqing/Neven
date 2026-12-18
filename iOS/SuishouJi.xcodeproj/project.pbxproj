@@ -54,10 +54,12 @@
 		A10000000000000000000013 /* CaptureSyncSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* CaptureSyncSettings.swift */; };
 		A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */; };
 		A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		EAAC11000000000000000002 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
 		A10000000000000000000035 /* SuishouWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000035 /* SuishouWatchApp.swift */; };
 		A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000036 /* WatchVoiceRecorder.swift */; };
 		A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* WatchVoiceWidget.swift */; };
 		A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		EAAC11000000000000000003 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
 		A10000000000000000000039 /* SuishouWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A20000000000000000000038 /* SuishouWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1000000000000000000003A /* SuishouWatchWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* SuishouWatchWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1000000000000000000003B /* WatchAssets.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000003B /* WatchAssets.xcassets */; };
@@ -125,6 +127,7 @@
 		A20000000000000000000013 /* CaptureSyncSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSyncSettings.swift; sourceTree = "<group>"; };
 		A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */ = {isa = PBXFileReference; path = PhoneWatchVoiceInbox.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000034 /* WatchVoiceExchange.swift */ = {isa = PBXFileReference; path = WatchVoiceExchange.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		EAAC11000000000000000001 /* BrandMark.swift */ = {isa = PBXFileReference; path = BrandMark.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000035 /* SuishouWatchApp.swift */ = {isa = PBXFileReference; path = SuishouWatchApp.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000036 /* WatchVoiceRecorder.swift */ = {isa = PBXFileReference; path = WatchVoiceRecorder.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000037 /* WatchVoiceWidget.swift */ = {isa = PBXFileReference; path = WatchVoiceWidget.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
@@ -308,6 +311,7 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000034 /* WatchVoiceExchange.swift */,
+				EAAC11000000000000000001 /* BrandMark.swift */,
 				A20000000000000000000004 /* CaptureStore.swift */,
 				A20000000000000000000042 /* CaptureMarkdown.swift */,
 				DFA200000000000000000042 /* CollectionLinkPreview.swift */,
@@ -550,6 +554,7 @@
 				B0000000000000000000000A /* SharedCapture.swift in Sources */,
 				A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */,
 				A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */,
+				EAAC11000000000000000002 /* BrandMark.swift in Sources */,
 				A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */,
 				A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */,
 				A100000000000000000000FA /* PhoneEntryCommands.swift in Sources */,
@@ -598,6 +603,7 @@
 				A10000000000000000000035 /* SuishouWatchApp.swift in Sources */,
 				A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */,
 				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
+				EAAC11000000000000000003 /* BrandMark.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

@@ -37,7 +37,7 @@ cat > "$app/Info.plist" <<PLIST
     <key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
-for asset in iOS/Assets.xcassets/Neven*.imageset iOS/NevenSymbols.xcassets/Neven*.imageset; do
+for asset in iOS/NevenSymbols.xcassets/Neven*.imageset; do
     [[ -f "$asset/glyph.png" ]] || continue
     cp "$asset/glyph.png" "$app/${asset:t:r}.png"
 done

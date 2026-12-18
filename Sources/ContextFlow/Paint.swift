@@ -6,8 +6,7 @@ typealias P = CGPoint
 typealias R = CGRect
 typealias C = NSColor
 func image(_ name: String) -> NSImage {
-    let directory = name == "AppMark.png" ? nil : "ContextFlow"
-    if let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: directory),
+    if let url = Bundle.main.url(forResource: name, withExtension: nil, subdirectory: "ContextFlow"),
         let result = NSImage(contentsOf: url)
     {
         return result

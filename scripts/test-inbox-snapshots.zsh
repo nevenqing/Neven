@@ -28,5 +28,5 @@ cp macOS/Brand/*.png "$work/Brand/"
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 5 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \
     Sources/Shared/*.swift Sources/ContextFlow/*.swift "$work"/*.swift Tests/InboxSnapshots.swift -o "$work/check"
-cp macOS/{AppMark.png,MarkdownDocument.js} ThirdParty/markdown-it/markdown-it.min.js "$work/"
+cp macOS/MarkdownDocument.js ThirdParty/markdown-it/markdown-it.min.js "$work/"
 "$work/check" "$out"

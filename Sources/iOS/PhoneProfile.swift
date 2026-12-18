@@ -244,7 +244,7 @@ private struct ProfileWeek: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                Image(uiImage: PhoneContextFlow.menuMark).renderingMode(.original).accessibilityHidden(true)
+                BrandMark(ink: PhonePalette.icon).frame(width: 22, height: 22)
                 Text(flowTitle).font(.headline)
                 Spacer()
                 Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)

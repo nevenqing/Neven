@@ -159,10 +159,8 @@ private struct MenuBarInboxView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            Image(nsImage: SuishouBrand.mark)
-                .resizable().scaledToFit()
+            BrandMark(ink: SuishouTheme.ink)
                 .frame(width: 32, height: 32)
-                .accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 2) {
                 Text(SuishouBrand.name).font(.system(size: 18, weight: .semibold))
                 Text("\(tasks.count) 项待办").font(.caption).foregroundStyle(.secondary)

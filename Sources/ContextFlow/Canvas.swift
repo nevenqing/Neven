@@ -38,7 +38,6 @@ func flowArt(_ name: String) -> NSImage {
           let image = NSImage(contentsOf: url) else { return NSImage(size: NSSize(width: 1, height: 1)) }
     return image
 }
-private let markBase = flowArt("MarkBase")
 private let wordmarks = [flowArt("WordLight"), flowArt("WordDark")]
 private func show(_ image: NSImage, _ point: P, _ side: F) {
     image.draw(in: center(point, side, side), from: .zero, operation: .sourceOver,
@@ -70,27 +69,32 @@ extension FlowFrame {
         for k:F in [211,293] {
             ellipse(o, k*u, k*u, .clear, pal.fg.withAlphaComponent(dark ? 0.095 : 0.068), 0.7)
         }
-        for s in FlowSource.allCases {
-            route(l.incoming(s), matched: matches(s), count: amount(s), incoming: true, index: s.rawValue)
-        }
-        for d in FlowDestination.allCases {
-            route(l.outgoing(d), matched: matches(d), count: amount(d), incoming: false, index: d.rawValue)
+        let side = l.markSide
+        let clearance = side * BrandMarkArt.clearSpace
+        save {
+            // Stop the paths and moving packets outside the transparent mark.
+            flowCtx.addRect(R(origin: .zero, size: l.size))
+            flowCtx.addEllipse(in: center(l.markCenter, clearance, clearance))
+            flowCtx.clip(using: .evenOdd)
+            for s in FlowSource.allCases {
+                route(l.incoming(s), matched: matches(s), count: amount(s), incoming: true, index: s.rawValue)
+            }
+            for d in FlowDestination.allCases {
+                route(l.outgoing(d), matched: matches(d), count: amount(d), incoming: false, index: d.rawValue)
+            }
         }
         let pulse: F = reduced ? 0 : scene != nil ? exp(-pow((progress-0.47)*14,2)) :
             (hover != nil ? exp(-pow((highlightTime-0.31)*14,2)) : 0)
-        let side = l.markSide
-        let tile = l.markCenter
-        save {
-            shadow(col(0x12131a,dark ? 0.37 : 0.16),14*u,7*u)
-            show(markBase, tile, side)
-        }
+        flowCtx.addPath(BrandMarkArt.path(in: center(l.markCenter, side, side)))
+        flowCtx.setFillColor(pal.fg.cgColor)
+        flowCtx.fillPath()
         let dot = l.markDot
-        let size = (0.1805 + 0.037*pulse) * side
+        let size = BrandMarkArt.dotRatio * (1 + 0.25 * pulse) * side
         if pulse > 0.02 {
             bloom(dot,48*u,48*u,col(0x537eff,pulse*0.50))
             ellipse(dot,33*u,33*u,.clear,col(0x7295ff,pulse*0.52),1)
         }
-        ellipse(dot, size,size,rgb(col(0x3f66ff),col(0xc3d7ff),0.6*pulse))
+        ellipse(dot, size, size, rgb(C(BrandMarkArt.dot(dark: dark)), col(0xc3d7ff), 0.6 * pulse))
         wordmarks[dark ? 1 : 0].draw(in:center(o.move(0,88*u),95*u,27.23*u),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
         text(headline, o.move(0, 116*u), l.width < 870 ? 12 : 13.5, .medium, pal.sub, mono: true)
         chrome()

@@ -9,11 +9,20 @@ enum SuishouBrand {
             .flatMap(NSImage.init(contentsOf:))
     }
     static let mark: NSImage = {
-        if let url = Bundle.main.url(forResource: "AppMark", withExtension: "png"),
-           let image = NSImage(contentsOf: url) {
-            return image
+        // Native menus and the clipboard panel require a single NSImage.
+        let image = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
+            context.addPath(BrandMarkArt.path(in: rect))
+            context.setFillColor(NSColor.labelColor.cgColor)
+            context.fillPath()
+            let inset = rect.width * (1 - BrandMarkArt.dotRatio) / 2
+            context.setFillColor(NSColor(BrandMarkArt.dot(dark: dark)).cgColor)
+            context.fillEllipse(in: rect.insetBy(dx: inset, dy: inset))
+            return true
         }
-        return NSApplication.shared.applicationIconImage ?? NSImage()
+        image.cacheMode = .never
+        return image
     }()
 }
 

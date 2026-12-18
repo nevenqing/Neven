@@ -195,10 +195,34 @@ enum InboxSnapshots {
         try png.write(to: target)
     }
 
+    static func checkBrandMark() {
+        for dark in [false, true] {
+            NSAppearance(named: dark ? .darkAqua : .aqua)!.performAsCurrentDrawingAppearance {
+                let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 64, pixelsHigh: 64,
+                    bitsPerSample: 8, samplesPerPixel: 4, hasAlpha: true, isPlanar: false,
+                    colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+                NSGraphicsContext.saveGraphicsState()
+                defer { NSGraphicsContext.restoreGraphicsState() }
+                NSGraphicsContext.current = NSGraphicsContext(bitmapImageRep: bitmap)
+                let rect = NSRect(x: 0, y: 0, width: 64, height: 64)
+                NSGraphicsContext.current!.cgContext.clear(rect)
+                SuishouBrand.mark.draw(in: rect)
+                for x in [2, 21, 43, 62] { precondition(bitmap.colorAt(x: x, y: 32)!.alphaComponent == 0) }
+                for x in [10, 53] {
+                    let ink = bitmap.colorAt(x: x, y: 32)!
+                    precondition(ink.alphaComponent > 0.7 && (ink.redComponent > 0.5) == dark)
+                }
+                let dot = bitmap.colorAt(x: 32, y: 32)!
+                precondition(dot.alphaComponent > 0.9 && dot.blueComponent > dot.redComponent + 0.3)
+            }
+        }
+        print("PASS transparent in-app mark in both appearances")
+    }
+
     static func imageCopy() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let png = try Data(contentsOf: Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("AppMark.png"))
+        let png = try Data(contentsOf: Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("Brand/NevenNoteSelected.png"))
         let jpeg = NSBitmapImageRep(data: png)!.representation(using: .jpeg, properties: [:])!
         for (bytes, type) in [(png, NSPasteboard.PasteboardType.png), (jpeg, .init("public.jpeg"))] {
             let file = try ClipboardPreview.temporaryImageFile(bytes, type: nil)
@@ -1023,6 +1047,7 @@ enum InboxSnapshots {
         try await codexHandoff()
         calendarFilters()
         try await inlineDrafts()
+        checkBrandMark()
         try imageCopy()
         let store = CaptureStore(fileURL: temp.appendingPathComponent("captures.json"))
         let models = InboxClassificationStore(directory: temp)

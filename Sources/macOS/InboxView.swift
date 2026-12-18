@@ -1530,8 +1530,9 @@ struct InboxView: View {
             Menu {
                 profileActions
             } label: {
-                Image(nsImage: SuishouBrand.mark).resizable().scaledToFit().frame(width: 26, height: 26)
+                BrandMark(ink: SuishouTheme.railIcon).frame(width: 24, height: 24)
                     .frame(width: 40, height: 40)
+                    .contentShape(Rectangle())
                     .overlay(alignment: .topTrailing) {
                         if showSetupHint { Circle().fill(.tint).frame(width: 6, height: 6).padding(3) }
                     }

@@ -28,21 +28,6 @@ private struct SourceGlyph: View {
 }
 
 struct PhoneContextFlow: View {
-    private static let dotRatio: CGFloat = 0.1805
-
-    // A native menu needs a single image. Use the same mark, including the dot, as the center of the flow.
-    static let menuMark: UIImage = {
-        let side: CGFloat = 22
-        let dot = side * dotRatio
-        let size = CGSize(width: side, height: side)
-        return UIGraphicsImageRenderer(size: size).image { renderer in
-            UIImage(named: "NevenBase")?.draw(in: CGRect(origin: .zero, size: size))
-            renderer.cgContext.setFillColor(UIColor(red: 0.247, green: 0.4, blue: 1, alpha: 1).cgColor)
-            renderer.cgContext.fillEllipse(in: CGRect(x: side * 0.5 - dot / 2, y: side * 0.5 - dot / 2,
-                                                      width: dot, height: dot))
-        }.withRenderingMode(.alwaysOriginal)
-    }()
-
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     @Environment(\.dismiss) private var dismiss
@@ -174,23 +159,18 @@ struct PhoneContextFlow: View {
                 }
             }
         }
-        let diameter = side * Self.dotRatio
-        return ZStack {
-            Image("NevenBase").resizable().scaledToFit()
-                .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
-            Circle().fill(Color(red: 0.247, green: 0.4, blue: 1))
-                .frame(width: diameter, height: diameter)
-                .shadow(color: PhonePalette.action.opacity(0.75 * pulse), radius: diameter * 0.8)
-                .scaleEffect(1 + 0.25 * pulse)
-        }
-        .frame(width: side, height: side)
-        .position(x: size.width * 0.5, y: size.height * 0.52)
-        .allowsHitTesting(false)
+        return BrandMark(ink: PhonePalette.ink, pulse: CGFloat(pulse))
+            .frame(width: side, height: side)
+            .position(x: size.width * 0.5, y: size.height * 0.52)
+            .allowsHitTesting(false)
     }
 
     private func streams(_ time: Double, _ counts: [Int]) -> some View {
         Canvas { context, size in
             let hub = CGPoint(x: size.width * 0.5, y: size.height * 0.52)
+            let side = markSide(size) * BrandMarkArt.clearSpace
+            let opening = CGRect(x: hub.x - side / 2, y: hub.y - side / 2, width: side, height: side)
+            context.clip(to: Path(ellipseIn: opening), options: .inverse)
             for i in counts.indices {
                 let origin = CGPoint(x: size.width * anchors[i].x, y: size.height * anchors[i].y)
                 // Keep the moving dots outside the hollow device outlines.

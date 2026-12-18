@@ -92,8 +92,7 @@ private struct WatchVoiceView: View {
             VStack(spacing: max(4, bounds.size.height * 0.04)) {
                 HStack(spacing: 5) {
                     if recorder.status == .ready && !recorder.isStarting {
-                        Image("NevenSignature").renderingMode(.original).resizable()
-                            .scaledToFit().frame(width: 23, height: 22).accessibilityHidden(true)
+                        BrandMark(ink: WatchPalette.ink).frame(width: 23, height: 23)
                         Text(feedback.title).font(.system(.headline, design: .serif))
                             .foregroundStyle(WatchPalette.ink)
 

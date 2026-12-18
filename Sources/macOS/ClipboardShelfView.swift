@@ -45,12 +45,7 @@ private enum ShelfType {
 
 private struct ClipboardSavedMark: View {
     var body: some View {
-        Image(nsImage: SuishouBrand.mark)
-            .renderingMode(.original)
-            .resizable()
-            .scaledToFit()
-            .frame(width: 18, height: 18)
-            .accessibilityHidden(true)
+        BrandMark(ink: .primary).frame(width: 18, height: 18)
     }
 }
 
@@ -981,8 +976,10 @@ private struct ShelfCard: View {
                 return NSWorkspace.shared.icon(forFile: url.path)
             }
         }
-        guard let name = entry.sourceName else { return nil }
-        return NSWorkspace.shared.runningApplications.first { $0.localizedName == name }?.icon
+        guard let name = entry.sourceName,
+              let app = NSWorkspace.shared.runningApplications.first(where: { $0.localizedName == name })
+        else { return nil }
+        return app.processIdentifier == ProcessInfo.processInfo.processIdentifier ? SuishouBrand.mark : app.icon
     }
 
     private func loadThumbnail(_ request: ThumbnailRequest) async {

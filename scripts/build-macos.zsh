@@ -49,7 +49,6 @@ else
 fi
 mkdir -p "$app/Contents/Resources/Brand"
 cp "$project_dir"/macOS/Brand/*.png "$app/Contents/Resources/Brand/"
-cp "$project_dir/macOS/AppMark.png" "$app/Contents/Resources/AppMark.png"
 cp "$project_dir/ThirdParty/markdown-it/markdown-it.min.js" "$project_dir/macOS/MarkdownDocument.js" "$app/Contents/Resources/"
 cp "$project_dir/ThirdParty/markdown-it/LICENSE" "$app/Contents/Resources/markdown-it-LICENSE.txt"
 

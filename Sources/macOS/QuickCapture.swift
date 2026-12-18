@@ -665,10 +665,8 @@ struct QuickCaptureView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                Image(nsImage: SuishouBrand.mark)
-                    .resizable().scaledToFit()
+                BrandMark(ink: SuishouTheme.ink)
                     .frame(width: 26, height: 26)
-                    .accessibilityHidden(true)
                 Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
                 Spacer()
                 Button { controller.expanded.toggle() } label: {
