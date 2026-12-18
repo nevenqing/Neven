@@ -21,19 +21,7 @@ struct WorkspaceSettings: View {
 
     var body: some View {
         HStack(spacing: 0) {
-            List(selection: Binding<Page?>(get: { setup.page }, set: { if let target = $0 { setup.visit(target) } })) {
-                item(.home)
-                Section("设备") { item(.sync); item(.devices) }
-                Section("服务") {
-                    item(.ai)
-                    if setup.personal { item(.sources) }
-                    item(.schedule)
-                    if setup.personal { item(.feishu) }
-                }
-                Section("本机") { item(.general); item(.shortcuts) }
-            }
-            .listStyle(.sidebar)
-            .frame(width: 175)
+            WorkspaceSettingsSidebar(setup: $setup)
             Divider()
             VStack(spacing: 0) {
                 HStack {
@@ -77,16 +65,6 @@ struct WorkspaceSettings: View {
         guard setup.personal else { return }
         if (try? CodexCLI.executable()) == nil { login = .notInstalled }
         else if login == .notInstalled { login = .installed }
-    }
-
-    private func item(_ page: Page) -> some View {
-        Label { Text(page.rawValue) } icon: {
-            if page == .ai { AIEyeGlyph(size: 17, reversed: setup.page == .ai) }
-            else { Image(systemName: page.symbol) }
-        }
-            .padding(.vertical, 3)
-            .tag(page)
-            .accessibilityIdentifier("setup-\(page.symbol)")
     }
 
     @ViewBuilder private var content: some View {
@@ -163,12 +141,11 @@ struct WorkspaceSettings: View {
     private func route(_ page: Page, detail: String) -> some View {
         Button { setup.visit(page) } label: {
             HStack(spacing: 9) {
-                if page == .ai { AIEyeGlyph(size: 18).frame(width: 20) }
-                else { Image(systemName: page.symbol).foregroundStyle(.tint).frame(width: 20) }
+                WorkspaceSettingIcon(page: page)
                 Text(page.rawValue).fixedSize()
                 Spacer()
                 Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                NevenActionIcon.forward.image(13).foregroundStyle(.tertiary)
             }
             .frame(maxWidth: .infinity, minHeight: 22).contentShape(Rectangle())
         }

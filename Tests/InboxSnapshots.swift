@@ -1075,6 +1075,32 @@ enum InboxSnapshots {
         print("PASS AI eye separation, blue pupils, orbit and single blink in both appearances")
     }
 
+    static func checkSettingsIcons() {
+        let setup = WorkspaceSetup(personal: true)
+        for page in [.home] + setup.steps {
+            for selected in [false, true] {
+                let icon = WorkspaceSettingIcon(page: page, selected: selected)
+                    .foregroundStyle(selected ? Color.white : Color.black)
+                let render = ImageRenderer(content: icon)
+                render.scale = 3
+                let bitmap = NSBitmapImageRep(cgImage: render.cgImage!)
+                precondition(bitmap.pixelsWide == 54 && bitmap.pixelsHigh == 54)
+                var bounds = CGRect.null
+                for y in 0..<54 {
+                    for x in 0..<54 {
+                        guard let color = bitmap.colorAt(x: x, y: y), color.alphaComponent > 0.5 else { continue }
+                        let ink = [color.redComponent, color.greenComponent, color.blueComponent]
+                        precondition(ink.allSatisfy { selected ? $0 > 0.95 : $0 < 0.05 }, page.rawValue)
+                        bounds = bounds.union(CGRect(x: x, y: y, width: 1, height: 1))
+                    }
+                }
+                precondition(bounds.width > 24 && bounds.height > 24 && bounds.minX > 0 &&
+                             bounds.minY > 0 && bounds.maxX < 54 && bounds.maxY < 54, page.rawValue)
+            }
+        }
+        print("PASS settings sidebar and guide glyphs inherit row colors without clipping")
+    }
+
     static func checkActionIcons() {
         // Native menus preserve the dimensions of a template. Transparent padding is
         // deliberate: it keeps the same center as a plain button at each optical size.
@@ -1107,6 +1133,7 @@ enum InboxSnapshots {
     }
 
     static func snapshot() async throws {
+        checkSettingsIcons()
         checkActionIcons()
         checkAIEyes()
         try await mobileSidebar()
