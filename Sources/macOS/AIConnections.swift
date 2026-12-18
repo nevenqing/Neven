@@ -42,10 +42,19 @@ struct AIInstallations: Equatable, Sendable {
         let tool: URL
         var arguments: [String] = []
     }
+    static func buddyFolder(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> URL {
+        home.appendingPathComponent("Library/Application Support/SuishouInbox/Tools/WorkBuddy/2.191.3")
+    }
+
     var codex: URL?
     var workBuddy: URL?
     var buddyCommand: Command?
     var doubao: URL?
+
+    var interactiveBuddy: Command? {
+        guard let buddyCommand, buddyCommand.arguments.isEmpty else { return nil }
+        return buddyCommand
+    }
 
     func supports(_ service: AIContentService) -> Bool {
         service == .codex ? codex != nil : buddyCommand != nil
@@ -91,7 +100,11 @@ struct AIInstallations: Equatable, Sendable {
         let codex = find(apps, ["ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex",
                                "Codex.app/Contents/Resources/codex"]) ?? find(paths, ["codex"])
         let work = application("WorkBuddy.app", id: "com.tencent.workbuddy.mac")
-        var command = find(paths, ["codebuddy"]).map { Command(tool: $0) }
+        // The optional full CLI manages login itself. The desktop runtime is
+        // headless and may only be used when it already has a working session.
+        let dedicated = buddyFolder(home: home)
+        let full = find([dedicated] + paths, ["codebuddy"])
+        var command = full.map { Command(tool: $0) }
         if command == nil, let work, let node = find(paths, ["node"]) {
             // The app's bin/codebuddy wrapper can point to a missing dist/codebuddy.
             let script = work.appendingPathComponent("Contents/Resources/app.asar.unpacked/cli/dist/codebuddy-lite-wb.mjs")

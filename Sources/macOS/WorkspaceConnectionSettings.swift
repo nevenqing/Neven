@@ -11,10 +11,22 @@ struct WorkspaceConnectionSettings: View {
     @State private var checking = false
     @State private var testing: AIContentService?
     @State private var report: String?
+    @State private var buddyIntent: WorkBuddyConnectView.Intent?
+    @State private var verifiedBuddy: AIInstallations.Command?
+    @State private var verifiedTask: AIInstallations.Command?
+    private var verified: Bool { verifiedBuddy != nil && detected.buddyCommand == verifiedBuddy }
+    private var taskReady: Bool { verifiedTask != nil && detected.buddyCommand == verifiedTask }
+    private var buddyState: String {
+        if verified && taskReady { return "两项验证通过" }
+        if verified { return "内容处理已验证" }
+        if taskReady { return "任务执行已验证" }
+        return detected.buddyCommand != nil ? "待验证" : detected.workBuddy != nil ? "仅桌面应用" : "未连接"
+    }
     @State private var requestedJournal: AIContentService?
 
     private var contentChoice: Binding<String> {
         Binding(get: { analysis ? content : "" }, set: { value in
+            if value == AIContentService.workBuddy.rawValue && !verified { buddyIntent = .content; return }
             if !value.isEmpty { content = value }
             analysis = !value.isEmpty
             testing = nil
@@ -24,6 +36,7 @@ struct WorkspaceConnectionSettings: View {
 
     private var taskChoice: Binding<String> {
         Binding(get: { delivery ? task : "" }, set: { value in
+            if value == AITaskTarget.workBuddy.rawValue && !taskReady { buddyIntent = .task; return }
             if !value.isEmpty { task = value }
             delivery = !value.isEmpty
         })
@@ -46,14 +59,14 @@ struct WorkspaceConnectionSettings: View {
                     Picker("内容处理", selection: contentChoice) {
                         Text("关闭").tag("")
                         ForEach(AIContentService.allCases) { item in
-                            Text(item.rawValue).tag(item.rawValue).disabled(!detected.supports(item))
+                            Text(item.rawValue).tag(item.rawValue).disabled(item != .workBuddy && !detected.supports(item))
                         }
                     }
                     .accessibilityIdentifier("aiContentService")
                     Picker("任务执行", selection: taskChoice) {
                         Text("关闭").tag("")
                         ForEach(AITaskTarget.allCases) { item in
-                            Text(item.label).tag(item.rawValue).disabled(!detected.supportsTask(item))
+                            Text(item.label).tag(item.rawValue).disabled(item != .workBuddy && !detected.supportsTask(item))
                         }
                     }
                     .accessibilityIdentifier("aiTaskTarget")
@@ -73,7 +86,10 @@ struct WorkspaceConnectionSettings: View {
                         Spacer()
                         Text(journal).foregroundStyle(.secondary)
                         if analysis, content != journal, let service = AIContentService(rawValue: content), detected.supports(service) {
-                            Button("改用 \(content)…") { requestedJournal = service }
+                            Button("改用 \(content)…") {
+                                if service == .workBuddy && !verified { buddyIntent = .journal }
+                                else { requestedJournal = service }
+                            }
                         }
                     }
                 } footer: {
@@ -89,14 +105,25 @@ struct WorkspaceConnectionSettings: View {
                                 .disabled(checking).accessibilityIdentifier("checkCodexLogin")
                         }
                     }
-                    LabeledContent("WorkBuddy", value: detected.buddyCommand != nil ? "已找到运行工具" :
-                                    (detected.workBuddy != nil ? "仅桌面应用" : "未检测到"))
+                    HStack {
+                        Text("WorkBuddy")
+                        Spacer()
+                        Text(buddyState)
+                            .foregroundStyle(.secondary)
+                        Button(verified || taskReady ? "重新验证" : "连接…") {
+                            verifiedBuddy = nil
+                            verifiedTask = nil
+                            buddyIntent = .verify
+                        }.accessibilityIdentifier("connectWorkBuddy")
+                    }
                     LabeledContent("豆包工作", value: detected.doubao == nil ? "未检测到" : "桌面应用 · 复制并打开")
                 } header: {
                     HStack {
                         Text("本机检测")
                         Spacer()
                         Button("重新检测") {
+                            verifiedBuddy = nil
+                            verifiedTask = nil
                             detected = AIInstallations.scan()
                             login = detected.codex == nil ? .notInstalled : .installed
                             report = nil
@@ -107,9 +134,6 @@ struct WorkspaceConnectionSettings: View {
                         Text("只检测安装位置。账号与模型权限以实际调用为准。")
                         if detected.codex == nil || login == .notConfirmed {
                             Link("安装或登录 Codex ↗", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
-                        }
-                        if detected.buddyCommand == nil {
-                            Link("查看 WorkBuddy 命令行说明 ↗", destination: URL(string: "https://www.workbuddy.ai/docs/zh/cli/reference")!)
                         }
                     }
                 }
@@ -134,6 +158,25 @@ struct WorkspaceConnectionSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(item: $buddyIntent) { intent in
+            WorkBuddyConnectView(intent: intent) { tools in
+                detected = tools
+                if intent != .task { verifiedBuddy = tools.buddyCommand }
+                if intent == .task || intent == .verify { verifiedTask = tools.buddyCommand }
+                switch intent {
+                case .verify: break
+                case .content:
+                    content = AIContentService.workBuddy.rawValue
+                    analysis = true
+                    testing = nil
+                    report = nil
+                case .task:
+                    task = AITaskTarget.workBuddy.rawValue
+                    delivery = true
+                case .journal: requestedJournal = .workBuddy
+                }
+            }
+        }
         .confirmationDialog("更改日记整理服务？", isPresented: Binding(
             get: { requestedJournal != nil }, set: { if !$0 { requestedJournal = nil } }
         ), presenting: requestedJournal) { service in
@@ -157,9 +200,13 @@ struct WorkspaceConnectionSettings: View {
                         as: [String: Bool].self, purpose: .workspaceAnswer)
                 }
                 guard result["ok"] == true else { throw WorkspaceIntelligenceError.invalidResponse }
+                if service == .workBuddy { verifiedBuddy = detected.buddyCommand }
                 if content == service.rawValue { report = "\(content) 已通过内容处理测试。" }
             } catch {
-                if !Task.isCancelled && content == service.rawValue { report = error.localizedDescription }
+                if !Task.isCancelled && content == service.rawValue {
+                    if service == .workBuddy { verifiedBuddy = nil }
+                    report = error.localizedDescription
+                }
             }
         }
     }

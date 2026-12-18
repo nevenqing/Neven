@@ -10,7 +10,7 @@ for profile in personal standalone; do
     xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 2 \
         -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$work/ModuleCache" \
         Sources/Shared/Classifier.swift \
-        Sources/macOS/{AIConnections,WorkspaceConfiguration,WorkspaceSetup,WorkspaceIntelligence,WorkspaceAI,WorkBuddyClient,CodexCLI,WorkspaceCodex}.swift \
+        Sources/macOS/{AIConnections,WorkspaceConfiguration,WorkspaceSetup,WorkspaceIntelligence,WorkspaceAI,WorkBuddyClient,WorkBuddySetup,CodexCLI,WorkspaceCodex}.swift \
         Tests/WorkspaceIntelligenceFlow.swift -o "$work/check"
     "$work/check"
     xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 2 \

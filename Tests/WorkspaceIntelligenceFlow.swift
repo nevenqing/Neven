@@ -30,13 +30,41 @@ enum WorkspaceIntelligenceFlow {
             FileHandle.standardError.write(Data("Logged in using ChatGPT".utf8))
             return
         }
+        if args.last == "/login" {
+            // Offline simulation of the vendor's terminal UI. No links or accounts.
+            precondition(args.contains("--strict-mcp-config") && args.contains("--tools"))
+            print("Do you trust the files in this folder? 1. Trust folder only  4. No, exit")
+            fflush(stdout)
+            guard readLine() == "" else { exit(8) }
+            print("Select login method: ❯ Log in via Chinese Site   Enter to login")
+            fflush(stdout)
+            guard readLine() == "" else { exit(9) }
+            print("Waiting for auth...")
+            fflush(stdout)
+            try await Task.sleep(for: .milliseconds(300))
+            print("Login successful")
+            fflush(stdout)
+            try await Task.sleep(for: .milliseconds(500))
+            return
+        }
         if args.contains("--print") {
             precondition(args.contains("--strict-mcp-config") && args.contains("--no-session-persistence"))
+            if args[args.firstIndex(of: "--tools")! + 1] == "Read" {
+                let text = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                let path = String(text.split(separator: "\n").last!)
+                let file = URL(fileURLWithPath: path)
+                precondition(file.lastPathComponent == "附件核对.txt" &&
+                             file.deletingLastPathComponent().lastPathComponent.hasPrefix("buddy-check-"))
+                let id = try String(contentsOf: file, encoding: .utf8).split(separator: " ").last!
+                precondition(!text.contains(id))
+                print("{\"result\":\"\(id)\"}")
+                return
+            }
             precondition(args[args.firstIndex(of: "--tools")! + 1].isEmpty)
-            precondition(args[args.firstIndex(of: "--json-schema")! + 1] == "{}")
+            let schema = args[args.firstIndex(of: "--json-schema")! + 1]
             precondition(!args.joined().contains("私有合成记录"))
             let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-            precondition(input.contains("私有合成记录"))
+            precondition(schema == "{}" ? input.contains("私有合成记录") : input.contains("ok") && schema.contains("boolean"))
             print(#"{"type":"result","structured_output":{"ok":true}}"#)
             return
         }
@@ -140,7 +168,42 @@ enum WorkspaceIntelligenceFlow {
         for key in [AIContentService.key, AITaskTarget.key, WorkspaceConfiguration.taskConnectionKey] {
             defaults.removeObject(forKey: key)
         }
+        var stages: [BuddyAuthorization.Event] = []
+        try await BuddyAuthorization.start(command: tools.interactiveBuddy!, site: .china) { stages.append($0) }
+        precondition(stages == [.chooseSite,.browser])
+        do {
+            try await BuddyAuthorization.start(command: tools.interactiveBuddy!, site: .china) { _ in throw CancellationError() }
+            preconditionFailure("Cancellation must not start the browser")
+        } catch is CancellationError {}
+        do {
+            try BuddyInstaller.verify(binary)
+            preconditionFailure("A generic local executable must fail the vendor signature requirement")
+        } catch BuddyInstaller.Issue.signature {}
+        print("PASS offline login stages, cancellation, vendor signature rejection")
         let service = WorkBuddyClient(command: { tools.buddyCommand })
+        try await service.verifyConnection()
+        try await service.verifyTask()
+        let desktop = AIInstallations(buddyCommand: .init(tool: binary, arguments: ["lite.mjs"]))
+        precondition(desktop.interactiveBuddy == nil)
+        let dedicated = AIInstallations.buddyFolder(home: root)
+        try fm.createDirectory(at: dedicated, withIntermediateDirectories: true)
+        try fm.createSymbolicLink(at: dedicated.appendingPathComponent("codebuddy"), withDestinationURL: binary)
+        let fresh = AIInstallations.scan(home: root, applications: [], bins: [])
+        precondition(fresh.interactiveBuddy?.tool == dedicated.appendingPathComponent("codebuddy"))
+        for status: Int32 in [0, 1] {
+            do {
+                _ = try WorkBuddyClient.validated(Data(), errors: Data("401 Authentication required. Please use /login".utf8), status: status)
+                preconditionFailure("401 must never reach JSON parser")
+            } catch WorkBuddyClient.Failure.login {}
+        }
+        let normal = Data(#"{"result":"说明 /login 的含义"}"#.utf8)
+        let checked = try WorkBuddyClient.validated(normal, errors: Data(), status: 0)
+        precondition(checked == normal)
+        do {
+            _ = try WorkBuddyClient.structured(Data(#"{"is_error":true,"result":"Not logged in"}"#.utf8))
+            preconditionFailure()
+        } catch WorkBuddyClient.Failure.login {}
+        print("PASS fresh local tool detection, structured probe, random attachment, zero-exit login and isolation")
         let data = try await service.analyze(.init(purpose: .workspaceAnswer, prompt: "私有合成记录", schema: "{}"))
         let decoded = try JSONDecoder().decode([String: Bool].self, from: data)
         precondition(decoded["ok"] == true)
