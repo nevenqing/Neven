@@ -53,6 +53,9 @@ struct JournalEvidence: Codable, Equatable {
     var eventKeys: [String]? = nil
     var eventMinute: Int? = nil
     var signal: JournalSignal? = nil
+    // This restriction follows the evidence through regrouping and restarts.
+    // Legacy entries have no field and keep their current writing policy.
+    var localOnly: Bool? = nil
 
     var sentence: String { journalSentence(text: text, title: title) }
 

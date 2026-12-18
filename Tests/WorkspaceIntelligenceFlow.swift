@@ -107,6 +107,15 @@ enum WorkspaceIntelligenceFlow {
         let analysis = WorkspaceConfiguration.analysisKey
         let delivery = WorkspaceConfiguration.taskConnectionKey
         WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: suite)
+        precondition(suite.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey))
+        suite.removeObject(forKey: WorkspaceConfiguration.confirmJournalSourceKey)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
+        precondition(suite.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey))
+        suite.removeObject(forKey: WorkspaceConfiguration.confirmJournalSourceKey)
+        suite.set(Data([1]), forKey: "journal.wechat.dailySchedule.v1")
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
+        precondition(!suite.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey))
+        suite.removeObject(forKey: "journal.wechat.dailySchedule.v1")
         precondition(!config.enabled(analysis, defaults: suite) && !config.enabled(delivery, defaults: suite))
         precondition(!config.allowsLegacyDefaults(suite) && suite.bool(forKey: WorkspaceConfiguration.setupHintKey))
         suite.set(true, forKey: delivery)

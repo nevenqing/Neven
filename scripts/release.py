@@ -96,6 +96,12 @@ def release(args):
     if base != pub.git("rev-parse", "origin/main"):
         raise RuntimeError("本地已有其他提交或远端跟踪分支发生变化，请先核对")
     tree = pub.snapshot()
+    # Pin the entire reviewed delta before building. Subsequent snapshots
+    # must still match this exact tree, including all files and contents.
+    if getattr(args, "only", None) is not None:
+        actual = set(pub.git("diff", "--name-only", "--no-renames", "-z", base, tree).split("\0")) - {""}
+        if not actual or actual != set(args.only):
+            raise RuntimeError("发布清单与实际改动不一致，未构建或推送，请重新核对")
     if args.command == "check":
         for key in APPS:
             slot = LATEST / key
@@ -191,6 +197,7 @@ def main():
     publish = commands.add_parser("publish", help="仅提交和推送本次代码更新")
     for cmd in [update, publish]:
         cmd.add_argument("-m", "--message")
+        cmd.add_argument("--only", nargs="+", help="仅当全部改动与指定文件清单完全一致时发布")
     commands.add_parser("retry", help="重试上一次推送及构建保留，不再安装")
     commands.add_parser("check", help="核对发布范围及现有构建，不安装、不提交")
     args = cli.parse_args()

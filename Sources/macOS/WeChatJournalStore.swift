@@ -30,6 +30,7 @@ final class WeChatJournalStore: ObservableObject {
         let entry: WeChatJournalEntry
         let processed: Set<String>
         let latest: Date?
+        var localOnly: Bool? = nil
     }
 
     private let directory: URL
@@ -111,6 +112,7 @@ final class WeChatJournalStore: ObservableObject {
             lastSourceDate = source.latest
             var coverage = " · 当日可读文本 " + String(source.messages.count) + " 条"
             if !source.coverage.isEmpty { coverage += " · " + source.coverage }
+            if source.unresolvedGroups { coverage += " · 部分群聊无法确认本人发言，已跳过" }
             if source.needsSourceRefresh { coverage += " · 等待来源更新后补读" }
             let oldKeys = previous?.processed ?? []
             let existing = previous?.entry.items ?? []
@@ -122,7 +124,18 @@ final class WeChatJournalStore: ObservableObject {
             }
             stage = .needsAnalysis
             status = "正在整理 " + String(plan.events.count) + " 件事…"
-            let updated = plan.events.isEmpty ? [] : try await writeEvents(plan.events)
+            // A late message can extend an earlier conversation. Never send
+            // its local-only context to a model after a source switch.
+            let localOnly = source.localOnly || previous?.localOnly == true
+            let updated: [JournalItem]
+            if localOnly {
+                updated = try plan.events.map { event in
+                    try Task.checkCancellation()
+                    return JournalEventWriter.localExcerpt(event)
+                }
+            } else {
+                updated = plan.events.isEmpty ? [] : try await writeEvents(plan.events)
+            }
             try Task.checkCancellation()
             guard updated.map(\.id) == plan.events.map({ JournalItem.plannedID($0.id) }) else {
                 throw JournalAnalysisFailure()
@@ -133,7 +146,8 @@ final class WeChatJournalStore: ObservableObject {
             let items = JournalItem.chronological(existing.filter { !replacementIDs.contains($0.id) } + updated)
             let entry = Self.archive(day: day, items: items, previous: previous?.entry)
             let text = entry.text
-            let page = Page(entry: entry, processed: oldKeys.union(plan.processed), latest: source.latest)
+            let page = Page(entry: entry, processed: oldKeys.union(plan.processed), latest: source.latest,
+                            localOnly: localOnly ? true : nil)
             try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
                                                     attributes: [.posixPermissions: 0o700])
             try JSONEncoder().encode(page).write(to: url, options: .atomic)

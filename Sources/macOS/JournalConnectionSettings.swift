@@ -7,6 +7,7 @@ struct JournalConnectionSettings: View {
     @AppStorage(WeChatJournalSchedule.documentKey) private var feishuDocument = ""
     @ObservedObject private var flight = FeishuConnection.shared
     @State private var showingExportSetup = false
+    @State private var proposedRoot: URL?
     @State private var confirmingStop = false
     @State private var subscribed = false
     @State private var hasFolder = false
@@ -46,22 +47,24 @@ struct JournalConnectionSettings: View {
                 LabeledContent("当前来源", value: sourceLabel)
                     .accessibilityIdentifier("activeWeChatJournalSource")
                 HStack {
-                    Button(subscribed ? "重新连接按日导出…" : "连接按日导出…") { showingExportSetup = true }
+                    Button(subscribed ? "管理连接…" : "连接微信来源…") {
+                        proposedRoot = nil
+                        showingExportSetup = true
+                    }
                         .accessibilityIdentifier("connectDailyWeChatExport")
                     if subscribed {
                         Button("断开…") { confirmingStop = true }
                     }
                 }
                 .sheet(isPresented: $showingExportSetup) {
-                    WeChatExportSetup {
+                    WeChatExportSetup(proposedRoot: proposedRoot) {
                         refresh()
-                        onCheck(.wechat, true)
+                        onCheck(.wechat, (try? WeChatSubscription.load(from: .standard))?.unresolvedGroups != true)
                     }
                 }
-                .confirmationDialog("停止读取这份导出？", isPresented: $confirmingStop, titleVisibility: .visible) {
+                .confirmationDialog("停止读取微信来源？", isPresented: $confirmingStop, titleVisibility: .visible) {
                     Button("断开微信日记", role: .destructive) {
-                        WeChatSubscription.clear(from: .standard)
-                        WeChatJournalSchedule.shared.excludeWeChat()
+                        WeChatJournalSchedule.shared.disconnectWeChat()
                         sourceChanged()
                     }
                     Button("取消", role: .cancel) {}
@@ -72,7 +75,11 @@ struct JournalConnectionSettings: View {
                     DisclosureGroup("其他来源") {
                         HStack {
                             Button(hasFolder ? "更换导出文件夹…" : "选择其他格式…") {
-                                if WeChatJournalSource.chooseFolder() { folderChanged() }
+                                let changed = WeChatJournalSource.chooseFolder { root in
+                                    proposedRoot = root
+                                    showingExportSetup = true
+                                }
+                                if changed { folderChanged() }
                             }
                             .accessibilityIdentifier("chooseWeChatJournalExport")
                             if hasFolder {
@@ -108,7 +115,7 @@ struct JournalConnectionSettings: View {
             } header: {
                 Text("微信来源")
             } footer: {
-                Text("已有按日导出时，只需授权一次。此刻读取每天的新文件，微信记录仍需由来源工具持续更新。")
+                Text("自动识别 vchat 已发布的快照或按日导出。确认后每天读取新数据，来源尚未更新时会自动重试。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -195,6 +202,7 @@ struct JournalSourceProbe {
 
     static func interpret(_ day: WeChatJournalSourceDay) -> Self {
         let count = day.messages.count
+        if day.unresolvedGroups { return Self(false, "部分群聊无法确认本人发言，已跳过。其他记录仍可整理。") }
         if !day.needsSourceRefresh {
             return Self(true, count == 0 ? "已覆盖昨天，无可读文本。" : "昨天可读 \(count) 条文本。")
         }

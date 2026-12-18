@@ -216,6 +216,36 @@ final class WeChatJournalSchedule: ObservableObject {
         }
     }
 
+    var suggestedWeChatTime: Date {
+        guard !enabled, defaults.object(forKey: timeKey) == nil else { return runTime }
+        return Calendar.current.date(bySettingHour: 0, minute: 30, second: 0, of: now()) ?? runTime
+    }
+
+    /// Called once after the local check and user confirmation. Do not rewind
+    /// older dates or overwrite the other channel's schedule on reconnect.
+    func connectWeChat(_ binding: WeChatSubscription, time: Date) throws {
+        guard sources != .local else { throw WeChatSubscription.Issue.disabled }
+        try binding.commit(to: defaults)
+        if !enabled { setRunTime(time) }
+        let replacing = enabled && sources.usesWeChat
+        includeWeChat()
+        guard replacing, var state = progress else { return }
+        let current = now()
+        let yesterday = day(before: calendar.startOfDay(for: current))
+        state.session = UUID()
+        state.wechatChecked = nil
+        if yesterday >= state.firstDay, yesterday < state.nextDay { state.pending[yesterday] = current }
+        save(state)
+        worker?.cancel()
+        worker = nil
+        startWorkerIfNeeded()
+    }
+
+    func disconnectWeChat() {
+        WeChatSubscription.clear(from: defaults)
+        excludeWeChat()
+    }
+
     func excludeWeChat() {
         guard enabled && sources.usesWeChat else { return }
         if sources == .both { setSources(.feishu) }

@@ -21,9 +21,12 @@ struct WeChatJournalSourceDay {
     let coverage: String
     // A partial read can contribute to a diary while the day remains queued for a fresh source.
     var needsSourceRefresh = false
+    var localOnly = false
+    var unresolvedGroups = false
+    var ownerFingerprint: String?
 }
 
-private enum JournalReadScope { case currentDatabase, historical, incomplete }
+private enum JournalReadScope { case currentDatabase, published, historical, incomplete }
 
 private struct JournalSourceError: LocalizedError {
     let errorDescription: String?
@@ -44,7 +47,7 @@ enum WeChatJournalSource {
         if WeChatSubscription.disconnected(in: .standard) { return "未连接" }
         if WeChatSubscription.hasBinding(in: .standard) {
             guard let saved = try? WeChatSubscription.load(from: .standard) else { return "请重新连接" }
-            return "按日导出 · " + saved.folderName
+            return saved.sourceName + (saved.localOnly ? " · 本机摘录" : " · Codex")
         }
         if exportIsPreferred {
             guard let url = customFolderURL, FileManager.default.isReadableFile(atPath: url.path) else {
@@ -53,6 +56,9 @@ enum WeChatJournalSource {
             return url.lastPathComponent
         }
         if WeChatJournalDatabaseSettings.hasSelectedSource { return "所选微信数据库" }
+        if UserDefaults.standard.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey) {
+            return WeChatSubscription.publishedRoot() == nil ? "未连接" : "已发现 vchat，待确认"
+        }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let control = home.appendingPathComponent(".vchat/data")
         if FileManager.default.fileExists(atPath: control.appendingPathComponent("vchat-snapshot.json").path) {
@@ -78,7 +84,7 @@ enum WeChatJournalSource {
                         relativeTo: nil, bookmarkDataIsStale: &stale)
     }
 
-    @MainActor static func chooseFolder() -> Bool {
+    @MainActor static func chooseFolder(onPublication: (URL) -> Void) -> Bool {
         let panel = NSOpenPanel()
         panel.canChooseFiles = false
         panel.canChooseDirectories = true
@@ -86,8 +92,12 @@ enum WeChatJournalSource {
         panel.directoryURL = customFolderURL
         panel.prompt = "选择"
         panel.message = "选择按日期存放聊天记录的文件夹、已发布快照的目录，或微信聊天 JSON、JSONL 导出所在的文件夹。"
-        guard panel.runModal() == .OK, let url = panel.url,
-              let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil,
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        if WeChatSubscription.hasPublication(url) {
+            onPublication(url)
+            return false
+        }
+        guard let bookmark = try? url.bookmarkData(options: .minimalBookmark, includingResourceValuesForKeys: nil,
                                                     relativeTo: nil) else { return false }
         UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
         UserDefaults.standard.set(true, forKey: preferExportKey)
@@ -125,6 +135,9 @@ enum WeChatJournalSource {
                                      coverage: prepared.coverage, currentDatabase: isCurrentDatabase(databaseFolder),
                                      allDatabasesRead: prepared.allDatabasesRead)
                 }
+            }
+            guard !UserDefaults.standard.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey) else {
+                throw JournalSourceError("请先在「连接与设置 → 日记来源」确认微信来源和整理方式。")
             }
             return try readAutomatic(day: day, home: home, live: live)
         }
@@ -194,6 +207,43 @@ enum WeChatJournalSource {
                                 allDatabasesRead: snapshot.allMessageShardsPublished)
     }
 
+    /// Resolve the publication pointer again on each scheduled read. A bookmark
+    /// to a particular generation would silently keep returning the first day.
+    static func verifyPublication(day: Date, control: URL, pinned: String?, owner: String? = nil) throws
+        -> (day: WeChatJournalSourceDay, fingerprint: String, date: Date) {
+        let range = interval(for: day)
+        guard let snapshot = try JournalSnapshot.publication(control: control),
+              let publication = snapshot.publicationInfo else {
+            throw JournalSourceError("未找到可核对账号和日期的 vchat 快照。单次历史副本不能确认每日更新。")
+        }
+        guard pinned == nil || publication.fingerprint == pinned else {
+            throw JournalSourceError("vchat 来源账号已变化，已停止读取。请核对账号后重新连接。")
+        }
+        guard snapshot.allMessageShardsPublished else {
+            throw JournalSourceError("vchat 的聊天数据尚未发布完整，稍后将重新检查。")
+        }
+        guard range.end <= Date(), publication.date >= range.end else {
+            let stamp = dateText(publication.date, format: "M 月 d 日 HH:mm")
+            throw JournalSourceError("vchat 最近更新于 \(stamp)，尚未覆盖所需日期。等待来源更新。")
+        }
+        var rows = JournalSourcesAccumulator(interval: range)
+        try snapshot.append(to: &rows, allowEmpty: true, boundOwner: owner)
+        try Task.checkCancellation()
+        guard rows.skipped == 0 else {
+            throw JournalSourceError("快照内有文字未能读出，暂不标记为完整。")
+        }
+        guard try JournalSnapshot.publication(control: control)?.publicationInfo == publication else {
+            throw JournalSourceError("读取过程中 vchat 已更新，请稍后重新检查。")
+        }
+        var result = try rows.finish([snapshot.coverage, "已核对发布时刻，仅覆盖本机快照内的文本"], scope: .published)
+        result.ownerFingerprint = rows.ownerFingerprint
+        if result.messages.contains(where: { $0.isGroup }), rows.ownerFingerprint == nil {
+            result.unresolvedGroups = true
+            result.needsSourceRefresh = true
+        }
+        return (result, publication.fingerprint, publication.date)
+    }
+
     static func readExport(day: Date, folder: URL) throws -> WeChatJournalSourceDay {
         let access = folder.startAccessingSecurityScopedResource()
         defer { if access { folder.stopAccessingSecurityScopedResource() } }
@@ -252,6 +302,7 @@ private struct JournalSourcesAccumulator {
     private var seenDatabaseRows = Set<JournalMessageIdentity>()
     var latest: Date?
     var skipped = 0
+    var ownerFingerprint: String?
 
     init(interval: DateInterval) { self.interval = interval }
 
@@ -262,7 +313,7 @@ private struct JournalSourcesAccumulator {
         if notes.isEmpty { notes.append("尚无来源资料") }
         let needsRefresh: Bool
         switch scope {
-        case .currentDatabase: needsRefresh = false
+        case .currentDatabase, .published: needsRefresh = false
         case .incomplete: needsRefresh = true
         case .historical: needsRefresh = latest.map { $0 < min(interval.end, Date.now) } ?? true
         }
@@ -270,7 +321,8 @@ private struct JournalSourcesAccumulator {
             let stamp = WeChatJournalSource.dateText(latest, format: "yyyy-MM-dd HH:mm:ss")
             if scope == .historical && latest < interval.start { notes.append("可读消息仅到 \(stamp)，未覆盖所选日期") }
             else { notes.append("最近可读消息 \(stamp)") }
-        } else if scope == .currentDatabase { notes.append("已检查当前微信数据库，没有可读消息") }
+        } else if scope == .published { notes.append("本机快照内没有可读消息") }
+        else if scope == .currentDatabase { notes.append("已检查当前微信数据库，没有可读消息") }
         else { notes.append("此来源没有可核对时间的聊天消息") }
         let sorted = messages.sorted {
             if $0.time != $1.time { return $0.time < $1.time }
@@ -421,6 +473,29 @@ private final class JournalDB {
 }
 
 private struct JournalSnapshot {
+    struct Publication: Equatable {
+        let generation: String
+        let fingerprint: String
+        let date: Date
+
+        init?(_ info: NSDictionary, generation: String) {
+            guard let source = info["source_identity"] as? [String: Any],
+                  let verified = source["verified"] as? NSNumber,
+                  CFGetTypeID(verified) == CFBooleanGetTypeID(), verified.boolValue,
+                  source["snapshot_id"] as? String == generation,
+                  let id = source["id"] as? String, !id.isEmpty, id.utf8.count <= 512,
+                  !id.contains(where: { $0.isWhitespace || $0.isNewline }),
+                  let stamp = info["created_at"] as? String else { return nil }
+            let iso = ISO8601DateFormatter()
+            iso.formatOptions.insert(.withFractionalSeconds)
+            guard let date = iso.date(from: stamp) ?? ISO8601DateFormatter().date(from: stamp),
+                  date <= Date.now.addingTimeInterval(300) else { return nil }
+            self.generation = generation
+            self.fingerprint = SHA256.hash(data: Data(id.utf8)).map { String(format: "%02x", $0) }.joined()
+            self.date = date
+        }
+    }
+    var publicationInfo: Publication?
     let root: URL
     var ownUsername: String? = nil
     var coverage = "本机已有的微信明文历史副本"
@@ -501,6 +576,7 @@ private struct JournalSnapshot {
         guard !expected.isEmpty else { throw JournalSourceError("发布清单中没有聊天消息分库。") }
         try verifyDatabaseFiles(root: root, outputs: outputs)
         snapshot.allMessageShardsPublished = expected == present
+        snapshot.publicationInfo = Publication(info, generation: id)
         snapshot.coverage += "；聊天消息分库 \(present.count)/\(expected.count)"
         let missingOther = total - succeeded - (expected.count - present.count)
         if missingOther > 0 { snapshot.coverage += "；另有 \(missingOther) 个非聊天分库未包含" }
@@ -564,7 +640,7 @@ private struct JournalSnapshot {
         }
     }
 
-    func append(to result: inout JournalSourcesAccumulator, allowEmpty: Bool = false) throws {
+    func append(to result: inout JournalSourcesAccumulator, allowEmpty: Bool = false, boundOwner: String? = nil) throws {
         let fm = FileManager.default
         let contactDB = root.appendingPathComponent("contact/contact.db")
         var names: [String: String] = [:], conversations: [String: String] = [:], knownIDs = Set<String>()
@@ -681,9 +757,26 @@ private struct JournalSnapshot {
         // the same sender in two separate private chats and no competing candidate.
         let candidate = directPeersBySender.count == 1 ? directPeersBySender.first : nil
         let inferredOwner = candidate.flatMap { $0.value.count >= 2 ? $0.key : nil }
+        // Keep a source-scoped digest of the unambiguous sender from the approved
+        // preview. Tomorrow may contain only group chats. Never infer by frequency.
+        func senderHash(_ sender: String) -> String? {
+            guard let publicationInfo else { return nil }
+            return SHA256.hash(data: Data((publicationInfo.fingerprint + "\n" + sender).utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+        let trusted = inferredOwner.flatMap(senderHash)
+        if let boundOwner, directPeersBySender.keys.contains(where: { senderHash($0) != boundOwner }) {
+            throw JournalSourceError("快照中的本人标识与连接时不一致，请重新核对微信来源。")
+        }
+        result.ownerFingerprint = trusted ?? boundOwner
+        var owners = [String: Bool]()
         for (message, sender, identity) in unresolvedGroups {
-            guard let inferredOwner else { result.add(message, identity: identity); continue }
-            let mine = inferredOwner == sender
+            let mine: Bool
+            if let inferredOwner { mine = inferredOwner == sender }
+            else if let boundOwner {
+                mine = owners[sender] ?? (senderHash(sender) == boundOwner)
+                owners[sender] = mine
+            } else { result.add(message, identity: identity); continue }
             let resolved = WeChatJournalMessage(time: message.time, chat: message.chat, speaker: mine ? "我" : message.speaker,
                                                 isSelf: mine, text: message.text, conversationID: message.conversationID, isGroup: true,
                                                 serverID: message.serverID, senderID: sender)

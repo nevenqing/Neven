@@ -240,7 +240,9 @@ struct WorkspaceSettings: View {
                 Text("生成昨天的日记")
             } footer: {
                 if setup.personal {
-                    Text("按 Mac 时间运行。开启后，所选来源的相关内容会交给 Codex 整理。工作区 AI 开关不影响日记。")
+                    Text(WeChatSubscription.usesLocalText
+                         ? "按 Mac 时间运行。微信在本机摘录，已连接的飞书仍由 Codex 整理。"
+                         : "按 Mac 时间运行。开启后，所选来源的相关内容会交给 Codex 整理。工作区 AI 开关不影响日记。")
                 } else {
                     Text("在本机整理完成的任务、笔记和收藏，无需外部账号。")
                 }
@@ -252,7 +254,7 @@ struct WorkspaceSettings: View {
                 } header: {
                     Text("开启前检查")
                 } footer: {
-                    Text("先检查 Codex 登录，再检查要使用的来源。只检查昨天的可读性，不能保证之后每天都有新导出。")
+                    Text("微信可使用本机摘录，无需登录 Codex。检查昨天的资料只能确认当日可读，来源仍需每天更新。")
                 }
             }
         }.formStyle(.grouped)

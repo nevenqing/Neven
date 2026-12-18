@@ -106,6 +106,44 @@ struct JournalEvent: Sendable {
 }
 
 enum JournalEventWriter {
+    // Local summaries quote a short exchange without converting someone else's
+    // plan, request or reported speech into an action taken by the diary owner.
+    private static let sensitive = try! NSRegularExpression(
+        pattern: #"(?:验证码|校验码|密码|口令|密钥|令牌|身份证|银行卡|私钥|账号|帐号|微信号|\b(?:password|token|otp|api[_ -]?key)\b)"#,
+        options: .caseInsensitive)
+    private static let privateValue = try! NSRegularExpression(
+        pattern: #"(?:https?://|www\.)[^\s，。！？]+|[\w.+-]+@[\w.-]+|wxid_[a-z\d_-]+|\+?(?:\d[ -]?){7,}\d[xX]?"#,
+        options: .caseInsensitive)
+
+    private static func excerpt(_ raw: String, limit: Int) -> String? {
+        let range = NSRange(raw.startIndex..., in: raw)
+        guard sensitive.firstMatch(in: raw, range: range) == nil else { return nil }
+        let clean = privateValue.stringByReplacingMatches(in: raw, range: range, withTemplate: "〔已隐藏〕")
+            .split(whereSeparator: \.isWhitespace).joined(separator: " ")
+        guard !clean.isEmpty else { return nil }
+        return clean.count > limit ? String(clean.prefix(limit)) + "…" : clean
+    }
+
+    static func localExcerpt(_ event: JournalEvent) -> JournalItem {
+        var seen = Set<Bool>()
+        var lines = [String]()
+        for message in event.messages.reversed() {
+            let mine = message.speaker == "我"
+            guard !seen.contains(mine), JournalEvent.words(in: message.text).count >= 4,
+                  let quote = excerpt(message.text, limit: 48) else { continue }
+            let author = mine ? "我发了" : (message.speaker == "身份未确认" ? "会话中提到" :
+                                          event.isGroup == true ? "群里有人说" : "对方发来")
+            lines.append(author + "「" + quote + "」")
+            seen.insert(mine)
+            if lines.count == 2 { break }
+        }
+        let text = lines.isEmpty ? "这段对话包含敏感信息，未摘录原文。" : lines.reversed().joined(separator: "，") + "。"
+        var item = event.item(text: text)
+        item.evidence[0].localOnly = true
+        item.evidence[0].context = event.context.flatMap { excerpt($0, limit: 48) }
+        return item
+    }
+
     private struct Input: Encodable {
         let id: Int
         let context: String?
@@ -171,8 +209,17 @@ enum JournalEventWriter {
 
     /// The group boundaries and clock are already fixed. A rewrite only
     /// receives short source excerpts, never the whole day's transcript.
-    static func combine(_ items: [JournalItem]) async throws -> [UUID: String] {
+    static func combine(_ groups: [JournalItem]) async throws -> [UUID: String] {
         var result = [UUID: String]()
+        var items = [JournalItem]()
+        for group in groups {
+            if group.evidence.contains(where: { $0.localOnly == true }) {
+                // Mixed-source groups inherit the most restrictive policy.
+                result[group.id] = JournalItem.digestAnchor(group.evidence)?.sentence ?? group.sentence
+            } else {
+                items.append(group)
+            }
+        }
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var start = 0

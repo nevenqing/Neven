@@ -56,6 +56,23 @@ class PublishBuilds(unittest.TestCase):
     def version(self, key):
         return store.receipt(store.LATEST / key, key)["build"]
 
+    def test_exact_reviewed_files_required_before_build(self):
+        self.box.source.write_text("let version = 2\n")
+        other = self.box.source.with_name("Other.swift")
+        other.write_text("let pending = 1\n")
+        args = argparse.Namespace(command="update", platforms=["mac"], only=[str(self.box.source)],
+                                  message="Reviewed", build_only=True)
+        with self.assertRaisesRegex(RuntimeError, "发布清单"):
+            release.release(args)
+        self.assertEqual(self.box.remote_head(), self.box.base)
+        self.assertEqual(fixture.git("diff", "--cached", "--name-only"), "")
+        self.assertFalse((store.LATEST / "mac").exists())
+        args.only.append(str(other))
+        release.release(args)
+        self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
+        self.assertEqual(self.version("mac"), "1")
+        self.mac.assert_not_called()
+
     def test_replace_one_leave_other_two_untouched(self):
         self.run_update("mac", "iphone", "watch")
         self.assertEqual(self.install.call_count, 2)

@@ -16,15 +16,25 @@ struct WorkspaceConfiguration: Sendable {
     var localJournalSourcesEnabled: Bool { allowsPersonalConnections }
     private static let localFirstKey = "neven.install.localFirst"
     static let setupHintKey = "neven.install.showSetup"
+    static let confirmJournalSourceKey = "neven.install.confirmJournalSource"
 
     // Run before constructing clipboard, chat or delivery services. Prior users
     // may have never opened Settings and still rely on the original defaults.
     static func prepareInstallation(hasLocalData: Bool, defaults: UserDefaults = .standard) {
-        guard defaults.object(forKey: localFirstKey) == nil else { return }
+        if defaults.object(forKey: localFirstKey) != nil {
+            // A previously local-first account with no chat schedule still
+            // needs to opt in. Never replace an existing user's active plan.
+            if defaults.bool(forKey: localFirstKey), defaults.object(forKey: confirmJournalSourceKey) == nil {
+                defaults.set(defaults.object(forKey: "journal.wechat.dailySchedule.v1") == nil,
+                             forKey: confirmJournalSourceKey)
+            }
+            return
+        }
         let existingKeys = [taskConnectionKey, analysisKey, "feishuInbox.configuration",
                             "journal.wechat.dailySchedule.v1", "journal.local.dailySchedule.v1"]
         let isNew = !hasLocalData && !existingKeys.contains { defaults.object(forKey: $0) != nil }
         if isNew {
+            defaults.set(true, forKey: confirmJournalSourceKey)
             defaults.set(false, forKey: taskConnectionKey)
             defaults.set(false, forKey: analysisKey)
             defaults.set(true, forKey: setupHintKey)
