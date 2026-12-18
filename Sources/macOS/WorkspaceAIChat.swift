@@ -41,6 +41,7 @@ final class WorkspaceAIChat: ObservableObject {
     @Published private(set) var messages: [Message] = []
     @Published var proposals: [Proposal] = []
     @Published private(set) var progress: String?
+    @Published private(set) var successID: String?
     @Published private(set) var error: String?
     @Published private(set) var appliedMessage: String?
     @Published private(set) var applying = false
@@ -157,6 +158,7 @@ final class WorkspaceAIChat: ObservableObject {
                 let references = ids.filter { referenced.insert($0).inserted }.compactMap { lookup[$0] }
                 messages.append(.init(question: request, answer: result.reply.answer, coverage: scopeTitle + " · " + counts,
                                       references: references, availableIDs: availableIDs))
+                successID = messages.last?.id.uuidString
             } catch is CancellationError {
                 input = request
             } catch {
@@ -182,7 +184,10 @@ final class WorkspaceAIChat: ObservableObject {
         proposals = []
         revisions = [:]
         cleanupPlan = plan
-        guard plan.canAnalyzeClassificationNames else { return }
+        guard plan.canAnalyzeClassificationNames else {
+            if !plan.merges.isEmpty || plan.candidateTaskCount > 0 { successID = UUID().uuidString }
+            return
+        }
         progress = "正在比较这个分区的分类…"
         job = Task {
             defer { progress = nil; job = nil }
@@ -190,6 +195,7 @@ final class WorkspaceAIChat: ObservableObject {
                 let similar = try await plan.similarMerges()
                 try Task.checkCancellation()
                 cleanupPlan?.merges.append(contentsOf: similar)
+                successID = UUID().uuidString
             } catch is CancellationError {
                 cleanupPlan?.classificationAnalysisUnavailable = true
             } catch {
@@ -237,6 +243,7 @@ final class WorkspaceAIChat: ObservableObject {
             if !remaining.review.isEmpty { summary += " \(remaining.review.count) 组任务待核对。" }
         }
         appliedMessage = summary
+        successID = UUID().uuidString
     }
 
     func undoCleanup(store: CaptureStore, classifications: InboxClassificationStore) {
@@ -316,6 +323,7 @@ final class WorkspaceAIChat: ObservableObject {
             revisions = [:]
             appliedMessage = "已完成 \(good) 项操作"
             if !failures.isEmpty { error = "未完成 " + failures.joined(separator: "、") }
+            else if good > 0 { successID = UUID().uuidString }
         }
     }
 

@@ -153,6 +153,9 @@ private struct NoticeSymbol: View {
     var body: some View {
         if !context.isStale && context.state.symbol == "progress" {
             ProgressView().controlSize(.small).tint(context.noticeTint)
+        } else if !context.isStale && context.state.symbol == "sparkles" {
+            // Keep the wire value compatible with activities already on screen.
+            AIEyeGlyph(size: 18)
         } else {
             Image(systemName: context.isStale ? "clock" : context.state.symbol)
                 .foregroundStyle(context.noticeTint)
@@ -382,7 +385,7 @@ private extension ActivityViewContext where Attributes == SessionAttributes {
         case .paused: "pause.fill"
         case .saved: "checkmark.circle.fill"
         case .failed: "exclamationmark.circle.fill"
-        case .working: attributes.kind == .insights ? "sparkles" : "text.bubble"
+        case .working: "text.bubble"
         }
     }
     var abbreviated: String {
@@ -392,6 +395,17 @@ private extension ActivityViewContext where Attributes == SessionAttributes {
         case .paused: return "已暂停"
         case .recording: return "录音中"
         case .working: return attributes.kind == .insights ? "分析中" : "转写中"
+        }
+    }
+}
+
+private struct SessionSymbol: View {
+    let context: SessionContext
+    var body: some View {
+        if context.attributes.kind == .insights && context.state.phase == .working {
+            AIEyeGlyph(size: 18)
+        } else {
+            Image(systemName: context.icon).foregroundStyle(context.color)
         }
     }
 }
@@ -420,7 +434,7 @@ private struct SessionPanel: View {
     var body: some View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
-                Image(systemName: context.icon).foregroundStyle(context.color)
+                SessionSymbol(context: context)
                 Text(context.isStale ? "打开此刻查看进度" : context.state.label)
                     .font(.headline).lineLimit(2)
                 Spacer(minLength: 0)
@@ -452,11 +466,11 @@ private struct SessionWidget: Widget {
             DynamicIsland {
                 DynamicIslandExpandedRegion(.bottom) { SessionPanel(context: context) }
             } compactLeading: {
-                Image(systemName: context.icon).foregroundStyle(context.color)
+                SessionSymbol(context: context)
             } compactTrailing: {
                 SessionClock(context: context)
             } minimal: {
-                Image(systemName: context.icon).foregroundStyle(context.color).accessibilityLabel(context.abbreviated)
+                SessionSymbol(context: context).accessibilityLabel(context.abbreviated)
             }.keylineTint(context.color)
         }
     }

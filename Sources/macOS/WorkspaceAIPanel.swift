@@ -1,5 +1,20 @@
 import SwiftUI
 
+struct ChatEyes: View {
+    @ObservedObject var chat: WorkspaceAIChat
+    let size: CGFloat
+    var receipt: CodexTaskReceipt? = nil
+
+    var body: some View {
+        let review = receipt?.phase == .review ? receipt?.clientID : nil
+        let events = [chat.successID, review].compactMap { $0 }
+        AIEyes(size: size, thinking: chat.progress != nil || receipt?.phase == .working,
+               completion: events.isEmpty ? nil : events.joined(separator: "/"))
+            .id(receipt?.clientID)
+            .id(ObjectIdentifier(chat))
+    }
+}
+
 struct WorkspaceAIPanel: View {
     @ObservedObject var chat: WorkspaceAIChat
     let scope: WorkspaceAIScope
@@ -95,7 +110,7 @@ struct WorkspaceAIPanel: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            NevenActionIcon.ai.image().foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+            ChatEyes(chat: chat, size: 18)
             Text("此刻 AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if chat.canPreviewCleanup {

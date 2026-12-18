@@ -172,6 +172,16 @@ private struct ShareCompose: View {
         scheme == .dark ? Color(red: 0.58, green: 0.68, blue: 1) : Color(red: 0.22, green: 0.36, blue: 0.86)
     }
 
+    // UIKit extracts a single image from a SwiftUI menu label.
+    private static let recognitionIcons = [false, true].map { dark in
+        let size = CGSize(width: 20, height: 20)
+        return UIGraphicsImageRenderer(size: size).image { renderer in
+            AIEyeArt.draw(in: renderer.cgContext, rect: CGRect(origin: .zero, size: size),
+                           ink: UIColor(white: dark ? 0.96 : 0.11, alpha: 1).cgColor,
+                           blue: UIColor(BrandMarkArt.dot(dark: dark)).cgColor)
+        }.withRenderingMode(.alwaysOriginal)
+    }
+
     var body: some View {
         NavigationStack {
             VStack(spacing: 0) {
@@ -240,7 +250,11 @@ private struct ShareCompose: View {
                 Label("存入",systemImage:"tray").foregroundStyle(.secondary)
                 Spacer()
                 Menu {
-                    Button { session.draft.destination = nil } label: { NevenActionIcon.ai.label("智能识别") }
+                    Button { session.draft.destination = nil } label: {
+                        Label { Text("智能识别") } icon: {
+                            Image(uiImage: Self.recognitionIcons[scheme == .dark ? 1 : 0]).renderingMode(.original)
+                        }
+                    }
                     Divider()
                     ForEach(CaptureCategory.filingDestinations) { c in
                         Button { session.draft.destination = c } label: { c.moduleGlyph.label(c.label) }

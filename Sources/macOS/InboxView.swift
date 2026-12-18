@@ -1844,7 +1844,7 @@ struct InboxView: View {
                 guard var drag = recordDrag, drag.id == record.id else { return }
                 drag.pointer.point = point
                 // In a single column, a vertical reorder can cross the expanded
-                // pill. Require a deliberate move right or entry into the star.
+                // pill. Require a deliberate move right or entry into the AI button.
                 if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
                     drag.offersAI = true
                 }
@@ -2036,6 +2036,7 @@ struct InboxView: View {
     private func aiControl(size: CGSize) -> some View {
         let offer = recordDrag?.offersAI == true ? recordDrag?.request.map(CodexDropLabel.init) : nil
         let showChat = showingAI && offer == nil && codexTasks.request == nil
+        let receipt = selectedCategory == .task && !showChat ? selectedID.flatMap { codexTasks.receipts[$0] } : nil
         return ZStack(alignment: .bottomTrailing) {
             if showingAI, let chat = aiChats[aiScope] {
                 let activeScope = aiScope
@@ -2075,7 +2076,8 @@ struct InboxView: View {
                 .accessibilityHidden(!showChat)
             }
             MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务交给 Codex" : insightHint,
-                               action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex)
+                               action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex,
+                               chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .contextMenu {
                     if usesListInsight { Button(insightHint, action: launchInsight) }

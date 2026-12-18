@@ -6,7 +6,7 @@ enum BrandMarkArt {
     static let clearSpace: CGFloat = 0.90
 
     // Use the same tapered curves as the 320-unit icon master, without its tile.
-    private static let brackets: CGPath = {
+    private static let left: CGPath = {
         let left = CGMutablePath()
         let a = atan2(CGFloat(8.94), CGFloat(-5.88))
         let r = hypot(CGFloat(8.94), CGFloat(5.88))
@@ -24,11 +24,17 @@ enum BrandMarkArt {
         left.addArc(center: CGPoint(x: 106.7, y: 56.6), radius: r,
                     startAngle: .pi - a, endAngle: -a, clockwise: true)
         left.closeSubpath()
-        let pair = CGMutablePath()
-        pair.addPath(left)
-        pair.addPath(left, transform: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 320, ty: 0))
-        return pair
+        return left
     }()
+
+    static func bracketPair(spread: CGFloat) -> CGPath {
+        let pair = CGMutablePath()
+        pair.addPath(left, transform: CGAffineTransform(translationX: -spread, y: 0))
+        pair.addPath(left, transform: CGAffineTransform(a: -1, b: 0, c: 0, d: 1, tx: 320 + spread, ty: 0))
+        return pair
+    }
+
+    private static let brackets = bracketPair(spread: 0)
 
     static func path(in rect: CGRect) -> CGPath {
         let side = min(rect.width, rect.height)

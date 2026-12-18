@@ -23,6 +23,8 @@ extension WorkspaceAIChat {
         stage(.schedule, value: WorkspaceAI.day(target))
         precondition(store.records.first == original)
         try await apply()
+        let firstSuccess = chat.successID
+        precondition(firstSuccess != nil && chat.progress == nil)
         let moved = store.records.first!
         precondition(moved.deadlineSuffix == " 16:45" && moved.taskRecurrence == rule)
         precondition(WorkspaceAI.day(moved.dueDate!) == WorkspaceAI.day(target))
@@ -31,8 +33,10 @@ extension WorkspaceAIChat {
         precondition(store.setTaskMarkdown("另一端更新过", for: original.id))
         try await apply()
         precondition(chat.error != nil && store.records.first?.text == moved.text)
+        precondition(chat.successID == firstSuccess, "A failed change must not signal a successful completion")
         stage(.rename, value: "确定时间")
         try await apply()
+        precondition(chat.successID != firstSuccess, "A fresh success must blink even after a conflict")
         precondition(chat.error == nil && store.records.first?.text == "确定时间" && store.records.first?.deadlineSuffix == " 16:45")
         chat.proposals = [.init(change: .init(action: .create, id: "", category: "task",
                                               section: "", group: "", value: "新任务", detail: "说明"), record: nil)]

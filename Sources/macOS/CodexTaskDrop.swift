@@ -24,6 +24,8 @@ struct MacInsightLauncher: View {
     let action: () -> Void
     var drop: CodexDropLabel? = nil
     var targeted = false
+    var chat: WorkspaceAIChat? = nil
+    var receipt: CodexTaskReceipt? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let side: CGFloat = 42
@@ -70,9 +72,17 @@ struct MacInsightLauncher: View {
                     .padding(.trailing, 48)
                     .transition(.opacity)
                 }
-                NevenActionIcon.ai.image(23)
-                    .foregroundStyle(active ? .white : blue)
-                    .rotationEffect(.degrees(active && !reduceMotion ? -10 : 0))
+                Group {
+                    if expanded {
+                        AIEyeGlyph(size: 23, reversed: active)
+                    } else if let chat {
+                        ChatEyes(chat: chat, size: 23, receipt: receipt)
+                    } else {
+                        AIEyes(size: 23, thinking: receipt?.phase == .working,
+                               completion: receipt?.phase == .review ? receipt?.clientID : nil)
+                            .id(receipt?.clientID)
+                    }
+                }
                     .scaleEffect(active && !reduceMotion ? 1.13 : 1)
                     .frame(width: expanded ? 52 : Self.side)
             }
@@ -207,7 +217,7 @@ struct CodexThreadPanel: View {
         VStack(spacing: 0) {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
-                    NevenActionIcon.ai.image(17).foregroundStyle(blue)
+                    AIEyeGlyph(size: 17)
                     Text("交给 Codex").font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 0)
                     let count = request.record.attachment?.count ?? 0

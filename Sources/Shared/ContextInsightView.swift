@@ -10,6 +10,7 @@ struct ContextInsightView: View {
     @State private var analysis: InsightAnalysis?
     @State private var summary: String?
     @State private var synthesizing = false
+    @State private var eyeCompletion: String?
     @State private var suggestions = [Int: FilingDecision]()
     @State private var checked = Set<Int>()
     @State private var confirming = false
@@ -41,7 +42,7 @@ struct ContextInsightView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                NevenActionIcon.ai.image(22).foregroundStyle(Color.accentColor)
+                AIEyes(size: 22, thinking: analysis == nil || synthesizing, completion: eyeCompletion)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(request.mode.rawValue).font(.headline)
                     Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
@@ -195,9 +196,12 @@ struct ContextInsightView: View {
         analysis = result
         if !result.output.sections.isEmpty {
             synthesizing = true
-            summary = await InsightSynthesis.summary(result)
+            let generated = await InsightSynthesis.summary(result)
+            guard !Task.isCancelled else { return }
+            summary = generated
             synthesizing = false
         }
+        if !Task.isCancelled && !result.input.entries.isEmpty { eyeCompletion = request.id.uuidString }
         #if NEVEN_PHONE
         if !Task.isCancelled {
             progress.finish(request.mode == .organize ? "有 \(suggestions.count) 条建议待查看" : "分析已就绪")
@@ -374,7 +378,8 @@ struct ContextInsightView: View {
         }
         finished = true
         error = sync.publishFiling() ? nil : "已在本机保存，分类索引将在同步时重试。"
-        message = "退出应用前，可从待整理的星光入口撤销最近一批。"
+        if error == nil { eyeCompletion = UUID().uuidString }
+        message = "退出应用前，可在「待整理」的「智能整理」中撤销最近一批。"
     }
 
     private func undo(_ receipt: FilingReceipt) {

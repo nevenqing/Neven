@@ -55,6 +55,11 @@
 		A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */; };
 		A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
 		EAAC11000000000000000002 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
+		EAAC11000000000000000004 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
+		EAAC11000000000000000005 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
+		EAAC12000000000000000002 /* AIEyes.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC12000000000000000001 /* AIEyes.swift */; };
+		EAAC12000000000000000004 /* AIEyes.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC12000000000000000001 /* AIEyes.swift */; };
+		EAAC12000000000000000005 /* AIEyes.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC12000000000000000001 /* AIEyes.swift */; };
 		A10000000000000000000035 /* SuishouWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000035 /* SuishouWatchApp.swift */; };
 		A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000036 /* WatchVoiceRecorder.swift */; };
 		A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* WatchVoiceWidget.swift */; };
@@ -128,6 +133,7 @@
 		A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */ = {isa = PBXFileReference; path = PhoneWatchVoiceInbox.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000034 /* WatchVoiceExchange.swift */ = {isa = PBXFileReference; path = WatchVoiceExchange.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		EAAC11000000000000000001 /* BrandMark.swift */ = {isa = PBXFileReference; path = BrandMark.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		EAAC12000000000000000001 /* AIEyes.swift */ = {isa = PBXFileReference; path = AIEyes.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000035 /* SuishouWatchApp.swift */ = {isa = PBXFileReference; path = SuishouWatchApp.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000036 /* WatchVoiceRecorder.swift */ = {isa = PBXFileReference; path = WatchVoiceRecorder.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000037 /* WatchVoiceWidget.swift */ = {isa = PBXFileReference; path = WatchVoiceWidget.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
@@ -312,6 +318,7 @@
 			children = (
 				A20000000000000000000034 /* WatchVoiceExchange.swift */,
 				EAAC11000000000000000001 /* BrandMark.swift */,
+				EAAC12000000000000000001 /* AIEyes.swift */,
 				A20000000000000000000004 /* CaptureStore.swift */,
 				A20000000000000000000042 /* CaptureMarkdown.swift */,
 				DFA200000000000000000042 /* CollectionLinkPreview.swift */,
@@ -555,6 +562,7 @@
 				A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */,
 				A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */,
 				EAAC11000000000000000002 /* BrandMark.swift in Sources */,
+				EAAC12000000000000000002 /* AIEyes.swift in Sources */,
 				A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */,
 				A10000000000000000000015 /* PhoneCaptureShortcut.swift in Sources */,
 				A100000000000000000000FA /* PhoneEntryCommands.swift in Sources */,
@@ -624,6 +632,8 @@
 				B0000000000000000000000F /* Classifier.swift in Sources */,
 				E9C010000000000000000012 /* NevenIcons.swift in Sources */,
 				E9C020000000000000000012 /* NevenActionIcon.swift in Sources */,
+				EAAC11000000000000000004 /* BrandMark.swift in Sources */,
+				EAAC12000000000000000004 /* AIEyes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};
@@ -633,6 +643,8 @@
 			files = (
 				F10000000000000000000004 /* TodayAttributes.swift in Sources */,
 				F10000000000000000000005 /* TodayWidget.swift in Sources */,
+				EAAC11000000000000000005 /* BrandMark.swift in Sources */,
+				EAAC12000000000000000005 /* AIEyes.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

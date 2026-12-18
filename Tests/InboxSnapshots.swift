@@ -1010,6 +1010,36 @@ enum InboxSnapshots {
         print("PASS mobile section, topic and task in one sync, Mac restart, rename and stale replay after deletion")
     }
 
+    static func checkAIEyes() {
+        let idle = AIEyePose()
+        precondition(AIEyePose.orbit(0) == idle && AIEyePose.blink(0) == idle)
+        precondition(AIEyePose.blink(0.245).openness < 0.2 && AIEyePose.blink(0.43) == idle)
+        precondition(AIEyePose.orbit(0.37).gaze.x > 14 && AIEyePose.orbit(1.11).gaze.x < -14)
+        for side: CGFloat in [14, 17, 18, 20, 21, 22, 23] {
+            let brackets = AIEyeArt.brackets(side).boundingBoxOfPath
+            let pupil = AIEyeArt.eyes(side).boundingBoxOfPath
+            precondition(brackets.minX > 0 && brackets.maxX < side && pupil.midY < side / 2)
+            for sample in 0...90 {
+                let pose = AIEyePose.orbit(Double(sample) / 60)
+                let eyes = AIEyeArt.eyes(side, pose: pose)
+                precondition(eyes.boundingBoxOfPath.minX > side * 0.23 && eyes.boundingBoxOfPath.maxX < side * 0.77)
+                precondition(!eyes.contains(CGPoint(x: side / 2, y: side / 2)), "Eyes must stay separated")
+            }
+            for scheme in [ColorScheme.light, .dark] {
+                let render = ImageRenderer(content: AIEyeGlyph(size: side).environment(\.colorScheme, scheme))
+                render.scale = 3
+                let raster = NSBitmapImageRep(cgImage: render.cgImage!)
+                let mid = raster.pixelsWide / 2
+                precondition(raster.colorAt(x: mid, y: mid)!.alphaComponent < 0.05)
+                for x in [122, 198] {
+                    let eye = raster.colorAt(x: (x - 19) * raster.pixelsWide / 282, y: mid)!
+                    precondition(eye.alphaComponent > 0.85 && eye.blueComponent > eye.redComponent + 0.25)
+                }
+            }
+        }
+        print("PASS AI eye separation, blue pupils, orbit and single blink in both appearances")
+    }
+
     static func checkActionIcons() {
         // Native menus preserve the dimensions of a template. Transparent padding is
         // deliberate: it keeps the same center as a plain button at each optical size.
@@ -1043,6 +1073,7 @@ enum InboxSnapshots {
 
     static func snapshot() async throws {
         checkActionIcons()
+        checkAIEyes()
         try await mobileSidebar()
         try await codexHandoff()
         calendarFilters()

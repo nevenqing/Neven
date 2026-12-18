@@ -9,7 +9,7 @@ enum NevenActionIcon: String, CaseIterable {
     case sidebar = "sidebar.left", folder, trash, add = "plus", clock, recurrence = "repeat"
     case back = "chevron.left", forward = "chevron.right", send = "arrow.up"
     case expand = "arrow.up.left.and.arrow.down.right", collapse = "arrow.down.right.and.arrow.up.left"
-    case copy = "doc.on.doc", keyboard = "keyboard.chevron.compact.down", ai = "sparkles"
+    case copy = "doc.on.doc", keyboard = "keyboard.chevron.compact.down"
 
     #if os(macOS)
     typealias Template = NSImage
@@ -249,22 +249,6 @@ enum NevenActionIcon: String, CaseIterable {
             for x: CGFloat in [5.6, 8.8, 12, 15.2, 18.4] { dot(x, 7.8, 0.95) }
             line(8.3, 12, 15.7, 12)
             corner(9, 19, 12, 21.5, 15, 19)
-        case .ai:
-            func star(_ x: CGFloat, _ y: CGFloat, _ radius: CGFloat) {
-                c.saveGState()
-                c.translateBy(x: x, y: y)
-                c.move(to: .init(x: 0, y: -radius))
-                for _ in 0..<4 {
-                    c.addCurve(to: .init(x: radius, y: 0), control1: .init(x: radius * 0.17, y: -radius * 0.25),
-                               control2: .init(x: radius * 0.25, y: -radius * 0.17))
-                    c.rotate(by: .pi / 2)
-                }
-                c.fillPath()
-                c.restoreGState()
-            }
-            star(14, 14, 9.6)
-            star(5, 6.3, 4.8)
-            star(17.8, 3.2, 2.9)
         }
     }
 }

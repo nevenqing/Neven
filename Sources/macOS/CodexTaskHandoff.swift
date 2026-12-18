@@ -298,11 +298,11 @@ struct CodexTaskStatusLine: View {
     var retry: (() -> Void)? = nil
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private func style(_ receipt: CodexTaskReceipt) -> (title: String, symbol: String, tint: Color) {
+    private func style(_ receipt: CodexTaskReceipt) -> (title: String, symbol: String?, tint: Color) {
         switch receipt.phase {
         case .sending: ("发送中", "arrow.up.circle", SuishouTheme.workspaceUpcoming)
         case .queued: ("已排队", "clock", SuishouTheme.workspaceSecondaryText)
-        case .working: ("处理中", "sparkles", SuishouTheme.workspaceUpcoming)
+        case .working: ("处理中", nil, SuishouTheme.workspaceUpcoming)
         case .review: ("待验收", "eye", SuishouTheme.workspaceReview)
         case .failed: receipt.turnID == nil
             ? ("发送失败", "arrow.clockwise", SuishouTheme.overdue)
@@ -321,9 +321,11 @@ struct CodexTaskStatusLine: View {
                 if canRetry { retry?() } else { handoff.reveal(receipt) }
             } label: {
                 HStack(spacing: 4) {
-                    Image(systemName: value.symbol)
-                        .symbolEffect(.pulse, options: .speed(0.75), isActive: !reduceMotion && receipt.phase == .working)
-                        .frame(width: 13)
+                    if let symbol = value.symbol {
+                        Image(systemName: symbol).frame(width: 13)
+                    } else {
+                        AIEyeGlyph(size: 14)
+                    }
                     Text("Codex · " + value.title)
                         .lineLimit(1)
                         .layoutPriority(1)

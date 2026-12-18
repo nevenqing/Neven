@@ -296,7 +296,8 @@ extension FlowFrame {
                 text(scene.example, line, 15, .medium, p.fg, 0)
                 let thumb = center(b.move(-27,0), 55, 39)
                 gradient(thumb, 7, [col(0x83d2ff), col(0x5d72e8), col(0xa575ed)], 42)
-                symbol("sparkles", thumb.flowCenter, 19, .white)
+                AIEyeArt.draw(in: flowCtx, rect: center(thumb.flowCenter, 21, 21),
+                               ink: C.white.cgColor, blue: C.white.cgColor)
             case .journal: break
             }
         }

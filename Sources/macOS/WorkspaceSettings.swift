@@ -80,7 +80,10 @@ struct WorkspaceSettings: View {
     }
 
     private func item(_ page: Page) -> some View {
-        Label(page.rawValue, systemImage: page.symbol)
+        Label { Text(page.rawValue) } icon: {
+            if page == .ai { AIEyeGlyph(size: 17, reversed: setup.page == .ai) }
+            else { Image(systemName: page.symbol) }
+        }
             .padding(.vertical, 3)
             .tag(page)
             .accessibilityIdentifier("setup-\(page.symbol)")
@@ -160,7 +163,8 @@ struct WorkspaceSettings: View {
     private func route(_ page: Page, detail: String) -> some View {
         Button { setup.visit(page) } label: {
             HStack(spacing: 9) {
-                Image(systemName: page.symbol).foregroundStyle(.tint).frame(width: 20)
+                if page == .ai { AIEyeGlyph(size: 18).frame(width: 20) }
+                else { Image(systemName: page.symbol).foregroundStyle(.tint).frame(width: 20) }
                 Text(page.rawValue).fixedSize()
                 Spacer()
                 Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)

@@ -3641,12 +3641,12 @@ private struct PhoneInsightButton: View {
             ViewThatFits(in: .horizontal) {
                 if let caption, !typeSize.isAccessibilitySize, pageTitle.count <= 8 {
                     HStack(spacing: 4) {
-                        NevenActionIcon.ai.image(20)
+                        AIEyeGlyph(size: 20)
                         Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
                     }
                     .fixedSize(horizontal: true, vertical: false)
                 }
-                NevenActionIcon.ai.image()
+                AIEyeGlyph(size: 22)
             }
         }
         .tint(PhonePalette.accent)

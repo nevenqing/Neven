@@ -64,7 +64,7 @@ struct CodexDestinationSheet: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack(spacing: 9) {
-                NevenActionIcon.ai.image(21).foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
+                AIEyeGlyph(size: 21)
                 VStack(alignment: .leading, spacing: 2) {
                     Text("交给 Codex").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
                     Text(request.record.taskDisplayTitle).lineLimit(1).foregroundStyle(.secondary)
