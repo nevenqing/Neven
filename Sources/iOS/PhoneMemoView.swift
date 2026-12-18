@@ -272,7 +272,7 @@ struct PhoneMemoView: View {
                 HStack {
                     Text("已归入" + conversion.record.category.label).font(.subheadline)
                     Spacer()
-                    Button("撤销", systemImage: "arrow.uturn.backward") { saveAndPerform(undoConversion) }
+                    NevenActionIcon.undo.button("撤销") { saveAndPerform(undoConversion) }
                         .disabled(saving || attachments.isImporting)
                         .font(.subheadline.weight(.semibold))
                         .frame(minHeight: 44)
@@ -359,7 +359,7 @@ struct PhoneMemoView: View {
         }
         ToolbarItem(placement: .primaryAction) {
             Menu {
-                Button("保存并新建笔记", systemImage: "square.and.pencil") {
+                NevenActionIcon.compose.button("保存并新建笔记") {
                     saveAndPerform {
                         var next = PhoneMemo()
                         next.initialTopic = initialTopic

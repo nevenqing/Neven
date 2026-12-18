@@ -12,6 +12,14 @@ struct AttachmentImageActions: View {
     enum Command: String, Identifiable {
         case copy = "复制", file = "复制文件", reveal = "在 Finder 中显示", remove = "移除附件"
         var id: Self { self }
+        var icon: NevenActionIcon {
+            switch self {
+            case .copy: .copy
+            case .file: .document
+            case .reveal: .folder
+            case .remove: .remove
+            }
+        }
     }
 
     let copyImage: () -> Void
@@ -47,7 +55,7 @@ struct AttachmentImageActions: View {
     }
 
     private func button(_ command: Command) -> some View {
-        Button(command.rawValue, role: command == .remove ? .destructive : nil) { perform(command) }
+        command.icon.button(command.rawValue, role: command == .remove ? .destructive : nil) { perform(command) }
     }
 }
 
@@ -148,7 +156,7 @@ struct AttachmentPreview: View {
     @ViewBuilder
     private func removeAction(index: Int) -> some View {
         if let onRemove {
-            Button("移除附件", role: .destructive) { onRemove(index) }
+            NevenActionIcon.remove.button("移除附件", role: .destructive) { onRemove(index) }
         }
     }
 
@@ -214,11 +222,11 @@ struct AttachmentPreview: View {
         if AttachmentFileKind(url) == .image {
             imageActions(url, index: index)
         } else {
-            Button("复制") { copyFile(url) }
+            NevenActionIcon.copy.button("复制") { copyFile(url) }
             if canPlayInline {
                 Button("在详情中播放") { inlineVideo = index }
             }
-            Button("在 Finder 中显示") { showInFinder(url) }
+            NevenActionIcon.folder.button("在 Finder 中显示") { showInFinder(url) }
             removeAction(index: index)
         }
     }
@@ -241,7 +249,7 @@ struct AttachmentPreview: View {
     private func fileButton(_ url: URL, icon: String, actionTitle: String, action: @escaping () -> Void) -> some View {
         HStack(spacing: 9) {
             Button(action: action) {
-                Label(url.lastPathComponent, systemImage: icon)
+                Label { Text(url.lastPathComponent) } icon: { NevenActionIcon.named(icon, size: 16) }
                     .lineLimit(1)
                     .truncationMode(.middle)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -268,7 +276,7 @@ struct AttachmentPreview: View {
                 Text(reason).font(.caption2)
             }
         } icon: {
-            Image(systemName: "exclamationmark.circle")
+            NevenActionIcon.warning.image(16)
         }
         .font(.caption)
         .foregroundStyle(SuishouTheme.muted)
@@ -463,7 +471,7 @@ private struct AttachmentMediaTile: View {
                     Image(nsImage: thumbnail).resizable().scaledToFit()
                         .frame(width: size.width, height: size.height)
                 } else {
-                    Image(systemName: source.symbol)
+                    NevenActionIcon.named(source.symbol)
                         .foregroundStyle(SuishouTheme.muted)
                 }
                 if source.isVideo {
@@ -636,7 +644,7 @@ struct AttachmentVideoPlayer: View {
                 NativeAttachmentMovie(player: player, copy: copy)
             } else if failed {
                 HStack {
-                    Label("无法播放视频", systemImage: "exclamationmark.circle")
+                    NevenActionIcon.warning.label("无法播放视频")
                     Spacer()
                     Button("在 Finder 中显示", action: reveal).buttonStyle(.link)
                 }
@@ -697,6 +705,7 @@ private struct NativeAttachmentMovie: NSViewRepresentable {
             let menu = NSMenu()
             let item = NSMenuItem(title: "复制", action: #selector(Coordinator.copyAttachment), keyEquivalent: "")
             item.target = context.coordinator
+            item.image = NevenActionIcon.copy.template(16)
             menu.addItem(item)
             view.menu = menu
         }

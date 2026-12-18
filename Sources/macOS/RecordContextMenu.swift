@@ -19,7 +19,7 @@ enum RecordMenuAction {
     }
 
     case command(String, icon: Icon?, checked: Bool, action: () -> Void)
-    case submenu(String, children: [RecordMenuAction])
+    case submenu(String, icon: NevenActionIcon, children: [RecordMenuAction])
 
     init(_ title: String, symbol: String? = nil, action: @escaping () -> Void) {
         self = .command(title, icon: symbol.map(Icon.symbol), checked: false, action: action)
@@ -29,8 +29,8 @@ enum RecordMenuAction {
         self = .command(title, icon: .image(image), checked: checked, action: action)
     }
 
-    init(_ title: String, children: [RecordMenuAction]) {
-        self = .submenu(title, children: children)
+    init(_ title: String, icon: NevenActionIcon = .folder, children: [RecordMenuAction]) {
+        self = .submenu(title, icon: icon, children: children)
     }
 }
 
@@ -204,7 +204,7 @@ private struct RecordContextMenu: NSViewRepresentable {
                     let item = makeItem(title, action: run)
                     switch icon {
                     case .symbol(let name):
-                        item.image = NevenActionIcon(rawValue: name)?.template(16) ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
+                        item.image = NevenActionIcon.resolve(name)?.template(16) ?? NSImage(systemSymbolName: name, accessibilityDescription: nil)
                     case .image(let source):
                         let sized = source.copy() as? NSImage
                         sized?.size = NSSize(width: 16, height: 16)
@@ -214,8 +214,9 @@ private struct RecordContextMenu: NSViewRepresentable {
                     }
                     item.state = checked ? .on : .off
                     menu.addItem(item)
-                case let .submenu(title, children):
+                case let .submenu(title, icon, children):
                     let item = NSMenuItem(title: title, action: nil, keyEquivalent: "")
+                    item.image = icon.template(16)
                     item.submenu = makeMenu(children)
                     menu.addItem(item)
                 }

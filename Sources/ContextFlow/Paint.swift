@@ -93,6 +93,17 @@ func text(
             y: (p.y - box.height / 2).rounded(.toNearestOrAwayFromZero)))
 }
 func symbol(_ name: String, _ p: P, _ size: F, _ tint: C, weight: NSFont.Weight = .medium) {
+    if let glyph = NevenActionIcon.resolve(name),
+       [.back, .forward, .waveform, .calendar, .link].contains(glyph) {
+        let side = (size * 1.25).rounded()
+        let context = flowCtx
+        context.saveGState()
+        context.translateBy(x: p.x - side / 2, y: p.y - side / 2)
+        context.scaleBy(x: side / 24, y: side / 24)
+        glyph.draw(in: context, ink: tint.cgColor)
+        context.restoreGState()
+        return
+    }
     guard
         let im = NSImage(systemSymbolName: name, accessibilityDescription: nil)?.withSymbolConfiguration(
             .init(pointSize: size, weight: weight).applying(.init(hierarchicalColor: tint)))

@@ -226,9 +226,9 @@ struct ClipboardShelfView: View {
                         Button { onRevealInInbox(selection.id) } label: {
                             let symbol = savedEntryID == selection.id ? "checkmark" : "arrow.up.right"
                             if compact {
-                                Image(systemName: symbol).frame(width: 27, height: 27)
+                                NevenActionIcon.named(symbol, size: 16).frame(width: 27, height: 27)
                             } else {
-                                Label("查看记录", systemImage: symbol)
+                                Label { Text("查看记录") } icon: { NevenActionIcon.named(symbol, size: 16) }
                             }
                         }
                         .buttonStyle(.borderless)
@@ -319,7 +319,7 @@ struct ClipboardShelfView: View {
                                 focus = .cards
                             } label: {
                                 if selection?.id == group.id {
-                                    Label(group.displayName, systemImage: "checkmark")
+                                    NevenActionIcon.check.label(group.displayName)
                                 } else {
                                     Text(group.displayName)
                                 }
@@ -394,7 +394,7 @@ struct ClipboardShelfView: View {
         } label: {
             HStack(spacing: size(5)) {
                 if let icon {
-                    Image(systemName: icon)
+                    NevenActionIcon.named(icon, size: 16)
                         .font(ShelfType.controlIcon)
                         .foregroundStyle(ShelfColor.secondary)
                 }
@@ -437,7 +437,7 @@ struct ClipboardShelfView: View {
                 }
             if !query.isEmpty {
                 Button { query = "" } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    NevenActionIcon.clear.image(15)
                         .font(ShelfType.controlIcon)
                         .foregroundStyle(ShelfColor.secondary)
                         .frame(width: 22, height: 24)
@@ -463,7 +463,7 @@ struct ClipboardShelfView: View {
             Picker("内容类型", selection: $kind) {
                 Text("所有类型").tag(nil as ClipboardKind?)
                 ForEach(ClipboardKind.allCases) { item in
-                    Label(item.label, systemImage: item.symbol).tag(Optional(item))
+                    Label { Text(item.label) } icon: { NevenActionIcon.named(item.symbol, size: 16) }.tag(Optional(item))
                 }
             }
             .pickerStyle(.inline)
@@ -593,8 +593,8 @@ struct ClipboardShelfView: View {
 
     private func entryMenuActions(_ entry: ClipboardEntry) -> [RecordMenuAction] {
         let entryID = entry.id
-        var actions = [RecordMenuAction("粘贴到原应用") { onUse(entryID) }]
-        actions.append(RecordMenuAction("预览") { onPreview(entryID, query) })
+        var actions = [RecordMenuAction("粘贴到原应用", symbol: "clipboard") { onUse(entryID) }]
+        actions.append(RecordMenuAction("预览", symbol: "arrow.up.left.and.arrow.down.right") { onPreview(entryID, query) })
 
         let customGroups = store.collections.map { collection in
             let symbol = entry.collectionIDs.contains(collection.id) ? "checkmark" : "folder"
@@ -603,8 +603,8 @@ struct ClipboardShelfView: View {
             }
         }
 
-        actions.append(RecordMenuAction("只复制") { onCopy(entryID) })
-        if !customGroups.isEmpty { actions.append(RecordMenuAction("分组", children: customGroups)) }
+        actions.append(RecordMenuAction("只复制", symbol: "doc.on.doc") { onCopy(entryID) })
+        if !customGroups.isEmpty { actions.append(RecordMenuAction("分组", icon: .stack, children: customGroups)) }
         actions.append(RecordMenuAction("存入此刻", image: SuishouBrand.mark) { saveToInbox(entryID) })
         return actions
     }
@@ -617,7 +617,7 @@ struct ClipboardShelfView: View {
 
     private func statusMessage(_ message: String, failure: ClipboardShelfController.PasteFailure? = nil) -> some View {
         HStack(spacing: size(8)) {
-            Image(systemName: "exclamationmark.circle")
+            NevenActionIcon.warning.image(16)
                 .font(ShelfType.controlIcon)
                 .foregroundStyle(ShelfColor.action)
                 .accessibilityHidden(true)
@@ -831,7 +831,7 @@ private struct ShelfCard: View {
             RoundedRectangle(cornerRadius: size(6))
                 .fill(ShelfColor.activeControl)
                 .overlay {
-                    Image(systemName: entry.kind.symbol)
+                    NevenActionIcon.named(entry.kind.symbol)
                         .font(.system(size: 16, weight: .regular))
                         .foregroundStyle(ShelfColor.secondary)
                 }
@@ -887,7 +887,7 @@ private struct ShelfCard: View {
                 let count = min(4, max(0, Int((available.size.height + spacing) / (rowHeight + spacing))))
                 VStack(alignment: .leading, spacing: spacing) {
                     ForEach(Array(entry.fileURLs.prefix(count).enumerated()), id: \.offset) { _, url in
-                        Label(url.lastPathComponent, systemImage: "doc")
+                        NevenActionIcon.document.label(url.lastPathComponent)
                             .font(ShelfType.body)
                             .lineLimit(1)
                             .truncationMode(.middle)
@@ -946,7 +946,7 @@ private struct ShelfCard: View {
                 if let appIcon {
                     Image(nsImage: appIcon).resizable().aspectRatio(contentMode: .fit)
                 } else {
-                    Image(systemName: "link").font(.system(size: 16, weight: .regular)).foregroundStyle(ShelfColor.action)
+                    NevenActionIcon.link.image(18).foregroundStyle(ShelfColor.action)
                 }
             }
             .frame(maxWidth: size(28), maxHeight: size(28))

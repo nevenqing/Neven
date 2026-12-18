@@ -105,12 +105,16 @@ enum SidebarIcon: Hashable {
         case .module(let module):
             module.glyph(side, selected: selected)
         case .symbol(let name):
-            Image(systemName: name)
-                .font(.system(size: side * 0.85, weight: .medium))
-                .symbolRenderingMode(.monochrome)
-                .symbolVariant(selected ? .fill : .none)
-                .frame(width: side, height: side)
-                .accessibilityHidden(true)
+            if let icon = NevenActionIcon.resolve(name) {
+                icon.image(Int(side.rounded())).accessibilityHidden(true)
+            } else {
+                Image(systemName: name)
+                    .font(.system(size: side * 0.85, weight: .medium))
+                    .symbolRenderingMode(.monochrome)
+                    .symbolVariant(selected ? .fill : .none)
+                    .frame(width: side, height: side)
+                    .accessibilityHidden(true)
+            }
         case .today:
             TimelineView(.everyMinute) { tick in
                 drawing(side, selected, day: Calendar.current.component(.day, from: tick.date))
@@ -120,7 +124,6 @@ enum SidebarIcon: Hashable {
         }
     }
 
-    #if os(iOS)
     // Native pickers require a plain image. Reuse the sidebar drawing, refreshing
     // only the "today" entry when the calendar day changes.
     @MainActor private static var menuCache: [SidebarIcon: (day: Int, image: Image)] = [:]
@@ -128,14 +131,20 @@ enum SidebarIcon: Hashable {
     @MainActor func timeMenuImage() -> Image {
         let day = self == .today ? Calendar.current.component(.day, from: .now) : 0
         if let hit = Self.menuCache[self], hit.day == day { return hit.image }
-        let renderer = ImageRenderer(content: drawing(19, false, day: day).foregroundStyle(.black))
+        let side = NevenActionIcon.menuSide
+        let renderer = ImageRenderer(content: drawing(CGFloat(side), false, day: day).foregroundStyle(.black))
         renderer.scale = 3
-        guard let mask = renderer.uiImage else { return NevenActionIcon.calendar.image(19) }
+        #if os(macOS)
+        guard let mask = renderer.nsImage else { return NevenActionIcon.calendar.image(side) }
+        mask.isTemplate = true
+        let icon = Image(nsImage: mask)
+        #else
+        guard let mask = renderer.uiImage else { return NevenActionIcon.calendar.image(side) }
         let icon = Image(uiImage: mask.withRenderingMode(.alwaysTemplate))
+        #endif
         Self.menuCache[self] = (day, icon)
         return icon
     }
-    #endif
 
     private func drawing(_ side: CGFloat, _ selected: Bool, day: Int = 0) -> some View {
         Canvas { ctx, size in
@@ -224,19 +233,7 @@ enum SidebarIcon: Hashable {
                 outline(Path(NevenActionIcon.folderPath))
                 line(.init(x: 4, y: 10), .init(x: 20, y: 10))
             case .tray:
-                outline(Path { path in
-                    path.move(to: .init(x: 3, y: 12))
-                    path.addLine(to: .init(x: 6, y: 5.8))
-                    path.addQuadCurve(to: .init(x: 8.5, y: 4.5), control: .init(x: 6.6, y: 4.5))
-                    path.addLine(to: .init(x: 15.5, y: 4.5))
-                    path.addQuadCurve(to: .init(x: 18, y: 5.8), control: .init(x: 17.4, y: 4.5))
-                    path.addLine(to: .init(x: 21, y: 12))
-                    path.addLine(to: .init(x: 21, y: 16))
-                    path.addQuadCurve(to: .init(x: 17.5, y: 19.5), control: .init(x: 21, y: 19.5))
-                    path.addLine(to: .init(x: 6.5, y: 19.5))
-                    path.addQuadCurve(to: .init(x: 3, y: 16), control: .init(x: 3, y: 19.5))
-                    path.closeSubpath()
-                })
+                outline(Path(NevenActionIcon.trayPath))
                 line(.init(x: 4, y: 12), .init(x: 8, y: 12), .init(x: 10, y: 14.5), .init(x: 14, y: 14.5), .init(x: 16, y: 12), .init(x: 20, y: 12))
             case .web:
                 outline(circle)

@@ -133,7 +133,7 @@ struct CodexDestinationSheet: View {
                         loading = true
                     }
                 if !search.isEmpty {
-                    Button { search = "" } label: { Image(systemName: "xmark.circle.fill") }
+                    Button { search = "" } label: { NevenActionIcon.clear.image(15) }
                         .buttonStyle(.plain).foregroundStyle(.secondary).accessibilityLabel("清除")
                 }
             }
@@ -155,7 +155,7 @@ struct CodexDestinationSheet: View {
                                 }
                                 Spacer(minLength: 0)
                                 if active {
-                                    Image(systemName: "checkmark").fontWeight(.semibold)
+                                    NevenActionIcon.check.image(14)
                                         .foregroundStyle(SuishouTheme.accent).accessibilityHidden(true)
                                 }
                             }

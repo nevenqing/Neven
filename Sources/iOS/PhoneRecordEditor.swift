@@ -46,7 +46,7 @@ private struct PhoneTableActions: View {
 
     var body: some View {
         ForEach(actions) { action in
-            Button(action.title, role: action == .deleteTable ? .destructive : nil) {
+            action.icon.button(action.title, role: action == .deleteTable ? .destructive : nil) {
                 apply((fromLongPress ? "menu." : "table.") + action.rawValue)
             }
         }
@@ -72,12 +72,12 @@ struct PhoneMarkdownFormatMenu: View {
             .accessibilityLabel("返回排版")
         } else {
             Menu {
-                Button("标题", systemImage: "textformat.size.larger") { apply("title") }
-                Button("小标题", systemImage: "textformat.size.smaller") { apply("heading") }
-                Button("正文", systemImage: "text.alignleft") { apply("body") }
+                NevenActionIcon.title.button("标题") { apply("title") }
+                NevenActionIcon.heading.button("小标题") { apply("heading") }
+                NevenActionIcon.paragraph.button("正文") { apply("body") }
                 Divider()
-                Button("粗体", systemImage: "bold") { apply("bold") }
-                Button("斜体", systemImage: "italic") { apply("italic") }
+                NevenActionIcon.bold.button("粗体") { apply("bold") }
+                NevenActionIcon.italic.button("斜体") { apply("italic") }
                 if includeLists {
                     Menu { PhoneListFormatActions(apply: apply) } label: { NevenActionIcon.list.label("列表") }
                 }
@@ -91,7 +91,7 @@ struct PhoneMarkdownFormatMenu: View {
                     }
                 }
                 Divider()
-                Button("Markdown 源码", systemImage: "chevron.left.forwardslash.chevron.right") { apply("source") }
+                NevenActionIcon.source.button("Markdown 源码") { apply("source") }
             } label: {
                 NevenActionIcon.format.control()
                     .accessibilityLabel("格式")
@@ -117,11 +117,11 @@ struct PhoneListFormatActions: View {
 
     var body: some View {
         Button { apply("bullets") } label: { NevenActionIcon.list.label("项目符号") }
-        Button("编号列表", systemImage: "list.number") { apply("ordered") }
+        NevenActionIcon.numbered.button("编号列表") { apply("ordered") }
         Button { apply("checklist") } label: { NevenActionIcon.checklist.label("勾选清单") }
         Divider()
-        Button("增加缩进", systemImage: "increase.indent") { apply("indent") }
-        Button("减少缩进", systemImage: "decrease.indent") { apply("outdent") }
+        NevenActionIcon.indent.button("增加缩进") { apply("indent") }
+        NevenActionIcon.outdent.button("减少缩进") { apply("outdent") }
     }
 }
 
@@ -366,7 +366,7 @@ struct PhoneRecordView: View {
                     .onChange(of: record.phonePreviewURL) { _, _ in pageTitle = nil }
                     .simultaneousGesture(draftBackSwipe, including: editing && !managingAttachments ? .all : .none)
             } else {
-                ContentUnavailableView("这条记录已移除", systemImage: "tray")
+                ContentUnavailableView { NevenActionIcon.tray.label("这条记录已移除", size: 42) }
             }
         }
         .background(PhonePalette.surface.ignoresSafeArea())
@@ -513,7 +513,7 @@ struct PhoneRecordView: View {
                     if record.kind == .task && !record.completed && record.archivedTaskStatus == nil {
                         let active = clockID == record.id
                         if active || (record.deadlinePrecision == .time && PhoneTodayActivity.canCountDown(record.dueDate)) {
-                            Button(active ? "停止倒计时" : "灵动岛倒计时", systemImage: active ? "timer.circle.fill" : "timer") {
+                            NevenActionIcon.timer.button(active ? "停止倒计时" : "灵动岛倒计时") {
                                 PhoneTodayActivity.shared.toggleCountdown(record)
                             }
                             .accessibilityIdentifier("phoneTaskCountdown")
@@ -530,7 +530,7 @@ struct PhoneRecordView: View {
                     }
                     Button {
                         saveChanges { showingOptions = true }
-                    } label: { Label("更改类型与链接", systemImage: "slider.horizontal.3") }
+                    } label: { NevenActionIcon.adjust.label("更改类型与链接") }
                     .accessibilityIdentifier("phoneRecordOptions")
                     if hasDraftChanges {
                         Button("放弃修改", role: .destructive, action: requestCancel)
@@ -680,7 +680,7 @@ struct PhoneRecordView: View {
     private func taskStatus(_ record: Capture) -> some View {
         HStack(spacing: canSchedule(record) ? 16 : 2) {
             if let status = record.archivedTaskStatus {
-                Label(status.label, systemImage: "archivebox")
+                NevenActionIcon.archive.label(status.label)
                     .padding(.leading, 13)
             } else {
                 Button { completionMotion.toggle(id, store: store, reduceMotion: reduceCompletionMotion) } label: {

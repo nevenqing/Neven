@@ -49,7 +49,7 @@ struct CaptureDestinationMenu: View {
     private func option(_ name: String, id: String?, selected: Bool) -> some View {
         Button { selection = id } label: {
             if selected {
-                Label(name, systemImage: "checkmark")
+                NevenActionIcon.check.label(name)
             } else {
                 Text(name)
             }

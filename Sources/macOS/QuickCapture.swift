@@ -414,8 +414,7 @@ final class QuickCaptureController: ObservableObject {
         toast.hidesOnDeactivate = false
         toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         toast.contentView = NSHostingView(rootView: HStack(spacing: 14) {
-            Label(filingWarning ?? "已保存" + capture.category.label,
-                  systemImage: filingWarning == nil ? "checkmark.circle.fill" : "exclamationmark.triangle")
+            (filingWarning == nil ? NevenActionIcon.done : .warning).label(filingWarning ?? "已保存" + capture.category.label)
             Button("继续添加") { [weak self] in self?.openPanel() }.buttonStyle(.link)
         }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial, in: Capsule()))
         confirmation = toast
@@ -729,7 +728,7 @@ struct QuickCaptureView: View {
                 if let error = controller.error {
                     Text(error).font(.caption).foregroundStyle(.red).lineLimit(1)
                 } else if let category = controller.savedCategory {
-                    Label("已存为\(category.label)", systemImage: "checkmark.circle.fill")
+                    NevenActionIcon.done.label("已存为\(category.label)")
                         .font(.caption.weight(.semibold)).foregroundStyle(.green)
                 } else if controller.isTaskDraft {
                     dateControl
@@ -773,7 +772,7 @@ struct QuickCaptureView: View {
                         AttachmentPreview(attachment: item, mediaBounds: CGSize(width: 70, height: 48))
                             .frame(maxWidth: 190)
                         Button { controller.removeAttachment(at: index) } label: {
-                            Image(systemName: "xmark.circle.fill").frame(width: 24, height: 24)
+                            NevenActionIcon.clear.image(15).frame(width: 24, height: 24)
                         }
                         .buttonStyle(.plain).foregroundStyle(.secondary)
                         .disabled(controller.selectingAttachments)
@@ -960,10 +959,13 @@ private final class CaptureInputTextView: NSTextView {
                 if NSLocationInRange(i, range) {
                     let menu = NSMenu()
                     if editDeadline != nil {
-                        menu.addItem(withTitle: "修改日期和时间…", action: #selector(changeDate), keyEquivalent: "").target = self
+                        let change = menu.addItem(withTitle: "修改日期和时间…", action: #selector(changeDate), keyEquivalent: "")
+                        change.target = self
+                        change.image = NevenActionIcon.calendar.template(16)
                     }
                     let action = menu.addItem(withTitle: "作为普通文字", action: #selector(clearDate), keyEquivalent: "")
                     action.target = self
+                    action.image = NevenActionIcon.paragraph.template(16)
                     NSMenu.popUpContextMenu(menu, with: event, for: self)
                     return
                 }

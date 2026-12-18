@@ -155,7 +155,7 @@ struct PhoneEditorAttachments: View {
             .clipShape(.rect(cornerRadius: 9))
             .contextMenu {
                 Button(role: .destructive) { removeItem(index) } label: {
-                    Label("移除附件", systemImage: "minus.circle")
+                    NevenActionIcon.remove.label("移除附件")
                 }
                 .disabled(busy)
             }
@@ -201,12 +201,12 @@ struct PhoneAttachmentButton: View {
             Button {
                 prepare()
                 choosingPhotos = true
-            } label: { Label("照片或视频", systemImage: "photo.on.rectangle") }
+            } label: { NevenActionIcon.photo.label("照片或视频") }
             if allowsCamera && UIImagePickerController.isSourceTypeAvailable(.camera) {
                 Button {
                     prepare()
                     showingCamera = true
-                } label: { Label("拍照", systemImage: "camera") }
+                } label: { NevenActionIcon.camera.label("拍照") }
             }
             Button {
                 prepare()

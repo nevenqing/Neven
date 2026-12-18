@@ -340,12 +340,13 @@ private final class AttachmentEditorWebView: WKWebView {
             if action == .deleteTable { menu.addItem(.separator()) }
             let item = menu.addItem(withTitle: action.title, action: #selector(editTable(_:)), keyEquivalent: "")
             item.target = self
+            item.image = action.icon.template(16)
             item.representedObject = action.rawValue
         }
         menu.addItem(.separator())
-        menu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x")
-        menu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c")
-        menu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v")
+        menu.addItem(withTitle: "剪切", action: #selector(NSText.cut(_:)), keyEquivalent: "x").image = NevenActionIcon.cut.template(16)
+        menu.addItem(withTitle: "复制", action: #selector(NSText.copy(_:)), keyEquivalent: "c").image = NevenActionIcon.copy.template(16)
+        menu.addItem(withTitle: "粘贴", action: #selector(NSText.paste(_:)), keyEquivalent: "v").image = NevenActionIcon.clipboard.template(16)
         addSourceItem(to: menu)
         menu.popUp(positioning: nil, at: convert(window.mouseLocationOutsideOfEventStream, from: nil), in: self)
     }
@@ -365,6 +366,7 @@ private final class AttachmentEditorWebView: WKWebView {
     private func addSourceItem(to menu: NSMenu) {
         menu.addItem(.separator())
         let item = menu.addItem(withTitle: "切换 Markdown 源码与排版", action: #selector(toggleSource), keyEquivalent: "m")
+        item.image = NevenActionIcon.source.template(16)
         item.keyEquivalentModifierMask = [.command, .shift]
         item.target = self
     }

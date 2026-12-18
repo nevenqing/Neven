@@ -190,7 +190,7 @@ struct InboxAttachmentThumbnail: View {
                 } else if usesCategoryIcon {
                     record.category.moduleGlyph.glyph(min(20, size * 0.75)).foregroundStyle(record.kind.tint)
                 } else {
-                    Image(systemName: fallbackSymbol)
+                    NevenActionIcon.named(fallbackSymbol, size: min(18, Int(size)))
                         .foregroundStyle(SuishouTheme.muted)
                 }
             }

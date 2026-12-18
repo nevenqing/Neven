@@ -114,16 +114,16 @@ struct RecordEditorToolbar<Metadata: View>: View {
 
     private func formatMenu(checklist: Bool, table: Bool) -> some View {
         Menu {
-            Button("标题") { format(.title) }
-            Button("小标题") { format(.heading) }
-            Button("正文") { format(.body) }
+            NevenActionIcon.title.button("标题") { format(.title) }
+            NevenActionIcon.heading.button("小标题") { format(.heading) }
+            NevenActionIcon.paragraph.button("正文") { format(.body) }
             Divider()
-            Button("加粗") { format(.bold) }
-            Button("项目符号") { format(.bullets) }
+            NevenActionIcon.bold.button("加粗") { format(.bold) }
+            NevenActionIcon.list.button("项目符号") { format(.bullets) }
             if checklist { Button { format(.checklist) } label: { NevenActionIcon.checklist.label("插入待办清单") } }
             if table { Button { format(.table) } label: { NevenActionIcon.table.label("插入表格") } }
             Divider()
-            Button("切换 Markdown 源码与排版") { format(.source) }
+            NevenActionIcon.source.button("切换 Markdown 源码与排版") { format(.source) }
         } label: {
             NevenActionIcon.format.control()
         }
@@ -135,9 +135,9 @@ struct RecordEditorToolbar<Metadata: View>: View {
     private var moreMenu: some View {
         Menu {
             if category == .task, let handOffTask {
-                Button("交给 Codex", systemImage: "terminal") { handOffTask(false) }
+                NevenActionIcon.terminal.button("交给 Codex") { handOffTask(false) }
                     .accessibilityIdentifier("recordEditorCodex")
-                Button("Codex 选项…", systemImage: "slider.horizontal.3") { handOffTask(true) }
+                NevenActionIcon.adjust.button("Codex 选项…") { handOffTask(true) }
                     .accessibilityIdentifier("recordEditorCodexOptions")
                 Divider()
             }

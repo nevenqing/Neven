@@ -49,7 +49,7 @@ struct ContextInsightView: View {
                 }
                 Spacer()
                 if let onOpenChat, !finished {
-                    Button(action: onOpenChat) { Label("打开 AI 对话", systemImage: "bubble.left") }
+                    NevenActionIcon.message.button("打开 AI 对话", action: onOpenChat)
                         .buttonStyle(.borderless)
                 }
                 Button { dismiss() } label: {
@@ -65,7 +65,7 @@ struct ContextInsightView: View {
                             HStack {
                                 Text("已整理 \(receipt.count) 条").font(.subheadline)
                                 Spacer()
-                                Button { undo(receipt) } label: { Label("一键撤销", systemImage: "arrow.uturn.backward") }
+                                Button { undo(receipt) } label: { NevenActionIcon.undo.label("一键撤销") }
                                     .buttonStyle(.borderless).controlSize(.large)
                             }.padding(14).background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 13))
                         }
@@ -74,7 +74,7 @@ struct ContextInsightView: View {
                             Button("返回列表") { dismiss() }.buttonStyle(.borderedProminent)
                         } else if analysis.input.entries.isEmpty {
                             VStack(spacing: 12) {
-                                Image(systemName: request.mode == .organize ? "tray" : "doc.text.magnifyingglass").font(.largeTitle)
+                                (request.mode == .organize ? NevenActionIcon.tray : .documentSearch).image(34)
                                 Text(request.mode == .organize ? "没有待整理的内容" : "当前范围内没有可分析的记录")
                             }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 60)
                         } else if request.mode == .organize {
@@ -245,13 +245,13 @@ struct ContextInsightView: View {
                     Button {
                         sources = InsightSourceList(title: section.heading, entries: references)
                     } label: {
-                        Label("查看 \(references.count) 条依据", systemImage: "doc.text.magnifyingglass").font(.footnote)
+                        NevenActionIcon.documentSearch.label("查看 \(references.count) 条依据").font(.footnote)
                     }.buttonStyle(.borderless)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading).padding(15).background(surface, in: RoundedRectangle(cornerRadius: 14))
         }
         if !synthesizing {
-            Label(summary == nil ? "本机分析 · 根据原文和日期提取" : "摘要由 Apple 设备端模型生成，可查看原文核对。", systemImage: "lock")
+            NevenActionIcon.lock.label(summary == nil ? "本机分析 · 根据原文和日期提取" : "摘要由 Apple 设备端模型生成，可查看原文核对。")
                 .font(.caption).foregroundStyle(.secondary)
         }
     }
@@ -330,7 +330,7 @@ struct ContextInsightView: View {
                 } label: {
                     HStack(spacing: 4) {
                         Text(destination(picked, result)).lineLimit(1)
-                        Image(systemName: "chevron.down").font(.caption2)
+                        NevenActionIcon.down.image(14)
                     }.font(.subheadline).frame(minHeight: 30)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
             }.padding(.vertical, 6)

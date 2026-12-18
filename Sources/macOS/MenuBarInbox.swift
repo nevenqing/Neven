@@ -226,9 +226,7 @@ private struct MenuBarInboxView: View {
                             Button {
                                 store.toggleCompleted(task.id)
                             } label: {
-                                Image(systemName: "square")
-                                    .font(.system(size: 14))
-                                    .foregroundStyle(accent)
+                                WorkspaceTaskMark(completed: false)
                                     .frame(width: 24, height: 32)
                             }
                             .buttonStyle(.plain)

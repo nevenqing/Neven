@@ -157,7 +157,7 @@ private struct NoticeSymbol: View {
             // Keep the wire value compatible with activities already on screen.
             AIEyeGlyph(size: 18)
         } else {
-            Image(systemName: context.isStale ? "clock" : context.state.symbol)
+            NevenActionIcon.named(context.isStale ? "clock" : context.state.symbol, size: 17)
                 .foregroundStyle(context.noticeTint)
         }
     }
@@ -218,7 +218,7 @@ private struct TodayHeading: View {
             Text(countdown ? "任务倒计时" : "今日待办")
         } icon: {
             if countdown {
-                Image(systemName: "timer")
+                NevenActionIcon.timer.image(17)
             } else {
                 Image("NevenTaskSelected").renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)
             }
@@ -235,7 +235,7 @@ private struct CompactCount: View {
 
     var body: some View {
         if context.attributes.countdown == true {
-            Image(systemName: "timer").accessibilityLabel("任务倒计时")
+            NevenActionIcon.timer.image(17).accessibilityLabel("任务倒计时")
         } else if context.isStale {
             Image(systemName: "arrow.clockwise")
                 .accessibilityLabel("打开此刻刷新")
@@ -296,7 +296,7 @@ private struct TodayTask: View {
                 HStack(alignment: .firstTextBaseline) {
                     Text(verbatim: item.title).font(.headline).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
-                    Label(item.time, systemImage: "clock").font(.subheadline)
+                    NevenActionIcon.clock.label(item.time, size: 16).font(.subheadline)
                         .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
                 }.privacySensitive()
                 if !item.token.isEmpty && !redaction.contains(.privacy) {
@@ -310,7 +310,7 @@ private struct TodayTask: View {
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
             } else {
-                Label("打开此刻查看", systemImage: "lock.fill")
+                NevenActionIcon.lock.label("打开此刻查看", size: 16)
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -319,7 +319,7 @@ private struct TodayTask: View {
     private func command(_ action: TodayCommand, _ title: String, _ symbol: String, _ item: TodayAttributes.Item) -> some View {
         Button(intent: TodayTaskIntent(action, activity: context.activityID, token: item.token)) {
             HStack(spacing: 3) {
-                Image(systemName: symbol)
+                NevenActionIcon.named(symbol, size: 14)
                 Text(title)
             }
             .font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.78)
@@ -405,7 +405,7 @@ private struct SessionSymbol: View {
         if context.attributes.kind == .insights && context.state.phase == .working {
             AIEyeGlyph(size: 18)
         } else {
-            Image(systemName: context.icon).foregroundStyle(context.color)
+            NevenActionIcon.named(context.icon, size: 17).foregroundStyle(context.color)
         }
     }
 }

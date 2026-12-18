@@ -247,7 +247,7 @@ private struct ShareCompose: View {
         let category = session.draft.category
         return VStack(spacing: 2) {
             HStack {
-                Label("存入",systemImage:"tray").foregroundStyle(.secondary)
+                NevenActionIcon.tray.label("存入").foregroundStyle(.secondary)
                 Spacer()
                 Menu {
                     Button { session.draft.destination = nil } label: {
@@ -263,7 +263,7 @@ private struct ShareCompose: View {
                     HStack(spacing:5) {
                         category.moduleGlyph.glyph(18)
                         Text(category.label)
-                        Image(systemName:"chevron.up.chevron.down").font(.caption)
+                        NevenActionIcon.selector.image(15)
                     }.frame(minHeight:44)
                 }
                 .accessibilityIdentifier("shareDestination")
@@ -321,11 +321,11 @@ private struct ShareTaskDateRow: View {
                         Text(dayLabel(date))
                         if selected.hasTime { Text(date, style: .time) }
                         else if let period { Text(period) }
-                        Image(systemName: "chevron.down").font(.caption)
+                        NevenActionIcon.down.image(16)
                     }.frame(minHeight: 44)
                 }.accessibilityIdentifier("shareEditDate")
                 Button { draft.taskDate = .init(date: nil) } label: {
-                    Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                    NevenActionIcon.clear.image(19).foregroundStyle(.secondary)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
                 }.accessibilityLabel("清除日期").accessibilityIdentifier("shareClearDate")
             } else {

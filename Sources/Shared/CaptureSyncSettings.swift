@@ -34,7 +34,7 @@ struct CaptureSyncSettings: View {
                 if let name = sync.folderName {
                     LabeledContent("同步文件夹", value: name)
                 } else {
-                    Label("通过 iCloud 云盘同步", systemImage: "icloud")
+                    NevenActionIcon.cloud.label("通过 iCloud 云盘同步")
                         .font(.headline)
                     Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「此刻」。")
                     Text(otherDevice)
@@ -50,8 +50,7 @@ struct CaptureSyncSettings: View {
                 case .finished(let date):
                     LabeledContent("本机最近检查", value: date.formatted(date: .omitted, time: .shortened))
                     if let seen = sync.hasPeerSnapshot {
-                        Label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件",
-                              systemImage: seen ? "checkmark.circle" : "clock")
+                        (seen ? NevenActionIcon.done : .clock).label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件")
                             .foregroundStyle(.secondary)
                     }
                 case .failed(let message):

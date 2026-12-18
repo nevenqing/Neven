@@ -301,12 +301,11 @@ struct CodexThreadPanel: View {
             URL(fileURLWithPath: $0.directory).lastPathComponent == folder }
         let subtitle = duplicate ? folder + " · " + (item.threadID ?? "").suffix(6) : folder
         return HStack(spacing: 10) {
-            Image(systemName: active ? "arrow.up" : "bubble.left")
-                .font(.system(size: 13, weight: .semibold))
+            (active ? NevenActionIcon.send : .message).image(16)
                 .foregroundStyle(active ? Color.white : SuishouTheme.workspaceSecondaryText)
                 .frame(width: 28, height: 28)
                 .background(active ? blue : SuishouTheme.workspaceHover, in: Circle())
-                .contentTransition(reduceMotion ? .identity : .symbolEffect(.replace))
+                .contentTransition(reduceMotion ? .identity : .opacity)
             VStack(alignment: .leading, spacing: 3) {
                 Text(item.title).font(.system(size: 13, weight: .medium)).truncationMode(.middle)
                 Text(subtitle).font(.system(size: 11))
@@ -318,7 +317,7 @@ struct CodexThreadPanel: View {
                 Text("松手发送").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(blue).fixedSize()
             } else if bound {
-                Image(systemName: "pin.fill").font(.system(size: 11)).foregroundStyle(blue)
+                NevenActionIcon.pin.image(14).foregroundStyle(blue)
             }
         }
         .padding(.horizontal, 10)

@@ -114,8 +114,7 @@ struct WorkspaceSettings: View {
     private var home: some View {
         Form {
             Section {
-                Label("笔记、任务、收藏和搜索可以直接使用。", systemImage: "checkmark.circle.fill")
-                    .foregroundStyle(.primary, .green)
+                Label { Text("笔记、任务、收藏和搜索可以直接使用。") } icon: { NevenActionIcon.done.image().foregroundStyle(.green) }
             } header: {
                 Text("本机记录")
             }
@@ -248,9 +247,9 @@ struct WorkspaceSettings: View {
                 Text("打开 iPhone 侧栏，轻点头像 → 同步。两端选好同一个文件夹后，在手机新建一条笔记，再到 Mac 确认。")
             } header: { Text("iPhone") }
             Section {
-                Label("在配对的手表安装此刻，首次录音时允许麦克风访问。", systemImage: "mic")
-                Label("在 iPhone 开启后台 App 刷新。转写需要 iOS 26 或更高版本和中文语音资源。", systemImage: "waveform")
-                Label("可在表盘添加录音入口。打开应用会直接开始录音，点停止后交给手机。", systemImage: "applewatch")
+                NevenActionIcon.microphone.label("在配对的手表安装此刻，首次录音时允许麦克风访问。")
+                NevenActionIcon.waveform.label("在 iPhone 开启后台 App 刷新。转写需要 iOS 26 或更高版本和中文语音资源。")
+                NevenActionIcon.watch.label("可在表盘添加录音入口。打开应用会直接开始录音，点停止后交给手机。")
             } header: {
                 Text("Apple Watch 录音")
             } footer: {

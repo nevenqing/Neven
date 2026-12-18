@@ -24,8 +24,7 @@ struct CollectionPreviewPane: View {
 
     var body: some View {
         HStack(spacing: 9) {
-            Image(systemName: "link")
-                .font(.system(size: 14))
+            NevenActionIcon.link.image(18)
                 .foregroundStyle(SuishouTheme.muted)
                 .frame(width: 24)
                 .accessibilityHidden(true)
@@ -77,7 +76,7 @@ struct CollectionOriginalLink: View {
 
     var body: some View {
         Link(destination: url) {
-            Image(systemName: "arrow.up.right").frame(width: 26, height: 26)
+            NevenActionIcon.external.image(17).frame(width: 26, height: 26)
         }
         .buttonStyle(.plain)
         .foregroundStyle(SuishouTheme.accent)
@@ -205,7 +204,7 @@ struct CollectionLinkCardSummary: View {
                         .lineLimit(2)
                 }
                 if let source = preview?.source ?? platform?.name ?? url.host, source != title {
-                    Label(source, systemImage: platform?.symbol ?? "link")
+                    Label { Text(source) } icon: { NevenActionIcon.named(platform?.symbol ?? "link", size: 15) }
                         .font(.system(size: 11))
                         .foregroundStyle(SuishouTheme.muted)
                         .lineLimit(1)

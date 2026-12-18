@@ -32,11 +32,11 @@ struct WeChatExportSetup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            Label("连接微信来源", systemImage: "bubble.left.and.bubble.right")
+            NevenActionIcon.messages.label("连接微信来源", size: 20)
                 .font(.title2.bold())
             source
             if let failure {
-                Label(failure, systemImage: "exclamationmark.circle")
+                NevenActionIcon.warning.label(failure)
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if let ready {
                 preferences(ready)
@@ -76,7 +76,7 @@ struct WeChatExportSetup: View {
 
     private var source: some View {
         HStack(spacing: 10) {
-            Image(systemName: published ? "bubble.left.and.text.bubble.right.fill" : "folder.fill")
+            (published ? NevenActionIcon.messages : .folder).image(21)
                 .font(.title2).foregroundStyle(.tint)
             VStack(alignment: .leading, spacing: 4) {
                 Text(selected == nil ? "尚未连接" : published ? "vchat · 已发布的快照" : "按日导出")
@@ -103,8 +103,7 @@ struct WeChatExportSetup: View {
 
     @ViewBuilder private func preferences(_ binding: WeChatSubscription) -> some View {
         VStack(alignment: .leading, spacing: 5) {
-            Label("昨天可读 \(binding.count) 条文本", systemImage: "checkmark.circle.fill")
-                .foregroundStyle(.primary, .green)
+            Label { Text("昨天可读 \(binding.count) 条文本") } icon: { NevenActionIcon.done.image().foregroundStyle(.green) }
             if let stamp = binding.publishedAt {
                 Text("快照更新于 \(stamp.formatted(.dateTime.month().day().hour().minute())) · 来源 \(binding.fingerprint.prefix(8))")
                     .font(.caption).foregroundStyle(.secondary)

@@ -37,6 +37,7 @@ struct JournalEditor: NSViewRepresentable {
             if !selection.isEmpty {
                 let action = NSMenuItem(title: "转为任务", action: #selector(convertSelection(_:)), keyEquivalent: "")
                 action.target = self
+                action.image = NevenModule.task.menuImage()
                 action.representedObject = selection
                 menu.insertItem(.separator(), at: 0)
                 menu.insertItem(action, at: 0)
@@ -204,11 +205,11 @@ struct JournalItemRow: View {
     private var actions: some View {
         let visible = hovered || menuFocused || voiceOver || !selectedText.isEmpty
         return Menu {
-            Button("转为任务") {
+            Button {
                 makeTask(selectedText.isEmpty ? sentence.trimmingCharacters(in: .whitespacesAndNewlines) : selectedText)
-            }
+            } label: { NevenModule.task.label("转为任务", size: 16) }
             .disabled(sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-            Button("删除", role: .destructive, action: remove)
+            NevenActionIcon.trash.button("删除", role: .destructive, action: remove)
         } label: {
             NevenActionIcon.more.image()
                 .frame(width: 28, height: 26)
@@ -247,7 +248,7 @@ private struct JournalDisclosureButton: View {
     var body: some View {
         Button { expanded.toggle() } label: {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                NevenActionIcon.forward.image(14)
                     .rotationEffect(.degrees(expanded ? 90 : 0))
                     .animation(reduceMotion ? nil : .easeOut(duration: 0.15), value: expanded)
                 Text(title).monospacedDigit()

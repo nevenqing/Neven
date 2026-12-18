@@ -133,7 +133,7 @@ struct TaskDatePicker: View {
                     .labelsHidden().datePickerStyle(.field).controlSize(.small)
             } else if case .period(let label) = precision {
                 Button { precision = .allDay } label: {
-                    Label(label, systemImage: "xmark.circle")
+                    NevenActionIcon.clear.label(label)
                 }.buttonStyle(.borderless).help("清除时段")
             } else {
                 Text("全天").foregroundStyle(SuishouTheme.muted)
@@ -160,7 +160,7 @@ struct TaskDatePicker: View {
                     Spacer(minLength: 4)
                     Text(summary).font(.system(size: 11)).lineLimit(1).truncationMode(.tail)
                         .foregroundStyle(selectedRecurrence == nil ? SuishouTheme.muted : SuishouTheme.accent)
-                    Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                    NevenActionIcon.forward.image(14)
                         .foregroundStyle(SuishouTheme.muted)
                 }
                 .padding(.horizontal, 10)
@@ -179,11 +179,11 @@ struct TaskDatePicker: View {
                 }
                 Button { page = .repeatEnd } label: {
                     HStack(spacing: 8) {
-                        Image(systemName: "flag.checkered").font(.system(size: 13, weight: .medium))
+                        NevenActionIcon.flag.image(17)
                         Text(end.map { "于 " + $0 + " 结束" } ?? "永不结束")
                             .font(.system(size: 12, weight: .medium))
                         Spacer(minLength: 4)
-                        Image(systemName: "chevron.right").font(.system(size: 9, weight: .semibold))
+                        NevenActionIcon.forward.image(14)
                     }
                     .foregroundStyle(SuishouTheme.muted)
                     .padding(.horizontal, 10)

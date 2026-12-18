@@ -148,8 +148,15 @@ import XCTest
       XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
       app.typeText(name)
       XCTAssertTrue(confirm.wait(for: \.isEnabled, toEqual: true, timeout: 4))
-      confirm.tap()
-      XCTAssertTrue(node("phoneSidebarName").waitForNonExistence(timeout: 5))
+      // The keyboard can still be repositioning the sheet after the section
+      // picker closes. Require a hittable button before the single tap.
+      XCTAssertTrue(confirm.wait(for: \.isHittable, toEqual: true, timeout: 4))
+      let shot = XCTAttachment(screenshot: app.screenshot())
+      shot.name = "Sidebar-" + name
+      shot.lifetime = .keepAlways
+      add(shot)
+      confirm.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+      XCTAssertTrue(node("phoneSidebarName").waitForNonExistence(timeout: 5), app.debugDescription)
     }
 
     menuAction("phoneNewSection", "新建分区", via: .button("phoneDrawerAdd"))
@@ -1038,6 +1045,31 @@ import XCTest
     at.press(forDuration: 0.24, thenDragTo: to, withVelocity: .slow, thenHoldForDuration: 0.2)
     XCTAssertLessThan(today.frame.minY, all.frame.minY)
     XCTAssertEqual(today.frame.minY, old, accuracy: 4)
+  }
+
+  func testEditorActionMenus() {
+    func checkMenu(_ name: String, _ labels: [String]) {
+      for label in labels { verify(label) }
+      let shot = XCTAttachment(screenshot: app.screenshot())
+      shot.name = name
+      shot.lifetime = .keepAlways
+      add(shot)
+    }
+    start("detail")
+    touch("phoneRecordFormat")
+    checkMenu("Format", ["标题", "小标题", "正文", "粗体", "斜体", "列表", "Markdown 源码"])
+    touch("列表")
+    checkMenu("Lists", ["项目符号", "编号列表", "勾选清单", "增加缩进", "减少缩进"])
+    app.terminate()
+    start("memo")
+    touch("phoneAddAttachment")
+    checkMenu("Attachments", ["照片或视频", "从文件选择"])
+    app.terminate()
+    start("bookmarkDetail")
+    touch("phoneDetailMore")
+    checkMenu("More", ["phoneRecordOptions", "移入最近删除"])
+    touch("phoneRecordOptions")
+    verify("phoneRecordType")
   }
 
   func testUnifiedEditorBar() {

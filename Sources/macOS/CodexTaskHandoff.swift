@@ -322,7 +322,7 @@ struct CodexTaskStatusLine: View {
             } label: {
                 HStack(spacing: 4) {
                     if let symbol = value.symbol {
-                        Image(systemName: symbol).frame(width: 13)
+                        NevenActionIcon.named(symbol, size: 13).frame(width: 13)
                     } else {
                         AIEyeGlyph(size: 14)
                     }

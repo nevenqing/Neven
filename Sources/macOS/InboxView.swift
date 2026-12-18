@@ -444,11 +444,13 @@ struct InboxView: View {
         Group {
             if !timeOptions.isEmpty {
                 Menu {
-                    Button(activeTime == nil ? "✓ 全部时间" : "全部时间") { changeTime(nil) }
-                    Divider()
-                    ForEach(timeOptions, id: \.rawValue) { option in
-                        Button((activeTime == option ? "✓ " : "") + option.title) { changeTime(option) }
-                    }
+                    Picker("按时间筛选", selection: Binding(get: { activeTime }, set: changeTime)) {
+                        NevenActionIcon.calendar.label("全部时间").tag(nil as InboxSmartFilter?)
+                        ForEach(timeOptions, id: \.rawValue) { option in
+                            Label { Text(option.title) } icon: { option.sidebarIcon.timeMenuImage() }
+                                .tag(Optional(option))
+                        }
+                    }.pickerStyle(.inline).labelsHidden()
                 } label: {
                     NevenActionIcon.filter.control()
                         .background(activeTime == nil ? Color.clear : SuishouTheme.accentWash,
@@ -866,7 +868,7 @@ struct InboxView: View {
 
     private func deletionNotice(_ message: String) -> some View {
         HStack {
-            Label(message, systemImage: "exclamationmark.circle")
+            NevenActionIcon.warning.label(message)
                 .foregroundStyle(SuishouTheme.overdue)
             Spacer()
             Button {
@@ -1249,8 +1251,7 @@ struct InboxView: View {
         let folded = periodFolded(title)
         let heading = HStack(spacing: 6) {
             if !searching {
-                Image(systemName: "chevron.right")
-                    .font(.system(size: 10, weight: .semibold)).frame(width: 12)
+                NevenActionIcon.forward.image(14).frame(width: 12)
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .accessibilityHidden(true)
             }
@@ -1464,7 +1465,7 @@ struct InboxView: View {
                                 Button {
                                     move(to: topic.id)
                                 } label: {
-                                    if currentID == topic.id { Label(topic.name, systemImage: "checkmark") }
+                                    if currentID == topic.id { NevenActionIcon.check.label(topic.name) }
                                     else { Text(topic.name) }
                                 }
                             }
@@ -1508,13 +1509,13 @@ struct InboxView: View {
     @Environment(\.openSettings) private var openSettings
 
     @ViewBuilder private var profileActions: some View {
-        Button(action: showContextFlow) { Label(flowTitle, systemImage: "chart.bar") }
+        NevenActionIcon.chart.button(flowTitle, action: showContextFlow)
         Button { openSettings() } label: {
-            Label("连接与设置…", systemImage: "gearshape")
+            NevenActionIcon.settings.label("连接与设置…")
         }.accessibilityIdentifier("openWorkspaceSetup")
         Divider()
-        Button { quickCapture.show() } label: { Label("快速记录", systemImage: "square.and.pencil") }
-        Button(action: openClipboardHistory) { Label("剪贴板历史", systemImage: "clipboard") }
+        Button { quickCapture.show() } label: { NevenActionIcon.compose.label("快速记录") }
+        NevenActionIcon.clipboard.button("剪贴板历史", action: openClipboardHistory)
             .accessibilityIdentifier("openClipboardHistory")
     }
 
@@ -2400,7 +2401,7 @@ struct InboxView: View {
 
     private func searchScopeOption(_ title: String, all: Bool) -> some View {
         Button { setSearchScope(all: all) } label: {
-            if searchAll == all { Label(title, systemImage: "checkmark") }
+            if searchAll == all { NevenActionIcon.check.label(title) }
             else { Text(title) }
         }
     }
@@ -2774,8 +2775,7 @@ struct InboxView: View {
 
         return HStack(alignment: .recordTitle, spacing: RecordListInset.glyphSpacing) {
             if let archive = record.archivedTaskStatus, record.category == .task {
-                Image(systemName: "archivebox")
-                    .font(.system(size: 14))
+                NevenActionIcon.archive.image(15)
                     .foregroundStyle(SuishouTheme.muted)
                     .frame(width: RecordListInset.glyph, height: 18)
                     .accessibilityLabel(Text(archive.label))
@@ -2938,7 +2938,7 @@ struct InboxView: View {
             })
         }
         return actions + [classifications.recordMenu(for: record),
-         RecordMenuAction("更改类型", children: CaptureCategory.filingDestinations.map { category in
+         RecordMenuAction("更改类型", icon: .grid, children: CaptureCategory.filingDestinations.map { category in
              RecordMenuAction(category.label, image: category.moduleGlyph.menuImage()) {
                  let change = { _ = store.setCategory(category, for: record.id) }
                  if selectedID == record.id { detailSession.leave(change) } else { change() }
@@ -3065,8 +3065,7 @@ private struct ListUndoNotice: View {
         HStack(spacing: 8) {
             Text(title).font(.system(size: 13, weight: .medium))
             Button(action: undo) {
-                Image(systemName: "arrow.uturn.backward")
-                    .font(.system(size: 13, weight: .semibold))
+                NevenActionIcon.undo.image(17)
                     .foregroundStyle(SuishouTheme.completionUndo)
                     .frame(width: 25, height: 26)
                     .contentShape(Rectangle())

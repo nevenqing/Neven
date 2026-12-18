@@ -191,11 +191,11 @@ struct InlineCaptureView: View {
 
     private var formatMenu: some View {
         Menu {
-            Button("小标题") { input.setLinePrefix("## ") }
-            Button("加粗") { input.bold() }
-            Button("项目符号") { input.setLinePrefix("- ") }
+            NevenActionIcon.heading.button("小标题") { input.setLinePrefix("## ") }
+            NevenActionIcon.bold.button("加粗") { input.bold() }
+            NevenActionIcon.list.button("项目符号") { input.setLinePrefix("- ") }
             if category == .task {
-                Button("待办清单") { input.setLinePrefix("- [ ] ") }
+                NevenActionIcon.checklist.button("待办清单") { input.setLinePrefix("- [ ] ") }
             }
         } label: {
             NevenActionIcon.format.control()
@@ -249,7 +249,7 @@ struct InlineCaptureView: View {
                             AttachmentPreview(attachment: item, mediaBounds: CGSize(width: 60, height: 42))
                                 .frame(maxWidth: available)
                             Button { controller.removeAttachment(at: index) } label: {
-                                Image(systemName: "xmark.circle.fill").frame(width: 22, height: 24)
+                                NevenActionIcon.clear.image(15).frame(width: 22, height: 24)
                             }
                             .buttonStyle(.plain).foregroundStyle(.secondary)
                             .disabled(controller.selectingAttachments)

@@ -259,7 +259,7 @@ struct WeChatJournalView: View {
                                 .onChange(of: searchText) { _, _ in editedMatch = nil; resetSelection() }
                                 .onExitCommand(perform: closeSearch)
                             Button(action: closeSearch) {
-                                Image(systemName: "xmark.circle.fill").foregroundStyle(.secondary)
+                                NevenActionIcon.clear.image(15).foregroundStyle(.secondary)
                                     .frame(width: 22, height: 24)
                             }.buttonStyle(WorkspaceControlStyle()).accessibilityLabel("退出日记搜索")
                         }
@@ -269,7 +269,7 @@ struct WeChatJournalView: View {
                     }
                     if !inline && (!categoryFilter.isEmpty || !sourceFilter.isEmpty) {
                         Button { categoryFilter = ""; sourceFilter = ""; resetSelection() } label: {
-                            Label([categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · "), systemImage: "xmark.circle.fill")
+                            NevenActionIcon.clear.label([categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · "))
                         }.buttonStyle(.plain).font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         .accessibilityHint("清除类型和来源筛选")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
@@ -420,7 +420,7 @@ struct WeChatJournalView: View {
                 Text(label).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)
                 if active {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                    NevenActionIcon.check.image(14)
                         .foregroundStyle(SuishouTheme.muted).accessibilityHidden(true)
                 }
             }
@@ -476,7 +476,7 @@ struct WeChatJournalView: View {
             }
         } label: {
             HStack(spacing: 6) {
-                Image(systemName: "chevron.right").font(.system(size: 10, weight: .medium))
+                NevenActionIcon.forward.image(14)
                     .rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 12)
                     .foregroundStyle(SuishouTheme.muted).accessibilityHidden(true)
                 Text(group.id.title).font(.system(size: 13, weight: .semibold))
@@ -612,7 +612,7 @@ struct WeChatJournalView: View {
             }
             if let status = page.visibleStatus, categoryFilter.isEmpty, sourceFilter.isEmpty, searchTerms.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    Label(status.detail, systemImage: status.incomplete ? "clock" : "checkmark.circle")
+                    (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     if status.incomplete, let retry = schedule.retryDate(for: day) {
                         Text(retry > .now ? "下次重试约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")
@@ -708,7 +708,7 @@ struct WeChatJournalView: View {
                     HStack(spacing:8) {
                         Circle().fill(SuishouTheme.accent).frame(width:7,height:7)
                         Text(String(dayKey.prefix(4))+" 年  ·  "+selectedDay.formatted(.dateTime.weekday(.wide).locale(Locale(identifier:"zh_CN"))))
-                        Image(systemName:"chevron.down").font(.system(size:10,weight:.medium))
+                        NevenActionIcon.down.image(13)
                     }.font(.system(size:12,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     Text(String(Self.calendar.component(.month,from:selectedDay))+"月"+String(Self.calendar.component(.day,from:selectedDay))+"日")
                         .font(.custom("Songti SC Bold",fixedSize:32)).foregroundStyle(SuishouTheme.ink)

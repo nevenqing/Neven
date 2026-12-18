@@ -905,7 +905,9 @@ final class InboxClassificationStore: ObservableObject {
         name.placeholderString = label + "名称"
         let section = NSPopUpButton()
         let sectionMenu = NSMenu()
-        for group in groups { sectionMenu.addItem(withTitle: group.name, action: nil, keyEquivalent: "") }
+        for group in groups {
+            sectionMenu.addItem(withTitle: group.name, action: nil, keyEquivalent: "").image = NevenActionIcon.folder.template(16)
+        }
         section.menu = sectionMenu
         let fields: [NSView]
         if groups.isEmpty {

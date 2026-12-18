@@ -108,7 +108,7 @@ struct PhoneProfileHeader<Trailing: View>: View {
                 HStack(spacing: 11) {
                     ProfilePortrait(name: identity.details.nickname, image: identity.image, size: 36)
                     Text(identity.details.nickname).font(.headline).lineLimit(1)
-                    Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                    NevenActionIcon.forward.image(16)
                         .foregroundStyle(PhonePalette.tertiaryText)
                 }
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
@@ -150,7 +150,7 @@ struct PhoneProfileSheet: View {
                                 .font(.title2.weight(.semibold)).foregroundStyle(PhonePalette.ink)
                                 .lineLimit(2).multilineTextAlignment(.center)
                                 .overlay(alignment: .trailing) {
-                                    Image(systemName: "chevron.right").font(.subheadline.weight(.semibold))
+                                    NevenActionIcon.forward.image(16)
                                         .foregroundStyle(PhonePalette.tertiaryText).offset(x: 19)
                                 }
                         }
@@ -247,7 +247,7 @@ private struct ProfileWeek: View {
                 BrandMark(ink: PhonePalette.icon).frame(width: 22, height: 22)
                 Text(flowTitle).font(.headline)
                 Spacer()
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                NevenActionIcon.forward.image(16).foregroundStyle(.tertiary)
             }
             let layout = typeSize.isAccessibilitySize
                 ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
@@ -322,13 +322,14 @@ private struct PhoneProfileEditor: View {
     var body: some View {
         Form {
             Section {
+                let disclosure = NevenActionIcon.forward.image(16)
                 PhotosPicker(selection: $selection, matching: .images) {
                     HStack {
                         Text("头像").foregroundStyle(PhonePalette.ink)
                         Spacer()
                         if loading { ProgressView() }
                         ProfilePortrait(name: name, image: details.portrait.flatMap { UIImage(data: $0) }, size: 44)
-                        Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                        disclosure.foregroundStyle(.tertiary)
                     }
                     .contentShape(Rectangle())
                 }
@@ -359,7 +360,7 @@ private struct PhoneProfileEditor: View {
         .navigationTitle("个人资料").navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .confirmationAction) {
-                Button("完成", systemImage: "checkmark", action: save)
+                NevenActionIcon.check.button("完成", action: save)
                     .disabled(!valid).accessibilityIdentifier("phoneProfileSave")
             }
         }

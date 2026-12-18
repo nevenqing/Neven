@@ -115,8 +115,7 @@ struct FeishuAttachmentStatus: View {
         if let receipt {
             ForEach(receipt.items.filter(\.needsDownload)) { item in
                 HStack(spacing: 6) {
-                    Image(systemName: item.lastError == nil ? "arrow.down.circle" : "exclamationmark.circle")
-                        .font(.system(size: 14))
+                    (item.lastError == nil ? NevenActionIcon.sources : .warning).image(16)
                         .accessibilityHidden(true)
                     Text(item.lastError.map { "\(item.title) · \($0)" } ?? "\(item.title) · 等待下载")
                         .lineLimit(2)

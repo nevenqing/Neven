@@ -4,6 +4,16 @@ enum MarkdownTableAction: String, Identifiable, CaseIterable {
     case addRow, addColumn, deleteRow, deleteColumn, deleteTable
 
     var id: String { rawValue }
+    var icon: NevenActionIcon {
+        switch self {
+        case .addRow: .rowAdd
+        case .addColumn: .columnAdd
+        case .deleteRow: .rowRemove
+        case .deleteColumn: .columnRemove
+        case .deleteTable: .trash
+        }
+    }
+
     var title: String {
         switch self {
         case .addRow: "在下方插入行"

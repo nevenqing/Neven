@@ -11,6 +11,7 @@
 		E9C020000000000000000011 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C010000000000000000012 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
 		E9C020000000000000000012 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		E9C020000000000000000013 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
 		E9C010000000000000000022 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
 		E9C010000000000000000023 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
@@ -643,6 +644,7 @@
 			files = (
 				F10000000000000000000004 /* TodayAttributes.swift in Sources */,
 				F10000000000000000000005 /* TodayWidget.swift in Sources */,
+				E9C020000000000000000013 /* NevenActionIcon.swift in Sources */,
 				EAAC11000000000000000005 /* BrandMark.swift in Sources */,
 				EAAC12000000000000000005 /* AIEyes.swift in Sources */,
 			);

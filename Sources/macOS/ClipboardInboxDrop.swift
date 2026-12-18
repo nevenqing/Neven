@@ -186,6 +186,14 @@ final class ClipboardDropButton: NSButton {
         guard selectedID != nil else { return }
         let menu = NSMenu()
         let automatic = NSMenuItem(title: "智能归类", action: #selector(saveSelection(_:)), keyEquivalent: "")
+        let eyes = NSImage(size: NSSize(width: 16, height: 16), flipped: true) { rect in
+            guard let context = NSGraphicsContext.current?.cgContext else { return false }
+            let ink = CGColor(gray: 0, alpha: 1)
+            AIEyeArt.draw(in: context, rect: rect.insetBy(dx: 0.5, dy: 0.5), ink: ink, blue: ink)
+            return true
+        }
+        eyes.isTemplate = true
+        automatic.image = eyes
         automatic.target = self
         menu.addItem(automatic)
         menu.addItem(.separator())

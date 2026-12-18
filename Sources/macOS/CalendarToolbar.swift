@@ -40,7 +40,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
             Button { categoriesOpen.toggle() } label: {
                 HStack(spacing: 4) {
                     Text(categoryTitle).font(.system(size: 13)).lineLimit(1)
-                    Image(systemName: "chevron.down").font(.system(size: 9, weight: .medium))
+                    NevenActionIcon.down.image(13)
                 }
                 .frame(maxWidth: 124, minHeight: 28, alignment: .leading)
                 .contentShape(Rectangle())
@@ -60,7 +60,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
             Button { showingPeriods.toggle() } label: {
                 HStack(spacing: 5) {
                     Text(period == .month ? "月" : "周")
-                    Image(systemName: "chevron.down").font(.system(size: 9))
+                    NevenActionIcon.down.image(13)
                 }
                 .frame(width: 46, height: 28).contentShape(Rectangle())
             }
@@ -81,8 +81,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
                                 Text(option.rawValue)
                                 Spacer()
                                 if period == option {
-                                    Image(systemName: "checkmark")
-                                        .font(.system(size: 11, weight: .medium))
+                                    NevenActionIcon.check.image(14)
                                 }
                             }
                             .padding(.horizontal, 8)
@@ -171,8 +170,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
                                 onOpen(task)
                             } label: {
                                 HStack(spacing: 8) {
-                                    Image(systemName: task.completed ? "checkmark.square.fill" : "square")
-                                        .foregroundStyle(SuishouTheme.muted)
+                                    WorkspaceTaskMark(completed: task.completed).allowsHitTesting(false)
                                     Text(task.taskDisplayTitle)
                                         .lineLimit(1).strikethrough(task.completed)
                                 }

@@ -327,7 +327,7 @@ struct InboxDetailPane: View {
     private var taskControls: some View {
         HStack(spacing: 5) {
             if let archive = record.archivedTaskStatus {
-                Label(archive.label, systemImage: "archivebox")
+                NevenActionIcon.archive.label(archive.label)
                     .font(.system(size: 12))
                     .foregroundStyle(SuishouTheme.muted)
             } else {
@@ -450,7 +450,7 @@ struct InboxDetailPane: View {
                 bodyEditor(height: max(editorMinimum, remainingHeight - attachmentHeight))
             }
             if draft.kind == .task, let link = draft.link {
-                Link(destination: link) { Label(link.absoluteString, systemImage: "arrow.up.right").lineLimit(1) }
+                Link(destination: link) { NevenActionIcon.external.label(link.absoluteString).lineLimit(1) }
                     .font(.callout).truncationMode(.middle)
             }
             FeishuAttachmentStatus(receipt: draft.feishuMedia)
@@ -477,7 +477,7 @@ struct InboxDetailPane: View {
     private func transcriptionStatus(_ status: AutomaticAudioTranscription.Status) -> some View {
         switch status {
         case .waiting:
-            Label("录音等待转写", systemImage: "waveform")
+            NevenActionIcon.waveform.label("录音等待转写")
                 .font(.caption).foregroundStyle(SuishouTheme.muted)
         case .running:
             HStack(spacing: 7) {

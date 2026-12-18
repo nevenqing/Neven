@@ -35,7 +35,7 @@ struct FeishuConnectRow: View {
 
     var body: some View {
         HStack(spacing: 10) {
-            Image(systemName: ready ? "checkmark.circle.fill" : "bubble.left.and.bubble.right")
+            (ready ? NevenActionIcon.done : .messages).image(19)
                 .font(.title3).foregroundStyle(ready ? Color.green : Color.accentColor)
             VStack(alignment: .leading, spacing: 3) {
                 Text(status).fontWeight(.medium)
@@ -47,8 +47,8 @@ struct FeishuConnectRow: View {
                 Menu {
                     Button("重新授权") { start() }
                     Button("断开此 Mac 的飞书日记…", role: .destructive) { disconnecting = true }
-                } label: { Image(systemName: "ellipsis.circle") }
-                .menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                } label: { NevenActionIcon.more.control() }
+                .workspaceIconMenu()
                 .accessibilityLabel("管理飞书日记")
             } else {
                 Button(action) { start() }

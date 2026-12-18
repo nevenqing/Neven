@@ -182,7 +182,7 @@ final class AttachmentImageView: NSImageView {
             item.representedObject = command.rawValue
             item.target = self
             item.keyEquivalentModifierMask = []
-            if actions == nil { item.image = NevenActionIcon.copy.template(16) }
+            item.image = command.icon.template(16)
             if #available(macOS 15, *), command == .file {
                 item.keyEquivalentModifierMask = .option
                 item.isAlternate = true

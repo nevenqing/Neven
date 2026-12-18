@@ -70,7 +70,7 @@ struct WorkspaceAIPanel: View {
                                 .id("workspaceAICleanupPreview")
                         }
                         if let result = chat.appliedMessage {
-                            Label(result, systemImage: "checkmark.circle").foregroundStyle(SuishouTheme.accent)
+                            NevenActionIcon.done.label(result).foregroundStyle(SuishouTheme.accent)
                         }
                         if chat.cleanupReceipt != nil {
                             Button("撤销本次整理", action: undoCleanup)
@@ -142,7 +142,7 @@ struct WorkspaceAIPanel: View {
                     HStack {
                         Text(example).multilineTextAlignment(.leading)
                         Spacer()
-                        Image(systemName: "arrow.up.left").font(.caption).foregroundStyle(SuishouTheme.workspaceUpcoming)
+                        NevenActionIcon.insert.image(16).foregroundStyle(SuishouTheme.workspaceUpcoming)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8))
@@ -181,7 +181,7 @@ struct WorkspaceAIPanel: View {
         DisclosureGroup("相关记录（\(items.count)）") {
             ForEach(items, id: \.id) { item in
                 Button { openReference(item) } label: {
-                    Label(item.title, systemImage: "arrow.up.right")
+                    NevenActionIcon.external.label(item.title)
                         .lineLimit(1).frame(maxWidth: .infinity, alignment: .leading)
                 }
                 .buttonStyle(.link)
@@ -335,7 +335,7 @@ struct WorkspaceAIPanel: View {
         Button {
             selectScope(option)
         } label: {
-            if scope == option { Label(title, systemImage: "checkmark") }
+            if scope == option { NevenActionIcon.check.label(title) }
             else { Text(title) }
         }
     }

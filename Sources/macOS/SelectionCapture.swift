@@ -173,7 +173,7 @@ final class SelectionCapture: NSObject, ObservableObject {
         timeout?.cancel()
         toast?.orderOut(nil)
         guard let frame = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame else {return}
-        let view = NSHostingView(rootView: Label(title, systemImage: success ? "checkmark.circle.fill" : "info.circle")
+        let view = NSHostingView(rootView: (success ? NevenActionIcon.done : .warning).label(title)
             .font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).padding(.vertical, 11)
             .background(.regularMaterial, in: Capsule()).fixedSize())
         let size = view.fittingSize

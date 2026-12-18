@@ -158,7 +158,7 @@ struct JournalInlineEntry: View {
                 draft.item.minuteOfDay = nil
                 focus = UUID()
             } label: {
-                Image(systemName: "xmark.circle.fill").frame(width: 22, height: 26)
+                NevenActionIcon.clear.image(15).frame(width: 22, height: 26)
             }
             .accessibilityLabel("清除发生时间").help("清除发生时间")
         } else {

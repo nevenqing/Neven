@@ -91,11 +91,11 @@ struct TaskRecurrenceOptions: View {
                 Text(label).font(.system(size: 13, weight: chosen ? .semibold : .medium))
                 Spacer(minLength: 4)
                 if chosen {
-                    Image(systemName: "checkmark").font(.system(size: 11, weight: .semibold))
+                    NevenActionIcon.check.image(14)
                         .foregroundStyle(SuishouTheme.accent)
                 }
                 if disclosure {
-                    Image(systemName: "chevron.right").font(.system(size: 10, weight: .semibold))
+                    NevenActionIcon.forward.image(14)
                         .foregroundStyle(SuishouTheme.muted)
                 }
             }
@@ -150,7 +150,7 @@ struct TaskRecurrenceForm: View {
                     NevenActionIcon.recurrence.image(17)
                     Text("自定义重复").fontWeight(.semibold)
                     Spacer()
-                    Image(systemName: "chevron.down").font(.system(size: 10, weight: .semibold))
+                    NevenActionIcon.down.image(13)
                 }
                 .padding(.horizontal, 10)
                 .frame(height: 33)
@@ -202,7 +202,7 @@ struct TaskRecurrenceForm: View {
             HStack(spacing: 6) {
                 Text(value).fontWeight(.medium)
                 Spacer(minLength: 3)
-                Image(systemName: expandedSelector == field ? "chevron.up" : "chevron.down")
+                (expandedSelector == field ? NevenActionIcon.up : .down).image(13)
                     .font(.system(size: 9, weight: .semibold))
                     .foregroundStyle(SuishouTheme.muted)
             }
@@ -230,8 +230,7 @@ struct TaskRecurrenceForm: View {
                         Text(option[keyPath: title])
                         Spacer()
                         if option == selected {
-                            Image(systemName: "checkmark")
-                                .font(.system(size: 10, weight: .semibold))
+                            NevenActionIcon.check.image(14)
                                 .foregroundStyle(SuishouTheme.accent)
                         }
                     }

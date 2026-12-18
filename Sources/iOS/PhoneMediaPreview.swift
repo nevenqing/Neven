@@ -54,7 +54,7 @@ struct PhoneWebArticle: View {
                 Link(destination: url) {
                     HStack(spacing: 5) {
                         Text(url.host ?? url.absoluteString).lineLimit(1).truncationMode(.middle)
-                        Image(systemName: "arrow.up.right").font(.caption.weight(.medium))
+                        NevenActionIcon.external.image(16)
                     }
                     .font(.subheadline)
                     .foregroundStyle(PhonePalette.accent)
@@ -95,7 +95,7 @@ struct PhoneWebArticle: View {
                             Button("收起") { switchViewport(to: false) }
                         }
                         ToolbarItem(placement: .primaryAction) {
-                            Link(destination: url) { Label("打开原网页", systemImage: "safari") }
+                            Link(destination: url) { NevenActionIcon.external.label("打开原网页") }
                         }
                     }
             }
@@ -335,7 +335,7 @@ struct PhonePreviewImage: View {
                     }
                         .accessibilityLabel("重试读取图片")
                 } else {
-                    Label("这张图片暂时无法读取", systemImage: "photo")
+                    NevenActionIcon.photo.label("这张图片暂时无法读取")
                     Button("重试") { attempt += 1 }.buttonStyle(.borderless)
                 }
             }
@@ -475,7 +475,7 @@ struct PhonePreviewFile: View {
                     else { PhonePreviewVideo(url: url, height: height) }
                 case .audio, .document:
                     Button { document = url } label: {
-                        Label(url.lastPathComponent, systemImage: AttachmentFileKind(url) == .audio ? "waveform" : "doc")
+                        (AttachmentFileKind(url) == .audio ? NevenActionIcon.waveform : .document).label(url.lastPathComponent)
                             .font(compact ? .footnote : .body)
                             .lineLimit(compact ? 2 : nil)
                             .truncationMode(.middle)
@@ -490,7 +490,7 @@ struct PhonePreviewFile: View {
                     ProgressView().accessibilityLabel("正在读取" + url.lastPathComponent)
                 } else {
                     Button { attempt += 1 } label: {
-                        Label(url.lastPathComponent, systemImage: "exclamationmark.circle")
+                        NevenActionIcon.warning.label(url.lastPathComponent)
                             .font(.caption).lineLimit(2)
                             .truncationMode(.middle)
                             .frame(maxWidth: .infinity, minHeight: 44)

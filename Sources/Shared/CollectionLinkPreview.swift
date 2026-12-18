@@ -321,7 +321,7 @@ struct EntryLinkCard: View {
         HStack(spacing: 10) {
             Group {
                 if let thumbnail { thumbnail.resizable().scaledToFill() }
-                else { Image(systemName: "link").foregroundStyle(.secondary) }
+                else { NevenActionIcon.link.image(18).foregroundStyle(.secondary) }
             }
             .frame(width: 38, height: 38)
             .background(.quaternary, in: RoundedRectangle(cornerRadius: 7))

@@ -93,8 +93,8 @@ private struct FlowDetails: View {
                     Text("全部方式").tag(-1)
                     ForEach(s.methods.indices, id: \.self) { i in
                         let m = s.methods[i]
-                        Label(m.title + "  " + num(rows.filter { $0.origins.contains(m.origin) }.count),
-                              systemImage: m.icon).tag(i)
+                        Label { Text(m.title + "  " + num(rows.filter { $0.origins.contains(m.origin) }.count)) }
+                            icon: { NevenActionIcon.named(m.icon, size: 16) }.tag(i)
                     }
                 }.labelsHidden().frame(maxWidth: .infinity)
             }
@@ -135,7 +135,7 @@ private struct FlowDetailLine: View {
                     }.font(.caption).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.tertiary)
+                NevenActionIcon.forward.image(14).foregroundStyle(.tertiary)
             }
             .padding(8).frame(maxWidth: .infinity, minHeight: 52, alignment: .leading)
             .background(.primary.opacity(hovered ? 0.06 : 0), in: RoundedRectangle(cornerRadius: 8))

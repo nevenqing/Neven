@@ -271,6 +271,9 @@ enum InboxSnapshots {
             panel.imagePage = AttachmentImageView(source: entry.url, actions: actions)
             guard let menu = panel.imageMenu(for: right) else { fatalError("Missing enlarged image menu") }
             precondition(menu.items.map(\.title) == actions.commands.map(\.rawValue))
+            for (item, command) in zip(menu.items, actions.commands) {
+                precondition(item.image === command.icon.template(16))
+            }
             if #available(macOS 15, *) {
                 precondition(menu.items.filter { !$0.isAlternate }.map(\.title) == ["复制", "在 Finder 中显示", "移除附件"])
             }

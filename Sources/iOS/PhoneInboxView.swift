@@ -16,7 +16,7 @@ private enum PhonePage: String, Codable, Identifiable {
 
     @MainActor @ViewBuilder func label(_ name: String) -> some View {
         if let module { module.label(name) }
-        else { Label(name, systemImage: "tray") }
+        else { NevenActionIcon.tray.label(name) }
     }
 
     var title: String { self == .journal ? "日记" : category?.label ?? "全部" }
@@ -520,7 +520,7 @@ struct PhoneInboxView: View {
                     }
                 }
             } else {
-                ContentUnavailableView("这条记录已移除", systemImage: "tray")
+                ContentUnavailableView { NevenActionIcon.tray.label("这条记录已移除", size: 42) }
                     .presentationDetents([.medium])
             }
         }
@@ -957,7 +957,7 @@ struct PhoneInboxView: View {
                 searchFocused = true
             } label: {
                 let title = type == .all ? "全部记录" : type.title
-                if searchType == type { Label(title, systemImage: "checkmark") }
+                if searchType == type { NevenActionIcon.check.label(title) }
                 else { type.label(title) }
             }
             .accessibilityIdentifier("phoneSearchType-" + type.rawValue)
@@ -973,7 +973,7 @@ struct PhoneInboxView: View {
                 .accessibilityIdentifier("phoneSearchInput")
             if !search.isEmpty {
                 Button { search = ""; searchFocused = true } label: {
-                    Image(systemName: "xmark.circle.fill")
+                    NevenActionIcon.clear.image(19)
                         .foregroundStyle(.secondary)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
@@ -1206,8 +1206,7 @@ private struct PhoneVoiceHoldIndicator: View {
                     Circle().trim(from: 0, to: progress)
                         .stroke(Color(red: 0.47, green: 0.72, blue: 1), style: StrokeStyle(lineWidth: 5, lineCap: .round))
                         .rotationEffect(.degrees(-90))
-                    Image(systemName: "mic.fill")
-                        .font(.system(size: 31, weight: .medium))
+                    NevenActionIcon.microphone.image(36)
                 }
                 .frame(width: 68, height: 68)
                 .padding(.bottom, 16)
@@ -1373,7 +1372,7 @@ private struct PhoneCaptureButton: View {
             Circle().strokeBorder(.white.opacity(0.18), lineWidth: 1)
             NevenActionIcon.add.image(30)
                 .opacity(1 - morph).scaleEffect(reduceMotion ? 1 : 1 - morph * 0.35)
-            Image(systemName: "mic.fill").font(.system(size: 24, weight: .medium))
+            NevenActionIcon.microphone.image(29)
                 .opacity(morph).scaleEffect(reduceMotion ? 1 : 0.65 + morph * 0.35)
         }
         .foregroundStyle(.white)
@@ -1383,7 +1382,7 @@ private struct PhoneCaptureButton: View {
         .overlay(alignment: .trailing) {
             if tip {
                 HStack(spacing: 7) {
-                    Image(systemName: "mic.fill").foregroundStyle(PhonePalette.accent)
+                    NevenActionIcon.microphone.image(17).foregroundStyle(PhonePalette.accent)
                     Text("轻点新建 · 长按 1 秒录音")
                         .foregroundStyle(PhonePalette.ink)
                 }
@@ -1497,7 +1496,7 @@ private struct PhonePageTab: View {
                     if let module = page.module {
                         module.glyph(26, selected: selected)
                     } else {
-                        Image(systemName: "tray").resizable().scaledToFit().frame(width: 22, height: 22)
+                        NevenActionIcon.tray.image(22)
                     }
                 }
                 .frame(height: 26)
@@ -1631,8 +1630,7 @@ private struct PhoneDisclosure: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        Image(systemName: "chevron.down")
-            .font(.caption.weight(.medium))
+        NevenActionIcon.down.image(16)
             .rotationEffect(.degrees(expanded ? 0 : direction == .rightToLeft ? 90 : -90))
             .animation(reduceMotion ? nil : .snappy(duration: 0.22), value: expanded)
             .accessibilityHidden(true)
@@ -2132,7 +2130,7 @@ struct PhoneScheduleSheet: View {
                     DatePicker("时间", selection: $clock, displayedComponents: .hourAndMinute)
                         .labelsHidden().datePickerStyle(.compact)
                 } else if case .period(let text) = precision {
-                    Button(text, systemImage: "xmark.circle") { precision = .allDay }
+                    NevenActionIcon.clear.button(text) { precision = .allDay }
                         .accessibilityLabel("清除时段，当前为" + text)
                 } else {
                     Text("全天").foregroundStyle(PhonePalette.secondaryText)
@@ -2154,7 +2152,7 @@ struct PhoneScheduleSheet: View {
                     NevenActionIcon.recurrence.label("重复", size: 20).foregroundStyle(.primary)
                     Spacer()
                     Text(recurrence?.label ?? "不重复")
-                    Image(systemName: "chevron.up.chevron.down").font(.caption)
+                    NevenActionIcon.selector.image(15)
                 }.frame(minHeight: 48).contentShape(Rectangle())
             }.accessibilityIdentifier("phoneDueRepeat")
         }.padding(.horizontal, 16).font(.callout)
@@ -2310,7 +2308,7 @@ struct PhoneMoveSheet: View {
                 PhoneCategoryLabel(name: name, symbol: id == nil ? "tray" : "folder", active: selected)
                 Spacer(minLength: 4)
                 if selected {
-                    Image(systemName: "checkmark").font(.callout.weight(.semibold))
+                    NevenActionIcon.check.image(17)
                         .foregroundStyle(PhonePalette.accent).accessibilityHidden(true)
                 }
             }
@@ -2524,9 +2522,9 @@ private struct PhoneCategoryDrawer<Content: View>: View {
                 PhoneProfileHeader(profile: profile) {
                     if let category = page.category, CaptureCategory.filingDestinations.contains(category) {
                         Menu {
-                            Button("新建分类", systemImage: "folder.badge.plus") { add(.topic) }
+                            NevenActionIcon.folderAdd.button("新建分类") { add(.topic) }
                                 .accessibilityIdentifier("phoneNewTopic")
-                            Button("新建分区", systemImage: "rectangle.stack.badge.plus") { add(.section) }
+                            NevenActionIcon.sectionAdd.button("新建分区") { add(.section) }
                                 .accessibilityIdentifier("phoneNewSection")
                         } label: {
                             NevenActionIcon.add.control(24).foregroundStyle(PhonePalette.icon)
@@ -2869,7 +2867,7 @@ struct PhoneWatchVoiceList: View {
     var body: some View {
         List {
             if inbox.pendingItems.isEmpty {
-                Label(inbox.status, systemImage: "waveform")
+                NevenActionIcon.waveform.label(inbox.status)
             } else {
                 Section {
                     ForEach(inbox.pendingItems) { item in
@@ -3033,7 +3031,7 @@ struct PhoneTrashView: View {
     var body: some View {
         List {
             if store.recentlyDeleted.isEmpty {
-                ContentUnavailableView("最近没有删除的记录", systemImage: "trash")
+                ContentUnavailableView { NevenActionIcon.trash.label("最近没有删除的记录", size: 42) }
             } else {
                 Section {
                     ForEach(store.recentlyDeleted) { entry in
@@ -3445,7 +3443,7 @@ private struct PhoneNewEntry: View {
             .foregroundStyle(suggested.date == nil ? PhonePalette.icon : PhonePalette.accent)
             if suggested.precision == .time && PhoneTodayActivity.canCountDown(suggested.date) {
                 Button { countdown.toggle() } label: {
-                    Image(systemName: countdown ? "timer.circle.fill" : "timer").frame(width: 44, height: 44)
+                    NevenActionIcon.timer.image().frame(width: 44, height: 44)
                 }
                 .foregroundStyle(countdown ? PhonePalette.accent : PhonePalette.icon)
                 .accessibilityLabel(countdown ? "取消灵动岛倒计时" : "保存后开启灵动岛倒计时")
@@ -3699,7 +3697,7 @@ private struct PhoneDiaryFilters: View {
                 PhoneCategoryLabel(name: name, symbol: icon, active: primary && active, filter: glyph, module: module)
                 Spacer(minLength: 0)
                 if !primary && active {
-                    Image(systemName: "checkmark").font(.footnote.weight(.semibold))
+                    NevenActionIcon.check.image(17)
                         .foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
                 }
             }
@@ -4000,8 +3998,7 @@ private struct PhoneDiary: View {
             Spacer()
             Text(String(dates.count)).font(.footnote).monospacedDigit()
             if period != nil {
-                Image(systemName: "chevron.right")
-                    .font(.caption2.weight(.medium)).rotationEffect(.degrees(expanded ? 90 : 0))
+                NevenActionIcon.forward.image(14).rotationEffect(.degrees(expanded ? 90 : 0))
                     .accessibilityHidden(true)
             }
         }
@@ -4064,7 +4061,7 @@ private struct PhoneDiary: View {
                     Text(filters.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
                 }
                 if filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], lines.isEmpty || status.incomplete {
-                    Label(status.detail, systemImage: status.incomplete ? "clock" : "checkmark.circle")
+                    (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
                         .font(.subheadline).foregroundStyle(.secondary)
                 } else if lines.isEmpty {
                     ContentUnavailableView { NevenModule.diary.label("这一天还没有日记", size: 44) }
@@ -4098,7 +4095,7 @@ private struct PhoneDiary: View {
                 if let addedTask {
                     Menu {
                         PhoneIslandNotice.saved(addedTask, view: { viewTask(addedTask.recordID) }).menu
-                    } label: { Label("已添加的任务", systemImage: "checkmark.circle") }
+                    } label: { NevenActionIcon.done.label("已添加的任务") }
                     .accessibilityIdentifier("phoneJournalTaskMenu")
                 }
                 PhoneInsightButton(action: { review([day], days, title: day) }).disabled(lines.isEmpty)
@@ -4260,7 +4257,7 @@ private struct PhoneDiaryComposer: View {
                 }
             } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: draft.category == "工作" ? "briefcase" : "leaf")
+                    (draft.category == "工作" ? NevenActionIcon.work : .life).image()
                     Text(draft.category).font(.subheadline)
                 }.fixedSize().padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
             }

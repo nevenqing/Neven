@@ -158,7 +158,7 @@ private struct YesterdayCheck: View {
                 ProgressView().controlSize(.small)
                 Text("正在检查昨天的\(source)来源…").foregroundStyle(.secondary)
             } else if let result {
-                Label(result.detail, systemImage: result.ready ? "checkmark.circle" : "exclamationmark.circle")
+                (result.ready ? NevenActionIcon.done : .warning).label(result.detail)
                     .foregroundStyle(result.ready ? Color.secondary : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else {

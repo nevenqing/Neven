@@ -175,13 +175,13 @@ struct InboxClassificationSidebar: View {
                 }
                 Spacer()
                 Menu {
-                    Button("新建分区…") { edit = .addSection }
+                    NevenActionIcon.sectionAdd.button("新建分区…") { edit = .addSection }
                     if sections.contains(where: { !$0.reserved }) {
-                        Menu("新建分类") {
+                        Menu {
                             ForEach(sections.filter { !$0.reserved }) { section in
-                                Button(section.name) { edit = .addTopic(section.id) }
+                                NevenActionIcon.folder.button(section.name) { edit = .addTopic(section.id) }
                             }
-                        }
+                        } label: { NevenActionIcon.folderAdd.label("新建分类") }
                     }
                 } label: {
                     NevenActionIcon.add.control(20)
@@ -198,7 +198,7 @@ struct InboxClassificationSidebar: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 9) {
                         if sections.isEmpty {
-                            Button("新建分区…") { edit = .addSection }
+                            NevenActionIcon.sectionAdd.button("新建分区…") { edit = .addSection }
                                 .buttonStyle(.link)
                                 .padding(.leading, 6)
                         }
@@ -293,8 +293,7 @@ struct InboxClassificationSidebar: View {
                 HStack(spacing: 7) {
                     Group {
                         if section.id == category.rawValue + ".overview" {
-                            Image(systemName: "chevron.right")
-                                .font(.system(size: 10, weight: .semibold))
+                            NevenActionIcon.forward.image(13)
                                 .rotationEffect(.degrees(section.collapsed ? 0 : 90))
                         } else {
                             folderGlyph(open: !section.collapsed)
@@ -338,19 +337,19 @@ struct InboxClassificationSidebar: View {
         }
         .contextMenu {
             if !section.reserved {
-            Button("新建分类…") { edit = .addTopic(section.id) }
-            Button("重命名分区…") { edit = .renameSection(section.id, section.name) }
+            NevenActionIcon.folderAdd.button("新建分类…") { edit = .addTopic(section.id) }
+            NevenActionIcon.compose.button("重命名分区…") { edit = .renameSection(section.id, section.name) }
             }
             if !section.isOverview, let index = sections.firstIndex(where: { $0.id == section.id }) {
                 Divider()
-                Button("上移分区") { model.moveSection(section.id, before: sections[index - 1].id, in: category) }
+                NevenActionIcon.up.button("上移分区") { model.moveSection(section.id, before: sections[index - 1].id, in: category) }
                     .disabled(index <= 1)
-                Button("下移分区") { model.moveSection(section.id, before: sections.dropFirst(index + 2).first?.id, in: category) }
+                NevenActionIcon.down.button("下移分区") { model.moveSection(section.id, before: sections.dropFirst(index + 2).first?.id, in: category) }
                     .disabled(index + 1 == sections.count)
             }
             if !section.reserved {
                 Divider()
-                Button("删除分区…", role: .destructive) { confirmSectionDeletion(section) }
+                NevenActionIcon.trash.button("删除分区…", role: .destructive) { confirmSectionDeletion(section) }
             }
         }
         .background(measure(section.id))
@@ -397,11 +396,11 @@ struct InboxClassificationSidebar: View {
             .accessibilityAddTraits(active ? .isSelected : [])
             .help(item.name)
             .contextMenu {
-                if item.smart == nil { Button("重命名分类…") { edit = .renameItem(item.id, item.name) } }
+                if item.smart == nil { NevenActionIcon.compose.button("重命名分类…") { edit = .renameItem(item.id, item.name) } }
                 if let i = section.items.firstIndex(where: { $0.id == item.id }) {
-                    Button("上移分类") { model.moveItem(item.id, to: section.id, before: section.items[i - 1].id, in: category) }
+                    NevenActionIcon.up.button("上移分类") { model.moveItem(item.id, to: section.id, before: section.items[i - 1].id, in: category) }
                         .disabled(i == 0)
-                    Button("下移分类") { model.moveItem(item.id, to: section.id, before: section.items.dropFirst(i + 2).first?.id, in: category) }
+                    NevenActionIcon.down.button("下移分类") { model.moveItem(item.id, to: section.id, before: section.items.dropFirst(i + 2).first?.id, in: category) }
                         .disabled(i + 1 == section.items.count)
                 }
                 if item.smart == nil && sections.contains(where: { !$0.reserved && $0.id != section.id }) {
@@ -413,7 +412,7 @@ struct InboxClassificationSidebar: View {
                 }
                 if item.smart == nil {
                     Divider()
-                    Button("删除分类…", role: .destructive) { confirmItemDeletion(item) }
+                    NevenActionIcon.trash.button("删除分类…", role: .destructive) { confirmItemDeletion(item) }
                 }
             }
         }

@@ -62,7 +62,7 @@ struct IdeaAudioBadge: View {
 
     var body: some View {
         HStack(spacing: 4) {
-            Image(systemName: "waveform").font(.system(size: 13))
+            NevenActionIcon.waveform.image(16)
             if let duration {
                 Text(verbatim: duration).font(.system(size: 11).monospacedDigit())
             }
