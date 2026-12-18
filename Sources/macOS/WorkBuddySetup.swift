@@ -114,8 +114,10 @@ enum BuddyAuthorization {
         let process = Process()
         process.currentDirectoryURL = directory
         process.executableURL = command.tool
+        // A positional /login can be sent as a model prompt by CodeBuddy.
+        // Start empty, then use the interactive command menu if needed.
         process.arguments = ["--strict-mcp-config", "--tools", "", "--setting-sources", "user",
-                             "--settings", #"{"disableAllHooks":true}"#, "/login"]
+                             "--settings", #"{"disableAllHooks":true}"#]
         process.environment = ["HOME": home.path, "TMPDIR": fm.temporaryDirectory.path,
                                "PATH": command.tool.deletingLastPathComponent().path + ":/usr/bin:/bin:/usr/sbin:/sbin:/opt/homebrew/bin:/usr/local/bin",
                                "TERM": "xterm-256color"]
@@ -128,51 +130,67 @@ enum BuddyAuthorization {
             if process.isRunning { process.terminate() }
         }
         var bytes = [UInt8](repeating: 0, count: 16384)
-        var buffer = ""
+        var buffer = Data()
+        enum Launch { case opening, typing, choosing, authorizing }
+        var stage = Launch.opening
         var folderConfirmed = false
         var highlighted = false
-        var submitted = false
         var browser = false
         var deadline = ContinuousClock.now.advanced(by: .seconds(35))
         while process.isRunning {
             try Task.checkCancellation()
-            if ContinuousClock.now > deadline { throw BuddyInstaller.Issue.expired }
+            if ContinuousClock.now > deadline {
+                throw browser ? BuddyInstaller.Issue.expired : BuddyInstaller.Issue.login
+            }
             let count = read(master, &bytes, bytes.count)
             guard count > 0 else {
                 try await Task.sleep(for: .milliseconds(100))
                 continue
             }
-            buffer += String(decoding: bytes.prefix(count), as: UTF8.self)
-            if buffer.utf8.count > 32000 { buffer = String(buffer.suffix(16000)) }
-            let screen = buffer.replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
-            if !folderConfirmed, !submitted, screen.contains("Do you trust the files in this folder?"),
+            // Keep partial UTF-8 characters (notably the selection arrow) across reads.
+            buffer.append(contentsOf: bytes.prefix(count))
+            if buffer.count > 32000 { buffer.removeFirst(buffer.count - 16000) }
+            let screen = String(decoding: buffer, as: UTF8.self)
+                .replacingOccurrences(of: "\u{1B}\\[[0-9;?]*[A-Za-z]", with: "", options: .regularExpression)
+            if !folderConfirmed, stage == .opening, screen.contains("Do you trust the files in this folder?"),
                screen.contains("1. Trust folder only"), screen.contains("4. No, exit") {
                 // Only the freshly created empty directory, never its parent or the user's workspace.
                 guard try fm.contentsOfDirectory(atPath: directory.path).isEmpty else { throw BuddyInstaller.Issue.login }
                 try reader.write(contentsOf: Data("\r".utf8))
-                buffer = ""
+                buffer.removeAll()
                 folderConfirmed = true
-            } else if !submitted, screen.contains("Select login method:"), screen.contains("Enter to login") {
+            } else if stage != .authorizing, screen.contains("Select login method:") {
+                stage = .choosing
+                guard screen.contains("Enter to login") else { continue }
                 let wanted = site == .china ? "Chinese" : "International"
                 if screen.contains("❯ Log in via \(wanted) Site") {
                     try await event(.chooseSite)
                     try Task.checkCancellation()
                     try reader.write(contentsOf: Data("\r".utf8))
-                    submitted = true
-                    buffer = ""
-                } else if !highlighted && screen.contains("❯ Log in via Chinese Site") && site == .international {
-                    try reader.write(contentsOf: Data("\u{1b}[B".utf8))
+                    stage = .authorizing
+                    buffer.removeAll()
+                } else if !highlighted && screen.contains("❯ Log in via \(site == .china ? "International" : "Chinese") Site") {
+                    try reader.write(contentsOf: Data((site == .china ? "\u{1b}[A" : "\u{1b}[B").utf8))
                     highlighted = true
-                    buffer = ""
+                    buffer.removeAll()
                 }
-            } else if submitted {
+            } else if stage == .opening, screen.contains("CodeBuddy Code"), screen.contains("? for shortcuts") {
+                try reader.write(contentsOf: Data("/login".utf8))
+                stage = .typing
+                buffer.removeAll()
+            } else if stage == .typing, screen.contains("/login"), screen.contains("Switch Tencent Cloud CodeBuddy accounts") {
+                try reader.write(contentsOf: Data("\r".utf8))
+                stage = .choosing
+                buffer.removeAll()
+            } else if stage == .authorizing {
                 if screen.localizedCaseInsensitiveContains("failed to login") { throw BuddyInstaller.Issue.login }
                 if !browser && (screen.contains("Waiting for auth") || screen.contains("Browser didn't open")) {
                     deadline = .now.advanced(by: .seconds(240))
                     browser = true
                     try await event(.browser)
+                    buffer.removeAll()
                 }
-                if browser && ["login successful", "logged in as", "successfully logged in", "登录成功", "? for shortcuts"].contains(where: screen.localizedCaseInsensitiveContains) {
+                if browser && ["login successful", "logged in as", "successfully logged in", "登录成功"].contains(where: screen.localizedCaseInsensitiveContains) {
                     return
                 }
             }

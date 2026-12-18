@@ -30,12 +30,27 @@ enum WorkspaceIntelligenceFlow {
             FileHandle.standardError.write(Data("Logged in using ChatGPT".utf8))
             return
         }
-        if args.last == "/login" {
+        if args.contains("--strict-mcp-config") && !args.contains("--print") {
             // Offline simulation of the vendor's terminal UI. No links or accounts.
-            precondition(args.contains("--strict-mcp-config") && args.contains("--tools"))
+            precondition(!args.contains("/login") && args.contains("--tools"))
             print("Do you trust the files in this folder? 1. Trust folder only  4. No, exit")
             fflush(stdout)
             guard readLine() == "" else { exit(8) }
+            if ProcessInfo.processInfo.environment["HOME"]?.hasSuffix("/interactive") == true {
+                // Echo a recognized command only after the app has typed it.
+                var tty = termios()
+                precondition(tcgetattr(STDIN_FILENO, &tty) == 0)
+                var raw = tty
+                cfmakeraw(&raw)
+                precondition(tcsetattr(STDIN_FILENO, TCSANOW, &raw) == 0)
+                print("CodeBuddy Code v2.191.3 · ? for\u{1b}[0m shortcuts")
+                fflush(stdout)
+                for byte in "/login".utf8 { precondition(getchar() == Int32(byte)) }
+                precondition(tcsetattr(STDIN_FILENO, TCSANOW, &tty) == 0)
+                print("❯ /login Switch Tencent Cloud CodeBuddy accounts")
+                fflush(stdout)
+                guard readLine() == "" else { exit(10) }
+            }
             print("Select login method: ❯ Log in via Chinese Site   Enter to login")
             fflush(stdout)
             guard readLine() == "" else { exit(9) }
@@ -170,6 +185,10 @@ enum WorkspaceIntelligenceFlow {
         }
         var stages: [BuddyAuthorization.Event] = []
         try await BuddyAuthorization.start(command: tools.interactiveBuddy!, site: .china) { stages.append($0) }
+        precondition(stages == [.chooseSite,.browser])
+        stages.removeAll()
+        try await BuddyAuthorization.start(command: tools.interactiveBuddy!, site: .china,
+                                           home: root.appendingPathComponent("interactive")) { stages.append($0) }
         precondition(stages == [.chooseSite,.browser])
         do {
             try await BuddyAuthorization.start(command: tools.interactiveBuddy!, site: .china) { _ in throw CancellationError() }
