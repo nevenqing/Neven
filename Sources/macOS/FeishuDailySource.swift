@@ -41,7 +41,11 @@ enum FeishuDailySource {
 
     static func read(day: String) async throws -> (rows: [Row], coverage: String) {
         guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机随手记内容。") }
-        guard JournalInput.validDay(day), let cli = FeishuAccountChatClient.findExecutable(),
+        guard JournalInput.validDay(day) else { throw IdeaSortFailure("日记日期无效。") }
+        if let api = try await FeishuConnection.shared.authorizedAPI() {
+            return try await readNative(day: day, api: api)
+        }
+        guard let cli = FeishuAccountChatClient.findExecutable(),
               let user = try await FeishuJournalVerification.currentUserID(executable: cli),
               user.hasPrefix("ou_") else { throw IdeaSortFailure("请检查飞书 CLI 登录状态。") }
         let range = ["--as","user","--start",day + "T00:00:00+08:00","--end",day + "T23:59:59+08:00","--format","json"]
@@ -97,9 +101,10 @@ enum FeishuDailySource {
             self.row = row
             let params = URLComponents(url: row.url, resolvingAgainstBaseURL: false)?.queryItems
             func field(_ key: String) -> String? { params?.first { $0.name == key }?.value }
-            let chat = (field("openChatId") ?? row.chatID).flatMap { $0.isEmpty ? nil : $0 }
+            let chat = (field("openChatId") ?? field("open_chat_id") ?? row.chatID).flatMap { $0.isEmpty ? nil : $0 }
             // Different conversations can have identical displayed names.
-            conversation = chat.map { $0 + "/" + (row.threadID ?? "") }
+            let thread = row.threadID ?? field("open_thread_id") ?? field("openthreadid")
+            conversation = chat.map { $0 + "/" + (thread ?? "") }
             if row.isSchedule {
                 identity = "calendar/" + row.key
             } else if let chat, let position = field("position"), !position.isEmpty {

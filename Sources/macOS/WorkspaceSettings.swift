@@ -10,6 +10,7 @@ struct WorkspaceSettings: View {
     let selection: SelectionCapture
     @Binding var followsSystemAppearance: Bool
 
+    @ObservedObject private var diaryAccount = FeishuConnection.shared
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showHint = false
     @State private var setup = WorkspaceSetup(personal: WorkspaceConfiguration.current.allowsPersonalConnections)
@@ -194,7 +195,13 @@ struct WorkspaceSettings: View {
             guard let value else { return "待检查" }
             return value ? "可读" : "需处理"
         }
-        return "微信\(result(wechatCheck)) · 飞书\(result(feishuCheck))"
+        let state: String
+        if diaryAccount.requiresLogin { state = "需授权" }
+        else if feishuCheck != nil { state = result(feishuCheck) }
+        else if diaryAccount.mode == .native { state = "已连接" }
+        else if diaryAccount.mode == .disconnected { state = "未连接" }
+        else { state = "待检查" }
+        return "微信\(result(wechatCheck)) · 飞书\(state)"
     }
 
     private var scheduleDetail: String {

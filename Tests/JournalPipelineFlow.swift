@@ -89,8 +89,21 @@ struct JournalPipelineFlowTest {
         }
         func page() -> JournalDay { JournalDocumentStore(directory: pages).days[day]! }
         var schedule = scheduler()
-        schedule.setSources(.both)
+        let priorMinute = schedule.minuteOfDay
+        schedule.includeFeishu()
+        precondition(schedule.enabled && schedule.sources == .feishu)
+        schedule.excludeFeishu()
+        precondition(!schedule.enabled)
+        schedule.setSources(.wechat)
         schedule.setEnabled(true)
+        schedule.includeFeishu()
+        precondition(schedule.minuteOfDay == priorMinute && schedule.sources == .both)
+        schedule.excludeFeishu()
+        precondition(schedule.enabled && schedule.sources == .wechat)
+        schedule.includeFeishu()
+        let progress = defaults.data(forKey: "journal.wechat.dailySchedule.v1")
+        schedule.includeFeishu()
+        precondition(progress != nil && progress == defaults.data(forKey: "journal.wechat.dailySchedule.v1"))
         var done = await schedule.processNextDay()
         precondition(!done && page().visibleStatus?.detail == "微信和飞书待 AI 整理")
         precondition(page().directFeishuKeys == nil && page().items.isEmpty)

@@ -5,6 +5,7 @@ import SwiftUI
 struct JournalConnectionSettings: View {
     @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
     @AppStorage(WeChatJournalSchedule.documentKey) private var feishuDocument = ""
+    @ObservedObject private var flight = FeishuConnection.shared
     @State private var hasFolder = false
     @State private var sourceLabel = ""
     @State private var sourceRevision = 0
@@ -24,6 +25,20 @@ struct JournalConnectionSettings: View {
 
     private var connections: some View {
         Form {
+            Section {
+                FeishuConnectRow(document: $feishuDocument) { onCheck(.feishu, nil) }
+                if flight.mode == .native || (flight.mode == .legacy && FeishuAccountChatClient.findExecutable() != nil) {
+                    YesterdayCheck(source: "飞书", read: { date in
+                        try await JournalSourceProbe.feishu(date, document: feishuDocument)
+                    }) { onCheck(.feishu, $0) }
+                    .id(feishuDocument + flight.mode.rawValue)
+                }
+            } header: {
+                Text("飞书来源")
+            } footer: {
+                Text("读取我发送的消息、提及我的消息和日程。填写文档后会优先读取日记文档。")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
             Section {
                 LabeledContent("当前来源", value: sourceLabel)
                     .accessibilityIdentifier("activeWeChatJournalSource")
@@ -64,24 +79,6 @@ struct JournalConnectionSettings: View {
                 Text("微信来源")
             } footer: {
                 Text("Neven 不接管微信或自动导出聊天。请持续更新本机快照或按日期存放的导出文件，也可选择已获授权的数据库。")
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            Section {
-                TextField("日记文档", text: $feishuDocument, prompt: Text("飞书文档链接（可选）"))
-                    .accessibilityIdentifier("journalFeishuDocument")
-                    .onChange(of: feishuDocument) { _, _ in onCheck(.feishu, nil) }
-                YesterdayCheck(source: "飞书", read: { date in
-                    try await JournalSourceProbe.feishu(date, document: feishuDocument)
-                }) { onCheck(.feishu, $0) }
-                .id(feishuDocument)
-            } header: {
-                Text("飞书来源")
-            } footer: {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("安装 lark-cli 并授权飞书账号。优先读取文档，未填写或未读到当天内容时，检查本人发送、提及我的消息和日程。")
-                    Link("查看飞书安装与授权说明 ↗", destination: URL(string: "https://github.com/larksuite/cli/blob/main/README.zh.md")!)
-                }
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -194,7 +191,6 @@ struct JournalSourceProbe {
                 fallback = "文档读取失败。"
             }
         }
-        guard FeishuAccountChatClient.findExecutable() != nil else { throw FeishuFailure.accountToolMissing }
         let source = try await FeishuDailySource.read(day: day)
         let schedules = source.rows.filter(\.isSchedule).count
         return Self(true, fallback + "昨天可读 \(source.rows.count - schedules) 条消息、\(schedules) 项日程。")

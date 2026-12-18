@@ -11,12 +11,16 @@ if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
 sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sed '/^@main$/d' Sources/macOS/SuishouMacApp.swift > "$work/SuishouMacApp.swift"
-for f in Tests/{JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalDigestFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
+for f in Tests/{FeishuHTTP,FeishuConnectionFlow,FeishuNativeDaily,FeishuNativeDocument,JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalDigestFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
     sed 's/^@main[[:space:]]*//' "$f" > "$work/Test${f:t}"
 done
 cat > "$work/Run.swift" <<'SWIFT'
 @main @MainActor enum DiaryFixtures {
     static func main() async throws {
+        try await FeishuHTTPTests.run()
+        try await FeishuConnectionTests.run()
+        try await FeishuNativeDailyTests.run()
+        try await FeishuNativeDocumentTests.run()
         try JournalDocumentFlowTest.main()
         try await FeishuEventPlanTest.main()
         try await JournalIdentityFlowTest.main()

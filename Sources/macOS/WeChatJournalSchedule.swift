@@ -188,6 +188,24 @@ final class WeChatJournalSchedule: ObservableObject {
         startWorkerIfNeeded()
     }
 
+    /// Called only after both app creation and user consent succeed. In
+    /// particular, a migration must not reset the schedule's day cursor.
+    func includeFeishu() {
+        guard sources != .local else { return }
+        if !enabled {
+            setSources(.feishu)
+            setEnabled(true)
+        } else if sources == .wechat {
+            setSources(.both)
+        }
+    }
+
+    func excludeFeishu() {
+        guard enabled && sources.usesFeishu else { return }
+        if sources == .both { setSources(.wechat) }
+        else { setEnabled(false) }
+    }
+
     func setEnabled(_ value: Bool) {
         guard value != enabled else { return }
         enabled = value

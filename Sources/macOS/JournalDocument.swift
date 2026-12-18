@@ -636,6 +636,9 @@ extension FeishuAccountChatClient {
               ["docx", "wiki"].contains(document.pathComponents[1]) else {
             throw IdeaSortFailure("请输入飞书云文档链接。")
         }
+        if let api = try await FeishuConnection.shared.authorizedAPI() {
+            return try await FeishuNativeDocument(api: api).markdown(at: document)
+        }
         guard let executable = findExecutable() else { throw FeishuFailure.accountToolMissing }
         let output: Data
         do {

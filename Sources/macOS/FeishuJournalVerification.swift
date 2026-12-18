@@ -39,6 +39,16 @@ enum FeishuJournalVerification {
     }
 
     static func check(_ input: [JournalItem], day: String) async throws -> Check {
+        try await check(input, day: day) {
+            guard WorkspaceConfiguration.current.localJournalSourcesEnabled else {
+                throw IdeaSortFailure("当前日记仅使用本机随手记内容。")
+            }
+            return try await FeishuConnection.shared.authorizedAPI()
+        }
+    }
+
+    static func check(_ input: [JournalItem], day: String,
+                      authorizedAPI: () async throws -> FeishuAPI?) async throws -> Check {
         guard let date = JournalInput.date(from: day) else { throw IdeaSortFailure("日记日期无效。") }
         var items = input
         // An explicit diary clock or period belongs to the authored event.
@@ -52,17 +62,30 @@ enum FeishuJournalVerification {
         }
         let all = Set(anchors.flatMap { $0 })
         guard !all.isEmpty else { return Check(items: items) }
-        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机随手记内容。") }
-        guard let executable = FeishuAccountChatClient.findExecutable() else { throw FeishuFailure.accountToolMissing }
-        let client = FeishuAccountChatClient(executable: executable)
-        let ownID = try await currentUserID(executable: executable)
         let start = Int(date.timeIntervalSince1970)
+        let ownID: String?
+        let readPage: (String, Int, Int, String?) async throws -> FeishuChatClient.Page
+        let readMeetings: ([String]) async throws -> [String: Candidate]
+        // Choose one identity for the whole verification. A failed authorization
+        // or read must never switch to an unrelated account on the machine.
+        if let api = try await authorizedAPI() {
+            let reader = FeishuNativeDocument(api: api)
+            ownID = api.openID
+            readPage = reader.page
+            readMeetings = { try await reader.meetings($0, dayStart: start) }
+        } else {
+            guard let executable = FeishuAccountChatClient.findExecutable() else { throw FeishuFailure.accountToolMissing }
+            let client = FeishuAccountChatClient(executable: executable)
+            ownID = try await currentUserID(executable: executable)
+            readPage = { try await client.page(chatID: $0, start: $1, end: $2, pageToken: $3) }
+            readMeetings = { try await meetings($0, day: day, executable: executable) }
+        }
         var found: [Anchor: Candidate] = [:]
         var retry = false
         for (chat, links) in Dictionary(grouping: all.filter { $0.chatID != nil }, by: { $0.chatID! }) {
             do {
                 let messages = try await messages(in: chat, dayStart: start, positions: Set(links.compactMap(\.position)),
-                                                  ownID: ownID, client: client)
+                                                  ownID: ownID, readPage: readPage)
                 for anchor in links {
                     if let position = anchor.position, let message = messages[position] { found[anchor] = message }
                 }
@@ -72,7 +95,7 @@ enum FeishuJournalVerification {
         let meetingIDs = all.compactMap(\.meetingID).sorted()
         if !meetingIDs.isEmpty {
             do {
-                let meetings = try await meetings(meetingIDs, day: day, executable: executable)
+                let meetings = try await readMeetings(meetingIDs)
                 for anchor in all {
                     if let id = anchor.meetingID, let meeting = meetings[id] { found[anchor] = meeting }
                 }
@@ -140,7 +163,7 @@ enum FeishuJournalVerification {
     }
 
     private static func messages(in chat: String, dayStart: Int, positions: Set<String>, ownID: String?,
-                                 client: FeishuAccountChatClient) async throws
+                                 readPage: (String, Int, Int, String?) async throws -> FeishuChatClient.Page) async throws
         -> [String: Candidate] {
         let formatter = DateFormatter()
         formatter.locale = Locale(identifier: "en_US_POSIX")
@@ -148,8 +171,10 @@ enum FeishuJournalVerification {
         formatter.dateFormat = "HH:mm"
         var result: [String: Candidate] = [:]
         var token: String?
+        var seen = Set<String>()
         repeat {
-            let page = try await client.page(chatID: chat, start: dayStart, end: dayStart + 86_400, pageToken: token)
+            try Task.checkCancellation()
+            let page = try await readPage(chat, dayStart, dayStart + 86_400, token)
             for message in page.items ?? [] {
                 guard let position = message.messagePosition, positions.contains(position),
                       let draft = message.draft, !draft.text.isEmpty else { continue }
@@ -158,8 +183,10 @@ enum FeishuJournalVerification {
                 result[position] = Candidate(time: formatter.string(from: draft.createdAt), source: message.chatDefaultName ?? "飞书会话",
                                              text: String(draft.text.prefix(1000)), speaker: speaker)
             }
-            let next = page.hasMore == true ? page.pageToken : nil
-            guard next != token, result.count < positions.count else { break }
+            guard page.hasMore == true, result.count < positions.count else { break }
+            guard let next = page.pageToken, !next.isEmpty, seen.insert(next).inserted else {
+                throw FeishuFailure.invalidResponse
+            }
             token = next
         } while token != nil
         return result
