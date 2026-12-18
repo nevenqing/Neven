@@ -206,6 +206,22 @@ final class WeChatJournalSchedule: ObservableObject {
         else { setEnabled(false) }
     }
 
+    func includeWeChat() {
+        guard sources != .local else { return }
+        if !enabled {
+            setSources(.wechat)
+            setEnabled(true)
+        } else if sources == .feishu {
+            setSources(.both)
+        }
+    }
+
+    func excludeWeChat() {
+        guard enabled && sources.usesWeChat else { return }
+        if sources == .both { setSources(.feishu) }
+        else { setEnabled(false) }
+    }
+
     func setEnabled(_ value: Bool) {
         guard value != enabled else { return }
         enabled = value

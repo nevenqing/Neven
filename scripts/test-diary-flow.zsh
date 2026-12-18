@@ -11,7 +11,7 @@ if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
 sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sed '/^@main$/d' Sources/macOS/SuishouMacApp.swift > "$work/SuishouMacApp.swift"
-for f in Tests/{FeishuHTTP,FeishuConnectionFlow,FeishuNativeDaily,FeishuNativeDocument,JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalDigestFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
+for f in Tests/{WeChatSubscriptionFlow,FeishuHTTP,FeishuConnectionFlow,FeishuNativeDaily,FeishuNativeDocument,JournalDocumentFlow,FeishuEventPlan,JournalIdentityFlow,JournalEventFlow,JournalDigestFlow,JournalPortableFlow,JournalDailyLaunch,JournalPublishedSnapshot,JournalPipelineFlow,JournalLocalTimeline,WeChatDailyExport}.swift; do
     sed 's/^@main[[:space:]]*//' "$f" > "$work/Test${f:t}"
 done
 cat > "$work/Run.swift" <<'SWIFT'
@@ -29,6 +29,7 @@ cat > "$work/Run.swift" <<'SWIFT'
         try WeChatDailyExportTest.main()
         try JournalPublishedSnapshotTests.main()
         #if !NEVEN_STANDALONE
+        try await WeChatSubscriptionFlowTests.run()
         try await JournalPortableFlowTest.main()
         #endif
         try await JournalPipelineFlowTest.main()
@@ -40,4 +41,8 @@ SWIFT
 xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 3 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \
     Sources/Shared/*.swift Sources/ContextFlow/*.swift "${sources[@]}" "$work"/*.swift -o "$work/check"
-"$work/check"
+if [[ "${1:-}" = --synthetic-root ]]; then
+    "$work/check" --synthetic-root "${2:?Provide the temporary synthetic export directory}"
+else
+    "$work/check"
+fi

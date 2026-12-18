@@ -201,7 +201,10 @@ struct WorkspaceSettings: View {
         else if diaryAccount.mode == .native { state = "已连接" }
         else if diaryAccount.mode == .disconnected { state = "未连接" }
         else { state = "待检查" }
-        return "微信\(result(wechatCheck)) · 飞书\(state)"
+        var wechat = result(wechatCheck)
+        if wechatCheck == nil && WeChatSubscription.hasBinding(in: .standard) { wechat = "已连接" }
+        if WeChatSubscription.disconnected(in: .standard) { wechat = "未连接" }
+        return "微信\(wechat) · 飞书\(state)"
     }
 
     private var scheduleDetail: String {

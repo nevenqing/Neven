@@ -6,6 +6,9 @@ struct JournalConnectionSettings: View {
     @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
     @AppStorage(WeChatJournalSchedule.documentKey) private var feishuDocument = ""
     @ObservedObject private var flight = FeishuConnection.shared
+    @State private var showingExportSetup = false
+    @State private var confirmingStop = false
+    @State private var subscribed = false
     @State private var hasFolder = false
     @State private var sourceLabel = ""
     @State private var sourceRevision = 0
@@ -43,34 +46,61 @@ struct JournalConnectionSettings: View {
                 LabeledContent("当前来源", value: sourceLabel)
                     .accessibilityIdentifier("activeWeChatJournalSource")
                 HStack {
-                    Button(hasFolder ? "更换导出文件夹…" : "选择导出文件夹…") {
-                        if WeChatJournalSource.chooseFolder() { folderChanged() }
-                    }
-                    .accessibilityIdentifier("chooseWeChatJournalExport")
-                    if hasFolder {
-                        Button("移除") {
-                            WeChatJournalSource.clearFolder()
-                            folderChanged()
-                        }.help("仅取消使用此导出文件夹，保留原文件")
+                    Button(subscribed ? "重新连接按日导出…" : "连接按日导出…") { showingExportSetup = true }
+                        .accessibilityIdentifier("connectDailyWeChatExport")
+                    if subscribed {
+                        Button("断开…") { confirmingStop = true }
                     }
                 }
-                DisclosureGroup("其他数据库") {
-                    if let name = database.sourceName {
-                        Text(name).lineLimit(2).truncationMode(.middle)
+                .sheet(isPresented: $showingExportSetup) {
+                    WeChatExportSetup {
+                        refresh()
+                        onCheck(.wechat, true)
                     }
-                    HStack {
-                        Button(database.sourceName == nil ? "选择数据库…" : "更换数据库…") {
-                            if database.chooseSource() { sourceChanged() }
-                        }
-                        .accessibilityIdentifier("chooseWeChatJournalDatabase")
-                        if database.sourceName != nil {
-                            Button("移除数据库") {
-                                if database.forgetSource() { sourceChanged() }
+                }
+                .confirmationDialog("停止读取这份导出？", isPresented: $confirmingStop, titleVisibility: .visible) {
+                    Button("断开微信日记", role: .destructive) {
+                        WeChatSubscription.clear(from: .standard)
+                        WeChatJournalSchedule.shared.excludeWeChat()
+                        sourceChanged()
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("停止自动读取微信，保留已生成的日记、原文件和飞书计划。")
+                }
+                if !subscribed {
+                    DisclosureGroup("其他来源") {
+                        HStack {
+                            Button(hasFolder ? "更换导出文件夹…" : "选择其他格式…") {
+                                if WeChatJournalSource.chooseFolder() { folderChanged() }
+                            }
+                            .accessibilityIdentifier("chooseWeChatJournalExport")
+                            if hasFolder {
+                                Button("移除") {
+                                    WeChatJournalSource.clearFolder()
+                                    folderChanged()
+                                }.help("仅取消使用此导出文件夹，保留原文件")
                             }
                         }
-                    }
-                    if !database.status.isEmpty {
-                        Text(database.status).font(.caption).foregroundStyle(.secondary)
+                        DisclosureGroup("其他数据库") {
+                            if let name = database.sourceName {
+                                Text(name).lineLimit(2).truncationMode(.middle)
+                            }
+                            HStack {
+                                Button(database.sourceName == nil ? "选择数据库…" : "更换数据库…") {
+                                    if database.chooseSource() { sourceChanged() }
+                                }
+                                .accessibilityIdentifier("chooseWeChatJournalDatabase")
+                                if database.sourceName != nil {
+                                    Button("移除数据库") {
+                                        if database.forgetSource() { sourceChanged() }
+                                    }
+                                }
+                            }
+                            if !database.status.isEmpty {
+                                Text(database.status).font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
                     }
                 }
                 YesterdayCheck(source: "微信", read: JournalSourceProbe.wechat) { onCheck(.wechat, $0) }
@@ -78,7 +108,7 @@ struct JournalConnectionSettings: View {
             } header: {
                 Text("微信来源")
             } footer: {
-                Text("Neven 不接管微信或自动导出聊天。请持续更新本机快照或按日期存放的导出文件，也可选择已获授权的数据库。")
+                Text("已有按日导出时，只需授权一次。Neven 读取每天的新文件，微信记录仍需由来源工具持续更新。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
@@ -88,6 +118,7 @@ struct JournalConnectionSettings: View {
     }
 
     private func refresh() {
+        subscribed = WeChatSubscription.hasBinding(in: .standard)
         hasFolder = WeChatJournalSource.hasExportFolder
         sourceLabel = WeChatJournalSource.currentSourceLabel
         sourceRevision += 1

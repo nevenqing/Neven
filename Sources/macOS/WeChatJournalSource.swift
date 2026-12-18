@@ -41,6 +41,11 @@ enum WeChatJournalSource {
 
     static var currentSourceLabel: String {
         guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return "本机随手记" }
+        if WeChatSubscription.disconnected(in: .standard) { return "未连接" }
+        if WeChatSubscription.hasBinding(in: .standard) {
+            guard let saved = try? WeChatSubscription.load(from: .standard) else { return "请重新连接" }
+            return "按日导出 · " + saved.folderName
+        }
         if exportIsPreferred {
             guard let url = customFolderURL, FileManager.default.isReadableFile(atPath: url.path) else {
                 return "所选来源文件夹不可用"
@@ -62,7 +67,10 @@ enum WeChatJournalSource {
         return "自动查找本机聊天导出"
     }
 
-    static func preferSelectedDatabase() { UserDefaults.standard.removeObject(forKey: preferExportKey) }
+    static func preferSelectedDatabase() {
+        UserDefaults.standard.removeObject(forKey: preferExportKey)
+        WeChatSubscription.useOtherSelection(in: .standard)
+    }
     static var customFolderURL: URL? {
         guard let bookmark = UserDefaults.standard.data(forKey: bookmarkKey) else { return nil }
         var stale = false
@@ -83,6 +91,7 @@ enum WeChatJournalSource {
                                                     relativeTo: nil) else { return false }
         UserDefaults.standard.set(bookmark, forKey: bookmarkKey)
         UserDefaults.standard.set(true, forKey: preferExportKey)
+        WeChatSubscription.useOtherSelection(in: .standard)
         return true
     }
 
@@ -97,6 +106,8 @@ enum WeChatJournalSource {
         let live = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(NevenStorage.folder)/WeChatJournal/live", isDirectory: true)
         let worker = Task.detached(priority: .utility) {
+            if let saved = try WeChatSubscription.load(from: .standard) { return try saved.read(day: day) }
+            if WeChatSubscription.disconnected(in: .standard) { throw WeChatSubscription.Issue.disabled }
             if exportIsPreferred {
                 guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「微信来源」中重新选择。") }
                 return try readExport(day: day, folder: selected)
