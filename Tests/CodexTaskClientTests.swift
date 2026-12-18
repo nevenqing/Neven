@@ -112,6 +112,13 @@ private enum CodexTaskClientTests {
     static func main() async {
         do {
             let folder = URL(fileURLWithPath: CommandLine.arguments[1])
+            if CommandLine.arguments.contains("--print") {
+                let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+                guard input.contains("离线任务"), input.contains("记录.txt"), input.contains("示例附件.md"),
+                      !CommandLine.arguments.contains("--dangerously-skip-permissions") else { exit(3) }
+                print(#"{"type":"result","result":"已处理两个附件"}"#)
+                return
+            }
             try links(folder)
             try await isolation(Fixture(folder))
             #if !NEVEN_STANDALONE
@@ -250,6 +257,43 @@ private enum CodexTaskClientTests {
             }
         }
         print("PASS disconnect during validation or after delivery, preserve delayed acknowledgement without reopening")
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let tool = AIInstallations.Command(tool: Bundle.main.executableURL!)
+        let installations = AIInstallations(workBuddy: f.root, buddyCommand: tool, doubao: f.root)
+        let originalHistory = defaults.data(forKey: receiptsKey)
+        for mode in [AITaskTarget.doubaoWork, .workBuddyApp, .workBuddy] {
+            defaults.set(mode.rawValue, forKey: AITaskTarget.key)
+            restored.select(mode)
+            try check(restored.client == nil && restored.receipts.isEmpty, "hide all Codex destinations")
+            try check(!restored.drop(action, into: target, store: store, classifications: topics), "reject cross-service drop")
+            let fresh = restored.preview(task, classifications: topics)!
+            try check(fresh.prior == nil && fresh.existing == nil, "isolated history")
+            try check(!restored.drop(fresh, into: target, store: store, classifications: topics), "no thread in non-Codex route")
+            try check(restored.drop(fresh, store: store, classifications: topics), "new drop preview")
+            let stale = restored.request!
+            let before = opens
+            restored.select(nil)
+            restored.confirmExternal(stale, store: store, folder: nil, installations: installations, board: board)
+            try check(opens == before && restored.runs.isEmpty, "reject expired popup")
+            restored.select(mode)
+            restored.send(task, classifications: topics)
+            restored.confirmExternal(restored.request!, store: store, folder: f.root, installations: installations,
+                                     board: board, client: WorkBuddyClient(command: { tool }))
+            if mode.opensDraft {
+                try check(opens == before + 1 && files.allSatisfy { board.string(forType: .string)?.contains($0.path) == true },
+                          "copy attachment paths and launch exactly once")
+                try check(restored.runs.isEmpty, "draft does not create execution receipt")
+            } else {
+                for _ in 0..<100 where restored.runs[task.id]?.result == nil { try await Task.sleep(for: .milliseconds(25)) }
+                try check(restored.runs[task.id]?.result == "已处理两个附件", "CLI result")
+            }
+        }
+        defaults.removeObject(forKey: AITaskTarget.key)
+        restored.select(.codex)
+        try check(restored.preview(task, classifications: topics)?.prior == target, "restore Codex binding")
+        try check(defaults.data(forKey: receiptsKey) == originalHistory, "preserve Codex receipts")
+        print("PASS WorkBuddy execution, desktop drafts, attachments, stale routes, Codex restoration")
         #endif
     }
 

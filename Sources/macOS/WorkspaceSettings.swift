@@ -14,6 +14,7 @@ struct WorkspaceSettings: View {
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showHint = false
     @State private var setup = WorkspaceSetup(personal: WorkspaceConfiguration.current.allowsPersonalConnections)
+    @State private var detected = AIInstallations()
     @State private var login: CodexCLI.Login = .notInstalled
     @State private var wechatCheck: Bool?
     @State private var feishuCheck: Bool?
@@ -63,7 +64,8 @@ struct WorkspaceSettings: View {
 
     private func detectInstallation() {
         guard setup.personal else { return }
-        if (try? CodexCLI.executable()) == nil { login = .notInstalled }
+        detected = AIInstallations.scan()
+        if detected.codex == nil { login = .notInstalled }
         else if login == .notInstalled { login = .installed }
     }
 
@@ -72,7 +74,7 @@ struct WorkspaceSettings: View {
         case .home: home
         case .sync: CaptureSyncSettings(sync: sync)
         case .devices: devices
-        case .ai: WorkspaceConnectionSettings(login: $login)
+        case .ai: WorkspaceConnectionSettings(detected: $detected, login: $login)
         case .sources:
             JournalConnectionSettings { source, result in
                 if source.usesWeChat { wechatCheck = result }
@@ -162,12 +164,9 @@ struct WorkspaceSettings: View {
 
     private var aiDetail: String {
         guard setup.personal else { return "通用复制" }
-        switch login {
-        case .notInstalled: return "通用复制 · 未找到 Codex"
-        case .installed: return "已检测到 Codex"
-        case .signedIn: return "Codex 已登录"
-        case .notConfirmed: return "请检查 Codex 登录"
-        }
+        let count = [detected.codex != nil, detected.workBuddy != nil || detected.buddyCommand != nil,
+                     detected.doubao != nil].filter { $0 }.count
+        return count == 0 ? "通用复制" : "已检测到 \(count) 个工具"
     }
 
     private var sourcesDetail: String {
@@ -221,8 +220,8 @@ struct WorkspaceSettings: View {
             } footer: {
                 if setup.personal {
                     Text(WeChatSubscription.usesLocalText
-                         ? "按 Mac 时间运行。微信在本机摘录，已连接的飞书仍由 Codex 整理。"
-                         : "按 Mac 时间运行。开启后，所选来源的相关内容会交给 Codex 整理。工作区 AI 开关不影响日记。")
+                         ? "按 Mac 时间运行。微信在本机摘录，已连接的飞书仍由 \(AIContentService.journalName) 整理。"
+                         : "按 Mac 时间运行。开启后，所选来源的相关内容会交给 \(AIContentService.journalName) 整理。工作区 AI 开关不影响日记。")
                 } else {
                     Text("在本机整理完成的任务、笔记和收藏，无需外部账号。")
                 }
@@ -234,7 +233,7 @@ struct WorkspaceSettings: View {
                 } header: {
                     Text("开启前检查")
                 } footer: {
-                    Text("微信可使用本机摘录，无需登录 Codex。检查昨天的资料只能确认当日可读，来源仍需每天更新。")
+                    Text("微信可使用本机摘录，无需连接 AI。检查昨天的资料只能确认当日可读，来源仍需每天更新。")
                 }
             }
         }.formStyle(.grouped)

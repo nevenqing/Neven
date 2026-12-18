@@ -59,7 +59,7 @@ struct JournalScheduleSettings: View {
                         .accessibilityIdentifier("journalDailySources")
                     }
                     if !schedule.enabled || sources != schedule.sources {
-                        let provider = WorkspaceIntelligence.provider?.name ?? "AI"
+                        let provider = AIContentService.journalName
                         Text(sources.usesWeChat && WeChatSubscription.usesLocalText
                              ? (sources.usesFeishu ? "微信在本机摘录，飞书资料交给 \(provider) 整理。" : "微信在本机摘录，按原有设置同步日记。")
                              : "生成时会将所选来源的相关消息、日程或文档片段交给 \(provider) 整理。")

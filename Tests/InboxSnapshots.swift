@@ -1135,7 +1135,24 @@ enum InboxSnapshots {
         print("PASS action icon bounds, template reuse and centered plus at four sizes")
     }
 
+    static func aiConnectionPreview() async throws {
+        let detected = AIInstallations(codex: temp, workBuddy: temp, buddyCommand: .init(tool: temp), doubao: temp)
+        let view = WorkspaceConnectionSettings(detected: .constant(detected), login: .constant(.installed))
+            .frame(width: 534, height: 462)
+        let host = NSHostingView(rootView: view)
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(.init(x: -15000, y: -15000))
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(250))
+        try writeSnapshot(host, name: "ai-connections")
+    }
+
     static func snapshot() async throws {
+        try await aiConnectionPreview()
         checkSettingsIcons()
         checkActionIcons()
         checkAIEyes()

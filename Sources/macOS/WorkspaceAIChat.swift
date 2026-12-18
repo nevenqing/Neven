@@ -4,6 +4,7 @@ import SwiftUI
 final class WorkspaceAIChat: ObservableObject {
     struct Message: Identifiable {
         let id = UUID()
+        let service: AIContentService?
         let question: String
         let answer: String
         let coverage: String
@@ -121,7 +122,8 @@ final class WorkspaceAIChat: ObservableObject {
         default: destinations = topics.map(\.display)
         }
         let availableIDs = Set(snapshot.keys)
-        let history = messages.filter { $0.availableIDs.isSubset(of: availableIDs) }.suffix(4).flatMap { message in
+        let service = AIContentService.selected()
+        let history = messages.filter { $0.service == service && $0.availableIDs.isSubset(of: availableIDs) }.suffix(4).flatMap { message in
             let references = message.references.prefix(30).map { $0.id.uuidString + " " + $0.title }
             return [message.question, String(message.answer.prefix(2200))] + references
         }
@@ -136,8 +138,10 @@ final class WorkspaceAIChat: ObservableObject {
         job = Task {
             defer { progress = nil; pendingQuestion = nil; job = nil }
             do {
-                let result = try await WorkspaceAI.answer(request, history: history, scope: scope, scopeTitle: scopeTitle, items: items,
-                                                          destinations: destinations) { self.progress = $0 }
+                let result = try await WorkspaceIntelligence.$pinned.withValue(service) {
+                    try await WorkspaceAI.answer(request, history: history, scope: scope, scopeTitle: scopeTitle, items: items,
+                                                 destinations: destinations) { self.progress = $0 }
+                }
                 try Task.checkCancellation()
                 let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
                 let deletes = Set(result.reply.changes.filter { $0.action == .delete }.map { $0.id.lowercased() })
@@ -156,7 +160,7 @@ final class WorkspaceAIChat: ObservableObject {
                 var referenced: Set<UUID> = []
                 let ids = result.reply.references + proposals.compactMap { $0.record?.id }
                 let references = ids.filter { referenced.insert($0).inserted }.compactMap { lookup[$0] }
-                messages.append(.init(question: request, answer: result.reply.answer, coverage: scopeTitle + " · " + counts,
+                messages.append(.init(service: service, question: request, answer: result.reply.answer, coverage: scopeTitle + " · " + counts,
                                       references: references, availableIDs: availableIDs))
                 successID = messages.last?.id.uuidString
             } catch is CancellationError {
@@ -189,10 +193,11 @@ final class WorkspaceAIChat: ObservableObject {
             return
         }
         progress = "正在比较这个分区的分类…"
+        let service = AIContentService.selected()
         job = Task {
             defer { progress = nil; job = nil }
             do {
-                let similar = try await plan.similarMerges()
+                let similar = try await WorkspaceIntelligence.$pinned.withValue(service) { try await plan.similarMerges() }
                 try Task.checkCancellation()
                 cleanupPlan?.merges.append(contentsOf: similar)
                 successID = UUID().uuidString

@@ -6,7 +6,11 @@ struct CodexDropLabel: Equatable {
     let detail: String
 
     init(_ request: CodexTaskRequest) {
-        if let receipt = request.revealReceipt {
+        if request.target != .codex {
+            title = request.target.action
+            release = "松手预览"
+            detail = request.target.opensDraft ? "确认后复制并打开" : "确认后开始执行"
+        } else if let receipt = request.revealReceipt {
             title = "查看 Codex 对话"
             release = "松手查看对话"
             detail = receipt.destination.title

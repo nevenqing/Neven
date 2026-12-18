@@ -47,7 +47,7 @@ enum WeChatJournalSource {
         if WeChatSubscription.disconnected(in: .standard) { return "未连接" }
         if WeChatSubscription.hasBinding(in: .standard) {
             guard let saved = try? WeChatSubscription.load(from: .standard) else { return "请重新连接" }
-            return saved.sourceName + (saved.localOnly ? " · 本机摘录" : " · Codex")
+            return saved.sourceName + (saved.localOnly ? " · 本机摘录" : " · " + AIContentService.journalName)
         }
         if exportIsPreferred {
             guard let url = customFolderURL, FileManager.default.isReadableFile(atPath: url.path) else {

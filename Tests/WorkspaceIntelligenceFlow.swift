@@ -30,6 +30,16 @@ enum WorkspaceIntelligenceFlow {
             FileHandle.standardError.write(Data("Logged in using ChatGPT".utf8))
             return
         }
+        if args.contains("--print") {
+            precondition(args.contains("--strict-mcp-config") && args.contains("--no-session-persistence"))
+            precondition(args[args.firstIndex(of: "--tools")! + 1].isEmpty)
+            precondition(args[args.firstIndex(of: "--json-schema")! + 1] == "{}")
+            precondition(!args.joined().contains("私有合成记录"))
+            let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
+            precondition(input.contains("私有合成记录"))
+            print(#"{"type":"result","structured_output":{"ok":true}}"#)
+            return
+        }
         if args.count > 1 {
             precondition(args[1...3] == ["-a", "never", "exec"])
             func value(_ option: String) -> String { args[args.firstIndex(of: option)! + 1] }
@@ -47,6 +57,7 @@ enum WorkspaceIntelligenceFlow {
         defer { defaults.removePersistentDomain(forName: id) }
         let config = WorkspaceConfiguration.current
         try await verifySetup(config)
+        try await verifyRoutes(defaults)
         let analysis = WorkspaceConfiguration.analysisKey
         let delivery = WorkspaceConfiguration.taskConnectionKey
         #if NEVEN_STANDALONE
@@ -98,6 +109,52 @@ enum WorkspaceIntelligenceFlow {
             } catch WorkspaceIntelligenceError.unavailable {}
         }
         print("PASS scoped AI provider, batched requests, no implicit fallback, independent permissions and cancellation")
+    }
+
+    static func verifyRoutes(_ defaults: UserDefaults) async throws {
+        let fm = FileManager.default
+        let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: root, withIntermediateDirectories: false)
+        defer { try? fm.removeItem(at: root) }
+        let binary = Bundle.main.executableURL!
+        for name in ["codex", "codebuddy"] {
+            try fm.createSymbolicLink(at: root.appendingPathComponent(name), withDestinationURL: binary)
+        }
+        let tools = AIInstallations.scan(home: root, applications: [root], bins: [root])
+        #if NEVEN_STANDALONE
+        precondition(tools == AIInstallations() && AIContentService.selected(in: defaults) == nil)
+        precondition(AITaskTarget.selected(in: defaults) == nil)
+        #else
+        precondition(tools.supports(.codex) && tools.supports(.workBuddy))
+        precondition(!tools.supportsTask(.doubaoWork) && !tools.supportsTask(.workBuddyApp))
+        precondition(AITaskTarget.selected(in: defaults) == .codex && AIContentService.selected(in: defaults) == .codex)
+        defaults.set(AIContentService.workBuddy.rawValue, forKey: AIContentService.key)
+        precondition(AIContentService.selected(in: defaults) == .workBuddy && AITaskTarget.selected(in: defaults) == .codex)
+        precondition(AIContentService.selected(journal: true, in: defaults) == .codex)
+        defaults.set(AITaskTarget.doubaoWork.rawValue, forKey: AITaskTarget.key)
+        precondition(AITaskTarget.selected(in: defaults) == .doubaoWork && AIContentService.selected(in: defaults) == .workBuddy)
+        defaults.set("missing", forKey: AIContentService.key)
+        precondition(AIContentService.selected(in: defaults) == nil)
+        defaults.set(false, forKey: WorkspaceConfiguration.taskConnectionKey)
+        precondition(AITaskTarget.selected(in: defaults) == nil)
+        for key in [AIContentService.key, AITaskTarget.key, WorkspaceConfiguration.taskConnectionKey] {
+            defaults.removeObject(forKey: key)
+        }
+        let service = WorkBuddyClient(command: { tools.buddyCommand })
+        let data = try await service.analyze(.init(purpose: .workspaceAnswer, prompt: "私有合成记录", schema: "{}"))
+        let decoded = try JSONDecoder().decode([String: Bool].self, from: data)
+        precondition(decoded["ok"] == true)
+        for payload in [#"{"is_error":true,"result":"{}"}"#, #"{"result":"not json"}"#,
+                        #"{"permission_denials":["file"],"result":"{}"}"#] {
+            do {
+                _ = try WorkBuddyClient.structured(Data(payload.utf8))
+                preconditionFailure("Never interpret a failure as success")
+            } catch is WorkBuddyClient.Failure {}
+        }
+        let installed = AIInstallations.scan()
+        print("Local inventory (no launch): Codex=\(installed.supports(.codex)), WorkBuddy=\(installed.supportsTask(.workBuddyApp)), WorkBuddy CLI=\(installed.supports(.workBuddy)), DoubaoWork=\(installed.supportsTask(.doubaoWork))")
+        print("PASS independently persisted routes, journal consent, WorkBuddy stdin and structured responses")
+        #endif
     }
 
     static func verifySetup(_ config: WorkspaceConfiguration) async throws {

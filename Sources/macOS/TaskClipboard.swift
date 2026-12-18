@@ -19,6 +19,11 @@ enum TaskClipboard {
     @MainActor
     static func write(_ record: Capture, to board: NSPasteboard) -> Bool {
         guard let text = text(for: record) else { return false }
+        return writeText(text, to: board)
+    }
+
+    @MainActor
+    static func writeText(_ text: String, to board: NSPasteboard) -> Bool {
         let item = NSPasteboardItem()
         // ClipboardStore skips transient entries even when clipboard history is enabled.
         guard item.setString(text, forType: .string),

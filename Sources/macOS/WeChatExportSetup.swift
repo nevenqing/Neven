@@ -56,7 +56,7 @@ struct WeChatExportSetup: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("确认并开启") { enable() }.buttonStyle(.borderedProminent)
-                    .disabled(ready == nil || (!localOnly && login != .signedIn) || failure != nil)
+                    .disabled(ready == nil || (!localOnly && !serviceAvailable) || failure != nil)
                     .accessibilityIdentifier("approveWeChatExport")
             }
         }
@@ -69,9 +69,20 @@ struct WeChatExportSetup: View {
         .task(id: attempt) { await preview() }
         .task(id: localOnly) {
             guard !localOnly else { login = nil; return }
-            let status = await CodexCLI.checkLogin()
+            let status = await checkService()
             if !Task.isCancelled { login = status }
         }
+    }
+
+    private var usesCodex: Bool { AIContentService.selected(journal: true) == .codex }
+    private var serviceAvailable: Bool {
+        usesCodex ? login == .signedIn : login == .installed
+    }
+    private func checkService() async -> CodexCLI.Login {
+        if usesCodex { return await CodexCLI.checkLogin() }
+        guard let service = AIContentService.selected(journal: true),
+              AIInstallations.scan().supports(service) else { return .notInstalled }
+        return .installed
     }
 
     private var source: some View {
@@ -135,25 +146,25 @@ struct WeChatExportSetup: View {
             Spacer()
             Picker("微信整理方式", selection: $localOnly) {
                 Text("本机摘录").tag(true)
-                Text("Codex 整理").tag(false)
+                Text("\(AIContentService.journalName) 整理").tag(false)
             }
             .labelsHidden().pickerStyle(.segmented).fixedSize()
         }
-        if !localOnly && login != .signedIn {
+        if !localOnly && !serviceAvailable {
             HStack {
-                Text(login == nil ? "正在核对 Codex 登录…" : "未确认 Codex 登录。可改用本机摘录，或登录后重试。")
+                Text(login == nil ? "正在检查整理服务…" : "请检查 \(AIContentService.journalName) 的安装与登录，或改用本机摘录。")
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 if login != nil {
                     Button("重试") {
                         login = nil
-                        Task { login = await CodexCLI.checkLogin() }
+                        Task { login = await checkService() }
                     }
                 }
             }
         }
         VStack(alignment: .leading, spacing: 4) {
             Text(localOnly ? "在本机摘录微信文字，不交给 AI。日记仍按原设置同步。" :
-                    "生成日记时会将相关微信消息交给 Codex 整理。")
+                    "生成日记时会将相关微信消息交给 \(AIContentService.journalName) 整理。")
             Text("只读取已发布的数据。来源未更新时会等待补读，不会把旧快照当成新的一天。")
             if schedule.enabled && schedule.sources.usesFeishu {
                 Text("原有飞书来源和生成时间保持不变。")
@@ -207,7 +218,7 @@ struct WeChatExportSetup: View {
     }
 
     private func enable() {
-        guard let ready, localOnly || login == .signedIn, checkedDay == Self.yesterday else { retry(); return }
+        guard let ready, localOnly || serviceAvailable, checkedDay == Self.yesterday else { retry(); return }
         do {
             try schedule.connectWeChat(ready.processing(onDevice: localOnly), time: clock)
             connected()

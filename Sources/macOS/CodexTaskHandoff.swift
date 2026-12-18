@@ -12,6 +12,7 @@ struct CodexTaskRequest: Identifiable {
     let categoryName: String
     let prior: CodexDestination?
     let existing: CodexTaskReceipt?
+    var target: AITaskTarget = .codex
     var needsReconfirmation = false
     var isDrop = false
     var droppedDestination: CodexDestination?
@@ -90,8 +91,11 @@ final class CodexTaskHandoff: ObservableObject {
     private let receiptsKey = "tasks.codex.receipts.v1"
     private let defaults: UserDefaults
     private let preferredClient: CodexTaskExecutor?
-    var isEnabled: Bool { client != nil }
-    var receipts: [UUID: CodexTaskReceipt] { isEnabled ? history : [:] }
+    @Published private(set) var target: AITaskTarget?
+    @Published private(set) var runs: [UUID: BuddyRun] = [:]
+    private var jobs: [UUID: Task<Void, Never>] = [:]
+    var isEnabled: Bool { target != nil }
+    var receipts: [UUID: CodexTaskReceipt] { client != nil ? history : [:] }
     private let openURL: (URL) -> Bool
     private var inFlight: Set<UUID> = []
     private var submissions: [UUID: Task<CodexTaskReceipt, Error>] = [:]
@@ -101,12 +105,19 @@ final class CodexTaskHandoff: ObservableObject {
         self.defaults = defaults
         preferredClient = client
         self.openURL = openURL
-        setEnabled(client != nil)
+        let selected = AITaskTarget.selected(in: defaults)
+        select(selected == .codex && client == nil ? nil : selected)
     }
 
     func setEnabled(_ enabled: Bool) {
-        let connect = enabled && WorkspaceConfiguration.current.allowsPersonalConnections
-        guard connect != isEnabled else { return }
+        select(enabled ? .codex : nil)
+    }
+
+    func select(_ selection: AITaskTarget?) {
+        let next = WorkspaceConfiguration.current.allowsPersonalConnections ? selection : nil
+        guard next != target else { return }
+        target = next
+        let connect = next == .codex
         connectionID = UUID()
         request = nil
         errorMessage = nil
@@ -130,17 +141,18 @@ final class CodexTaskHandoff: ObservableObject {
     }
 
     func preview(_ record: Capture, classifications: InboxClassificationStore) -> CodexTaskRequest? {
-        guard isEnabled, record.category == .task, !record.completed, record.archivedTaskStatus == nil,
+        guard let target, record.category == .task, !record.completed, record.archivedTaskStatus == nil,
               request == nil, !inFlight.contains(record.id) else { return nil }
         let topic = topic(of: record, in: classifications)
         let name = topic.map { classifications.title(in: .task, selection: $0) } ?? "未分类"
         return CodexTaskRequest(connectionID: connectionID, record: record, topic: topic, categoryName: name,
-                                prior: topic.flatMap { destinations[$0] }, existing: receipts[record.id])
+                                prior: target == .codex ? topic.flatMap { destinations[$0] } : nil,
+                                existing: receipts[record.id], target: target)
     }
 
     func send(_ record: Capture, classifications: InboxClassificationStore, configure: Bool = false) {
         guard let action = preview(record, classifications: classifications) else { return }
-        if configure { request = action } else { route(action) }
+        if configure || action.target != .codex { request = action } else { route(action) }
     }
 
     /// A drop may arrive after an editor flush, a sync or another submission.
@@ -155,7 +167,10 @@ final class CodexTaskHandoff: ObservableObject {
         action.droppedDestination = destination
         action.needsReconfirmation = fresh != expected.record || action.topic != expected.topic ||
             action.prior != expected.prior || action.existing != expected.existing
-        if let existing = action.revealReceipt {
+        if action.target != .codex {
+            guard destination == nil else { return false }
+            request = action
+        } else if let existing = action.revealReceipt {
             reveal(existing)
         } else if let destination, !action.needsReconfirmation {
             // The user picked this particular thread for this task only. Submit
@@ -183,7 +198,7 @@ final class CodexTaskHandoff: ObservableObject {
 
     func confirm(_ action: CodexTaskRequest, store: CaptureStore, classifications: InboxClassificationStore,
                  destination: CodexDestination, files: Set<Int>, remember: Bool) {
-        guard isEnabled, request?.id == action.id else { return }
+        guard target == .codex, action.target == .codex, request?.id == action.id else { return }
         request = nil
         guard let fresh = store.records.first(where: { $0.id == action.record.id }), fresh == action.record,
               let current = preview(fresh, classifications: classifications),
@@ -203,10 +218,68 @@ final class CodexTaskHandoff: ObservableObject {
     }
 
     func reveal(_ receipt: CodexTaskReceipt) {
-        guard isEnabled else { return }
+        guard target == .codex else { return }
         guard let url = receipt.destination.threadURL, openURL(url) else {
             errorMessage = CodexTransferError.cannotOpen.localizedDescription
             return
+        }
+    }
+
+    struct BuddyRun {
+        let folder: URL
+        var result: String?
+        var failed = false
+    }
+
+    func stopBuddy(_ id: UUID) { jobs[id]?.cancel() }
+
+    func confirmExternal(_ action: CodexTaskRequest, store: CaptureStore, folder: URL?,
+                         installations: AIInstallations, board: NSPasteboard = .general,
+                         client: WorkBuddyClient = WorkBuddyClient()) {
+        guard action.target != .codex, target == action.target, request?.id == action.id,
+              action.connectionID == connectionID, AITaskTarget.selected(in: defaults) == action.target else { return }
+        request = nil
+        let id = action.record.id
+        guard let current = store.records.first(where: { $0.id == id }), current == action.record,
+              current.category == .task, !current.completed, current.archivedTaskStatus == nil, !inFlight.contains(id) else {
+            errorMessage = "任务有更新，请核对后再试。"
+            return
+        }
+        do {
+            var all = action
+            all.isDrop = true
+            let prompt = try all.prompt(including: [])
+            if action.target.opensDraft {
+                let app = action.target == .workBuddyApp ? installations.workBuddy : installations.doubao
+                guard let app else { errorMessage = "找不到\(action.target.name)，请重新检查安装。"; return }
+                guard TaskClipboard.writeText(prompt, to: board) else { errorMessage = "无法复制任务。"; return }
+                if !openURL(app) { errorMessage = "已复制任务，无法打开\(action.target.name)。请手动粘贴。" }
+                return
+            }
+            guard installations.buddyCommand != nil else { throw WorkBuddyClient.Failure.missing }
+            let directory: URL
+            if let folder {
+                directory = folder
+            } else {
+                directory = URL.applicationSupportDirectory.appendingPathComponent("SuishouInbox/WorkBuddy/\(id.uuidString)")
+                try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true,
+                                                        attributes: [.posixPermissions: 0o700])
+            }
+            inFlight.insert(id)
+            runs[id] = BuddyRun(folder: directory)
+            jobs[id] = Task {
+                defer { jobs[id] = nil; inFlight.remove(id) }
+                do {
+                    let result = try await client.execute(prompt, directory: directory)
+                    runs[id]?.result = result
+                } catch {
+                    runs[id]?.failed = true
+                    runs[id]?.result = error is CancellationError ? "已停止等待，请核对工作目录中的改动。" :
+                        (error as? WorkBuddyClient.Failure)?.localizedDescription ?? "无法运行 WorkBuddy，请检查所选工作目录和安装。"
+                }
+            }
+        } catch {
+            errorMessage = (error as? LocalizedError)?.errorDescription ?? "无法准备任务，请检查附件与工作目录。"
         }
     }
 
@@ -313,6 +386,9 @@ struct CodexTaskStatusLine: View {
     }
 
     var body: some View {
+        if let run = handoff.runs[record.id] {
+            BuddyTaskStatus(run: run) { handoff.stopBuddy(record.id) }
+        }
         if let receipt = handoff.receipts[record.id] {
             let value = style(receipt)
             let canRetry = receipt.phase == .failed && receipt.turnID == nil && retry != nil
@@ -381,7 +457,11 @@ private struct CodexTaskPresentation: ViewModifier {
                 Color.clear.frame(width: 42, height: 42)
                     .allowsHitTesting(false)
                     .popover(item: $handoff.request, attachmentAnchor: .rect(.bounds), arrowEdge: .bottom) { request in
-                        if let client = handoff.client {
+                        if request.target != .codex {
+                            ExternalTaskPreview(request: request) { folder in
+                                handoff.confirmExternal(request, store: store, folder: folder, installations: .scan())
+                            }
+                        } else if let client = handoff.client {
                             CodexDestinationSheet(request: request, client: client, forget: { handoff.forget(request) }) {
                                 handoff.confirm(request, store: store, classifications: classifications,
                                                 destination: $0, files: $1, remember: $2)
@@ -390,7 +470,7 @@ private struct CodexTaskPresentation: ViewModifier {
                     }
                     .padding(.trailing, 14).padding(.bottom, bottomInset)
             }
-            .alert("交给 Codex", isPresented: Binding(get: { handoff.errorMessage != nil },
+            .alert(handoff.target?.action ?? "任务执行", isPresented: Binding(get: { handoff.errorMessage != nil },
                                                   set: { if !$0 { handoff.errorMessage = nil } })) {
                 Button("好") { handoff.errorMessage = nil }
             } message: { Text(handoff.errorMessage ?? "") }

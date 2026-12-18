@@ -11,15 +11,8 @@ enum CodexCLI {
         #if NEVEN_STANDALONE
         throw Unavailable()
         #else
-        let manager = FileManager.default
-        let bundlePaths = ["/Applications", manager.homeDirectoryForCurrentUser.appendingPathComponent("Applications").path]
-        let candidates = bundlePaths.map {
-            $0 + "/ChatGPT.app/Contents/Resources/codex-cli/CodexCLI.app/Contents/MacOS/codex"
-        } + ["/opt/homebrew/bin/codex", "/usr/local/bin/codex"]
-        guard let path = candidates.first(where: { manager.isExecutableFile(atPath: $0) }) else {
-            throw Unavailable()
-        }
-        return URL(fileURLWithPath: path)
+        guard let url = AIInstallations.scan().codex else { throw Unavailable() }
+        return url
         #endif
     }
 }

@@ -83,9 +83,9 @@ struct FeishuConnectRow: View {
                 }
                 if usingPrevious { Text("连接成功前会沿用现有设置。") }
                 if !usingFeishu && !existing {
-                    Text("连接后每天 \(time) 自动整理昨天的飞书内容，相关文字将交给 Codex 生成日记。")
+                    Text("连接后每天 \(time) 自动整理昨天的飞书内容，相关文字将交给 \(AIContentService.journalName) 生成日记。")
                 } else {
-                    Text("授权可自动续期。开启自动日记时，相关文字会交给 Codex 整理。")
+                    Text("授权可自动续期。开启自动日记时，相关文字会交给 \(AIContentService.journalName) 整理。")
                 }
             }.foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
         }

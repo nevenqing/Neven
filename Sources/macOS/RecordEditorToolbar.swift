@@ -134,11 +134,13 @@ struct RecordEditorToolbar<Metadata: View>: View {
 
     private var moreMenu: some View {
         Menu {
-            if category == .task, let handOffTask {
-                NevenActionIcon.terminal.button("交给 Codex") { handOffTask(false) }
+            if category == .task, let handOffTask, let target = AITaskTarget.selected() {
+                NevenActionIcon.terminal.button(target.action) { handOffTask(false) }
                     .accessibilityIdentifier("recordEditorCodex")
-                NevenActionIcon.adjust.button("Codex 选项…") { handOffTask(true) }
-                    .accessibilityIdentifier("recordEditorCodexOptions")
+                if target == .codex {
+                    NevenActionIcon.adjust.button("Codex 选项…") { handOffTask(true) }
+                        .accessibilityIdentifier("recordEditorCodexOptions")
+                }
                 Divider()
             }
             if let originalInput {

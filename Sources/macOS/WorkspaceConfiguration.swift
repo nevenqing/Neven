@@ -47,7 +47,7 @@ struct WorkspaceConfiguration: Sendable {
     }
 
     var clipboardCaptureByDefault: Bool { allowsLegacyDefaults(.standard) }
-    var codexTasksEnabled: Bool { enabled(Self.taskConnectionKey) }
+    var codexTasksEnabled: Bool { AITaskTarget.selected() == .codex }
     var workspaceAnalysisEnabled: Bool { enabled(Self.analysisKey) }
 
     func enabled(_ key: String, defaults: UserDefaults = .standard) -> Bool {

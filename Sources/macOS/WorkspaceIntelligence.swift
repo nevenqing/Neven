@@ -46,6 +46,7 @@ enum WorkspaceIntelligenceError: LocalizedError {
 enum WorkspaceIntelligence {
     // Scoped injection follows child tasks (including batched queries). There
     // is no process-wide mutable override and no fallback to another service.
+    @TaskLocal static var pinned: AIContentService?
     @TaskLocal static var provider: (any WorkspaceContentProvider)? = WorkspaceProviders.content
 
     static func run<Response: Decodable>(

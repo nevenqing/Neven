@@ -4,11 +4,38 @@ enum WorkspaceProviders {
     #if NEVEN_STANDALONE
     static let content: (any WorkspaceContentProvider)? = nil
     #else
-    static let content: (any WorkspaceContentProvider)? = CodexContentProvider()
+    static let content: (any WorkspaceContentProvider)? = SelectedContentProvider()
     #endif
 }
 
 #if !NEVEN_STANDALONE
+/// Resolve at request time, including in an already-running window. A job that
+/// spans multiple batches is pinned to its original service and may only cancel.
+struct SelectedContentProvider: WorkspaceContentProvider {
+    var name: String { AIContentService.selected()?.rawValue ?? "未连接的服务" }
+
+    func response(for request: WorkspaceAnalysisRequest) async throws -> Data {
+        let journal = request.purpose.isJournal
+        guard let selected = AIContentService.selected(journal: journal),
+              journal || WorkspaceConfiguration.current.workspaceAnalysisEnabled else {
+            throw WorkspaceIntelligenceError.unavailable
+        }
+        if let pinned = WorkspaceIntelligence.pinned, selected != pinned { throw CancellationError() }
+        return try await Self.call(selected, request: request)
+    }
+
+    static func call(_ service: AIContentService, request: WorkspaceAnalysisRequest) async throws -> Data {
+        switch service {
+        case .codex: return try await CodexContentProvider().response(for: request)
+        case .workBuddy:
+            do { return try await WorkBuddyClient().analyze(request) }
+            catch is CancellationError { throw CancellationError() }
+            catch let e as WorkBuddyClient.Failure { throw WorkspaceIntelligenceError.service(e.localizedDescription) }
+            catch { throw WorkspaceIntelligenceError.failed }
+        }
+    }
+}
+
 /// Personal read-only adapter. Existing diary schedules retain their own
 /// authorization independently of interactive analysis and task delivery.
 struct CodexContentProvider: WorkspaceContentProvider {
@@ -19,7 +46,10 @@ struct CodexContentProvider: WorkspaceContentProvider {
         let config = WorkspaceConfiguration.current
         guard request.purpose.isJournal ? config.localJournalSourcesEnabled : config.workspaceAnalysisEnabled
         else { throw WorkspaceIntelligenceError.unavailable }
+        // Keep the personal model choices on existing installations. New accounts
+        // use the CLI default instead of requiring a particular model entitlement.
         let model = request.purpose == .journalFeishuSummary ? "gpt-6.2-astra" : "gpt-6.2-sol"
+        let modelFlags = config.allowsLegacyDefaults(.standard) ? ["--model", model] : []
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent("suishou-ai-" + UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false,
                                                 attributes: [.posixPermissions: 0o700])
@@ -50,7 +80,8 @@ struct CodexContentProvider: WorkspaceContentProvider {
             "--disable", "shell_tool", "--disable", "apps", "--disable", "plugins", "--disable", "in_app_browser", "--disable", "multi_agent",
             "--enable", "omit_skill_descriptions",
             "-c", "forced_login_method=\"chatgpt\"", "-c", "model_reasoning_effort=\"high\"",
-            "-c", "web_search=\"disabled\"", "--sandbox", "read-only", "--model", model,
+            "-c", "web_search=\"disabled\"", "--sandbox", "read-only"
+        ] + modelFlags + [
             "--output-schema", schemaFile.path, "-o", outputFile.path, "--json", "-"
         ]
         process.standardInput = input

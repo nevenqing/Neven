@@ -335,6 +335,12 @@ final class WeChatJournalSchedule: ObservableObject {
 
     @discardableResult
     func processNextDay() async -> Bool {
+        await WorkspaceIntelligence.$pinned.withValue(AIContentService.selected(journal: true)) {
+            await runScheduledDay()
+        }
+    }
+
+    private func runScheduledDay() async -> Bool {
         guard var state = progress, !processingDay, !store.isWorking, !Task.isCancelled else { return false }
         let current = now()
         let yesterday = lastDueDay(at: current)

@@ -293,6 +293,8 @@ struct InboxView: View {
     @StateObject private var listCache = InboxListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
     @StateObject private var codexTasks = CodexTaskHandoff()
+    @AppStorage(AITaskTarget.key) private var taskTarget = AITaskTarget.codex.rawValue
+    @AppStorage(AIContentService.key) private var contentService = AIContentService.codex.rawValue
     @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var taskConnection = true
     @AppStorage(WorkspaceConfiguration.analysisKey) private var workspaceAnalysis = true
 
@@ -753,13 +755,17 @@ struct InboxView: View {
     var body: some View {
         workspaceWithSelection
         .onChange(of: dockModule, initial: true) { _, value in onDockModuleChange?(value) }
-        .onChange(of: taskConnection) { _, enabled in
-            if !enabled, recordDrag?.request != nil {
+        .onChange(of: taskConnection ? taskTarget : "", initial: true) { _, value in
+            if recordDrag?.request != nil {
                 recordDrag?.lookup?.cancel()
                 recordDrag = nil
                 threadRows = [:]
             }
-            codexTasks.setEnabled(enabled)
+            codexTasks.select(AITaskTarget(rawValue: value))
+        }
+        .onChange(of: contentService) { _, _ in
+            aiChats.values.forEach { $0.cancel() }
+            showingAI = false
         }
         .onChange(of: workspaceAnalysis) { _, enabled in
             if !enabled {
@@ -1849,7 +1855,7 @@ struct InboxView: View {
                 if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
                     drag.offersAI = true
                 }
-                if drag.offersAI, let request = drag.request, request.revealReceipt == nil, !aiAnchor.isEmpty {
+                if drag.offersAI, let request = drag.request, request.target == .codex, request.revealReceipt == nil, !aiAnchor.isEmpty {
                     let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
                     // Begin the local metadata query on approach, not on every
                     // classification drag. Keep the same ordering until mouse-up.
@@ -1891,7 +1897,7 @@ struct InboxView: View {
             detailSession.flushRecord(id) { saved in
                 guard saved else { return }
                 if !codexTasks.drop(request, into: destination, store: store, classifications: classifications) {
-                    workspaceWarning = "任务状态已变化，未发送到 Codex。"
+                    workspaceWarning = "任务状态已变化，请重新拖动。"
                 }
             }
         case .topic(let topic):
@@ -2076,7 +2082,7 @@ struct InboxView: View {
                 .allowsHitTesting(showChat)
                 .accessibilityHidden(!showChat)
             }
-            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务交给 Codex" : insightHint,
+            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务" + (codexTasks.target?.action ?? "") : insightHint,
                                action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
                                followsPointer: !showChat && recordDrag == nil)
@@ -2903,13 +2909,14 @@ struct InboxView: View {
     }
 
     private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
-        guard codexTasks.isEnabled, record.canHandOffTask else { return nil }
+        guard let target = codexTasks.target, record.canHandOffTask else { return nil }
         // The menu can outlive the row. Read back the committed task after both
         // the title and the Markdown editor have saved, including remote edits.
         return { [id = record.id] configure in
             detailSession.flushRecord(id) { saved in
                 guard saved, let latest = store.records.first(where: { $0.id == id }),
                       latest.canHandOffTask else { return }
+                guard codexTasks.target == target, AITaskTarget.selected() == target else { return }
                 codexTasks.send(latest, classifications: classifications, configure: configure)
             }
         }
@@ -2917,9 +2924,11 @@ struct InboxView: View {
 
     private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
         var actions: [RecordMenuAction] = []
-        if let send = handOffAction(record) {
-            actions.append(RecordMenuAction("交给 Codex", symbol: "terminal") { send(false) })
-            actions.append(RecordMenuAction("Codex 选项…", symbol: "slider.horizontal.3") { send(true) })
+        if let send = handOffAction(record), let target = codexTasks.target {
+            actions.append(RecordMenuAction(target.action, symbol: "terminal") { send(false) })
+            if target == .codex {
+                actions.append(RecordMenuAction("Codex 选项…", symbol: "slider.horizontal.3") { send(true) })
+            }
         }
         if record.canHandOffTask {
             actions.append(RecordMenuAction("复制给 AI", symbol: "doc.on.doc") { [id = record.id] in
