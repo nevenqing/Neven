@@ -26,6 +26,8 @@ struct MacInsightLauncher: View {
     var targeted = false
     var chat: WorkspaceAIChat? = nil
     var receipt: CodexTaskReceipt? = nil
+    var followsPointer = true
+    @State private var gaze: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     static let side: CGFloat = 42
@@ -76,10 +78,10 @@ struct MacInsightLauncher: View {
                     if expanded {
                         AIEyeGlyph(size: 23, reversed: active)
                     } else if let chat {
-                        ChatEyes(chat: chat, size: 23, receipt: receipt)
+                        ChatEyes(chat: chat, size: 23, receipt: receipt, idleOffset: gaze)
                     } else {
                         AIEyes(size: 23, thinking: receipt?.phase == .working,
-                               completion: receipt?.phase == .review ? receipt?.clientID : nil)
+                               completion: receipt?.phase == .review ? receipt?.clientID : nil, idleOffset: gaze)
                             .id(receipt?.clientID)
                     }
                 }
@@ -95,6 +97,15 @@ struct MacInsightLauncher: View {
         }
         .buttonStyle(.plain)
         .frame(width: Self.side, height: Self.side, alignment: .bottomTrailing)
+        .background {
+            if followsPointer && !expanded && !reduceMotion {
+                LauncherPointer { gaze = $0 }
+                    .frame(width: LauncherPointer.diameter, height: LauncherPointer.diameter)
+                    .allowsHitTesting(false)
+                    .accessibilityHidden(true)
+                    .onDisappear { gaze = .zero }
+            }
+        }
         .animation(reduceMotion ? nil : .spring(duration: 0.3, bounce: 0.15), value: expanded)
         .animation(reduceMotion ? nil : .spring(duration: 0.21, bounce: 0.12), value: active)
         .sensoryFeedback(.alignment, trigger: active) { _, entered in entered && !reduceMotion }

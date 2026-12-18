@@ -59,18 +59,27 @@ enum AIEyeArt {
 }
 
 /// Static artwork is also suitable for WidgetKit and non-interactive surfaces.
-struct AIEyeGlyph: View {
+struct AIEyeGlyph: View, Animatable {
     let size: CGFloat
     var pose = AIEyePose()
     var reversed = false
+    var pupilOffset: CGSize = .zero
     @Environment(\.colorScheme) private var scheme
+
+    // Translate the path itself so a sub-point gaze isn't rounded to whole pixels.
+    var animatableData: CGSize.AnimatableData {
+        get { pupilOffset.animatableData }
+        set { pupilOffset.animatableData = newValue }
+    }
 
     var body: some View {
         let dark = scheme == .dark
         let ink = reversed ? Color.white : dark ? Color(white: 0.96) : Color(red: 28/255, green: 29/255, blue: 33/255)
         ZStack {
             Path(AIEyeArt.brackets(size)).fill(ink).stroke(ink, lineWidth: size / 141)
-            Path(AIEyeArt.eyes(size, pose: pose)).fill(reversed ? .white : BrandMarkArt.dot(dark: dark))
+            Path(AIEyeArt.eyes(size, pose: pose))
+                .offsetBy(dx: pupilOffset.width, dy: pupilOffset.height)
+                .fill(reversed ? .white : BrandMarkArt.dot(dark: dark))
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)
@@ -83,6 +92,7 @@ struct AIEyes: View {
     var thinking = false
     var completion: String?
     var reversed = false
+    var idleOffset: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     #if os(iOS)
     @Environment(\.scenePhase) private var scenePhase
@@ -109,7 +119,9 @@ struct AIEyes: View {
                     AIEyeGlyph(size: size, pose: pose, reversed: reversed)
                 }
             } else {
-                AIEyeGlyph(size: size, reversed: reversed)
+                AIEyeGlyph(size: size, reversed: reversed, pupilOffset: canAnimate ? idleOffset : .zero)
+                    .animation(canAnimate ? .smooth(duration: idleOffset == .zero ? 0.23 : 0.13) : nil,
+                               value: idleOffset)
             }
         }
         .frame(width: size, height: size)

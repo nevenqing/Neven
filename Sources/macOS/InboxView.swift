@@ -2077,7 +2077,8 @@ struct InboxView: View {
             }
             MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务交给 Codex" : insightHint,
                                action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex,
-                               chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt)
+                               chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
+                               followsPointer: !showChat && recordDrag == nil)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .contextMenu {
                     if usesListInsight { Button(insightHint, action: launchInsight) }

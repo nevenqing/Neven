@@ -693,6 +693,40 @@ enum InboxSnapshots {
         var frames: [CodexDestination: CGRect] = [:]
     }
 
+    static func inspectLauncherPointer(_ window: NSWindow, center: CGPoint) async throws {
+        let offset = LauncherPointer.offset(fromCenter:)
+        precondition(offset(.zero) == .zero && offset(CGPoint(x: 120, y: 0)) == .zero)
+        let near = offset(CGPoint(x: -42, y: 0))
+        let approaching = offset(CGPoint(x: -88, y: 0))
+        precondition(abs(near.width + 1.2) < 0.001 && near.height == 0 && approaching.width > near.width && approaching.width < 0)
+        precondition(offset(CGPoint(x: 0, y: -40)).height == -1)
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        func findSensor(_ view: NSView) -> LauncherPointer.Sensor? {
+            if let sensor = view as? LauncherPointer.Sensor { return sensor }
+            for subview in view.subviews {
+                if let sensor = findSensor(subview) { return sensor }
+            }
+            return nil
+        }
+        guard let host = window.contentView, let sensor = findSensor(host) else {
+            preconditionFailure("Missing pointer tracking area")
+        }
+        let frame = sensor.convert(sensor.bounds, to: nil)
+        precondition(abs(frame.midX - center.x) <= 1 && abs(frame.midY - center.y) <= 1)
+        precondition(sensor.trackingAreas.contains { $0.rect == sensor.bounds && $0.options.contains(.mouseMoved) })
+        precondition(sensor.hitTest(.init(x: 80, y: 120)) == nil)
+        let event = NSEvent.mouseEvent(with: .mouseMoved, location: .init(x: center.x - 42, y: center.y),
+                                      modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime,
+                                      windowNumber: window.windowNumber, context: nil, eventNumber: 0, clickCount: 0, pressure: 0)!
+        sensor.mouseMoved(with: event)
+        try await Task.sleep(for: .milliseconds(280))
+        try writeSnapshot(host, name: "launcher-left")
+        sensor.mouseExited(with: event)
+        try await Task.sleep(for: .milliseconds(350))
+        try writeSnapshot(host, name: "launcher-rest")
+        print("PASS nearby pointer, non-intercepting launcher and return to center")
+    }
+
     static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore, rows: DropRows) async throws {
         let host = window.contentView!
         let root = temp.appendingPathComponent("drop")
@@ -701,6 +735,7 @@ enum InboxSnapshots {
         let initial = store.records
         let task = CGPoint(x: 405, y: 620 - 160)
         let star = CGPoint(x: 1015, y: 77)
+        try await inspectLauncherPointer(window, center: star)
         let outside = CGPoint(x: 684, y: 210)
         let mouse = dragEvents(in: window)
         func snapshot(_ name: String) async throws {
