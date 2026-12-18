@@ -3,7 +3,7 @@ import SwiftUI
 
 @MainActor
 enum SuishouBrand {
-    nonisolated static let name = "Neven"
+    nonisolated static let name = "此刻"
     static func asset(_ name: String) -> NSImage? {
         Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand")
             .flatMap(NSImage.init(contentsOf:))

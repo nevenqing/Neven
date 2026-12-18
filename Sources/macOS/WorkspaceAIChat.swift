@@ -305,7 +305,7 @@ final class WorkspaceAIChat: ObservableObject {
             let sourceIDs = Set(recordDeletes.filter(isCurrent).compactMap { $0.record?.id })
             if !sourceIDs.isEmpty {
                 if store.deleteRecords(sourceIDs) { good += sourceIDs.count }
-                else { failures.append("删除 Neven 记录失败") }
+                else { failures.append("删除此刻记录失败") }
             }
             let clipIDs = Set(clipboardDeletes.filter(isCurrent).compactMap { $0.record?.id })
             if !clipIDs.isEmpty {

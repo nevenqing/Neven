@@ -41,7 +41,7 @@ enum FeishuJournalVerification {
     static func check(_ input: [JournalItem], day: String) async throws -> Check {
         try await check(input, day: day) {
             guard WorkspaceConfiguration.current.localJournalSourcesEnabled else {
-                throw IdeaSortFailure("当前日记仅使用本机随手记内容。")
+                throw IdeaSortFailure("当前日记仅使用本机记录。")
             }
             return try await FeishuConnection.shared.authorizedAPI()
         }

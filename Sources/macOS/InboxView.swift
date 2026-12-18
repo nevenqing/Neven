@@ -1959,7 +1959,7 @@ struct InboxView: View {
     }
 
     private var insightHint: String {
-        guard usesListInsight else { return "Neven AI" }
+        guard usesListInsight else { return "此刻 AI" }
         switch insightFilter {
         case .ideaUnsorted, .collectionUnsorted: return "预览整理建议"
         case .taskToday: return "今日优先级建议"
@@ -2072,7 +2072,7 @@ struct InboxView: View {
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .contextMenu {
                     if usesListInsight { Button(insightHint, action: launchInsight) }
-                    if canOpenChat { Button("打开 Neven AI 对话", action: toggleAI) }
+                    if canOpenChat { Button("打开此刻 AI 对话", action: toggleAI) }
                 }
                 .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
                 .allowsHitTesting(!showChat)

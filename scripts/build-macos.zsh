@@ -18,18 +18,19 @@ mkdir -p "$output_dir"
 output_dir=${output_dir:A}
 
 info_plist="$project_dir/macOS/Info.plist"
-display_name=$(plutil -extract CFBundleDisplayName raw "$info_plist")
+# The persistent bundle path is independent of the localized product name.
+bundle_name=Neven
 if [[ "$profile" == --standalone ]]; then
-    display_name="Neven Standalone"
-    [[ ! -e "$output_dir/$display_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
+    bundle_name="Neven Standalone"
+    [[ ! -e "$output_dir/$bundle_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
 fi
-app="$output_dir/$display_name.app"
+app="$output_dir/$bundle_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCache"
 cp "$info_plist" "$app/Contents/Info.plist"
 if [[ "$profile" == --standalone ]]; then
     plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
-    plutil -replace CFBundleDisplayName -string "$display_name" "$app/Contents/Info.plist"
-    plutil -replace CFBundleName -string "$display_name" "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "此刻 Standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "此刻 Standalone" "$app/Contents/Info.plist"
 elif [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
     preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
     plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"

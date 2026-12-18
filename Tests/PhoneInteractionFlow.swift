@@ -241,13 +241,13 @@ import XCTest
     touch("phoneCategory-task.today")
     XCTAssertTrue(app.navigationBars["今天"].waitForExistence(timeout: 4))
     let star = node("phoneContextInsight")
-    XCTAssertTrue(star.wait(for: \.label, toEqual: "Neven AI，排优先级", timeout: 2))
+    XCTAssertTrue(star.wait(for: \.label, toEqual: "此刻 AI，排优先级", timeout: 2))
     let hint = XCTAttachment(screenshot: app.screenshot())
     hint.name = "island-inline-hint"
     hint.lifetime = .keepAlways
     add(hint)
     Thread.sleep(forTimeInterval: 2.5)
-    XCTAssertEqual(star.label, "Neven AI，排优先级")
+    XCTAssertEqual(star.label, "此刻 AI，排优先级")
     // Cover the old hint's delayed presentation as well as the initial frame.
     let overlays = app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier == 'phoneIslandHint' OR identifier == 'phoneIslandAction'")).firstMatch

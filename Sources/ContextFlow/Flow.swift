@@ -149,7 +149,7 @@ struct FlowLayout {
     var info: P { P(x: width - margin - 17, y: height - 33) }
     var markSide: F { 116 * unit }
     var markCenter: P { hub.move(0, -2 * unit) }
-    var markDot: P { markCenter.move(markSide * 0.25875, markSide * 0.179625) }
+    var markDot: P { markCenter }
     func incoming(_ source: FlowSource) -> FlowStream {
         let card = self.source(source)
         return FlowStream(P(x: card.maxX + 7, y: card.midY), markDot)

@@ -64,7 +64,7 @@ struct WeChatExportSetup: View {
                     }
                 }
                 if !schedule.supportsBackgroundLaunch || !schedule.wakeError.isEmpty {
-                    Text("请保持 Neven 运行，错过的日期会在下次启动时补跑。").foregroundStyle(.secondary)
+                    Text("请保持此刻运行，错过的日期会在下次启动时补跑。").foregroundStyle(.secondary)
                 }
                 if login != .signedIn {
                     HStack {

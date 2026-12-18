@@ -89,7 +89,7 @@ struct MacInsightLauncher: View {
         .animation(reduceMotion ? nil : .spring(duration: 0.21, bounce: 0.12), value: active)
         .sensoryFeedback(.alignment, trigger: active) { _, entered in entered && !reduceMotion }
         .accessibilityIdentifier("workspaceAILauncher")
-        .accessibilityLabel("Neven AI")
+        .accessibilityLabel("此刻 AI")
         .accessibilityHint(hint)
         .help(hint)
     }

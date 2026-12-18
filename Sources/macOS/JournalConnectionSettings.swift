@@ -22,7 +22,7 @@ struct JournalConnectionSettings: View {
         if WorkspaceConfiguration.current.localJournalSourcesEnabled {
             connections
         } else {
-            Text("此版本仅使用本机随手记内容生成日记。").foregroundStyle(.secondary)
+            Text("此版本仅使用本机记录生成日记。").foregroundStyle(.secondary)
         }
     }
 
@@ -108,7 +108,7 @@ struct JournalConnectionSettings: View {
             } header: {
                 Text("微信来源")
             } footer: {
-                Text("已有按日导出时，只需授权一次。Neven 读取每天的新文件，微信记录仍需由来源工具持续更新。")
+                Text("已有按日导出时，只需授权一次。此刻读取每天的新文件，微信记录仍需由来源工具持续更新。")
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }

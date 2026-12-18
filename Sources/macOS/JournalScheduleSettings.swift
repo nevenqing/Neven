@@ -40,7 +40,7 @@ struct JournalScheduleSettings: View {
                         .help("按 Mac 本机时间运行")
                 }
                 if sources == .local {
-                    LabeledContent("日记来源", value: "本机随手记")
+                    LabeledContent("日记来源", value: "本机记录")
                     Text("应用运行时自动生成，错过的日记会在下次打开时补齐。")
                         .font(.caption).foregroundStyle(.secondary)
                         .fixedSize(horizontal: false, vertical: true)

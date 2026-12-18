@@ -85,12 +85,12 @@ extension FlowFrame {
             show(markBase, tile, side)
         }
         let dot = l.markDot
-        let size = (0.117 + 0.037*pulse) * side
+        let size = (0.125 + 0.037*pulse) * side
         if pulse > 0.02 {
             bloom(dot,48*u,48*u,col(0x537eff,pulse*0.50))
             ellipse(dot,33*u,33*u,.clear,col(0x7295ff,pulse*0.52),1)
         }
-        ellipse(dot, size,size,rgb(col(0x527dff),col(0xc3d7ff),0.6*pulse))
+        ellipse(dot, size,size,rgb(col(0x3f66ff),col(0xc3d7ff),0.6*pulse))
         wordmarks[dark ? 1 : 0].draw(in:center(o.move(0,88*u),95*u,27.23*u),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
         text(headline, o.move(0, 116*u), l.width < 870 ? 12 : 13.5, .medium, pal.sub, mono: true)
         chrome()

@@ -566,7 +566,7 @@ struct PhoneInboxView: View {
             self.feedback = nil
             reveal = nil
         }
-        .alert("Neven", isPresented: Binding(
+        .alert("此刻", isPresented: Binding(
             get: { store.errorMessage != nil },
             set: { if !$0 { store.clearError() } }
         )) {
@@ -2896,14 +2896,14 @@ struct PhoneWatchVoiceList: View {
                 Section("后台接收受限") {
                     Text(ProcessInfo.processInfo.isLowPowerModeEnabled
                          ? "低电量模式可能推迟手表录音转写。"
-                         : "请在「设置 → 通用 → 后台 App 刷新」中允许 Neven 后台接收录音。")
+                         : "请在「设置 → 通用 → 后台 App 刷新」中允许此刻后台接收录音。")
                     if let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("打开 Neven 设置", destination: settings)
+                        Link("打开此刻设置", destination: settings)
                     }
                 }
             }
             Section("表盘入口") {
-                Text("长按表盘，点「编辑」，在复杂功能里选择「Neven 录音」。第一次开录时允许使用麦克风。")
+                Text("长按表盘，点「编辑」，在复杂功能里选择「此刻 录音」。第一次开录时允许使用麦克风。")
             }
         }
         .navigationTitle("手表录音")
@@ -3650,7 +3650,7 @@ private struct PhoneInsightButton: View {
             }
         }
         .tint(PhonePalette.accent)
-        .accessibilityLabel(caption.map { "Neven AI，" + $0 } ?? "Neven AI")
+        .accessibilityLabel(caption.map { "此刻 AI，" + $0 } ?? "此刻 AI")
         .accessibilityIdentifier("phoneContextInsight")
     }
 }

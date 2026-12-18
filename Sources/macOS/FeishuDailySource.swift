@@ -40,7 +40,7 @@ enum FeishuDailySource {
     }
 
     static func read(day: String) async throws -> (rows: [Row], coverage: String) {
-        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机随手记内容。") }
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机记录。") }
         guard JournalInput.validDay(day) else { throw IdeaSortFailure("日记日期无效。") }
         if let api = try await FeishuConnection.shared.authorizedAPI() {
             return try await readNative(day: day, api: api)

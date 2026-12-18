@@ -40,7 +40,7 @@ enum WeChatJournalSource {
     }
 
     static var currentSourceLabel: String {
-        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return "本机随手记" }
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { return "本机记录" }
         if WeChatSubscription.disconnected(in: .standard) { return "未连接" }
         if WeChatSubscription.hasBinding(in: .standard) {
             guard let saved = try? WeChatSubscription.load(from: .standard) else { return "请重新连接" }
@@ -101,7 +101,7 @@ enum WeChatJournalSource {
     }
 
     static func load(day: Date) async throws -> WeChatJournalSourceDay {
-        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw JournalSourceError("当前日记仅使用本机随手记内容。") }
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw JournalSourceError("当前日记仅使用本机记录。") }
         let home = FileManager.default.homeDirectoryForCurrentUser
         let live = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(NevenStorage.folder)/WeChatJournal/live", isDirectory: true)

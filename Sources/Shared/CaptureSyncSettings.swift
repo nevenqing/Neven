@@ -12,7 +12,7 @@ struct CaptureSyncSettings: View {
     #if os(iOS)
     private let otherDevice = "在 Mac 点头像 → 连接与设置 → iCloud 同步，选择同一个文件夹。"
     #else
-    private let otherDevice = "在 iPhone 打开 Neven，点侧栏头像 → 同步，选择同一个文件夹。"
+    private let otherDevice = "在 iPhone 打开此刻，点侧栏头像 → 同步，选择同一个文件夹。"
     #endif
 
     private var folderHint: String {
@@ -23,7 +23,7 @@ struct CaptureSyncSettings: View {
             return "可点「立即同步」重试。若需更换文件夹或重新授权，请先断开本机同步，再选择文件夹。"
         }
         if sync.hasPeerSnapshot == true {
-            return "打开 Neven 时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
+            return "打开此刻时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
         }
         return otherDevice + "请勿选自动生成的「随手记同步数据」子文件夹。"
     }
@@ -36,7 +36,7 @@ struct CaptureSyncSettings: View {
                 } else {
                     Label("通过 iCloud 云盘同步", systemImage: "icloud")
                         .font(.headline)
-                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「Neven」。")
+                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「此刻」。")
                     Text(otherDevice)
                         .foregroundStyle(.secondary)
                 }
@@ -89,7 +89,7 @@ struct CaptureSyncSettings: View {
             Button("连接并合并") { sync.connect(to: folder) }
             Button("取消", role: .cancel) {}
         } message: { folder in
-            Text("Neven 会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
+            Text("此刻会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
         }
         .confirmationDialog("断开本机同步？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("断开同步", role: .destructive, action: sync.disconnect)

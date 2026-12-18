@@ -154,7 +154,7 @@ struct NativeShortcutSettingsView: View {
 
     private func apply(_ candidate: NativeShortcut, to action: NativeShortcutAction) {
         guard !candidate.isReserved, !NativeShortcutAction.allCases.contains(where: { $0 != action && candidate.sharesKeys(with: $0.saved) }) else {
-            message = "这个组合键已用于编辑命令或 Neven 的其他功能。"
+            message = "这个组合键已用于编辑命令或此刻的其他功能。"
             return
         }
         let applied = switch action {

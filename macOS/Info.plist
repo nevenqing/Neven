@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>Neven</string>
+	<string>此刻</string>
 	<key>CFBundleExecutable</key>
 	<string>SuishouInbox</string>
 	<key>CFBundleIconFile</key>
@@ -15,13 +15,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>Neven</string>
+	<string>此刻</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.146</string>
+	<string>0.3.147</string>
 	<key>CFBundleVersion</key>
-	<string>154</string>
+	<string>155</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -32,12 +32,12 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>存入 Neven</string>
+				<string>存入此刻</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>captureSelection</string>
 			<key>NSPortName</key>
-			<string>Neven</string>
+			<string>此刻</string>
 			<key>NSSendTypes</key>
 			<array>
 				<string>public.utf8-plain-text</string>
@@ -46,6 +46,6 @@
 		</dict>
 	</array>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>允许 Neven 在本机把语音笔记转成文字。</string>
+	<string>允许此刻在本机把语音笔记转成文字。</string>
 </dict>
 </plist>

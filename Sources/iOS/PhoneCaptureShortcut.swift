@@ -6,8 +6,8 @@ extension CaptureStore {
 }
 
 struct PhoneCaptureShortcut: AppIntent {
-    static var title: LocalizedStringResource = "存入 Neven"
-    static var description = IntentDescription("自动识别最近的截图或复制内容，并保存到 iPhone 上的 Neven。")
+    static var title: LocalizedStringResource = "存入此刻"
+    static var description = IntentDescription("自动识别最近的截图或复制内容，并保存到 iPhone 上的此刻。")
     // Reading another app's pasteboard and requesting photo access require foreground UI.
     static var openAppWhenRun: Bool = true
 
@@ -25,8 +25,8 @@ struct PhoneCaptureShortcut: AppIntent {
             result = try await PhoneCaptureSource.saveAutomatically(to: .phoneInbox)
         }
         switch result {
-        case .screenshot: return .result(dialog: "截图已存入 Neven")
-        case .clipboard: return .result(dialog: "剪贴板内容已存入 Neven")
+        case .screenshot: return .result(dialog: "截图已存入此刻")
+        case .clipboard: return .result(dialog: "剪贴板内容已存入此刻")
         case nil: return .result(dialog: "没有新的截图或复制内容")
         }
     }
@@ -41,7 +41,7 @@ struct PhoneAppShortcuts: AppShortcutsProvider {
         AppShortcut(
             intent: PhoneCaptureShortcut(),
             phrases: ["快速存入\(.applicationName)"],
-            shortTitle: "Neven 快速收集",
+            shortTitle: "此刻快速收集",
             systemImageName: "tray.and.arrow.down"
         )
     }

@@ -196,7 +196,7 @@ private struct ShareCompose: View {
             .padding(.horizontal, 22)
             .frame(maxHeight: .infinity, alignment: .top)
             .tint(accent)
-            .navigationTitle("Neven").navigationBarTitleDisplayMode(.inline)
+            .navigationTitle("此刻").navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement:.cancellationAction) {Button("取消",action:session.cancel)}
                 ToolbarItem(placement:.confirmationAction) {

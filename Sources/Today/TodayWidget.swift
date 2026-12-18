@@ -93,7 +93,7 @@ struct IslandNoticeWidget: Widget {
         ActivityConfiguration(for: IslandNoticeAttributes.self) { context in
             // The Lock Screen and StandBy only need the general status.
             HStack {
-                Text("Neven").font(.system(.headline, design: .serif))
+                Text("此刻").font(.system(.headline, design: .serif))
                 Spacer()
                 Text(verbatim: context.summary).foregroundStyle(.secondary)
             }
@@ -235,7 +235,7 @@ private struct CompactCount: View {
             Image(systemName: "timer").accessibilityLabel("任务倒计时")
         } else if context.isStale {
             Image(systemName: "arrow.clockwise")
-                .accessibilityLabel("打开 Neven 刷新")
+                .accessibilityLabel("打开此刻刷新")
         } else {
             let count = context.state.count
             Text(verbatim: count > 99 ? "99+" : String(count))
@@ -286,7 +286,7 @@ private struct TodayTask: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 9) {
             if context.isStale && context.attributes.countdown != true {
-                Text("打开 Neven 刷新")
+                Text("打开此刻刷新")
             } else if context.state.count == 0 {
                 Text("今日待办已完成")
             } else if let item = context.state.current {
@@ -307,7 +307,7 @@ private struct TodayTask: View {
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
                 }
             } else {
-                Label("打开 Neven 查看", systemImage: "lock.fill")
+                Label("打开此刻查看", systemImage: "lock.fill")
             }
         }
         .frame(maxWidth: .infinity, alignment: .leading)
@@ -421,7 +421,7 @@ private struct SessionPanel: View {
         VStack(spacing: 10) {
             HStack(spacing: 8) {
                 Image(systemName: context.icon).foregroundStyle(context.color)
-                Text(context.isStale ? "打开 Neven 查看进度" : context.state.label)
+                Text(context.isStale ? "打开此刻查看进度" : context.state.label)
                     .font(.headline).lineLimit(2)
                 Spacer(minLength: 0)
                 if context.recording && !context.isStale { SessionClock(context: context) }

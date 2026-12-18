@@ -623,7 +623,7 @@ final class JournalDocumentStore: ObservableObject {
 
 extension FeishuAccountChatClient {
     static func journalMarkdown(at document: URL) async throws -> String {
-        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机随手记内容。") }
+        guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机记录。") }
         struct Response: Decodable {
             struct Payload: Decodable {
                 struct Document: Decodable { let content: String }

@@ -31,12 +31,12 @@ struct PhoneContextFlow: View {
     // A native menu needs a single image. Use the same mark, including the dot, as the center of the flow.
     static let menuMark: UIImage = {
         let side: CGFloat = 22
-        let dot = side * 0.117
+        let dot = side * 0.125
         let size = CGSize(width: side, height: side)
         return UIGraphicsImageRenderer(size: size).image { renderer in
             UIImage(named: "NevenBase")?.draw(in: CGRect(origin: .zero, size: size))
-            renderer.cgContext.setFillColor(UIColor(red: 0.322, green: 0.49, blue: 1, alpha: 1).cgColor)
-            renderer.cgContext.fillEllipse(in: CGRect(x: side * 0.75875 - dot / 2, y: side * 0.679625 - dot / 2,
+            renderer.cgContext.setFillColor(UIColor(red: 0.247, green: 0.4, blue: 1, alpha: 1).cgColor)
+            renderer.cgContext.fillEllipse(in: CGRect(x: side * 0.5 - dot / 2, y: side * 0.5 - dot / 2,
                                                       width: dot, height: dot))
         }.withRenderingMode(.alwaysOriginal)
     }()
@@ -172,15 +172,14 @@ struct PhoneContextFlow: View {
                 }
             }
         }
-        let diameter = side * 0.117
+        let diameter = side * 0.125
         return ZStack {
             Image("NevenBase").resizable().scaledToFit()
                 .shadow(color: .black.opacity(0.14), radius: 8, y: 4)
-            Circle().fill(Color(red: 0.322, green: 0.49, blue: 1))
+            Circle().fill(Color(red: 0.247, green: 0.4, blue: 1))
                 .frame(width: diameter, height: diameter)
                 .shadow(color: PhonePalette.action.opacity(0.75 * pulse), radius: diameter * 0.8)
                 .scaleEffect(1 + 0.25 * pulse)
-                .offset(x: side * 0.25875, y: side * 0.179625)
         }
         .frame(width: side, height: side)
         .position(x: size.width * 0.5, y: size.height * 0.52)
@@ -189,8 +188,7 @@ struct PhoneContextFlow: View {
 
     private func streams(_ time: Double, _ counts: [Int]) -> some View {
         Canvas { context, size in
-            let side = markSide(size)
-            let hub = CGPoint(x: size.width * 0.5 + side * 0.25875, y: size.height * 0.52 + side * 0.179625)
+            let hub = CGPoint(x: size.width * 0.5, y: size.height * 0.52)
             for i in counts.indices {
                 let origin = CGPoint(x: size.width * anchors[i].x, y: size.height * anchors[i].y)
                 // Keep the moving dots outside the hollow device outlines.

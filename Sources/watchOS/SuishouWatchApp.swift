@@ -65,7 +65,7 @@ private struct WatchVoiceView: View {
     private var feedback: (title: String, icon: String, color: Color, hint: String) {
         if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
         switch recorder.status {
-        case .ready: return ("Neven", "waveform", WatchPalette.glow, "轻点开始录音")
+        case .ready: return ("此刻", "waveform", WatchPalette.glow, "轻点开始录音")
         case .waiting: return ("已录好", "checkmark.circle", WatchPalette.glow, "等待 iPhone 接收")
         case .transcribing: return ("转写中", "waveform", WatchPalette.glow, "iPhone 正在处理")
         case .needsAttention: return ("录音已保留", "exclamationmark.circle", .orange, "在手机「手表录音」重试")
