@@ -1,27 +1,13 @@
 import SwiftUI
 
-/// No settings are written until this sheet returns a verified command.
+/// The automatic route must read a test attachment. The manual route only opens the app.
 struct WorkBuddyConnectView: View {
-    enum Intent: String, Identifiable {
-        case verify, content, task, journal
-        var id: Self { self }
-        var goal: String {
-            switch self {
-            case .verify: "验证后保留现有 AI 选择。"
-            case .content: "验证成功后，仅将内容处理切换至 WorkBuddy。"
-            case .task: "验证成功后，仅将任务执行切换至 WorkBuddy。"
-            case .journal: "验证后还需单独确认日记授权。"
-            }
-        }
-    }
-
     enum Step: Equatable {
-        case intro, checking, checkingTask, installing, login, starting, waiting, failed(String)
-        var busy: Bool { self == .checking || self == .checkingTask || self == .installing || self == .starting || self == .waiting }
+        case intro, checkingTask, installing, login, starting, waiting, failed(String)
+        var busy: Bool { self == .checkingTask || self == .installing || self == .starting || self == .waiting }
     }
 
-    let intent: Intent
-    let finish: (AIInstallations) -> Void
+    let finish: (AIInstallations, AITaskTarget) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var step = Step.intro
     @State private var site = BuddyAuthorization.Site.china
@@ -47,15 +33,14 @@ struct WorkBuddyConnectView: View {
                         Text("需要时下载约 100 MB 的腾讯 CodeBuddy 工具，校验签名后仅供此刻使用，无需手动配置。")
                             .foregroundStyle(.secondary)
                     }
-                    Text("使用示例验证，可能消耗少量额度。不会读取你的记录或附件。\(intent.goal)")
+                    Text("验证时会发送临时测试附件，可能消耗少量额度。验证通过后改用 WorkBuddy 执行任务。")
                         .foregroundStyle(.secondary)
-                    if intent == .task || intent == .verify {
-                        Text("会让 WorkBuddy 读取一份临时测试附件，核对后自动清理。").foregroundStyle(.secondary)
+                    if installed.workBuddy != nil {
+                        Text("也可仅复制任务和附件路径，在 WorkBuddy 中粘贴并手动发送。")
+                            .foregroundStyle(.secondary)
                     }
                 case .checkingTask:
                     Text("正在验证 WorkBuddy 能否读到测试附件…")
-                case .checking:
-                    Text("正在用固定示例验证 WorkBuddy…")
                 case .installing:
                     Text("正在下载并验证腾讯签名…")
                     Text("首次连接需要一些时间。可随时取消，现有设置不变。").foregroundStyle(.secondary)
@@ -83,6 +68,18 @@ struct WorkBuddyConnectView: View {
             HStack {
                 Button("取消") { job?.cancel(); dismiss() }.keyboardShortcut(.cancelAction)
                 Spacer()
+                if installed.workBuddy != nil, step == .intro || step == .login || isFailed {
+                    Button("仅复制并打开") {
+                        let tools = AIInstallations.scan()
+                        guard tools.workBuddy != nil else {
+                            installed = tools
+                            step = .failed("未检测到 WorkBuddy 桌面应用。")
+                            return
+                        }
+                        finish(tools, .workBuddyApp)
+                        dismiss()
+                    }
+                }
                 switch step {
                 case .intro:
                     Button(installed.interactiveBuddy == nil ? "连接并按需下载" : "验证连接") { connect() }
@@ -101,6 +98,11 @@ struct WorkBuddyConnectView: View {
         .onDisappear { job?.cancel() }
     }
 
+    private var isFailed: Bool {
+        if case .failed = step { return true }
+        return false
+    }
+
     private func connect(login: Bool = false) {
         job?.cancel()
         job = Task {
@@ -116,7 +118,6 @@ struct WorkBuddyConnectView: View {
                     }
                 }
                 if let candidate = installed.buddyCommand {
-                    step = .checking
                     do {
                         try await verify(candidate)
                         return
@@ -136,7 +137,6 @@ struct WorkBuddyConnectView: View {
                 let command = try await BuddyInstaller.install()
                 try Task.checkCancellation()
                 installed = AIInstallations.scan()
-                step = .checking
                 do { try await verify(command) }
                 catch WorkBuddyClient.Failure.login {
                     try Task.checkCancellation()
@@ -152,16 +152,12 @@ struct WorkBuddyConnectView: View {
 
     private func verify(_ command: AIInstallations.Command) async throws {
         let client = WorkBuddyClient(command: { command })
-        if intent != .task { try await client.verifyConnection() }
+        step = .checkingTask
+        try await client.verifyTask()
         try Task.checkCancellation()
-        if intent == .task || intent == .verify {
-            step = .checkingTask
-            try await client.verifyTask()
-            try Task.checkCancellation()
-        }
         let current = AIInstallations.scan()
         guard current.buddyCommand == command else { throw BuddyInstaller.Issue.unavailable }
-        finish(current)
+        finish(current, .workBuddy)
         dismiss()
     }
 }

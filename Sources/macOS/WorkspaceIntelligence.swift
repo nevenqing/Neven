@@ -27,7 +27,14 @@ struct WorkspaceAnalysisRequest: Sendable {
 
 protocol WorkspaceContentProvider: Sendable {
     var name: String { get }
+    var canWriteJournal: Bool { get }
+    var usesLocalWorkspace: Bool { get }
     func response(for request: WorkspaceAnalysisRequest) async throws -> Data
+}
+
+extension WorkspaceContentProvider {
+    var canWriteJournal: Bool { true }
+    var usesLocalWorkspace: Bool { false }
 }
 
 enum WorkspaceIntelligenceError: LocalizedError {
@@ -47,7 +54,7 @@ enum WorkspaceIntelligence {
     // Scoped injection follows child tasks (including batched queries). There
     // is no process-wide mutable override and no fallback to another service.
     @TaskLocal static var pinned: AIContentService?
-    @TaskLocal static var provider: (any WorkspaceContentProvider)? = WorkspaceProviders.content
+    @TaskLocal static var provider: (any WorkspaceContentProvider)? = SelectedContentProvider()
 
     static func run<Response: Decodable>(
         _ prompt: String, schema: String, as type: Response.Type, purpose: WorkspaceAnalysisRequest.Purpose

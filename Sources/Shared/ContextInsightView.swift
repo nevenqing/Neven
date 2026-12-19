@@ -9,6 +9,8 @@ struct ContextInsightView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var analysis: InsightAnalysis?
     @State private var summary: String?
+    @State private var summaryService: String?
+    @State private var summaryFailed = false
     @State private var synthesizing = false
     @State private var eyeCompletion: String?
     @State private var suggestions = [Int: FilingDecision]()
@@ -182,6 +184,10 @@ struct ContextInsightView: View {
 
     private func load() async {
         guard analysis == nil else { return }
+        // A journal recap may span days outside the automation grant.
+        // Never use the workspace authorization for journal material.
+        let connection = CaptureModelPreferences.config
+        let service = request.category == nil || connection?.approvalID == nil ? nil : connection
         let catalog = sync.insightCatalog
         let examples = request.mode == .organize ? store.records : []
         let input = request
@@ -197,7 +203,7 @@ struct ContextInsightView: View {
             InsightAnalysis.build(input, catalog: catalog, examples: examples)
         }.value
         guard !Task.isCancelled else { return }
-        let result = await organize(local)
+        let result = await organize(local, using: connection)
         guard !Task.isCancelled, !finished else { return }
         for choice in result.output.choices where choice.duplicate < 0 {
             if choice.actionable {
@@ -209,11 +215,23 @@ struct ContextInsightView: View {
         recommended = suggestions
         checked = defaults(result)
         analysis = result
-        if !result.output.sections.isEmpty {
+        if let prompt = InsightSynthesis.prompt(result) {
             synthesizing = true
-            let generated = await InsightSynthesis.summary(result)
+            if let service, service == CaptureModelPreferences.workspaceConfig {
+                do {
+                    let text = try await CaptureModelService.complete(service, system: InsightSynthesis.instructions, prompt: prompt)
+                    guard !Task.isCancelled else { return }
+                    if service == CaptureModelPreferences.workspaceConfig {
+                        summary = String(text.prefix(360))
+                        summaryService = service.provider.name
+                    }
+                } catch {
+                    guard !Task.isCancelled else { return }
+                    summaryFailed = true
+                }
+            }
+            if summary == nil { summary = await InsightSynthesis.localSummary(prompt) }
             guard !Task.isCancelled else { return }
-            summary = generated
             synthesizing = false
         }
         if !Task.isCancelled && !result.input.entries.isEmpty { eyeCompletion = request.id.uuidString }
@@ -225,9 +243,9 @@ struct ContextInsightView: View {
         #endif
     }
 
-    private func organize(_ local: InsightAnalysis) async -> InsightAnalysis {
+    private func organize(_ local: InsightAnalysis, using connection: CaptureModelConfig?) async -> InsightAnalysis {
         guard local.input.mode == .organize, !local.input.entries.isEmpty,
-              let config = CaptureModelPreferences.config else { return local }
+              let config = connection, config == CaptureModelPreferences.config else { return local }
         let classify = CaptureModelPreferences.classify
         let extract = CaptureModelPreferences.extract
         guard classify || extract else { return local }
@@ -277,7 +295,7 @@ struct ContextInsightView: View {
             .font(.footnote).foregroundStyle(.secondary)
         if let summary, !summary.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
-                Text("Apple 设备端摘要").font(.caption).foregroundStyle(Color.accentColor)
+                Text((summaryService ?? "本机智能") + " · 摘要").font(.caption).foregroundStyle(Color.accentColor)
                 Text(summary).lineSpacing(4).textSelection(.enabled)
             }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
                 .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
@@ -306,8 +324,12 @@ struct ContextInsightView: View {
             }.frame(maxWidth: .infinity, alignment: .leading).padding(15).background(surface, in: RoundedRectangle(cornerRadius: 14))
         }
         if !synthesizing {
-            NevenActionIcon.lock.label(summary == nil ? "本机分析 · 根据原文和日期提取" : "摘要由 Apple 设备端模型生成，可查看原文核对。")
-                .font(.caption).foregroundStyle(.secondary)
+            if let summaryService {
+                Text("仅向 \(summaryService) 发送了本机提取的摘要片段。").font(.caption).foregroundStyle(.secondary)
+            } else {
+                NevenActionIcon.lock.label(summaryFailed ? "API 摘要未完成，已显示本机分析。" : "本机分析 · 根据原文和日期提取")
+                    .font(.caption).foregroundStyle(.secondary)
+            }
         }
     }
 

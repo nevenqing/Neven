@@ -89,8 +89,9 @@ private extension CaptureFolderSync {
         case .syncing: return "正在同步"
         case .failed: return "同步失败"
         case .finished(let date):
+            if hasPeerSnapshot == false { return "等待其他设备" }
             let time = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .shortened)
-            return "上次 " + time
+            return "已检查 " + time
         case .ready: return folderName == nil ? "未设置" : "已开启"
         }
     }
@@ -129,6 +130,8 @@ struct PhoneProfileHeader<Trailing: View>: View {
 
 struct PhoneProfileSheet: View {
     @AppStorage(CaptureModelPreferences.providerKey) private var model = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
+    @AppStorage(CaptureModelPreferences.lastIssueKey) private var modelIssue = ""
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject var watch: PhoneWatchVoiceInbox
@@ -176,7 +179,8 @@ struct PhoneProfileSheet: View {
                     NavigationLink {
                         CaptureModelSettingsView()
                     } label: {
-                        row("智能整理", symbol: "sparkles", value: CaptureModelSettingsView.serviceName(model))
+                        row("AI 服务", symbol: "sparkles",
+                            value: CaptureModelSettingsView.serviceSummary(model, approval: approval, issue: modelIssue))
                     }.accessibilityIdentifier("phoneCaptureModelSettings")
                     NavigationLink {
                         PhoneTodaySettings(activity: today, records: store.records)
@@ -184,23 +188,23 @@ struct PhoneProfileSheet: View {
                         row("今日灵动岛", symbol: "capsule", value: today.mode.rawValue)
                     }.accessibilityIdentifier("phoneIslandSettings")
                     NavigationLink {
-                        PhoneWatchVoiceList(inbox: watch)
+                        PhoneTrashView(store: store)
                     } label: {
-                        row("手表录音", symbol: "applewatch",
-                            value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "" : "\(watch.pendingItems.count) 条待处理")
-                    }.accessibilityIdentifier("phoneWatchVoice")
+                        row("最近删除", symbol: "trash", value: store.recentlyDeleted.isEmpty ? "" : "\(store.recentlyDeleted.count)")
+                    }.accessibilityIdentifier("phoneTrash")
                 }.listRowBackground(PhonePalette.surface)
-                Section {
+                Section("同步与设备") {
                     NavigationLink {
                         CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
                     } label: {
                         row("同步", symbol: "icloud", value: sync.profileStatus)
                     }.accessibilityIdentifier("phoneSync")
                     NavigationLink {
-                        PhoneTrashView(store: store)
+                        PhoneWatchVoiceList(inbox: watch)
                     } label: {
-                        row("最近删除", symbol: "trash", value: store.recentlyDeleted.isEmpty ? "" : "\(store.recentlyDeleted.count)")
-                    }.accessibilityIdentifier("phoneTrash")
+                        row("手表录音", symbol: "applewatch",
+                            value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "无待处理" : "\(watch.pendingItems.count) 条待处理")
+                    }.accessibilityIdentifier("phoneWatchVoice")
                 }.listRowBackground(PhonePalette.surface)
             }
             .listStyle(.insetGrouped)

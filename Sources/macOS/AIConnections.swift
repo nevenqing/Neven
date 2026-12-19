@@ -1,21 +1,6 @@
 import Foundation
 
 /// Persist the user's choice, never a path, a login, or the last app discovered.
-enum AIContentService: String, CaseIterable, Identifiable, Sendable {
-    case codex = "Codex", workBuddy = "WorkBuddy"
-    var id: Self { self }
-    static let key = "neven.ai.contentService"
-    static let journalKey = "neven.ai.journalService"
-
-    static func selected(journal: Bool = false, in defaults: UserDefaults = .standard) -> Self? {
-        guard WorkspaceConfiguration.current.allowsPersonalConnections else { return nil }
-        let name = defaults.string(forKey: journal ? journalKey : key) ?? Self.codex.rawValue
-        return Self(rawValue: name)
-    }
-
-    static var journalName: String { selected(journal: true)?.rawValue ?? "未连接的服务" }
-}
-
 enum AITaskTarget: String, CaseIterable, Identifiable, Sendable {
     case codex, workBuddy, workBuddyApp, doubaoWork
     static let key = "neven.ai.taskTarget"
@@ -54,10 +39,6 @@ struct AIInstallations: Equatable, Sendable {
     var interactiveBuddy: Command? {
         guard let buddyCommand, buddyCommand.arguments.isEmpty else { return nil }
         return buddyCommand
-    }
-
-    func supports(_ service: AIContentService) -> Bool {
-        service == .codex ? codex != nil : buddyCommand != nil
     }
 
     func supportsTask(_ target: AITaskTarget) -> Bool {

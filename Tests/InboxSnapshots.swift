@@ -1079,10 +1079,10 @@ enum InboxSnapshots {
     }
 
     static func checkSettingsIcons() {
-        let setup = WorkspaceSetup(personal: true)
-        for page in [.home] + setup.steps {
+        precondition(WorkspaceSetup.Page.allCases.count == 6)
+        for page in WorkspaceSetup.Page.allCases {
             for selected in [false, true] {
-                let icon = WorkspaceSettingIcon(page: page, selected: selected)
+                let icon = WorkspaceSettingIcon(page: page)
                     .foregroundStyle(selected ? Color.white : Color.black)
                 let render = ImageRenderer(content: icon)
                 render.scale = 3
@@ -1101,7 +1101,7 @@ enum InboxSnapshots {
                              bounds.minY > 0 && bounds.maxX < 54 && bounds.maxY < 54, page.rawValue)
             }
         }
-        print("PASS settings sidebar and guide glyphs inherit row colors without clipping")
+        print("PASS six settings sidebar glyphs inherit row colors without clipping")
     }
 
     static func checkActionIcons() {

@@ -2,7 +2,6 @@ import SwiftUI
 
 @MainActor
 struct WorkspaceSettings: View {
-    typealias Page = WorkspaceSetup.Page
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject var feishu: FeishuInbox
     let quick: QuickCaptureController
@@ -10,250 +9,132 @@ struct WorkspaceSettings: View {
     let selection: SelectionCapture
     @Binding var followsSystemAppearance: Bool
 
-    @ObservedObject private var diaryAccount = FeishuConnection.shared
-    @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @AppStorage(WorkspaceSetup.selectionKey) private var page = WorkspaceSetup.Page.general
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showHint = false
-    @State private var setup = WorkspaceSetup(personal: WorkspaceConfiguration.current.allowsPersonalConnections)
     @State private var detected = AIInstallations()
-    @State private var login: CodexCLI.Login = .notInstalled
-    @State private var wechatCheck: Bool?
-    @State private var feishuCheck: Bool?
-    @State private var scheduleOpen = false
+    @State private var login = CodexCLI.Login.notInstalled
 
     var body: some View {
         HStack(spacing: 0) {
-            WorkspaceSettingsSidebar(setup: $setup)
+            WorkspaceSettingsSidebar(page: $page, clipboard: clipboard.clipboardStore, sync: sync,
+                                     followsSystemAppearance: followsSystemAppearance, detected: detected)
             Divider()
             VStack(spacing: 0) {
-                HStack {
-                    Text(setup.page == .home ? "连接与设置" : setup.page.rawValue)
-                        .font(.system(size: 19, weight: .semibold))
-                    Spacer()
-                    if let step = setup.step {
-                        Text("第 \(step) 步，共 \(setup.steps.count) 步").monospacedDigit()
-                            .font(.callout).foregroundStyle(.secondary)
-                    }
-                }
-                .padding(.horizontal, 21).padding(.top, 18).padding(.bottom, 4)
+                Text(page.title)
+                    .font(.system(size: 19, weight: .semibold))
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .padding(.horizontal, 21).padding(.top, 18)
+                    .accessibilityAddTraits(.isHeader)
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
-                if setup.guiding || setup.page == .home {
-                    Divider()
-                    guideActions.padding(.horizontal, 20).frame(height: 54)
-                }
             }
         }
-        .frame(width: 710, height: 512)
+        .frame(width: 728, height: 528)
         .onAppear {
             showHint = false
-            detectInstallation()
-        }
-        .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
-            wechatCheck = nil
-            feishuCheck = nil
-        }
-        .onDisappear {
-            setup.visit(.home)
-            wechatCheck = nil
-            feishuCheck = nil
-            login = .notInstalled
+            detectApplications()
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            detectInstallation()
+            detectApplications()
         }
     }
 
-    private func detectInstallation() {
-        guard setup.personal else { return }
-        detected = AIInstallations.scan()
-        if detected.codex == nil { login = .notInstalled }
-        else if login == .notInstalled { login = .installed }
+    private func detectApplications() {
+        guard WorkspaceConfiguration.current.allowsPersonalConnections else { return }
+        let tools = AIInstallations.scan()
+        if tools.codex != detected.codex || login == .notConfirmed {
+            login = tools.codex == nil ? .notInstalled : .installed
+        }
+        detected = tools
     }
 
     @ViewBuilder private var content: some View {
-        switch setup.page {
-        case .home: home
-        case .sync: CaptureSyncSettings(sync: sync)
-        case .devices: devices
-        case .ai: WorkspaceConnectionSettings(detected: $detected, login: $login)
-        case .sources:
-            JournalConnectionSettings { source, result in
-                if source.usesWeChat { wechatCheck = result }
-                if source.usesFeishu { feishuCheck = result }
-            }
-        case .schedule: journal
-        case .feishu: FeishuSettingsView(inbox: feishu)
+        switch page {
         case .general:
             Form {
-                Toggle("跟随系统外观", isOn: $followsSystemAppearance)
-                ClipboardHistorySettings(store: clipboard.clipboardStore)
+                Section("外观") {
+                    Toggle("跟随系统外观", isOn: $followsSystemAppearance)
+                    if !followsSystemAppearance { Text("使用浅色外观").foregroundStyle(.secondary) }
+                }
+                Section("关于") {
+                    LabeledContent("此刻", value: "Mac 版")
+                    if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
+                        LabeledContent("版本", value: version).textSelection(.enabled)
+                    }
+                }
             }.formStyle(.grouped)
-        case .shortcuts:
-            NativeShortcutSettingsView(quick: quick, clipboard: clipboard, selection: selection)
+        case .capture:
+            CapturePreferences(quick: quick, clipboard: clipboard, selection: selection, feishu: feishu)
+        case .sync:
+            CaptureSyncSettings(sync: sync)
+        case .ai:
+            CaptureModelSettingsView()
+        case .tasks:
+            WorkspaceConnectionSettings(detected: $detected, login: $login)
+        case .schedule:
+            JournalAutomationSettings()
         }
     }
+}
 
-    private var guideActions: some View {
-        HStack(spacing: 10) {
-            if setup.guiding {
-                Button("退出引导") { setup.visit(.home) }.buttonStyle(.link)
-                Spacer()
-                Button("上一步") { setup.back() }
-                Button(setup.step == setup.steps.count ? "完成" : "下一步") { setup.advance() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("setupContinue")
-            } else {
-                Text("沿用已有连接。设置会实际生效，可跳过任意一步。")
-                    .font(.callout).foregroundStyle(.secondary)
-                Spacer()
-                Button("从头体验设置") { setup.advance() }
-                    .buttonStyle(.borderedProminent)
-                    .accessibilityIdentifier("startSetupGuide")
-            }
-        }
-        .controlSize(.large)
+private struct CapturePreferences: View {
+    @ObservedObject var quick: QuickCaptureController
+    @ObservedObject var clipboard: ClipboardShelfController
+    @ObservedObject var selection: SelectionCapture
+    @ObservedObject var feishu: FeishuInbox
+    private enum Panel: String, Identifiable {
+        case shortcuts, feishu
+        var id: Self { self }
     }
+    @State private var panel: Panel?
 
-    private var home: some View {
+    var body: some View {
         Form {
             Section {
-                Label { Text("笔记、任务、收藏和搜索可以直接使用。") } icon: { NevenActionIcon.done.image().foregroundStyle(.green) }
-            } header: {
-                Text("本机记录")
+                let shortcuts = [quick.shortcutAvailable, clipboard.shortcutAvailable, selection.shortcutAvailable]
+                let active = shortcuts.filter { $0 }.count
+                detail("全局快捷键", status: active == shortcuts.count ? "已启用 \(active) 项" : "\(shortcuts.count - active) 项未注册",
+                       icon: .shortcuts, panel: .shortcuts)
             }
-            Section {
-                route(.sync, detail: syncDetail)
-                route(.ai, detail: aiDetail)
-                if setup.personal {
-                    route(.sources, detail: sourcesDetail)
+            ClipboardHistorySettings(store: clipboard.clipboardStore)
+            if WorkspaceConfiguration.current.allowsPersonalConnections {
+                Section {
+                    detail("飞书收藏", status: feishu.configuration == nil ? "未连接" : "已指定会话",
+                           icon: .messages, panel: .feishu)
+                } footer: {
+                    Text("将指定会话的文字、链接和附件存入收藏。")
                 }
-                route(.schedule, detail: scheduleDetail)
-                if setup.personal {
-                    route(.feishu, detail: feishu.configuration == nil ? "未连接" : "已配置指定会话")
-                }
-            } header: {
-                Text("按需连接")
-            } footer: {
-                Text("仅在本机使用时可以直接关闭此窗口。需要时从左上角头像返回。")
             }
         }
         .formStyle(.grouped)
+        .sheet(item: $panel) { selected in
+            VStack(spacing: 0) {
+                Group {
+                    switch selected {
+                    case .shortcuts:
+                        NativeShortcutSettingsView(quick: quick, clipboard: clipboard, selection: selection)
+                    case .feishu:
+                        FeishuSettingsView(inbox: feishu)
+                    }
+                }.frame(maxWidth: .infinity, maxHeight: .infinity)
+                Divider()
+                HStack {
+                    Spacer()
+                    Button("完成") { panel = nil }.keyboardShortcut(.cancelAction)
+                }.padding(.horizontal, 18).padding(.vertical, 12)
+            }.frame(width: 520, height: selected == .shortcuts ? 330 : 460)
+        }
     }
 
-    private func route(_ page: Page, detail: String) -> some View {
-        Button { setup.visit(page) } label: {
+    private func detail(_ name: String, status: String, icon: NevenActionIcon, panel selected: Panel) -> some View {
+        Button { panel = selected } label: {
             HStack(spacing: 9) {
-                WorkspaceSettingIcon(page: page)
-                Text(page.rawValue).fixedSize()
+                icon.image(16)
+                Text(name)
                 Spacer()
-                Text(detail).foregroundStyle(.secondary).lineLimit(1).truncationMode(.middle)
+                Text(status).foregroundStyle(.secondary)
                 NevenActionIcon.forward.image(13).foregroundStyle(.tertiary)
             }
-            .frame(maxWidth: .infinity, minHeight: 22).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityIdentifier("configure-\(page.symbol)")
-    }
-
-    private var syncDetail: String {
-        switch sync.state {
-        case .failed: return "需要处理"
-        case .syncing: return "正在同步"
-        default: return sync.folderName.map { "文件夹 · " + $0 } ?? "仅本机"
-        }
-    }
-
-    private var aiDetail: String {
-        guard setup.personal else { return "通用复制" }
-        let count = [detected.codex != nil, detected.workBuddy != nil || detected.buddyCommand != nil,
-                     detected.doubao != nil].filter { $0 }.count
-        return count == 0 ? "通用复制" : "已检测到 \(count) 个工具"
-    }
-
-    private var sourcesDetail: String {
-        func result(_ value: Bool?) -> String {
-            guard let value else { return "待检查" }
-            return value ? "可读" : "需处理"
-        }
-        let state: String
-        if diaryAccount.requiresLogin { state = "需授权" }
-        else if feishuCheck != nil { state = result(feishuCheck) }
-        else if diaryAccount.mode == .native { state = "已连接" }
-        else if diaryAccount.mode == .disconnected { state = "未连接" }
-        else { state = "待检查" }
-        var wechat = result(wechatCheck)
-        if wechatCheck == nil && WeChatSubscription.hasBinding(in: .standard) { wechat = "已连接" }
-        if WeChatSubscription.disconnected(in: .standard) { wechat = "未连接" }
-        return "微信\(wechat) · 飞书\(state)"
-    }
-
-    private var scheduleDetail: String {
-        guard schedule.enabled else { return "未开启" }
-        let channel: String
-        switch schedule.sources {
-        case .wechat: channel = "微信"
-        case .feishu: channel = "飞书"
-        case .both: channel = "微信与飞书"
-        case .local: channel = "本机记录"
-        }
-        return String(format: "每天 %02d:%02d · ", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60) + channel
-    }
-
-    private var journal: some View {
-        Form {
-            Section {
-                HStack {
-                    Text(scheduleDetail)
-                    Spacer()
-                    Button("设置…") { scheduleOpen = true }
-                        .accessibilityLabel("设置自动日记")
-                        .popover(isPresented: $scheduleOpen) {
-                            JournalScheduleSettings(schedule: schedule)
-                        }
-                }
-                if !schedule.wakeError.isEmpty {
-                    Text(schedule.wakeError).foregroundStyle(.orange)
-                } else if !schedule.supportsBackgroundLaunch {
-                    Text("请保持此刻运行，错过时会在下次打开后补齐。").foregroundStyle(.secondary)
-                }
-            } header: {
-                Text("生成昨天的日记")
-            } footer: {
-                if setup.personal {
-                    Text(WeChatSubscription.usesLocalText
-                         ? "按 Mac 时间运行。微信在本机摘录，已连接的飞书仍由 \(AIContentService.journalName) 整理。"
-                         : "按 Mac 时间运行。开启后，所选来源的相关内容会交给 \(AIContentService.journalName) 整理。工作区 AI 开关不影响日记。")
-                } else {
-                    Text("在本机整理完成的任务、笔记和收藏，无需外部账号。")
-                }
-            }
-            if setup.personal {
-                Section {
-                    route(.ai, detail: aiDetail)
-                    route(.sources, detail: sourcesDetail)
-                } header: {
-                    Text("开启前检查")
-                } footer: {
-                    Text("微信可使用本机摘录，无需连接 AI。检查昨天的资料只能确认当日可读，来源仍需每天更新。")
-                }
-            }
-        }.formStyle(.grouped)
-    }
-
-    private var devices: some View {
-        Form {
-            Section {
-                route(.sync, detail: syncDetail)
-                Text("打开 iPhone 侧栏，轻点头像 → 同步。两端选好同一个文件夹后，在手机新建一条笔记，再到 Mac 确认。")
-            } header: { Text("iPhone") }
-            Section {
-                NevenActionIcon.microphone.label("在配对的手表安装此刻，首次录音时允许麦克风访问。")
-                NevenActionIcon.waveform.label("在 iPhone 开启后台 App 刷新。转写需要 iOS 26 或更高版本和中文语音资源。")
-                NevenActionIcon.watch.label("可在表盘添加录音入口。打开应用会直接开始录音，点停止后交给手机。")
-            } header: {
-                Text("Apple Watch 录音")
-            } footer: {
-                Text("离线录音先保留在手表上。重连后由 iPhone 转写并保存文字，再通过同步文件夹到 Mac。手机头像 → 手表录音，可查看待处理记录。")
-            }
-        }.formStyle(.grouped)
+            .frame(maxWidth: .infinity, minHeight: 24).contentShape(Rectangle())
+        }.buttonStyle(.plain)
     }
 }

@@ -42,7 +42,7 @@ struct JournalPipelineFlowTest {
         precondition(!invalid.ready)
         NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         #if NEVEN_STANDALONE
-        precondition(WorkspaceIntelligence.provider == nil && !WorkspaceConfiguration.current.localJournalSourcesEnabled)
+        precondition(WorkspaceIntelligence.provider is SelectedContentProvider && !WorkspaceConfiguration.current.localJournalSourcesEnabled)
         precondition(NevenStorage.folder != "SuishouInbox")
         #else
         precondition(WorkspaceIntelligence.provider != nil && WorkspaceConfiguration.current.localJournalSourcesEnabled)
@@ -56,6 +56,7 @@ struct JournalPipelineFlowTest {
         let old = try JSONDecoder().decode(CaptureBrowseCatalog.DiaryStatus.self, from: Data(
             #"{"waitingForWeChat":true,"waitingForFeishu":false,"latestWeChatDay":"2024-09-09"}"#.utf8))
         precondition(old.detail == "微信待补全 · 微信记录截至 2024-09-09")
+        try await verifyServiceConsent(root)
         let provider = FixtureProvider()
         try await WorkspaceIntelligence.$provider.withValue(provider) {
             try await verifyAnalysis(root, defaults, provider)
@@ -66,6 +67,84 @@ struct JournalPipelineFlowTest {
             try await verifyLocalOnly(root, defaults)
         }
         print("通过：来源与 AI 失败分离、重试只读未完成来源、飞书核验降级、本机日记与个人定时设置隔离。")
+    }
+
+    private static func verifyServiceConsent(_ root: URL) async throws {
+        let suite = "JournalApproval." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let service = CaptureModelService.Client(vault: .init(read: { _ in nil }, write: { _, _ in }),
+                                                 suite: suite) { request in
+            let data = try JSONSerialization.data(withJSONObject: [
+                "choices": [["message": ["content": #"{"ok":true}"#]]]
+            ])
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        func configure() async throws -> CaptureModelConfig {
+            let verified = try await service.verify(.init(provider: .deepSeek), apiKey: UUID().uuidString)
+            let value = try await service.save(verified)
+            CaptureModelPreferences.select(value, in: defaults)
+            return value
+        }
+
+        var now = morning
+        let pages = JournalDocumentStore(directory: root.appendingPathComponent("approvalPages")) { _ in
+            ([.init(time: "09:30", source: "我发送 测试群", text: "飞书版本已经完成核对", url: document)], "完整")
+        }
+        let store = WeChatJournalStore(directory: root.appendingPathComponent("approvalStore"),
+                                       documents: pages, loadDay: { date in
+            let row = WeChatJournalMessage(time: date.addingTimeInterval(3600), chat: "客户",
+                                           speaker: "我", isSelf: true, text: "微信确认订单交付")
+            return .init(messages: [row], latest: row.time, coverage: "完整")
+        })
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now },
+                                             localJournalSourcesEnabled: true)
+        schedule.setSources(.both)
+        schedule.setEnabled(true)
+        let config = try await configure()
+        let request = schedule.journalRequest(for: config)
+        let api = SelectedContentProvider(selection: { journal in
+            AIContentService.selected(journal: journal, in: UserDefaults(suiteName: suite)!)
+        }, complete: { destination, system, prompt in
+            precondition(destination == config && system.contains("sentences"))
+            if prompt.contains("飞书版本已经完成核对") { throw CaptureModelService.Failure.timeout }
+            precondition(prompt.contains("微信确认订单交付"))
+            return #"{"sentences":[{"id":0,"text":"我确认了订单交付。"}]}"#
+        })
+        try await WorkspaceIntelligence.$provider.withValue(api) {
+            // Saving an API connection never opts a journal into that service.
+            precondition(!api.canWriteJournal && AIContentService.selected(in: defaults).config == config)
+            let row = FeishuDailySource.Row(time: "13:30", source: "仅日程安排", text: "复盘", url: document)
+            let plan = FeishuDailySource.plan([row], day: day)
+            let local = try await JournalEventWriter.write(plan, purpose: .journalFeishuSummary)
+            precondition(local.first?.text == "日程安排「复盘」。" && local.first?.evidence.first?.localOnly == true)
+            try schedule.authorizeJournal(request)
+            precondition(api.canWriteJournal && JournalModelAccess.active(in: defaults) == request)
+            var done = await schedule.processNextDay()
+            precondition(!done && pages.days[day]?.generation?.feishuStage == .analysis)
+            precondition(pages.days[day]?.items.first?.text == "我确认了订单交付。")
+
+            // Even revalidating the exact same model changes its approval.
+            let replacement = try await configure()
+            precondition(config != replacement && !api.canWriteJournal)
+            do {
+                try schedule.authorizeJournal(request)
+                preconditionFailure("stale authorization must not carry over")
+            } catch CaptureModelService.Failure.changed {}
+            try schedule.authorizeJournal(schedule.journalRequest(for: replacement))
+            precondition(api.canWriteJournal)
+            now.addTimeInterval(900)
+            done = await schedule.processNextDay()
+            precondition(done && pages.days[day]?.items.count == 2)
+            let last = pages.days[day]?.items.last
+            precondition(last?.evidence.first?.localOnly == true && last?.text == "我发了「飞书版本已经完成核对」。")
+            schedule.setSources(.feishu)
+            precondition(!api.canWriteJournal)
+            try schedule.authorizeJournal(schedule.journalRequest(for: replacement))
+            schedule.setEnabled(false)
+            precondition(!api.canWriteJournal)
+        }
+        print("通过：日记 API 独立授权、双来源分流、无授权本机摘录、旧任务重试隔离及关闭时撤销。")
     }
 
     private static func verifyAnalysis(_ root: URL, _ defaults: UserDefaults, _ provider: FixtureProvider) async throws {

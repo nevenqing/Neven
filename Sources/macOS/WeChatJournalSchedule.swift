@@ -27,6 +27,9 @@ final class WeChatJournalSchedule: ObservableObject {
         var checksSourceCoverage: Bool?
         var feishuChecked: [String: Date]?
         var wechatChecked: [String: Date]?
+        // Keep retries and late imports on the same authorization as the
+        // first attempt. Store only a random identifier, never credentials.
+        var journalGrants: [String: String]?
     }
 
     @Published private(set) var enabled: Bool
@@ -45,7 +48,7 @@ final class WeChatJournalSchedule: ObservableObject {
     private let dateParser: DateFormatter
     private let settingsKey: String
     private let timeKey: String
-    private static let sourcesKey = "journal.daily.sources"
+    private static let sourcesKey = JournalModelAccess.sourcesKey
     private let reviewInterval: TimeInterval = 6 * 60 * 60
     private var progress: Progress?
     private var started = false
@@ -168,6 +171,7 @@ final class WeChatJournalSchedule: ObservableObject {
 
     func setSources(_ selection: Sources) {
         guard sources != .local, selection != .local, sources != selection else { return }
+        revokeJournalAccess()
         defaults.set(selection.rawValue, forKey: Self.sourcesKey)
         sources = selection
         guard var state = progress else { return }
@@ -226,6 +230,7 @@ final class WeChatJournalSchedule: ObservableObject {
     func connectWeChat(_ binding: WeChatSubscription, time: Date) throws {
         guard sources != .local else { throw WeChatSubscription.Issue.disabled }
         try binding.commit(to: defaults)
+        revokeJournalAccess()
         if !enabled { setRunTime(time) }
         let replacing = enabled && sources.usesWeChat
         includeWeChat()
@@ -239,6 +244,28 @@ final class WeChatJournalSchedule: ObservableObject {
         worker?.cancel()
         worker = nil
         startWorkerIfNeeded()
+    }
+
+    func journalRequest(for config: CaptureModelConfig) -> JournalModelAccess.Grant {
+        let yesterday = day(before: calendar.startOfDay(for: now()))
+        return .init(config: config, sources: sources.rawValue, firstDay: dateParser.string(from: yesterday))
+    }
+
+    func authorizeJournal(_ request: JournalModelAccess.Grant) throws {
+        guard enabled, request.matches(CaptureModelPreferences.activeConfig(in: defaults), selection: sources.rawValue)
+        else { throw CaptureModelService.Failure.changed }
+        let data = try JSONEncoder().encode(request)
+        if sources.usesWeChat, let binding = try WeChatSubscription.load(from: defaults), binding.localOnly {
+            // Only this explicit confirmation may release the source lock for
+            // new events. Old local-only events keep their evidence flags.
+            try binding.processing(onDevice: false).commit(to: defaults)
+        }
+        defaults.set(data, forKey: JournalModelAccess.key)
+    }
+
+    func revokeJournalAccess() {
+        guard sources != .local else { return }
+        defaults.removeObject(forKey: JournalModelAccess.key)
     }
 
     func disconnectWeChat() {
@@ -265,6 +292,7 @@ final class WeChatJournalSchedule: ObservableObject {
         } else {
             worker?.cancel()
             worker = nil
+            revokeJournalAccess()
             progress = nil
             defaults.removeObject(forKey: settingsKey)
         }
@@ -290,6 +318,7 @@ final class WeChatJournalSchedule: ObservableObject {
 
     func exportFolderDidChange() {
         guard sources.usesWeChat, var state = progress else { return }
+        revokeJournalAccess()
         state.session = UUID()
         state.feishuChecked = nil
         state.wechatChecked = nil
@@ -335,12 +364,6 @@ final class WeChatJournalSchedule: ObservableObject {
 
     @discardableResult
     func processNextDay() async -> Bool {
-        await WorkspaceIntelligence.$pinned.withValue(AIContentService.selected(journal: true)) {
-            await runScheduledDay()
-        }
-    }
-
-    private func runScheduledDay() async -> Bool {
         guard var state = progress, !processingDay, !store.isWorking, !Task.isCancelled else { return false }
         let current = now()
         let yesterday = lastDueDay(at: current)
@@ -365,10 +388,29 @@ final class WeChatJournalSchedule: ObservableObject {
             next = queued.key
         } else { return false }
 
-        let pendingBeforeRead = state.pending[next]
         processingDay = true
         defer { processingDay = false }
         let key = dateParser.string(from: next)
+        let grant = sources == .local ? nil : JournalModelAccess.active(in: defaults)
+        let id = grant.flatMap { $0.firstDay <= key ? $0.id.uuidString : nil }
+        if let id, state.journalGrants?[key] == nil {
+            // A pre-upgrade failure has no compatible consent. Finish it locally.
+            let previous = store.documents?.days[key]?.generation
+            let legacy = previous?.wechatStage == .analysis || previous?.feishuStage == .analysis
+            if state.journalGrants == nil { state.journalGrants = [:] }
+            state.journalGrants?[key] = legacy ? "" : id
+            save(state)
+        }
+        let pinned = state.journalGrants?[key] == id ? id : nil
+        return await JournalModelAccess.$runningGrant.withValue(pinned ?? "") {
+            await WorkspaceIntelligence.$pinned.withValue(AIContentService.selected(journal: true, in: defaults)) {
+                await runScheduledDay(next, key: key, current: current, state: state)
+            }
+        }
+    }
+
+    private func runScheduledDay(_ next: Date, key: String, current: Date, state: Progress) async -> Bool {
+        let pendingBeforeRead = state.pending[next]
         // Preserve a completed channel while its sibling is retrying. A dated
         // export change explicitly invalidates the corresponding WeChat check.
         let selection = sources

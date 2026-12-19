@@ -3732,7 +3732,7 @@ private struct PhoneDiary: View {
     @SceneStorage("phone.diary.lastDay") private var lastDay = ""
     @State private var month = Date()
     @State private var adding: String?
-    @State private var settings = false
+    @State private var needsSync = false
     @State private var folded: Set<QuickMemoPeriod> = []
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -3772,7 +3772,7 @@ private struct PhoneDiary: View {
     }
 
     private func add(_ day: String) {
-        if sync.folderName == nil { settings = true }
+        if sync.folderName == nil { needsSync = true }
         else { adding = day }
     }
 
@@ -3821,11 +3821,10 @@ private struct PhoneDiary: View {
                 addedTask = PhoneSaveFeedback(recordID: task.id, message: "已添加任务", offersView: true)
             }
         }
-        .sheet(isPresented: $settings) {
-            NavigationStack {
-                CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
-                    .toolbar { Button("完成") { settings = false } }
-            }
+        .alert("请先开启同步", isPresented: $needsSync) {
+            Button("好", role: .cancel) {}
+        } message: {
+            Text("在侧栏点头像 → 同步，选择与 Mac 相同的文件夹后即可补记。")
         }
         .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             if let adding {
@@ -3889,13 +3888,12 @@ private struct PhoneDiary: View {
                                 NevenActionIcon.search.label("没有找到相关日记")
                             }
                         } description: {
-                            if sync.folderName == nil { Text("连接与 Mac 相同的同步文件夹，即可查看日记。") }
+                            if sync.folderName == nil { Text("在侧栏点头像 → 同步，选择与 Mac 相同的文件夹即可查看日记。") }
                             else if !searchText.isEmpty { Text("试试其他关键词，或清除当前筛选。") }
                             else if !filters.isEmpty { Text("当前类型和来源下没有记录。") }
                             else if range != .all { Text("这个时间段还没有记录。") }
                         } actions: {
-                            if sync.folderName == nil { Button("同步设置") { settings = true } }
-                            else if range != .all || !filters.isEmpty || !searchText.isEmpty {
+                            if range != .all || !filters.isEmpty || !searchText.isEmpty {
                                 Button("显示全部日记") {
                                     queryFocused = false
                                     category = ""
@@ -3906,7 +3904,7 @@ private struct PhoneDiary: View {
                                     calendarMode = false
                                 }
                             } else if calendarMode { Button("查看列表") { calendarMode = false } }
-                            else { Button("补记今天") { add(DiaryBrowser.key(now)) } }
+                            else if sync.folderName != nil { Button("补记今天") { add(DiaryBrowser.key(now)) } }
                         }
                     }
                 }.padding(.horizontal, 16).padding(.top, 12).padding(.bottom, 86)

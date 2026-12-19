@@ -2,11 +2,40 @@ import Foundation
 import Security
 
 enum CaptureModelProvider: String, Codable, CaseIterable, Identifiable, Sendable {
-    case deepSeek, compatible
+    case deepSeek, qwen, glm, compatible
     var id: Self { self }
-    var name: String { self == .deepSeek ? "DeepSeek" : "自定义兼容接口" }
-    var defaultBaseURL: String { self == .deepSeek ? "https://api.deepseek.com" : "" }
-    var defaultModel: String { self == .deepSeek ? "deepseek-flash" : "" }
+    var name: String {
+        switch self {
+        case .deepSeek: "DeepSeek"
+        case .qwen: "通义千问"
+        case .glm: "智谱 GLM"
+        case .compatible: "自定义兼容接口"
+        }
+    }
+    var defaultBaseURL: String {
+        switch self {
+        case .deepSeek: "https://api.deepseek.com"
+        case .qwen: "https://dashscope.aliyuncs.com/compatible-mode/v1"
+        case .glm: "https://open.bigmodel.cn/api/paas/v4"
+        case .compatible: ""
+        }
+    }
+    var defaultModel: String {
+        switch self {
+        case .deepSeek: "deepseek-flash"
+        case .qwen: "qwen-plus"
+        case .glm: "glm-4.7-flash"
+        case .compatible: ""
+        }
+    }
+    var keyManagementURL: URL? {
+        switch self {
+        case .deepSeek: URL(string: "https://platform.deepseek.com/api_keys")
+        case .qwen: URL(string: "https://bailian.console.aliyun.com/cn-beijing/settings/api-key")
+        case .glm: URL(string: "https://bigmodel.cn/usercenter/proj-mgmt/apikeys")
+        case .compatible: nil
+        }
+    }
     #if NEVEN_STANDALONE
     fileprivate static let namespace = "com.neven.suishouinbox.standalone.capture-model.v1"
     #else
@@ -20,6 +49,9 @@ struct CaptureModelConfig: Codable, Equatable, Sendable {
     var provider: CaptureModelProvider
     var baseURL: String
     var model: String
+    // Old connections did not grant access to workspace conversations or journals.
+    // Keep their credentials readable without upgrading their scope implicitly.
+    fileprivate(set) var approvalID: UUID?
 
     init(provider: CaptureModelProvider, baseURL: String? = nil, model: String? = nil) {
         self.provider = provider
@@ -31,7 +63,7 @@ struct CaptureModelConfig: Codable, Equatable, Sendable {
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         if base.hasSuffix("/chat/completions") { base.removeLast("/chat/completions".count) }
-        guard (provider != .deepSeek || base == provider.defaultBaseURL),
+        guard (provider == .compatible || base == provider.defaultBaseURL),
               base.utf8.count <= 2048, !base.contains("\\"), !base.contains("%"),
               let url = URL(string: base, encodingInvalidCharacters: false),
               url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
@@ -41,7 +73,10 @@ struct CaptureModelConfig: Codable, Equatable, Sendable {
         let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !model.isEmpty, model.utf8.count <= 256,
               model.rangeOfCharacter(from: .controlCharacters) == nil else { throw CaptureModelService.Failure.model }
-        return Self(provider: provider, baseURL: base, model: model)
+        var result = self
+        result.baseURL = base
+        result.model = model
+        return result
     }
 }
 
@@ -78,9 +113,12 @@ enum CaptureModelService {
         return try? value.normalized()
     }
 
-    @discardableResult
-    static func verifyAndSave(_ config: CaptureModelConfig, apiKey: String) async throws -> CaptureModelConfig {
-        try await client.verifyAndSave(config, apiKey: apiKey)
+    static func verify(_ config: CaptureModelConfig, apiKey: String) async throws -> Verification {
+        try await client.verify(config, apiKey: apiKey)
+    }
+
+    static func activate(_ verification: Verification) async throws -> CaptureModelConfig {
+        try await client.save(verification)
     }
 
     static func remove(_ provider: CaptureModelProvider) async throws {
@@ -88,14 +126,24 @@ enum CaptureModelService {
     }
 
     static func complete(_ config: CaptureModelConfig, system: String, prompt: String,
-                         jsonObject: Bool = false) async throws -> String {
-        try await client.complete(config, system: system, prompt: prompt, jsonObject: jsonObject)
+                         jsonObject: Bool = false,
+                         stillAuthorized: @Sendable () -> Bool = { true }) async throws -> String {
+        try await client.complete(config, system: system, prompt: prompt, jsonObject: jsonObject,
+                                  stillAuthorized: stillAuthorized)
     }
 
     /// Bind the destination to the credential inside the Keychain, independently of editable preferences.
-    private struct Credential: Codable {
+    fileprivate struct Credential: Codable, Sendable {
         let config: CaptureModelConfig
         let key: String
+    }
+
+    /// A one-use result tied to the exact credential that produced the test response.
+    /// The UI cannot construct a result, change the endpoint or read the stored key.
+    struct Verification: Sendable {
+        fileprivate let id: UUID
+        fileprivate let credential: Credential
+        var config: CaptureModelConfig { credential.config }
     }
 
     struct Vault: Sendable {
@@ -161,31 +209,41 @@ enum CaptureModelService {
             return credential
         }
 
-        @discardableResult
-        func verifyAndSave(_ proposed: CaptureModelConfig, apiKey: String) async throws -> CaptureModelConfig {
+        func verify(_ proposed: CaptureModelConfig, apiKey: String) async throws -> Verification {
             try Task.checkCancellation()
-            let value = try proposed.normalized()
-            let provider = value.provider
+            let provider = proposed.provider
+            verifying[provider] = nil
+            var value = try proposed.normalized()
             var key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
             if key.isEmpty {
                 let existing = try saved(provider)
                 guard existing.config.baseURL == value.baseURL else { throw Failure.key }
                 key = existing.key
             }
-            guard key.utf8.count <= 4096, key.utf8.allSatisfy({ (33...126).contains($0) }),
+            guard !key.isEmpty, key.utf8.count <= 4096, key.utf8.allSatisfy({ (33...126).contains($0) }),
                   !value.baseURL.contains(key), !value.model.contains(key) else { throw Failure.key }
+            value.approvalID = UUID()
             let credential = Credential(config: value, key: key)
             let id = UUID()
             verifying[provider] = id
-            defer { if verifying[provider] == id { verifying[provider] = nil } }
             let reply = try await request(credential, system: "只返回一个 JSON 对象，不添加说明。",
                                           prompt: #"严格返回 {"ok":true}"#, jsonObject: true)
             guard (try? JSONDecoder().decode([String: Bool].self, from: Data(reply.utf8))) == ["ok": true]
             else { throw Failure.invalidResponse }
             try Task.checkCancellation()
             guard verifying[provider] == id else { throw Failure.changed }
+            return Verification(id: id, credential: credential)
+        }
+
+        @discardableResult
+        func save(_ verification: Verification) throws -> CaptureModelConfig {
+            try Task.checkCancellation()
+            let value = verification.config
+            let provider = value.provider
+            guard verifying[provider] == verification.id else { throw Failure.changed }
             let metadata = try JSONEncoder().encode(value)
-            try vault.write(provider, JSONEncoder().encode(credential))
+            try vault.write(provider, JSONEncoder().encode(verification.credential))
+            verifying[provider] = nil
             defaults.set(metadata, forKey: provider.settingsKey)
             return value
         }
@@ -197,12 +255,16 @@ enum CaptureModelService {
             defaults.removeObject(forKey: provider.settingsKey)
         }
 
-        func complete(_ value: CaptureModelConfig, system: String, prompt: String, jsonObject: Bool) async throws -> String {
+        func complete(_ value: CaptureModelConfig, system: String, prompt: String, jsonObject: Bool,
+                      stillAuthorized: @Sendable () -> Bool = { true }) async throws -> String {
+            func isActive() -> Bool { stillAuthorized() && value == CaptureModelPreferences.activeConfig(in: defaults) }
             try Task.checkCancellation()
+            guard isActive() else { throw Failure.changed }
             let credential = try saved(value.provider)
-            guard value == credential.config else { throw Failure.changed }
+            // Keychain access can block while the user switches back to local.
+            guard value == credential.config, isActive() else { throw Failure.changed }
             let text = try await request(credential, system: system, prompt: prompt, jsonObject: jsonObject)
-            guard value == config(for: value.provider, defaults: defaults) else { throw Failure.changed }
+            guard isActive() else { throw Failure.changed }
             return text
         }
 
@@ -213,7 +275,12 @@ enum CaptureModelService {
                 "model": value.model, "stream": false,
                 "messages": [["role": "system", "content": system], ["role": "user", "content": prompt]]
             ]
-            if value.provider == .deepSeek { body["thinking"] = ["type": "disabled"] }
+            switch value.provider {
+            case .deepSeek: body["thinking"] = ["type": "disabled"]
+            case .qwen: body["enable_thinking"] = false
+            case .glm where value.model == value.provider.defaultModel: body["thinking"] = ["type": "disabled"]
+            case .glm, .compatible: break
+            }
             if jsonObject { body["response_format"] = ["type": "json_object"] }
             var request = URLRequest(url: url)
             request.httpMethod = "POST"

@@ -47,7 +47,7 @@ enum WeChatJournalSource {
         if WeChatSubscription.disconnected(in: .standard) { return "未连接" }
         if WeChatSubscription.hasBinding(in: .standard) {
             guard let saved = try? WeChatSubscription.load(from: .standard) else { return "请重新连接" }
-            return saved.sourceName + (saved.localOnly ? " · 本机摘录" : " · " + AIContentService.journalName)
+            return saved.sourceName
         }
         if exportIsPreferred {
             guard let url = customFolderURL, FileManager.default.isReadableFile(atPath: url.path) else {
@@ -119,12 +119,12 @@ enum WeChatJournalSource {
             if let saved = try WeChatSubscription.load(from: .standard) { return try saved.read(day: day) }
             if WeChatSubscription.disconnected(in: .standard) { throw WeChatSubscription.Issue.disabled }
             if exportIsPreferred {
-                guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「微信来源」中重新选择。") }
+                guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「连接与设置 → 自动日记」重新选择。") }
                 return try readExport(day: day, folder: selected)
             }
             if WeChatJournalDatabaseSettings.hasSelectedSource {
                 guard let databaseFolder = WeChatJournalDatabaseSettings.sourceURL else {
-                    throw JournalSourceError("无法访问所选微信数据库目录，请在「微信来源」中重新选择。")
+                    throw JournalSourceError("无法访问所选微信数据库目录，请在「连接与设置 → 自动日记」重新选择。")
                 }
                 let access = databaseFolder.startAccessingSecurityScopedResource()
                 defer { if access { databaseFolder.stopAccessingSecurityScopedResource() } }
@@ -137,7 +137,7 @@ enum WeChatJournalSource {
                 }
             }
             guard !UserDefaults.standard.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey) else {
-                throw JournalSourceError("请先在「连接与设置 → 日记来源」确认微信来源和整理方式。")
+                throw JournalSourceError("请先在「连接与设置 → 自动日记」确认微信来源。")
             }
             return try readAutomatic(day: day, home: home, live: live)
         }

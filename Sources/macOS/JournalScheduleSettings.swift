@@ -1,92 +1,148 @@
 import SwiftUI
 
 @MainActor
-struct JournalScheduleSettings: View {
-    @ObservedObject var schedule: WeChatJournalSchedule
-    @State private var enabled: Bool
-    @State private var time: Date
-    @State private var sources: WeChatJournalSchedule.Sources
-
-    init(schedule: WeChatJournalSchedule) {
-        self.schedule = schedule
-        _enabled = State(initialValue: schedule.enabled)
-        _time = State(initialValue: schedule.runTime)
-        _sources = State(initialValue: schedule.sources)
-    }
+struct JournalAutomationSettings: View {
+    @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @ObservedObject private var documents = JournalDocumentStore.shared
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 12) {
-            Toggle(isOn: $enabled) {
-                Text("每天自动生成昨天的日记")
-                    .font(.system(size: 13, weight: .medium))
-                    .frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .toggleStyle(.switch)
-            .accessibilityIdentifier("enableAutomaticWeChatJournal")
-            .onChange(of: enabled) { _, value in
-                if !value { schedule.setEnabled(false) }
-            }
-
-            if enabled {
-                Divider()
-                HStack {
-                    Text("开始时间")
-                    Spacer()
-                    DatePicker("开始时间", selection: $time, displayedComponents: .hourAndMinute)
-                        .labelsHidden()
-                        .datePickerStyle(.stepperField)
-                        .environment(\.locale, Locale(identifier: "zh_CN"))
-                        .accessibilityIdentifier("journalDailyStartTime")
-                        .help("按 Mac 本机时间运行")
-                }
-                if sources == .local {
-                    LabeledContent("日记来源", value: "本机记录")
-                    Text("应用运行时自动生成，错过的日记会在下次打开时补齐。")
-                        .font(.caption).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                } else {
-                    HStack {
-                        Text("日记来源")
-                        Spacer()
-                        Picker("日记来源", selection: $sources) {
+        Form {
+            Section {
+                Toggle("每天自动生成昨天的日记", isOn: .init(
+                    get: { schedule.enabled }, set: { schedule.setEnabled($0) }
+                ))
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("enableAutomaticWeChatJournal")
+                if schedule.enabled {
+                    DatePicker("开始时间", selection: .init(
+                        get: { schedule.runTime }, set: { schedule.setRunTime($0) }
+                    ), displayedComponents: .hourAndMinute)
+                    .datePickerStyle(.stepperField)
+                    .environment(\.locale, Locale(identifier: "zh_CN"))
+                    .accessibilityIdentifier("journalDailyStartTime")
+                    if schedule.sources == .local {
+                        LabeledContent("日记来源", value: "本机记录")
+                    } else {
+                        Picker("日记来源", selection: .init(
+                            get: { schedule.sources }, set: { schedule.setSources($0) }
+                        )) {
                             Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
                             Text("飞书").tag(WeChatJournalSchedule.Sources.feishu)
                             Text("两者").tag(WeChatJournalSchedule.Sources.both)
                         }
-                        .labelsHidden()
                         .pickerStyle(.segmented)
-                        .fixedSize()
                         .accessibilityIdentifier("journalDailySources")
                     }
-                    if !schedule.enabled || sources != schedule.sources {
-                        let provider = AIContentService.journalName
-                        Text(sources.usesWeChat && WeChatSubscription.usesLocalText
-                             ? (sources.usesFeishu ? "微信在本机摘录，飞书资料交给 \(provider) 整理。" : "微信在本机摘录，按原有设置同步日记。")
-                             : "生成时会将所选来源的相关消息、日程或文档片段交给 \(provider) 整理。")
-                            .font(.caption).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
+                }
+                if !schedule.wakeError.isEmpty {
+                    Text(schedule.wakeError).foregroundStyle(.orange)
+                    Button("重试后台设置") { schedule.refreshBackgroundLaunch() }
+                }
+            } footer: {
+                if schedule.enabled {
+                    Text(schedule.supportsBackgroundLaunch
+                        ? "按 Mac 本机时间运行。资料未到齐时会自动重试。"
+                        : "请保持此刻运行，错过的日期会在下次打开时补齐。")
+                }
+            }
+            if let day = documents.days.lazy.compactMap({ $0.value.generation == nil ? nil : $0.key }).max(),
+               let page = documents.days[day], let status = page.generation {
+                Section {
+                    LabeledContent("最近日记", value: day)
+                    if documents.unsavedDays.contains(day) {
+                        NevenActionIcon.warning.label("日记尚未保存，请到日记页重试。").foregroundStyle(.orange)
+                    } else if status.incomplete {
+                        NevenActionIcon.clock.label(status.detail).foregroundStyle(.secondary)
+                        if schedule.enabled, let retry = schedule.retryDate(for: day) {
+                            Text(retry > .now ? "预计重试时间 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")
+                                .font(.caption).foregroundStyle(.secondary)
+                        }
+                    } else {
+                        NevenActionIcon.done.label(page.items.isEmpty ? "已核对，暂无可整理的记录" : "已生成 \(page.items.count) 条记录")
+                            .foregroundStyle(.secondary)
                     }
                 }
             }
-
-            if !schedule.wakeError.isEmpty {
-                Text(schedule.wakeError)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Button("重试后台设置") { schedule.refreshBackgroundLaunch() }
-                    .controlSize(.small)
+            if schedule.enabled, schedule.sources != .local {
+                JournalProcessingSettings()
+                JournalConnectionSettings()
             }
         }
-        .buttonStyle(.automatic)
-        .padding(16)
-        .frame(width: 304)
-        .fixedSize(horizontal: false, vertical: true)
-        .onDisappear {
-            // The selected time may already have passed. Never start a catch-up
-            // using the old channels while the user is still choosing.
-            schedule.setRunTime(time)
-            schedule.setSources(sources)
-            schedule.setEnabled(enabled)
+        .formStyle(.grouped)
+    }
+}
+
+/// A schedule controls whether to read data. The following switch separately
+/// determines if new journal text may leave this Mac for language processing.
+@MainActor
+private struct JournalProcessingSettings: View {
+    @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approvalID = ""
+    @AppStorage(JournalModelAccess.key) private var grantData: Data?
+    @State private var requested: JournalModelAccess.Grant?
+    @State private var issue = ""
+
+    private var service: CaptureModelConfig? {
+        guard !approvalID.isEmpty else { return nil }
+        return CaptureModelPreferences.workspaceConfig
+    }
+    private var authorized: Bool {
+        grantData != nil && JournalModelAccess.active() != nil
+    }
+    private var scope: String {
+        switch schedule.sources {
+        case .wechat: "微信消息"
+        case .feishu: "飞书消息和日程"
+        case .both: "微信消息、飞书消息和日程"
+        case .local: "本机记录"
+        }
+    }
+
+    var body: some View {
+        Section {
+            if let service {
+                Toggle(isOn: Binding(get: { authorized }, set: { value in
+                    issue = ""
+                    if value {
+                        requested = schedule.journalRequest(for: service)
+                    } else {
+                        schedule.revokeJournalAccess()
+                    }
+                })) {
+                    Text("使用 \(service.provider.name) 整理日记")
+                    Text(authorized ? service.model : "当前使用本机摘录")
+                        .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                }
+                .toggleStyle(.switch)
+                .accessibilityIdentifier("allowJournalAPI")
+                .confirmationDialog("允许使用 \(service.provider.name) 整理日记？",
+                                    isPresented: Binding(get: { requested != nil }, set: { if !$0 { requested = nil } }),
+                                    titleVisibility: .visible, presenting: requested) { request in
+                    Button("允许并开启") {
+                        do { try schedule.authorizeJournal(request) }
+                        catch { issue = error.localizedDescription }
+                    }
+                    Button("取消", role: .cancel) {}
+                } message: { request in
+                    Text("从 \(request.firstDay) 的日记起，相关\(scope)片段和事件摘要会发往 \(request.config.baseURL)，使用 \(request.config.model) 整理。可能产生 API 费用。")
+                }
+            } else {
+                LabeledContent("整理方式", value: "本机摘录")
+            }
+            if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
+        } footer: {
+            if authorized {
+                Text("仅发送所选来源的相关文字。更换服务、凭据或来源后需要重新授权。")
+            } else if service == nil {
+                Text(provider.isEmpty
+                     ? "在「AI 服务」配置 API 后，可在这里单独授权整理日记。"
+                     : "请先在「AI 服务」验证并保存当前模型，再单独授权整理日记。")
+            } else {
+                Text(grantData == nil
+                     ? "开启后才会发送日记资料，工作区问答和智能整理的授权不受影响。"
+                     : "AI 服务已变更，日记已切回本机摘录。请重新授权后再使用 API。")
+            }
         }
     }
 }

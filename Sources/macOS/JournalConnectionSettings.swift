@@ -1,6 +1,6 @@
 import SwiftUI
 
-/// Connection details are independent of the sources selected for daily runs.
+/// Connection and verification controls live with their selected daily sources.
 @MainActor
 struct JournalConnectionSettings: View {
     @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
@@ -13,28 +13,16 @@ struct JournalConnectionSettings: View {
     @State private var hasFolder = false
     @State private var sourceLabel = ""
     @State private var sourceRevision = 0
-    private let onCheck: (WeChatJournalSchedule.Sources, Bool?) -> Void
-
-    init(onCheck: @escaping (WeChatJournalSchedule.Sources, Bool?) -> Void = { _, _ in }) {
-        self.onCheck = onCheck
-    }
+    @ObservedObject private var schedule = WeChatJournalSchedule.shared
 
     var body: some View {
-        if WorkspaceConfiguration.current.localJournalSourcesEnabled {
-            connections
-        } else {
-            Text("此版本仅使用本机记录生成日记。").foregroundStyle(.secondary)
-        }
-    }
-
-    private var connections: some View {
-        Form {
+        if schedule.sources.usesFeishu {
             Section {
-                FeishuConnectRow(document: $feishuDocument) { onCheck(.feishu, nil) }
+                FeishuConnectRow(document: $feishuDocument) { schedule.revokeJournalAccess() }
                 if flight.mode == .native || (flight.mode == .legacy && FeishuAccountChatClient.findExecutable() != nil) {
                     YesterdayCheck(source: "飞书", read: { date in
                         try await JournalSourceProbe.feishu(date, document: feishuDocument)
-                    }) { onCheck(.feishu, $0) }
+                    })
                     .id(feishuDocument + flight.mode.rawValue)
                 }
             } header: {
@@ -43,15 +31,19 @@ struct JournalConnectionSettings: View {
                 Text("读取我发送的消息、提及我的消息和日程。填写文档后会优先读取日记文档。")
                     .font(.caption).foregroundStyle(.secondary)
             }
+        }
+        if schedule.sources.usesWeChat {
             Section {
-                LabeledContent("当前来源", value: sourceLabel)
-                    .accessibilityIdentifier("activeWeChatJournalSource")
                 HStack {
-                    Button(subscribed ? "管理连接…" : "连接微信来源…") {
+                    Text(sourceLabel)
+                        .lineLimit(2).truncationMode(.middle)
+                        .accessibilityIdentifier("activeWeChatJournalSource")
+                    Spacer()
+                    Button(subscribed ? "管理连接…" : "连接微信…") {
                         proposedRoot = nil
                         showingExportSetup = true
                     }
-                        .accessibilityIdentifier("connectDailyWeChatExport")
+                    .accessibilityIdentifier("connectDailyWeChatExport")
                     if subscribed {
                         Button("断开…") { confirmingStop = true }
                     }
@@ -59,13 +51,12 @@ struct JournalConnectionSettings: View {
                 .sheet(isPresented: $showingExportSetup) {
                     WeChatExportSetup(proposedRoot: proposedRoot) {
                         refresh()
-                        onCheck(.wechat, (try? WeChatSubscription.load(from: .standard))?.unresolvedGroups != true)
                     }
                 }
                 .confirmationDialog("停止读取微信来源？", isPresented: $confirmingStop, titleVisibility: .visible) {
                     Button("断开微信日记", role: .destructive) {
-                        WeChatJournalSchedule.shared.disconnectWeChat()
-                        sourceChanged()
+                        schedule.disconnectWeChat()
+                        refresh()
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
@@ -110,7 +101,7 @@ struct JournalConnectionSettings: View {
                         }
                     }
                 }
-                YesterdayCheck(source: "微信", read: JournalSourceProbe.wechat) { onCheck(.wechat, $0) }
+                YesterdayCheck(source: "微信", read: JournalSourceProbe.wechat)
                     .id(sourceRevision)
             } header: {
                 Text("微信来源")
@@ -119,9 +110,8 @@ struct JournalConnectionSettings: View {
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
+            .onAppear(perform: refresh)
         }
-        .formStyle(.grouped)
-        .onAppear(perform: refresh)
     }
 
     private func refresh() {
@@ -132,13 +122,13 @@ struct JournalConnectionSettings: View {
     }
 
     private func sourceChanged() {
-        onCheck(.wechat, nil)
+        schedule.revokeJournalAccess()
         refresh()
     }
 
     private func folderChanged() {
-        sourceChanged()
-        WeChatJournalSchedule.shared.exportFolderDidChange()
+        schedule.exportFolderDidChange()
+        refresh()
     }
 }
 
@@ -148,7 +138,6 @@ struct JournalConnectionSettings: View {
 private struct YesterdayCheck: View {
     let source: String
     let read: (Date) async throws -> JournalSourceProbe
-    let completed: (Bool) -> Void
     @State private var checking = false
     @State private var result: JournalSourceProbe?
 
@@ -162,7 +151,7 @@ private struct YesterdayCheck: View {
                     .foregroundStyle(result.ready ? Color.secondary : Color.orange)
                     .fixedSize(horizontal: false, vertical: true)
             } else {
-                Text("仅读取，不提交给 AI 或写入日记。").foregroundStyle(.secondary)
+                Text("仅检查昨天的资料，不会发送给 AI。").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
             Button("检查昨天") { checking = true }
@@ -181,7 +170,6 @@ private struct YesterdayCheck: View {
             guard !Task.isCancelled else { return }
             checking = false
             result = outcome
-            completed(outcome.ready)
         }
         .onDisappear { checking = false }
     }

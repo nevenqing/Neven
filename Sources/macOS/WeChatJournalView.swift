@@ -74,7 +74,7 @@ struct WeChatJournalView: View {
     @State private var entryFocus: UUID?
     @State private var hoveredDay: String?
     @State private var showsCalendar = false
-    @State private var showsSchedule = false
+    @Environment(\.openSettings) private var openSettings
     private static let calendar: Calendar = {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = WeChatJournalStore.timeZone
@@ -738,7 +738,10 @@ struct WeChatJournalView: View {
     }
 
     private var scheduleButton: some View {
-        Button { showsSchedule.toggle() } label: {
+        Button {
+            WorkspaceSetup.openJournal()
+            openSettings()
+        } label: {
             NevenActionIcon.clock.label("自动生成")
                 .foregroundStyle(schedule.enabled ? SuishouTheme.workspaceUpcoming : SuishouTheme.workspaceSecondaryText)
                 .fixedSize().padding(.horizontal, 4).frame(minHeight: 28)
@@ -747,9 +750,6 @@ struct WeChatJournalView: View {
         .accessibilityLabel("定时生成日记")
         .accessibilityValue(schedule.enabled ? "已开启" : "已关闭")
         .accessibilityIdentifier("journalScheduleSettings")
-        .popover(isPresented: $showsSchedule, arrowEdge: .bottom) {
-            JournalScheduleSettings(schedule: schedule)
-        }
     }
 
     private func pendingRecords(_ items: [JournalVisibleEntry], day: String) -> some View {

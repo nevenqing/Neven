@@ -159,6 +159,9 @@ enum WorkspaceAI {
         _ question: String, history: [String], scope: WorkspaceAIScope, scopeTitle: String, items: [WorkspaceAIItem],
         destinations: [String], update: @escaping @MainActor (String) -> Void
     ) async throws -> Result {
+        if WorkspaceIntelligence.provider?.usesLocalWorkspace == true {
+            return try await LocalWorkspaceAnswer.answer(question, scope: scope, items: items)
+        }
         let task = try json(["request": question, "history": history.joined(separator: "\n"), "scope": scopeTitle,
                              "today": day(Date()), "timeZone": TimeZone.current.identifier])
         let query: WorkspaceAIQuery
@@ -188,14 +191,23 @@ enum WorkspaceAI {
         let ordered = matches.count <= 120 ? matches : matches.sorted {
             $0.title.localizedStandardCompare($1.title) == .orderedAscending
         }
-        let batches = stride(from: 0, to: ordered.count, by: 120).map { Array(ordered[$0..<min($0 + 120, ordered.count)]) }
-        let work = batches.isEmpty ? [[]] : batches
+        var work = [[WorkspaceAIItem]()]
+        var size = 0
+        for item in ordered {
+            let length = item.title.utf8.count + item.body.utf8.count + (item.link?.utf8.count ?? 0)
+            if work[work.count - 1].count == 120 || (size > 0 && size + length > 48_000) {
+                work.append([])
+                size = 0
+            }
+            work[work.count - 1].append(item)
+            size += length
+        }
         let topicList = try json(destinations)
         var partial: [WorkspaceAIReply] = []
         for index in stride(from: 0, to: work.count, by: 3) {
             try Task.checkCancellation()
             let end = min(index + 3, work.count)
-            await update("正在分析 \(min(index * 120, matches.count)) / \(matches.count) 条记录…")
+            await update("正在分析 \(work.prefix(index).reduce(0) { $0 + $1.count }) / \(matches.count) 条记录…")
             let replies = try await withThrowingTaskGroup(of: (Int, WorkspaceAIReply).self) { group in
                 for number in index..<end {
                     let batch = work[number]

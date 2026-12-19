@@ -17,8 +17,6 @@ struct FeishuConnectRow: View {
         account.mode == .legacy && FeishuAccountChatClient.findExecutable() != nil
     }
     private var ready: Bool { existing && !account.requiresLogin && (!hasDocument || account.documentAccess) }
-    private var time: String { String(format: "%02d:%02d", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60) }
-    private var usingFeishu: Bool { schedule.enabled && schedule.sources.usesFeishu }
     private var status: String {
         if account.requiresLogin { return "需要重新授权" }
         if existing && hasDocument && !account.documentAccess { return "文档需要额外授权" }
@@ -37,13 +35,9 @@ struct FeishuConnectRow: View {
         HStack(spacing: 10) {
             (ready ? NevenActionIcon.done : .messages).image(19)
                 .font(.title3).foregroundStyle(ready ? Color.green : Color.accentColor)
-            VStack(alignment: .leading, spacing: 3) {
-                Text(status).fontWeight(.medium)
-                if usingFeishu { Text("每天 \(time) 生成昨天的日记").font(.caption).foregroundStyle(.secondary) }
-            }
+            Text(status).fontWeight(.medium)
             Spacer()
             if ready {
-                if !usingFeishu { Button("开启自动日记…") { showSchedule = true } }
                 Menu {
                     Button("重新授权") { start() }
                     Button("断开此 Mac 的飞书日记…", role: .destructive) { disconnecting = true }
@@ -59,7 +53,6 @@ struct FeishuConnectRow: View {
                 }
             }
         }
-        .popover(isPresented: $showSchedule) { JournalScheduleSettings(schedule: schedule) }
         .sheet(isPresented: Binding(get: { account.busy }, set: { if !$0 { account.cancel() } })) {
             FeishuPermissionSheet(account: account)
         }
@@ -82,11 +75,6 @@ struct FeishuConnectRow: View {
                     Text("初次连接需在飞书中确认创建专用应用，再授权读取。")
                 }
                 if usingPrevious { Text("连接成功前会沿用现有设置。") }
-                if !usingFeishu && !existing {
-                    Text("连接后每天 \(time) 自动整理昨天的飞书内容，相关文字将交给 \(AIContentService.journalName) 生成日记。")
-                } else {
-                    Text("授权可自动续期。开启自动日记时，相关文字会交给 \(AIContentService.journalName) 整理。")
-                }
             }.foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
         if let message = error ?? account.warning {
@@ -101,20 +89,9 @@ struct FeishuConnectRow: View {
         }
     }
 
-    @State private var showSchedule = false
-
     private func start() {
         error = nil
-        let initial = (schedule.enabled, schedule.sources)
-        let firstConnection = !existing
-        account.connect(document: hasDocument) {
-            changed()
-            // Never reset the clock or drop WeChat. Do not override changes
-            // made separately while the user was on the authorization page.
-            if firstConnection && initial == (schedule.enabled, schedule.sources) {
-                schedule.includeFeishu()
-            }
-        }
+        account.connect(document: hasDocument) { changed() }
     }
 }
 

@@ -294,11 +294,11 @@ struct InboxView: View {
     @StateObject private var completionMotion = TaskCompletionMotion()
     @StateObject private var codexTasks = CodexTaskHandoff()
     @AppStorage(AITaskTarget.key) private var taskTarget = AITaskTarget.codex.rawValue
-    @AppStorage(AIContentService.key) private var contentService = AIContentService.codex.rawValue
+    @AppStorage(CaptureModelPreferences.providerKey) private var contentService = ""
     @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var taskConnection = true
-    @AppStorage(WorkspaceConfiguration.analysisKey) private var workspaceAnalysis = true
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var modelApproval = ""
 
-    private var canOpenChat: Bool { workspaceAnalysis && WorkspaceIntelligence.provider != nil }
+    private var canOpenChat: Bool { WorkspaceIntelligence.provider != nil }
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @SceneStorage("journal.selectedDay") private var journalDay = ""
     @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
@@ -763,15 +763,9 @@ struct InboxView: View {
             }
             codexTasks.select(AITaskTarget(rawValue: value))
         }
-        .onChange(of: contentService) { _, _ in
+        .onChange(of: [contentService, modelApproval]) { _, _ in
             aiChats.values.forEach { $0.cancel() }
             showingAI = false
-        }
-        .onChange(of: workspaceAnalysis) { _, enabled in
-            if !enabled {
-                showingAI = false
-                aiChats.values.forEach { $0.cancel() }
-            }
         }
         .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset) { id in
             listIndex.record(id)?.canHandOffTask == true

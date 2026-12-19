@@ -1,5 +1,12 @@
 import Foundation
 
+private extension CaptureModelService.Client {
+    @discardableResult
+    func verifyAndSave(_ config: CaptureModelConfig, apiKey: String) async throws -> CaptureModelConfig {
+        try await save(verify(config, apiKey: apiKey))
+    }
+}
+
 /// In-memory credentials and an injected transport. No Keychain access or real HTTP.
 @main enum CaptureModelServiceTests {
     typealias Issue = CaptureModelService.Failure
@@ -63,14 +70,79 @@ import Foundation
         try await expect(.endpoint) {
             try await client.verifyAndSave(.init(provider: .deepSeek, baseURL: "https://other.example"), apiKey: secret)
         }
-        try await client.verifyAndSave(deepSeek, apiKey: secret)
-        try await client.verifyAndSave(deepSeek, apiKey: "")
-        precondition(CaptureModelService.config(for: .deepSeek, defaults: defaults) == deepSeek)
-        let data = defaults.persistentDomain(forName: suite)!.values.first as! Data
+        let verification = try await client.verify(deepSeek, apiKey: secret)
+        precondition(CaptureModelService.config(for: .deepSeek, defaults: defaults) == nil)
+        let tested = try memory.vault.read(.deepSeek)
+        precondition(tested == nil)
+        let first = try await client.save(verification)
+        try await expect(.changed) { try await client.save(verification) }
+        let active = try await client.verifyAndSave(deepSeek, apiKey: "")
+        precondition(active.approvalID != nil && first.approvalID != active.approvalID)
+        precondition(CaptureModelService.config(for: .deepSeek, defaults: defaults) == active)
+        let (metadataKey, raw) = defaults.persistentDomain(forName: suite)!.first!
+        let data = raw as! Data
         precondition(!String(decoding: data, as: UTF8.self).contains(secret))
-        let answer = try await client.complete(deepSeek, system: "给出 JSON", prompt: "测试材料", jsonObject: true)
+        typealias Preferences = CaptureModelPreferences
+        Preferences.select(active, in: defaults)
+        try await expect(.changed) {
+            _ = try await client.complete(active, system: "", prompt: "已撤销权限", jsonObject: true,
+                                          stillAuthorized: { false })
+        }
+        let answer = try await client.complete(active, system: "给出 JSON", prompt: "测试材料", jsonObject: true)
         precondition(answer == #"{"title":"示例"}"#)
+        try await expect(.changed) {
+            _ = try await client.complete(first, system: "", prompt: "", jsonObject: false)
+        }
         print("PASS verified requests, safe metadata, exact endpoint and credential reuse")
+
+        Preferences.select(nil, in: defaults)
+        try await expect(.changed) {
+            _ = try await client.complete(active, system: "", prompt: "", jsonObject: false)
+        }
+        defaults.set(CaptureModelProvider.deepSeek.rawValue, forKey: Preferences.providerKey)
+        defaults.set(try JSONEncoder().encode(deepSeek), forKey: metadataKey)
+        let legacy = Preferences.activeConfig(in: defaults)
+        precondition(legacy == deepSeek && legacy?.approvalID == nil)
+        defaults.set(data, forKey: metadataKey)
+        precondition(Preferences.activeConfig(in: defaults) == nil)
+        Preferences.select(first, in: defaults)
+        precondition(Preferences.activeConfig(in: defaults) == nil)
+        Preferences.select(active, in: defaults)
+        precondition(Preferences.activeConfig(in: defaults) == active)
+        defaults.set(true, forKey: Preferences.speechKey)
+        defaults.set(true, forKey: Preferences.titleKey)
+        Preferences.select(nil, in: defaults)
+        precondition(Preferences.activeConfig(in: defaults) == nil)
+        precondition(defaults.string(forKey: Preferences.approvalIDKey) == nil)
+        precondition(!defaults.bool(forKey: Preferences.speechKey) && !defaults.bool(forKey: Preferences.titleKey))
+        precondition(CaptureModelService.config(for: .deepSeek, defaults: defaults) == active)
+        print("PASS legacy scope, explicit approval, stale grants and return to local")
+
+        let presets: [(CaptureModelProvider, String, String)] = [
+            (.qwen, "https://dashscope.aliyuncs.com/compatible-mode/v1/chat/completions", "qwen-plus"),
+            (.glm, "https://open.bigmodel.cn/api/paas/v4/chat/completions", "glm-4.7-flash")
+        ]
+        for (provider, endpoint, model) in presets {
+            let preset = Client(vault: memory.vault, suite: suite) { request in
+                precondition(request.url?.absoluteString == endpoint)
+                let body = try JSONSerialization.jsonObject(with: request.httpBody!) as! [String: Any]
+                precondition(body["model"] as? String == model)
+                precondition((body["response_format"] as? [String:String])?["type"] == "json_object")
+                if provider == .qwen {
+                    precondition(body["enable_thinking"] as? Bool == false && body["thinking"] == nil)
+                } else {
+                    precondition((body["thinking"] as? [String:String])?["type"] == "disabled")
+                }
+                return try fixture(request)
+            }
+            try await expect(.endpoint) {
+                _ = try await preset.verify(.init(provider: provider, baseURL: "https://other.example"), apiKey: secret)
+            }
+            let result = try await preset.verify(.init(provider: provider), apiKey: secret)
+            try await preset.remove(provider)
+            try await expect(.changed) { try await preset.save(result) }
+        }
+        print("PASS pinned Qwen and GLM endpoints, JSON mode and remove-after-test")
 
         let custom = Client(vault: memory.vault, suite: suite) { request in
             precondition(request.url?.absoluteString == "https://test.example/v1/chat/completions")
@@ -80,9 +152,9 @@ import Foundation
             return try fixture(request, answer: "```json\n{\"ok\":true}\n```")
         }
         let input = CaptureModelConfig(provider: .compatible, baseURL: " https://test.example/v1/chat/completions/", model: "custom")
-        let normalized = try await custom.verifyAndSave(input, apiKey: customSecret)
+        let customConnection = try await custom.verifyAndSave(input, apiKey: customSecret)
+        let normalized = try await custom.verifyAndSave(customConnection, apiKey: "")
         precondition(normalized.baseURL == "https://test.example/v1")
-        try await custom.verifyAndSave(normalized, apiKey: "")
         for bad in ["http://example.com", "https://u:p@example.com", "https://host/v1?key=x", "https://host#fragment",
                     "https://host/../other", "https://host/%2e%2e", "https://host\\@evil.example", ""] {
             try await expect(.endpoint) {

@@ -43,4 +43,6 @@
 
 日常发布仍使用个人配置。独立配置用于在无本机账号、无聊天导出、无 Codex 的场景中测试。使用全新临时目录运行 `zsh scripts/build-macos.zsh "$out" --standalone`，输出的应用使用独立的 bundle ID 和数据目录，不注册个人版日记代理，不包含日记数据库和后台启动辅助程序。此构建只供测试，不进入安装或正式构建轮换。
 
+验证 AI 服务时，用 `zsh scripts/test-capture-model.zsh` 检查服务切换、密钥保存和连接验证。每台设备默认在本机处理。Mac 和 iPhone 需分别验证并启用 API。工作区对话和智能整理共用这项选择，旧版连接需更新授权才能用于工作区对话。自动日记沿用原计划和来源，只有在 Mac 的「自动日记」单独授权后才会使用已选 API，其他情况使用本机摘录。桌面智能体只用于用户主动提交的任务。
+
 修改接入层时运行 `zsh scripts/test-workspace-intelligence.zsh`，同时核对两种配置的内容提供方、权限及剪贴板行为。运行 `zsh scripts/test-diary-flow.zsh` 和 `zsh scripts/test-codex-tasks.zsh`，再分别附加 `--standalone` 验证断开外部连接后的行为。测试使用隔离的替代服务，不向真实对话发送任务。

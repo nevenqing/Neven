@@ -13,6 +13,7 @@ struct JournalEvent: Sendable {
     let day: String
     let source: JournalSource
     private(set) var id: String
+    private(set) var localOnly = false
     let keys: [String]
     private(set) var section: JournalSection
     private(set) var minuteOfDay: Int?
@@ -90,6 +91,7 @@ struct JournalEvent: Sendable {
             }
             if event.keys.count == old.count { continue }
             event.id = id
+            event.localOnly = original.evidence.contains { $0.localOnly == true }
             event.section = original.section
             event.minuteOfDay = original.minuteOfDay
             event.timePeriod = original.timePeriod
@@ -128,11 +130,16 @@ enum JournalEventWriter {
         var seen = Set<Bool>()
         var lines = [String]()
         for message in event.messages.reversed() {
-            let mine = message.speaker == "我"
-            guard !seen.contains(mine), JournalEvent.words(in: message.text).count >= 4,
+            let mine = message.speaker == "我" || (event.source == .feishu && message.speaker.hasPrefix("我发送"))
+            guard !seen.contains(mine), JournalEvent.words(in: message.text).count >= (event.source == .feishu ? 1 : 4),
                   let quote = excerpt(message.text, limit: 48) else { continue }
-            let author = mine ? "我发了" : (message.speaker == "身份未确认" ? "会话中提到" :
-                                          event.isGroup == true ? "群里有人说" : "对方发来")
+            let author: String
+            if mine { author = "我发了" }
+            else if event.source == .feishu {
+                author = message.speaker == "仅日程安排" ? "日程安排" : "飞书中提到"
+            } else {
+                author = message.speaker == "身份未确认" ? "会话中提到" : event.isGroup == true ? "群里有人说" : "对方发来"
+            }
             lines.append(author + "「" + quote + "」")
             seen.insert(mine)
             if lines.count == 2 { break }
@@ -173,6 +180,19 @@ enum JournalEventWriter {
     }
 
     static func write(_ events: [JournalEvent], purpose: WorkspaceAnalysisRequest.Purpose) async throws -> [JournalItem] {
+        try Task.checkCancellation()
+        let available = WorkspaceIntelligence.provider?.canWriteJournal == true
+        let allowed = available ? events.filter { !$0.localOnly } : []
+        var remote = try await writeRemote(allowed, purpose: purpose).makeIterator()
+        return try events.map { event in
+            try Task.checkCancellation()
+            guard available, !event.localOnly else { return localExcerpt(event) }
+            guard let result = remote.next() else { throw JournalAnalysisFailure() }
+            return result
+        }
+    }
+
+    private static func writeRemote(_ events: [JournalEvent], purpose: WorkspaceAnalysisRequest.Purpose) async throws -> [JournalItem] {
         let encoder = JSONEncoder()
         encoder.outputFormatting = [.sortedKeys, .withoutEscapingSlashes]
         var output = [JournalItem]()
@@ -212,8 +232,10 @@ enum JournalEventWriter {
     static func combine(_ groups: [JournalItem]) async throws -> [UUID: String] {
         var result = [UUID: String]()
         var items = [JournalItem]()
+        let available = WorkspaceIntelligence.provider?.canWriteJournal == true
         for group in groups {
-            if group.evidence.contains(where: { $0.localOnly == true }) {
+            try Task.checkCancellation()
+            if !available || group.evidence.contains(where: { $0.localOnly == true }) {
                 // Mixed-source groups inherit the most restrictive policy.
                 result[group.id] = JournalItem.digestAnchor(group.evidence)?.sentence ?? group.sentence
             } else {

@@ -153,8 +153,18 @@ struct WorkspaceAIPanel: View {
         }
     }
 
+    private var local: Bool { WorkspaceIntelligence.provider?.usesLocalWorkspace == true }
+
     private var examples: [String] {
-        switch scope.category {
+        if local {
+            switch scope.category {
+            case .task: return ["找出本周未完成的任务", "有多少逾期任务"]
+            case .idea, .memo: return ["今天有几条笔记", "回顾最近的笔记"]
+            case .collection: return ["本周有几条收藏", "回顾最近的收藏"]
+            case nil: return ["今天有几条记录", "回顾最近的记录"]
+            }
+        }
+        return switch scope.category {
         case .task: ["找出本周未完成的任务", "汇总需要跟进的任务"]
         case .memo: ["汇总最近的速记"]
         case .idea: ["找出主题相近的笔记", "为这些笔记建议分类"]
@@ -261,12 +271,12 @@ struct WorkspaceAIPanel: View {
         VStack(spacing: 7) {
             HStack(spacing: 8) {
                 scopeMenu
-                Text("匹配的文本将交给 \(WorkspaceIntelligence.provider?.name ?? "AI")").font(.caption2).foregroundStyle(SuishouTheme.muted)
+                Text(local ? "本机问答 · 仅查阅当前范围" : "提问时会向 \(WorkspaceIntelligence.provider?.name ?? "AI") 发送范围内的文字").font(.caption2).foregroundStyle(SuishouTheme.muted)
                     .lineLimit(1).fixedSize()
                 Spacer(minLength: 0)
             }
             HStack(alignment: .bottom, spacing: 8) {
-                TextField("询问、归类或清理记录…", text: $chat.input, axis: .vertical)
+                TextField(local ? "按时间或关键词查找、统计、回顾…" : "询问、归类或清理记录…", text: $chat.input, axis: .vertical)
                     .textFieldStyle(.plain)
                     .lineLimit(1...4)
                     .padding(8)

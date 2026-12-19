@@ -9,7 +9,7 @@ struct WeChatSubscription: Codable, Sendable {
     let fingerprint: String
     let folderName: String
     let count: Int
-    // Older subscriptions are daily exports with explicit Codex consent.
+    // Old format AI flags never imply permission for an API recipient.
     private enum Mode: String, Codable { case dailyLocal, dailyAI, publishedLocal, publishedAI }
     private var mode: Mode?
     private(set) var unresolvedGroups: Bool?
@@ -23,10 +23,6 @@ struct WeChatSubscription: Codable, Sendable {
         if published { copy.mode = onDevice ? .publishedLocal : .publishedAI }
         else { copy.mode = onDevice ? .dailyLocal : .dailyAI }
         return copy
-    }
-
-    static var usesLocalText: Bool {
-        (try? load(from: .standard))?.localOnly == true
     }
 
     enum Issue: LocalizedError {

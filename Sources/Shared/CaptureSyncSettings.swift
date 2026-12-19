@@ -10,7 +10,7 @@ struct CaptureSyncSettings: View {
 
     private var isSyncing: Bool { sync.state == .syncing }
     #if os(iOS)
-    private let otherDevice = "在 Mac 点头像 → 连接与设置 → iCloud 同步，选择同一个文件夹。"
+    private let otherDevice = "在 Mac 点头像 → 连接与设置 → 同步与设备，选择同一个文件夹。"
     #else
     private let otherDevice = "在 iPhone 打开此刻，点侧栏头像 → 同步，选择同一个文件夹。"
     #endif
@@ -72,6 +72,15 @@ struct CaptureSyncSettings: View {
                 }
                 .disabled(isSyncing)
             }
+            #if os(macOS)
+            Section("Apple Watch") {
+                DisclosureGroup("手表录音如何同步？") {
+                    Text("在配对的手表上打开此刻并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
+                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许此刻在后台刷新。")
+                    Text("在 iPhone 点侧栏头像 → 手表录音，查看转写进度。保存的文字会随笔记同步到 Mac。")
+                }
+            }
+            #endif
         }
         .formStyle(.grouped)
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in

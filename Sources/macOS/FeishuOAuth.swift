@@ -35,11 +35,11 @@ struct FeishuOAuth {
             case .malformed: "飞书没有返回可用的授权信息，请重试。"
             case .denied: "飞书未同意连接。可重试，或联系组织管理员开通。"
             case .expired: "本次连接已超时，请重新连接。"
-            case .authorization: "飞书授权已失效，请在「日记来源」重新授权。"
+            case .authorization: "飞书授权已失效，请在「连接与设置 → 自动日记」重新授权。"
             case .differentUser: "两次确认的账号不同，请用创建应用的飞书账号重新授权。"
             case .unsupported: "目前仅支持飞书中国版账号。"
             case .insufficient: "缺少飞书读取或离线访问权限，请确认组织已允许这些权限并重新授权。"
-            case .missing: "请先在「连接与设置 → 日记来源」连接飞书。"
+            case .missing: "请先在「连接与设置 → 自动日记」连接飞书。"
             case .storage: "无法访问本机钥匙串，请解锁后重试。"
             case .unavailable: "飞书暂时无法完成授权，请稍后再试。"
             }

@@ -8,11 +8,8 @@ struct WeChatExportSetup: View {
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
     @State private var selected: URL?
     @State private var published: Bool
-    @State private var localOnly: Bool
     @State private var ready: WeChatSubscription?
     @State private var failure: String?
-    @State private var login: CodexCLI.Login?
-    @State private var clock: Date
     @State private var attempt = UUID()
     @State private var picker = false
     @State private var checkedDay: Date?
@@ -24,10 +21,8 @@ struct WeChatExportSetup: View {
         let prior = try? WeChatSubscription.load(from: .standard)
         self.prior = prior
         let root = proposedRoot ?? WeChatSubscription.initialRoot(in: .standard)
-        _clock = State(initialValue: WeChatJournalSchedule.shared.suggestedWeChatTime)
         _selected = State(initialValue: root)
         _published = State(initialValue: prior?.published ?? (root.map(WeChatSubscription.hasPublication) == true))
-        _localOnly = State(initialValue: prior?.localOnly ?? true)
     }
 
     var body: some View {
@@ -55,8 +50,8 @@ struct WeChatExportSetup: View {
                 }
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
-                Button("确认并开启") { enable() }.buttonStyle(.borderedProminent)
-                    .disabled(ready == nil || (!localOnly && !serviceAvailable) || failure != nil)
+                Button("确认连接") { enable() }.buttonStyle(.borderedProminent)
+                    .disabled(ready == nil || failure != nil)
                     .accessibilityIdentifier("approveWeChatExport")
             }
         }
@@ -67,22 +62,6 @@ struct WeChatExportSetup: View {
             catch { ready = nil; failure = "无法打开所选文件夹，请重新选择。" }
         }
         .task(id: attempt) { await preview() }
-        .task(id: localOnly) {
-            guard !localOnly else { login = nil; return }
-            let status = await checkService()
-            if !Task.isCancelled { login = status }
-        }
-    }
-
-    private var usesCodex: Bool { AIContentService.selected(journal: true) == .codex }
-    private var serviceAvailable: Bool {
-        usesCodex ? login == .signedIn : login == .installed
-    }
-    private func checkService() async -> CodexCLI.Login {
-        if usesCodex { return await CodexCLI.checkLogin() }
-        guard let service = AIContentService.selected(journal: true),
-              AIInstallations.scan().supports(service) else { return .notInstalled }
-        return .installed
     }
 
     private var source: some View {
@@ -130,50 +109,8 @@ struct WeChatExportSetup: View {
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
-        HStack {
-            Text("每天生成昨天的日记")
-            Spacer()
-            if schedule.enabled {
-                Text(String(format: "%02d:%02d", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60))
-                    .monospacedDigit()
-            } else {
-                DatePicker("生成时间", selection: $clock, displayedComponents: .hourAndMinute)
-                    .datePickerStyle(.stepperField).labelsHidden().environment(\.locale, Locale(identifier: "zh_CN"))
-            }
-        }
-        HStack {
-            Text("微信整理方式")
-            Spacer()
-            Picker("微信整理方式", selection: $localOnly) {
-                Text("本机摘录").tag(true)
-                Text("\(AIContentService.journalName) 整理").tag(false)
-            }
-            .labelsHidden().pickerStyle(.segmented).fixedSize()
-        }
-        if !localOnly && !serviceAvailable {
-            HStack {
-                Text(login == nil ? "正在检查整理服务…" : "请检查 \(AIContentService.journalName) 的安装与登录，或改用本机摘录。")
-                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                if login != nil {
-                    Button("重试") {
-                        login = nil
-                        Task { login = await checkService() }
-                    }
-                }
-            }
-        }
-        VStack(alignment: .leading, spacing: 4) {
-            Text(localOnly ? "在本机摘录微信文字，不交给 AI。日记仍按原设置同步。" :
-                    "生成日记时会将相关微信消息交给 \(AIContentService.journalName) 整理。")
-            Text("只读取已发布的数据。来源未更新时会等待补读，不会把旧快照当成新的一天。")
-            if schedule.enabled && schedule.sources.usesFeishu {
-                Text("原有飞书来源和生成时间保持不变。")
-            }
-            if !schedule.supportsBackgroundLaunch || !schedule.wakeError.isEmpty {
-                Text("请保持此刻运行，错过的日期会在下次启动时补跑。")
-            }
-        }
-        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Text("确认后使用本机摘录。若需要 AI 整理，可在「自动日记」单独授权。来源未更新时会等待补读。")
+            .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
     private var hint: String {
@@ -190,7 +127,6 @@ struct WeChatExportSetup: View {
     private func select(_ url: URL?) {
         selected = url
         published = url.map(WeChatSubscription.hasPublication) == true
-        localOnly = true
         retry()
     }
 
@@ -218,9 +154,9 @@ struct WeChatExportSetup: View {
     }
 
     private func enable() {
-        guard let ready, localOnly || serviceAvailable, checkedDay == Self.yesterday else { retry(); return }
+        guard let ready, checkedDay == Self.yesterday else { retry(); return }
         do {
-            try schedule.connectWeChat(ready.processing(onDevice: localOnly), time: clock)
+            try schedule.connectWeChat(ready.processing(onDevice: true), time: schedule.runTime)
             connected()
             dismiss()
         } catch { failure = error.localizedDescription }

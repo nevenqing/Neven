@@ -4,7 +4,7 @@ import SwiftUI
 final class WorkspaceAIChat: ObservableObject {
     struct Message: Identifiable {
         let id = UUID()
-        let service: AIContentService?
+        let service: AIContentService
         let question: String
         let answer: String
         let coverage: String
@@ -160,7 +160,7 @@ final class WorkspaceAIChat: ObservableObject {
                 var referenced: Set<UUID> = []
                 let ids = result.reply.references + proposals.compactMap { $0.record?.id }
                 let references = ids.filter { referenced.insert($0).inserted }.compactMap { lookup[$0] }
-                messages.append(.init(service: service, question: request, answer: result.reply.answer, coverage: scopeTitle + " · " + counts,
+                messages.append(.init(service: service, question: request, answer: result.reply.answer, coverage: service.rawValue + " · " + scopeTitle + " · " + counts,
                                       references: references, availableIDs: availableIDs))
                 successID = messages.last?.id.uuidString
             } catch is CancellationError {
@@ -188,7 +188,7 @@ final class WorkspaceAIChat: ObservableObject {
         proposals = []
         revisions = [:]
         cleanupPlan = plan
-        guard plan.canAnalyzeClassificationNames else {
+        guard plan.canAnalyzeClassificationNames, WorkspaceIntelligence.provider?.usesLocalWorkspace == false else {
             if !plan.merges.isEmpty || plan.candidateTaskCount > 0 { successID = UUID().uuidString }
             return
         }

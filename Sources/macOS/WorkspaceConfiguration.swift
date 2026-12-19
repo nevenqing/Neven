@@ -36,7 +36,6 @@ struct WorkspaceConfiguration: Sendable {
         if isNew {
             defaults.set(true, forKey: confirmJournalSourceKey)
             defaults.set(false, forKey: taskConnectionKey)
-            defaults.set(false, forKey: analysisKey)
             defaults.set(true, forKey: setupHintKey)
         }
         defaults.set(isNew, forKey: localFirstKey)
@@ -48,7 +47,6 @@ struct WorkspaceConfiguration: Sendable {
 
     var clipboardCaptureByDefault: Bool { allowsLegacyDefaults(.standard) }
     var codexTasksEnabled: Bool { AITaskTarget.selected() == .codex }
-    var workspaceAnalysisEnabled: Bool { enabled(Self.analysisKey) }
 
     func enabled(_ key: String, defaults: UserDefaults = .standard) -> Bool {
         allowsPersonalConnections && (defaults.object(forKey: key) as? Bool ?? true)

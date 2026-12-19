@@ -75,25 +75,9 @@ enum WorkspaceIntelligenceFlow {
                 print("{\"result\":\"\(id)\"}")
                 return
             }
-            precondition(args[args.firstIndex(of: "--tools")! + 1].isEmpty)
-            let schema = args[args.firstIndex(of: "--json-schema")! + 1]
-            precondition(!args.joined().contains("私有合成记录"))
-            let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
-            precondition(schema == "{}" ? input.contains("私有合成记录") : input.contains("ok") && schema.contains("boolean"))
-            print(#"{"type":"result","structured_output":{"ok":true}}"#)
-            return
+            preconditionFailure("The desktop agent may only receive the task fixture")
         }
-        if args.count > 1 {
-            precondition(args[1...3] == ["-a", "never", "exec"])
-            func value(_ option: String) -> String { args[args.firstIndex(of: option)! + 1] }
-            precondition(value("--sandbox") == "read-only" && args.contains("--ephemeral"))
-            precondition(args.contains("forced_login_method=\"chatgpt\"") && args.contains("shell_tool"))
-            precondition(FileHandle.standardInput.readDataToEndOfFile() == Data("fixture".utf8))
-            let schema = try String(contentsOfFile: value("--output-schema"), encoding: .utf8)
-            precondition(schema == "{}")
-            try JSONEncoder().encode(value("--model")).write(to: URL(fileURLWithPath: value("-o")))
-            return
-        }
+        precondition(args.count == 1, "Unexpected desktop content request")
 
         let id = "WorkspaceIntelligence." + UUID().uuidString
         let defaults = UserDefaults(suiteName: id)!
@@ -101,27 +85,8 @@ enum WorkspaceIntelligenceFlow {
         let config = WorkspaceConfiguration.current
         try await verifySetup(config)
         try await verifyRoutes(defaults)
-        let analysis = WorkspaceConfiguration.analysisKey
-        let delivery = WorkspaceConfiguration.taskConnectionKey
-        #if NEVEN_STANDALONE
-        defaults.set(true, forKey: analysis)
-        defaults.set(true, forKey: delivery)
-        precondition(!config.enabled(analysis, defaults: defaults) && !config.enabled(delivery, defaults: defaults))
-        precondition(WorkspaceIntelligence.provider == nil)
-        #else
-        precondition(config.enabled(analysis, defaults: defaults) && config.enabled(delivery, defaults: defaults))
-        defaults.set(false, forKey: analysis)
-        precondition(!config.enabled(analysis, defaults: defaults) && config.enabled(delivery, defaults: defaults))
-        defaults.set(false, forKey: delivery)
-        precondition(!config.enabled(delivery, defaults: defaults) && config.localJournalSourcesEnabled)
-        let fixture = Bundle.main.executableURL!
-        try await WorkspaceIntelligence.$provider.withValue(CodexContentProvider(executable: { fixture })) {
-            for purpose in [WorkspaceAnalysisRequest.Purpose.journal, .journalFeishuSummary, .workspaceAnswer] {
-                let model = try await WorkspaceIntelligence.run("fixture", schema: "{}", as: String.self, purpose: purpose)
-                precondition(model == (purpose == .journalFeishuSummary ? "gpt-6.2-astra" : "gpt-6.2-sol"))
-            }
-        }
-        #endif
+        precondition(WorkspaceIntelligence.provider is SelectedContentProvider)
+        try await verifyContent(defaults)
         let provider = AlternateProvider()
         try await WorkspaceIntelligence.$provider.withValue(provider) {
             let items = (0..<121).map { i in WorkspaceAIItem(
@@ -154,6 +119,53 @@ enum WorkspaceIntelligenceFlow {
         print("PASS scoped AI provider, batched requests, no implicit fallback, independent permissions and cancellation")
     }
 
+    static func verifyContent(_ defaults: UserDefaults) async throws {
+        defaults.set("codex", forKey: "neven.ai.contentService")
+        let local = AIContentService.selected(in: defaults)
+        let noGrant = AIContentService.selected(journal: true, in: defaults)
+        precondition(local.config == nil && noGrant.config == nil)
+        let offline = SelectedContentProvider(selection: { $0 ? noGrant : local }, complete: { _,_,_ in
+            preconditionFailure("Local queries must not leave the device")
+        })
+        try await WorkspaceIntelligence.$provider.withValue(offline) {
+            let today = WorkspaceAI.day(Date())
+            let records = [WorkspaceAIItem(id: UUID(), category: "idea", title: "薄荷", body: "绿植", created: today,
+                               due: nil, completed: nil, group: nil, attachments: [], link: nil, hasAudio: false, archived: nil),
+                           WorkspaceAIItem(id: UUID(), category: "task", title: "浇水", body: "", created: today,
+                               due: today, completed: false, group: "生活", attachments: [], link: nil, hasAudio: false, archived: nil)]
+            for (i, q) in ["找出和薄荷有关的笔记", "今天还有几项任务"].enumerated() {
+                let result = try await WorkspaceAI.answer(q, history: [], scope: .all, scopeTitle: "全部",
+                                                          items: records, destinations: []) { _ in }
+                precondition(result.reply.references == [records[i].id] && result.reply.changes.isEmpty)
+            }
+            precondition(!offline.canWriteJournal)
+        }
+        let config = CaptureModelConfig(provider: .deepSeek)
+        let approved = AIContentService(config: config, approval: "test", journal: false)
+        let model = SelectedContentProvider(selection: { $0 ? noGrant : approved }, complete: { supplied, system, prompt in
+            precondition(supplied == config && system.contains("JSON Schema") && prompt == "合成问题")
+            return #"{"answer":"通过","references":[],"changes":[]}"#
+        })
+        try await WorkspaceIntelligence.$provider.withValue(model) {
+            precondition(!model.canWriteJournal && !model.usesLocalWorkspace)
+            let reply = try await WorkspaceIntelligence.run("合成问题", schema: WorkspaceAIReply.schema,
+                                                            as: WorkspaceAIReply.self, purpose: .workspaceAnswer)
+            precondition(reply.answer == "通过")
+            do {
+                _ = try await WorkspaceIntelligence.run("禁止发送", schema: "{}", as: String.self, purpose: .journal)
+                preconditionFailure("No diary permission")
+            } catch WorkspaceIntelligenceError.unavailable {}
+            let other = AIContentService(config: config, approval: "revoked", journal: false)
+            try await WorkspaceIntelligence.$pinned.withValue(other) {
+                do {
+                    _ = try await WorkspaceIntelligence.run("禁止发送", schema: "{}", as: String.self, purpose: .workspaceAnswer)
+                    preconditionFailure("Do not send earlier context after switching services")
+                } catch is CancellationError {}
+            }
+        }
+        print("PASS local answers, API workspace, isolated diary grant and revocation")
+    }
+
     static func verifyRoutes(_ defaults: UserDefaults) async throws {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -165,22 +177,17 @@ enum WorkspaceIntelligenceFlow {
         }
         let tools = AIInstallations.scan(home: root, applications: [root], bins: [root])
         #if NEVEN_STANDALONE
-        precondition(tools == AIInstallations() && AIContentService.selected(in: defaults) == nil)
+        precondition(tools == AIInstallations())
         precondition(AITaskTarget.selected(in: defaults) == nil)
         #else
-        precondition(tools.supports(.codex) && tools.supports(.workBuddy))
+        precondition(tools.supportsTask(.codex) && tools.supportsTask(.workBuddy))
         precondition(!tools.supportsTask(.doubaoWork) && !tools.supportsTask(.workBuddyApp))
-        precondition(AITaskTarget.selected(in: defaults) == .codex && AIContentService.selected(in: defaults) == .codex)
-        defaults.set(AIContentService.workBuddy.rawValue, forKey: AIContentService.key)
-        precondition(AIContentService.selected(in: defaults) == .workBuddy && AITaskTarget.selected(in: defaults) == .codex)
-        precondition(AIContentService.selected(journal: true, in: defaults) == .codex)
+        precondition(AITaskTarget.selected(in: defaults) == .codex)
         defaults.set(AITaskTarget.doubaoWork.rawValue, forKey: AITaskTarget.key)
-        precondition(AITaskTarget.selected(in: defaults) == .doubaoWork && AIContentService.selected(in: defaults) == .workBuddy)
-        defaults.set("missing", forKey: AIContentService.key)
-        precondition(AIContentService.selected(in: defaults) == nil)
+        precondition(AITaskTarget.selected(in: defaults) == .doubaoWork)
         defaults.set(false, forKey: WorkspaceConfiguration.taskConnectionKey)
         precondition(AITaskTarget.selected(in: defaults) == nil)
-        for key in [AIContentService.key, AITaskTarget.key, WorkspaceConfiguration.taskConnectionKey] {
+        for key in [AITaskTarget.key, WorkspaceConfiguration.taskConnectionKey] {
             defaults.removeObject(forKey: key)
         }
         var stages: [BuddyAuthorization.Event] = []
@@ -200,7 +207,6 @@ enum WorkspaceIntelligenceFlow {
         } catch BuddyInstaller.Issue.signature {}
         print("PASS offline login stages, cancellation, vendor signature rejection")
         let service = WorkBuddyClient(command: { tools.buddyCommand })
-        try await service.verifyConnection()
         try await service.verifyTask()
         let desktop = AIInstallations(buddyCommand: .init(tool: binary, arguments: ["lite.mjs"]))
         precondition(desktop.interactiveBuddy == nil)
@@ -219,23 +225,20 @@ enum WorkspaceIntelligenceFlow {
         let checked = try WorkBuddyClient.validated(normal, errors: Data(), status: 0)
         precondition(checked == normal)
         do {
-            _ = try WorkBuddyClient.structured(Data(#"{"is_error":true,"result":"Not logged in"}"#.utf8))
+            _ = try WorkBuddyClient.envelope(Data(#"{"is_error":true,"result":"Not logged in"}"#.utf8))
             preconditionFailure()
         } catch WorkBuddyClient.Failure.login {}
-        print("PASS fresh local tool detection, structured probe, random attachment, zero-exit login and isolation")
-        let data = try await service.analyze(.init(purpose: .workspaceAnswer, prompt: "私有合成记录", schema: "{}"))
-        let decoded = try JSONDecoder().decode([String: Bool].self, from: data)
-        precondition(decoded["ok"] == true)
-        for payload in [#"{"is_error":true,"result":"{}"}"#, #"{"result":"not json"}"#,
+        print("PASS fresh local tool detection, random attachment, zero-exit login and isolation")
+        for payload in [#"{"is_error":true,"result":"{}"}"#,
                         #"{"permission_denials":["file"],"result":"{}"}"#] {
             do {
-                _ = try WorkBuddyClient.structured(Data(payload.utf8))
+                _ = try WorkBuddyClient.envelope(Data(payload.utf8))
                 preconditionFailure("Never interpret a failure as success")
             } catch is WorkBuddyClient.Failure {}
         }
         let installed = AIInstallations.scan()
-        print("Local inventory (no launch): Codex=\(installed.supports(.codex)), WorkBuddy=\(installed.supportsTask(.workBuddyApp)), WorkBuddy CLI=\(installed.supports(.workBuddy)), DoubaoWork=\(installed.supportsTask(.doubaoWork))")
-        print("PASS independently persisted routes, journal consent, WorkBuddy stdin and structured responses")
+        print("Local inventory (no launch): Codex=\(installed.supportsTask(.codex)), WorkBuddy=\(installed.supportsTask(.workBuddyApp)), WorkBuddy CLI=\(installed.supportsTask(.workBuddy)), DoubaoWork=\(installed.supportsTask(.doubaoWork))")
+        print("PASS task-only routing and WorkBuddy validation")
         #endif
     }
 
@@ -255,16 +258,16 @@ enum WorkspaceIntelligenceFlow {
         WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
         precondition(!suite.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey))
         suite.removeObject(forKey: "journal.wechat.dailySchedule.v1")
-        precondition(!config.enabled(analysis, defaults: suite) && !config.enabled(delivery, defaults: suite))
+        precondition(suite.object(forKey: analysis) == nil && !config.enabled(delivery, defaults: suite))
         precondition(!config.allowsLegacyDefaults(suite) && suite.bool(forKey: WorkspaceConfiguration.setupHintKey))
         suite.set(true, forKey: delivery)
         WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
         precondition(config.enabled(delivery, defaults: suite) == config.allowsPersonalConnections)
-        precondition(!config.enabled(analysis, defaults: suite) && !config.allowsLegacyDefaults(suite))
+        precondition(suite.object(forKey: analysis) == nil && !config.allowsLegacyDefaults(suite))
         suite.removePersistentDomain(forName: name)
         WorkspaceConfiguration.prepareInstallation(hasLocalData: true, defaults: suite)
         precondition(config.allowsLegacyDefaults(suite) == config.allowsPersonalConnections)
-        precondition(config.enabled(analysis, defaults: suite) == config.allowsPersonalConnections)
+        precondition(suite.object(forKey: analysis) == nil)
         precondition(suite.object(forKey: delivery) == nil && !suite.bool(forKey: WorkspaceConfiguration.setupHintKey))
         suite.removePersistentDomain(forName: name)
         suite.set(false, forKey: analysis)
@@ -272,21 +275,9 @@ enum WorkspaceIntelligenceFlow {
         WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: suite)
         precondition(suite.bool(forKey: delivery) && !suite.bool(forKey: analysis))
 
-        var wizard = WorkspaceSetup(personal: config.allowsPersonalConnections)
-        precondition(wizard.page == .home && wizard.step == nil)
-        wizard.advance()
-        precondition(wizard.page == .sync && wizard.step == 1)
-        wizard.back()
-        precondition(wizard.page == .home && wizard.step == nil)
-        for (index, page) in wizard.steps.enumerated() {
-            wizard.advance()
-            precondition(wizard.page == page && wizard.step == index + 1)
-        }
-        wizard.advance()
-        precondition(wizard.page == .home && wizard.step == nil)
-        precondition(wizard.steps.contains(.sources) == config.allowsPersonalConnections)
-        precondition(wizard.steps.contains(.feishu) == config.allowsPersonalConnections)
-        precondition(wizard.steps.contains(.schedule) && wizard.steps.contains(.ai))
+        precondition(WorkspaceSetup.Page.allCases == [.general, .capture, .sync, .ai, .tasks, .schedule])
+        WorkspaceSetup.openJournal(in: suite)
+        precondition(suite.string(forKey: WorkspaceSetup.selectionKey) == WorkspaceSetup.Page.schedule.rawValue)
         let status = await CodexCLI.checkLogin {
             precondition(config.allowsPersonalConnections)
             return Bundle.main.executableURL!
@@ -294,6 +285,6 @@ enum WorkspaceIntelligenceFlow {
         precondition(status == (config.allowsPersonalConnections ? .signedIn : .notInstalled))
         let missing = await CodexCLI.checkLogin { throw CodexCLI.Unavailable() }
         precondition(missing == .notInstalled)
-        print("通过：首次启动、偏好保留、引导往返、服务隔离与本地登录检查。")
+        print("通过：首次启动、偏好保留、唯一设置入口、服务隔离与本地登录检查。")
     }
 }
