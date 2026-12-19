@@ -12,7 +12,7 @@ struct WorkBuddyClient: Sendable {
             case .missing: "没有找到 WorkBuddy 的运行工具。请重新连接或选择「复制并打开」。"
             case .incompatible: "当前 WorkBuddy 版本缺少必要选项，请升级或使用「复制并打开」。"
             case .unavailable: "WorkBuddy 未返回结果，请检查登录、网络与可用额度。"
-            case .login: "WorkBuddy 需要授权。请到「设置 → 任务执行」连接 WorkBuddy。"
+            case .login: "WorkBuddy 需要授权。请到「设置 → 任务与连接」连接 WorkBuddy。"
             case .timedOut: "WorkBuddy 等待超时，请先核对执行结果。"
             case .invalid: "WorkBuddy 返回格式有误，请重试。"
             case .tooLarge: "WorkBuddy 输出过长，已停止读取。"
@@ -38,8 +38,9 @@ struct WorkBuddyClient: Sendable {
         guard response.uppercased().contains(number) else { throw Failure.unreadable }
     }
 
-    func execute(_ text: String, directory: URL, probe: Bool = false, attachmentFolder: URL? = nil) async throws -> String {
-        let output = try await run(text, directory: directory, probe: probe, attachmentFolder: attachmentFolder)
+    func execute(_ text: String, directory: URL, probe: Bool = false, attachmentFolder: URL? = nil,
+                 resultConnector: String? = nil) async throws -> String {
+        let output = try await run(text, directory: directory, probe: probe, attachmentFolder: attachmentFolder, resultConnector:resultConnector)
         let result = try Self.envelope(output)
         guard let value = (result["result"] ?? result["response"]) as? String,
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalid }
@@ -89,7 +90,7 @@ struct WorkBuddyClient: Sendable {
         return object
     }
 
-    private func run(_ input: String, directory: URL, probe: Bool, attachmentFolder: URL?) async throws -> Data {
+    private func run(_ input: String, directory: URL, probe: Bool, attachmentFolder: URL?, resultConnector: String?) async throws -> Data {
         guard WorkspaceConfiguration.current.allowsPersonalConnections, let command = command() else { throw Failure.missing }
         try Task.checkCancellation()
         if command.tool == AIInstallations.buddyFolder().appendingPathComponent("codebuddy") {
@@ -117,6 +118,12 @@ struct WorkBuddyClient: Sendable {
         ]
         var args = ["--print", "--output-format", "json", "--strict-mcp-config", "--no-session-persistence",
                     "--setting-sources", "user", "--permission-mode", "default"]
+        if !probe, let resultConnector {
+            // Load only the signed NowDot adapter for this run. Keep the credential off argv.
+            let config = root.appendingPathComponent("return.json")
+            try Data(resultConnector.utf8).write(to:config,options:.atomic)
+            args += ["--mcp-config",config.path,"--allowedTools","mcp__nowdot__report_result"]
+        }
         if let attachmentFolder {
             let path = attachmentFolder.resolvingSymlinksInPath().path
             guard path.hasPrefix(fm.temporaryDirectory.resolvingSymlinksInPath().path + "/buddy-"),

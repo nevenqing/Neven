@@ -176,7 +176,7 @@ final class CodexTaskHandoff: ObservableObject {
             guard destination.projectID == BuddyDesktop.marker, !action.needsReconfirmation,
                   target == .workBuddy, jobs.isEmpty else { return false }
             do {
-                let prompt = try action.prompt(including: [])
+                let prompt = try NowDotAccess.handoff(action.prompt(including: []), task:fresh.id, client:.buddy, defaults:defaults)
                 let id = fresh.id
                 inFlight.insert(id)
                 jobs[id] = Task {
@@ -272,7 +272,9 @@ final class CodexTaskHandoff: ObservableObject {
             var all = action
             all.isDrop = true
             if action.target.opensDraft {
-                let prompt = try all.prompt(including: [])
+                let text = try all.prompt(including: [])
+                let prompt = action.target == .workBuddyApp
+                    ? NowDotAccess.handoff(text, task:id, client:.buddy, defaults:defaults) : text
                 let app = action.target == .workBuddyApp ? installations.workBuddy : installations.doubao
                 guard let app else { errorMessage = "找不到\(action.target.name)，请重新检查安装。"; return }
                 guard TaskClipboard.writeText(prompt, to: board) else { errorMessage = "无法复制任务。"; return }
@@ -299,9 +301,13 @@ final class CodexTaskHandoff: ObservableObject {
                     if let staging {
                         try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
                     }
-                    let prompt = try all.prompt(including: [], staging: staging)
+                    let text = try all.prompt(including: [], staging: staging)
+                    let prompt = NowDotAccess.handoff(text, task:id, client:.buddy, defaults:defaults)
+                    let access = NowDotAccess.load(.buddy, defaults:defaults)
+                    let config = access.flatMap { $0.results ? NowDotRegistration().buddyJSON($0.secret) : nil }
                     try Task.checkCancellation()
-                    let result = try await client.execute(prompt, directory: directory, attachmentFolder: staging)
+                    let result = try await client.execute(prompt, directory: directory, attachmentFolder: staging,
+                                                          resultConnector:config)
                     runs[id]?.result = result
                 } catch {
                     runs[id]?.failed = true
@@ -334,9 +340,10 @@ final class CodexTaskHandoff: ObservableObject {
             }
             do {
                 guard action.connectionID == connectionID else { throw CancellationError() }
-                let prompt = try await Task.detached(priority: .userInitiated) {
+                let body = try await Task.detached(priority: .userInitiated) {
                     try action.prompt(including: files)
                 }.value
+                let prompt = NowDotAccess.handoff(body, task:id, client:.codex, defaults:defaults)
                 guard action.connectionID == connectionID else { throw CancellationError() }
                 if destination.threadID == nil {
                     guard openURL(try destination.draftURL(prompt)) else { throw CodexTransferError.cannotOpen }

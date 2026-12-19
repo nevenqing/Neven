@@ -1,0 +1,173 @@
+import SwiftUI
+
+@MainActor
+struct NowDotConnections: View {
+    let detected: AIInstallations
+    @ObservedObject private var bridge = NowDotBridge.shared
+    @State private var showing: NowDotClient?
+    @State private var history = false
+
+    var body: some View {
+        Section {
+            ForEach(NowDotClient.allCases) { client in
+                HStack(spacing: 10) {
+                    let configured = bridge.configured.contains(client)
+                    let connected = configured && bridge.seen.contains(client)
+                    let available = client == .codex ? detected.codex != nil : detected.workBuddy != nil
+                    let status =
+                        !available
+                        ? "未检测到应用"
+                        : bridge.access[client] == nil ? "未连接" : !configured ? "配置已变更" : connected ? "已连接" : "已配置 · 等待客户端"
+                    Circle().fill(connected ? Color.green : configured ? Color.orange : Color.secondary.opacity(0.4))
+                        .frame(width: 7, height: 7).accessibilityHidden(true)
+                    Text(client.rawValue).fontWeight(.medium)
+                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
+                    Spacer(minLength: 0)
+                    if bridge.access[client] != nil {
+                        Button("管理…") { showing = client }.accessibilityLabel("管理 " + client.rawValue)
+                    } else {
+                        Button("连接") {
+                            do {
+                                try bridge.connect(client)
+                                showing = client
+                            } catch { bridge.issue = error.localizedDescription }
+                        }
+                        .disabled(!available)
+                        .accessibilityLabel("连接 " + client.rawValue)
+                        .accessibilityIdentifier("nowdot-connect-" + client.rawValue)
+                    }
+                }.frame(minHeight: 29)
+            }
+            if let issue = bridge.issue {
+                HStack {
+                    Text(issue).foregroundStyle(.orange).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Spacer()
+                    Button("知道了") { bridge.issue = nil }
+                }
+            }
+        } header: {
+            HStack {
+                Text("外部 AI 访问")
+                Spacer()
+                Button("最近访问") { history = true }.buttonStyle(.link).font(.caption)
+            }
+        } footer: {
+            Text("连接后可新增记录、读取自己新增的内容，并回传任务结果。读取已有内容需授权。")
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear { bridge.refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in bridge.refresh()
+        }
+        .sheet(item: $showing) { client in NowDotPermissions(client: client) }
+        .sheet(isPresented: $history) {
+            VStack(alignment: .leading, spacing: 12) {
+                HStack {
+                    Text("最近访问").font(.title3.bold())
+                    Spacer()
+                    Button("清空记录") { bridge.clearLog() }.disabled(bridge.events.isEmpty)
+                    Button("完成") { history = false }.keyboardShortcut(.defaultAction)
+                }
+                if bridge.events.isEmpty {
+                    ContentUnavailableView("还没有访问记录", systemImage: "clock")
+                } else {
+                    List(bridge.events) { event in
+                        HStack {
+                            Image(systemName: event.success ? "checkmark.circle" : "exclamationmark.circle")
+                                .foregroundStyle(event.success ? Color.green : Color.orange)
+                                .accessibilityLabel(event.success ? "成功" : "未完成")
+                            Text(event.client.rawValue).frame(width: 96, alignment: .leading)
+                            Text(event.operation)
+                            Spacer()
+                            Text(event.date, format: .dateTime.month().day().hour().minute().second()).font(
+                                .caption.monospacedDigit())
+                        }
+                    }.listStyle(.inset)
+                }
+                Text("仅保留最近 40 次访问的时间、操作和状态，不记录正文。").font(.caption).foregroundStyle(.secondary)
+            }.padding(20).frame(width: 460, height: 380)
+        }
+    }
+}
+
+@MainActor
+private struct NowDotPermissions: View {
+    let client: NowDotClient
+    @Environment(\.dismiss) private var dismiss
+    @ObservedObject private var bridge = NowDotBridge.shared
+    @State private var error: String?
+    private func setting(_ path: WritableKeyPath<NowDotAccess, Bool>) -> Binding<Bool> {
+        Binding(
+            get: { bridge.access[client]?[keyPath: path] ?? false },
+            set: { value in
+                guard var settings = bridge.access[client] else { return }
+                settings[keyPath: path] = value
+                bridge.set(settings, for: client)
+            })
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            VStack(alignment: .leading, spacing: 8) {
+                HStack {
+                    Text(client.rawValue).font(.title2.bold())
+                    Spacer()
+                    if !bridge.configured.contains(client) {
+                        Button("修复连接") {
+                            do {
+                                try bridge.connect(client)
+                                error = nil
+                            } catch { self.error = error.localizedDescription }
+                        }
+                    }
+                    Button("断开连接", role: .destructive) {
+                        bridge.disconnect(client)
+                        dismiss()
+                    }
+                    Button("完成") { dismiss() }.keyboardShortcut(.defaultAction)
+                }
+                if let error {
+                    Text(error).foregroundStyle(.orange)
+                } else if bridge.seen.contains(client) && bridge.configured.contains(client) {
+                    Label("已在本机建立连接", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                } else {
+                    Text(client == .codex ? "请在 Codex 新建对话。若未显示 NowDot，请重启客户端。" : "请在 WorkBuddy 新建任务，点输入框的「+」启用 nowdot 连接器。")
+                        .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+            .padding(.horizontal, 20).padding(.top, 18)
+            Form {
+                Section {
+                    ForEach(["note", "task", "bookmark", "diary"], id: \.self) { key in
+                        let label = ["note": "笔记", "task": "任务", "bookmark": "收藏", "diary": "日记摘要（只读）"][key]!
+                        Toggle(
+                            label,
+                            isOn: Binding(
+                                get: { bridge.access[client]?.modules.contains(key) == true },
+                                set: { enabled in
+                                    guard var settings = bridge.access[client] else { return }
+                                    if enabled { settings.modules.insert(key) } else { settings.modules.remove(key) }
+                                    bridge.set(settings, for: client)
+                                }))
+                    }
+                } header: {
+                    Text("允许读取已有内容")
+                } footer: {
+                    Text("读取的内容可能发送给 \(client.rawValue) 的模型服务。日记不包含原始聊天记录。")
+                }
+                Section {
+                    Toggle("新增记录并读取自己新增的内容", isOn: setting(\.create))
+                    Toggle("将结果追加到交给它的任务", isOn: setting(\.results))
+                    Toggle("追加文字、移动分类和完成任务", isOn: setting(\.edit))
+                    Toggle("读取记录中的图片和文本附件", isOn: setting(\.attachments))
+                } header: {
+                    Text("允许操作")
+                } footer: {
+                    Text("修改限已开放的模块。回传会在原任务下追加摘要，保留原文和完成状态。")
+                }
+            }
+            .formStyle(.grouped)
+            .toggleStyle(.switch)
+        }.frame(width: 492, height: 552)
+            .background(Color(nsColor: .windowBackgroundColor))
+    }
+}

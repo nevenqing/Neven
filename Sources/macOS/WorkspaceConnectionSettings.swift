@@ -50,7 +50,7 @@ struct WorkspaceConnectionSettings: View {
                         select(.doubaoWork)
                     }
                 } header: {
-                    Text("提交任务时交给")
+                    Text("默认任务执行方式")
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if delivery, let target, !detected.supportsTask(target) {
@@ -62,11 +62,16 @@ struct WorkspaceConnectionSettings: View {
                         if detected.codex == nil || login == .notConfirmed {
                             Link("安装或登录 Codex ↗", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
                         }
-                        Text("只有主动提交的任务才会交给所选工具。选择「复制并打开」会替换剪贴板内容。")
+                        if target?.opensDraft == true {
+                            Text("复制任务和附件路径后打开应用，手动粘贴发送。此操作会替换剪贴板。")
+                        } else if target != nil {
+                            Text("拖动任务到右下角的 AI 按钮，选择对话发送任务和附件。")
+                        }
                     }.fixedSize(horizontal: false, vertical: true)
                 }
                 .disabled(checking)
                 .accessibilityIdentifier("aiTaskTarget")
+                NowDotConnections(detected:detected)
             } else {
                 Section {
                     NevenActionIcon.copy.label("右键点击待办任务，选择「复制给 AI」")
@@ -107,11 +112,7 @@ struct WorkspaceConnectionSettings: View {
                 Image(systemName: selected ? "checkmark.circle.fill" : "circle")
                     .font(.system(size: 17)).foregroundStyle(selected ? Color.accentColor : .secondary)
                     .accessibilityHidden(true)
-                VStack(alignment: .leading, spacing: 3) {
-                    Text(title).font(.system(size: 13, weight: .medium))
-                    Text(subtitle).font(.system(size: 12)).foregroundStyle(.secondary)
-                        .fixedSize(horizontal: false, vertical: true)
-                }
+                Text(title).font(.system(size: 13, weight: .medium))
                 Spacer(minLength: 4)
                 if !status.isEmpty {
                     Text(status).font(.system(size: 12))
@@ -119,9 +120,11 @@ struct WorkspaceConnectionSettings: View {
                         .fixedSize(horizontal: true, vertical: false)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: 42).contentShape(Rectangle())
+            .frame(maxWidth: .infinity, minHeight: 22).contentShape(Rectangle())
         }
         .buttonStyle(.plain)
+        .help(subtitle)
+        .accessibilityHint(subtitle)
         .accessibilityAddTraits(selected ? .isSelected : [])
         .disabled(!enabled)
     }

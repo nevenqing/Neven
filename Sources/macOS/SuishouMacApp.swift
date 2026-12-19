@@ -48,6 +48,21 @@ struct SuishouMacApp: App {
         let capture = QuickCaptureController(store: store, classifications: classifications)
         let detail = InboxDetailSession()
         _detailSession = StateObject(wrappedValue: detail)
+        if WorkspaceConfiguration.current.allowsPersonalConnections {
+            let bridge = NowDotRecords(store:store, folders:classifications)
+            bridge.flush = detail.flushRecord
+            bridge.diary = {
+                let journal = JournalDocumentStore.shared
+                return journal.days.keys.sorted(by: >).flatMap { day -> [NowDotDiaryLine] in
+                    guard let page = journal.days[day], !journal.unsavedDays.contains(day) else { return [] }
+                    return JournalItem.chronological(page.items).compactMap { item in
+                        guard !item.sentence.isEmpty, !item.evidence.contains(where: { $0.localOnly == true }) else { return nil }
+                        return NowDotDiaryLine(day:day, section:item.section.rawValue, time:item.timeLabel ?? "", text:item.sentence)
+                    }
+                }
+            }
+            NowDotBridge.shared.start(bridge)
+        }
         _audioTranscription = StateObject(wrappedValue: AutomaticAudioTranscription(store: store, detailSession: detail))
         _classifications = StateObject(wrappedValue: classifications)
         capture.beforeShowing = { [weak shelf] in shelf?.dismissForInbox() }
@@ -131,6 +146,13 @@ struct SuishouMacApp: App {
                         }
                     }
                     audioTranscription.start()
+                }
+                .onOpenURL { url in
+                    guard url.scheme == "nowdot", url.host == "record",
+                          let id = UUID(uuidString:url.lastPathComponent),
+                          store.records.contains(where: { $0.id == id }) else { return }
+                    inboxRequest = InboxNavigationRequest(target:.record(id))
+                    reopenHandler.openInbox?()
                 }
                 .task { await folderSync.runWhileOpen() }
                 .onReceive(classifications.objectWillChange) { _ in folderSync.schedule() }

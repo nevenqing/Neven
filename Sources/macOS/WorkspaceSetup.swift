@@ -15,7 +15,7 @@ enum WorkspaceSetup {
             case .capture: "快速收集"
             case .sync: "同步与设备"
             case .ai: "AI 服务"
-            case .tasks: "任务执行"
+            case .tasks: "任务与连接"
             case .schedule: "自动日记"
             }
         }
