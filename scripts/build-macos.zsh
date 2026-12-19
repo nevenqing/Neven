@@ -82,8 +82,13 @@ if [[ "$profile" == personal ]]; then
     xcrun --sdk macosx swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
         -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
         "$project_dir/Sources/JournalDailyOpen/main.swift" -o "$app/Contents/Helpers/journal-daily-open"
-    codesign --force --sign - "$app/Contents/Helpers/journal-daily-open"
+    source "$project_dir/scripts/mac-signing.zsh"
+    for helper in journal-daily-open journal-sqlcipher; do
+        neven_sign_mac_code "$app/Contents/Helpers/$helper" "com.neven.suishouinbox.$helper"
+    done
+    neven_sign_mac_code "$app" "com.neven.suishouinbox"
+else
+    codesign --force --sign - "$app"
 fi
-codesign --force --sign - "$app"
 codesign --verify --strict "$app"
 print -r -- "$app"

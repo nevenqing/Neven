@@ -106,6 +106,60 @@ enum CaptureModelService {
 
     private static let client = Client()
 
+    #if os(macOS)
+    @TaskLocal static var unattended = false
+
+    static func resetSession() { client.session.clear() }
+
+    // Only the foreground host may request a one-time migration of the old
+    // login Keychain ACL. No model request or change of consent is involved.
+    static func prepareForAutomation(_ value: CaptureModelConfig) async -> Bool {
+        await client.prepareForAutomation(value)
+    }
+
+    // Login Keychain is file-based. A scheduled read must never leave a
+    // password panel waiting overnight. Limit the legacy UI switch to one
+    // synchronous lookup and restore its original value before any await.
+    private static let lookupLock = NSLock()
+    static func withoutKeychainUI(_ lookup: () -> OSStatus) -> OSStatus {
+        lookupLock.withLock {
+            var enabled: DarwinBoolean = false
+            guard SecKeychainGetUserInteractionAllowed(&enabled) == errSecSuccess else {
+                return errSecInteractionNotAllowed
+            }
+            guard enabled.boolValue else { return lookup() }
+            guard SecKeychainSetUserInteractionAllowed(false) == errSecSuccess else {
+                return errSecInteractionNotAllowed
+            }
+            defer { _ = SecKeychainSetUserInteractionAllowed(true) }
+            return lookup()
+        }
+    }
+
+    // Keep one credential in RAM, never in preferences or on disk outside
+    // Keychain. Invalidation can happen while a foreground prompt is open.
+    fileprivate final class Session: @unchecked Sendable {
+        private let lock = NSLock()
+        private var current: Credential?
+        private var revision: UInt64 = 0
+
+        func clear() {
+            lock.withLock { current = nil; revision &+= 1 }
+        }
+
+        func lookup(_ value: CaptureModelConfig, read: () throws -> Credential) throws -> Credential {
+            let (cached, before) = lock.withLock { (current, revision) }
+            if let cached, cached.config == value { return cached }
+            let fresh = try read()
+            return try lock.withLock {
+                guard before == revision, fresh.config == value else { throw Failure.changed }
+                current = fresh
+                return fresh
+            }
+        }
+    }
+    #endif
+
     static func config(for provider: CaptureModelProvider, defaults: UserDefaults = .standard) -> CaptureModelConfig? {
         guard let data = defaults.data(forKey: provider.settingsKey),
               let value = try? JSONDecoder().decode(CaptureModelConfig.self, from: data),
@@ -161,7 +215,13 @@ enum CaptureModelService {
             query[kSecReturnData as String] = true
             query[kSecMatchLimit as String] = kSecMatchLimitOne
             var result: CFTypeRef?
+            #if os(macOS)
+            let status = unattended
+                ? withoutKeychainUI { SecItemCopyMatching(query as CFDictionary, &result) }
+                : SecItemCopyMatching(query as CFDictionary, &result)
+            #else
             let status = SecItemCopyMatching(query as CFDictionary, &result)
+            #endif
             if status == errSecItemNotFound { return nil }
             guard status == errSecSuccess, let data = result as? Data else { throw Failure.storage }
             return data
@@ -194,6 +254,33 @@ enum CaptureModelService {
         private let defaults: UserDefaults
         private let transport: Transport
         private var verifying: [CaptureModelProvider: UUID] = [:]
+        #if os(macOS)
+        fileprivate nonisolated let session = Session()
+
+        private func sessionCredential(_ value: CaptureModelConfig) throws -> Credential {
+            try session.lookup(value) { try saved(value.provider) }
+        }
+
+        func prepareForAutomation(_ value: CaptureModelConfig) -> Bool {
+            guard value.approvalID != nil, value == CaptureModelPreferences.activeConfig(in: defaults) else { return false }
+            do {
+                do {
+                    _ = try CaptureModelService.$unattended.withValue(true) { try sessionCredential(value) }
+                } catch Failure.storage {
+                    guard !CaptureModelService.unattended else { return false }
+                    // A previous ad-hoc version may still own this item. Check
+                    // that Always Allow persisted independently of our cache.
+                    _ = try sessionCredential(value)
+                    _ = try CaptureModelService.$unattended.withValue(true) { try saved(value.provider) }
+                }
+                guard value == CaptureModelPreferences.activeConfig(in: defaults) else {
+                    session.clear()
+                    return false
+                }
+                return true
+            } catch { return false }
+        }
+        #endif
 
         init(vault: Vault = .keychain, suite: String? = nil,
              transport: @escaping Transport = { try await fetch($0) }) {
@@ -242,6 +329,9 @@ enum CaptureModelService {
             let provider = value.provider
             guard verifying[provider] == verification.id else { throw Failure.changed }
             let metadata = try JSONEncoder().encode(value)
+            #if os(macOS)
+            session.clear()
+            #endif
             try vault.write(provider, JSONEncoder().encode(verification.credential))
             verifying[provider] = nil
             defaults.set(metadata, forKey: provider.settingsKey)
@@ -251,6 +341,9 @@ enum CaptureModelService {
         func remove(_ provider: CaptureModelProvider) throws {
             try Task.checkCancellation()
             verifying[provider] = nil
+            #if os(macOS)
+            session.clear()
+            #endif
             try vault.write(provider, nil)
             defaults.removeObject(forKey: provider.settingsKey)
         }
@@ -260,12 +353,23 @@ enum CaptureModelService {
             func isActive() -> Bool { stillAuthorized() && value == CaptureModelPreferences.activeConfig(in: defaults) }
             try Task.checkCancellation()
             guard isActive() else { throw Failure.changed }
+            #if os(macOS)
+            let credential = try sessionCredential(value)
+            #else
             let credential = try saved(value.provider)
+            #endif
             // Keychain access can block while the user switches back to local.
             guard value == credential.config, isActive() else { throw Failure.changed }
-            let text = try await request(credential, system: system, prompt: prompt, jsonObject: jsonObject)
-            guard isActive() else { throw Failure.changed }
-            return text
+            do {
+                let text = try await request(credential, system: system, prompt: prompt, jsonObject: jsonObject)
+                guard isActive() else { throw Failure.changed }
+                return text
+            } catch Failure.authorization {
+                #if os(macOS)
+                session.clear()
+                #endif
+                throw Failure.authorization
+            }
         }
 
         private func request(_ credential: Credential, system: String, prompt: String, jsonObject: Bool) async throws -> String {

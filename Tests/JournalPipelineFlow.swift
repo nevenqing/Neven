@@ -106,6 +106,7 @@ struct JournalPipelineFlowTest {
         let api = SelectedContentProvider(selection: { journal in
             AIContentService.selected(journal: journal, in: UserDefaults(suiteName: suite)!)
         }, complete: { destination, system, prompt in
+            precondition(CaptureModelService.unattended)
             precondition(destination == config && system.contains("sentences"))
             if prompt.contains("飞书版本已经完成核对") { throw CaptureModelService.Failure.timeout }
             precondition(prompt.contains("微信确认订单交付"))
@@ -121,6 +122,7 @@ struct JournalPipelineFlowTest {
             try schedule.authorizeJournal(request)
             precondition(api.canWriteJournal && JournalModelAccess.active(in: defaults) == request)
             var done = await schedule.processNextDay()
+            precondition(!CaptureModelService.unattended)
             precondition(!done && pages.days[day]?.generation?.feishuStage == .analysis)
             precondition(pages.days[day]?.items.first?.text == "我确认了订单交付。")
 

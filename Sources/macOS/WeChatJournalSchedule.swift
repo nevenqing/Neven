@@ -402,9 +402,11 @@ final class WeChatJournalSchedule: ObservableObject {
             save(state)
         }
         let pinned = state.journalGrants?[key] == id ? id : nil
-        return await JournalModelAccess.$runningGrant.withValue(pinned ?? "") {
-            await WorkspaceIntelligence.$pinned.withValue(AIContentService.selected(journal: true, in: defaults)) {
-                await runScheduledDay(next, key: key, current: current, state: state)
+        return await CaptureModelService.$unattended.withValue(true) {
+            await JournalModelAccess.$runningGrant.withValue(pinned ?? "") {
+                await WorkspaceIntelligence.$pinned.withValue(AIContentService.selected(journal: true, in: defaults)) {
+                    await runScheduledDay(next, key: key, current: current, state: state)
+                }
             }
         }
     }

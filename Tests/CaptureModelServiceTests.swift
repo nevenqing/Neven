@@ -15,8 +15,17 @@ private extension CaptureModelService.Client {
     private final class Memory: @unchecked Sendable {
         let lock = NSLock()
         var stored: [CaptureModelProvider: Data] = [:]
+        var reads = 0
+        var grantOnPrompt = false
+        var rejectSilent = false
+        var deny = false
         var vault: CaptureModelService.Vault {
-            .init(read: { provider in self.lock.withLock { self.stored[provider] } },
+            .init(read: { provider in try self.lock.withLock {
+                self.reads += 1
+                if self.deny || (self.rejectSilent && CaptureModelService.unattended) { throw Issue.storage }
+                if self.grantOnPrompt && !CaptureModelService.unattended { self.rejectSilent = false }
+                return self.stored[provider]
+            } },
                   write: { provider, data in self.lock.withLock { self.stored[provider] = data } })
         }
     }
@@ -41,6 +50,7 @@ private extension CaptureModelService.Client {
     }
 
     static func main() async throws {
+        try await checkSession()
         let suite = "Neven.CaptureModelTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
@@ -201,5 +211,59 @@ private extension CaptureModelService.Client {
         try await expect(.changed) { _ = try await pending.value }
         precondition(CaptureModelService.config(for: .compatible, defaults: defaults) == nil)
         print("PASS late verification cannot resurrect removed credentials")
+    }
+
+    static func checkSession() async throws {
+        let suite = "Neven.Keychain." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let vault = Memory()
+        let client = Client(vault: vault.vault, suite: suite) { request in
+            try fixture(request, status: request.httpBody.map { String(decoding: $0, as: UTF8.self).contains("拒绝") } == true ? 401 : 200)
+        }
+        let initial = try await client.verifyAndSave(.init(provider: .deepSeek), apiKey: UUID().uuidString)
+        CaptureModelPreferences.select(initial, in: defaults)
+        vault.rejectSilent = true
+        let background = await CaptureModelService.$unattended.withValue(true) {
+            await client.prepareForAutomation(initial)
+        }
+        precondition(!background && vault.reads == 1)
+        vault.grantOnPrompt = true
+        let ready = await client.prepareForAutomation(initial)
+        // The foreground host first tries silently, prompts once and proves
+        // independent access by bypassing its cache for the last read.
+        precondition(ready && vault.reads == 4 && !vault.rejectSilent)
+        let warmCount = vault.reads
+        try await withThrowingTaskGroup(of: Void.self) { tasks in
+            for _ in 0..<12 {
+                tasks.addTask {
+                    _ = try await client.complete(initial, system: "", prompt: "普通请求", jsonObject: true)
+                }
+            }
+            try await tasks.waitForAll()
+        }
+        precondition(vault.reads == warmCount)
+        try await expect(.authorization) {
+            _ = try await client.complete(initial, system: "", prompt: "拒绝", jsonObject: true)
+        }
+        vault.deny = true
+        try await expect(.storage) {
+            _ = try await client.complete(initial, system: "", prompt: "", jsonObject: true)
+        }
+        precondition(vault.reads == warmCount + 1)
+        vault.deny = false
+        _ = try await client.complete(initial, system: "", prompt: "", jsonObject: true)
+        let changed = try await client.verifyAndSave(initial, apiKey: UUID().uuidString)
+        CaptureModelPreferences.select(changed, in: defaults)
+        _ = try await client.complete(changed, system: "", prompt: "", jsonObject: true)
+        precondition(vault.reads == warmCount + 3)
+        try await expect(.changed) {
+            _ = try await client.complete(initial, system: "", prompt: "", jsonObject: true)
+        }
+        try await client.remove(.deepSeek)
+        try await expect(.changed) {
+            _ = try await client.complete(changed, system: "", prompt: "", jsonObject: true)
+        }
+        print("PASS silent failure, foreground warm-up, 12 shared requests, invalidation after 401, rotation and removal")
     }
 }

@@ -20,7 +20,13 @@ for app in "$built_app" "$installed_app"; do
         exit 1
     fi
 done
-codesign --verify --strict "$built_app"
+codesign --verify --deep --strict "$built_app"
+source "$script_dir/mac-signing.zsh"
+neven_verify_mac_upgrade "$installed_app" "$built_app" "$bundle_id"
+for component in journal-daily-open journal-sqlcipher; do
+    neven_verify_mac_upgrade "$installed_app/Contents/Helpers/$component" \
+        "$built_app/Contents/Helpers/$component" "$bundle_id.$component"
+done
 
 stage=$(mktemp -d "${installed_app:h}/.suishou-update.XXXXXX")
 launched=0

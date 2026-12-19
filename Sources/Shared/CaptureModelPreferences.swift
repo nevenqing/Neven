@@ -32,6 +32,9 @@ enum CaptureModelPreferences {
     static func select(_ current: CaptureModelConfig?, resetAutomatic: Bool = true,
                        in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: approvalIDKey)
+        #if os(macOS)
+        if defaults === UserDefaults.standard { CaptureModelService.resetSession() }
+        #endif
         if resetAutomatic {
             defaults.set(false, forKey: titleKey)
             defaults.set(false, forKey: speechKey)

@@ -1,4 +1,5 @@
 import AppKit
+import OSLog
 import Combine
 import SwiftUI
 
@@ -217,6 +218,25 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
         WeChatJournalSchedule.shared.start()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeJournal),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
+    }
+
+    private var checkedJournalAccess = false
+
+    func applicationDidBecomeActive(_ notification: Notification) {
+        guard !checkedJournalAccess, WeChatJournalSchedule.shared.enabled,
+              let grant = JournalModelAccess.active() else { return }
+        checkedJournalAccess = true
+        Task { @MainActor in
+            guard NSApp.isActive, WeChatJournalSchedule.shared.enabled,
+                  JournalModelAccess.active() == grant else { return }
+            let ready = await CaptureModelService.prepareForAutomation(grant.config)
+            let log = Logger(subsystem: "com.neven.suishouinbox", category: "JournalAccess")
+            if ready {
+                log.notice("Scheduled model keychain access ready")
+            } else {
+                log.warning("Scheduled model keychain access needs attention")
+            }
+        }
     }
 
     @objc private func resumeJournal() {
