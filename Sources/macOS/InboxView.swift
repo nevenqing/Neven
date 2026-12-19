@@ -24,17 +24,6 @@ private struct InboxHoverRow<Content: View>: View {
     }
 }
 
-private struct InboxRowAccessory: View {
-    let selected: Bool
-
-    var body: some View {
-        if selected {
-            Circle().fill(SuishouTheme.accent).frame(width: 6, height: 6)
-                .padding(.trailing, 9).allowsHitTesting(false).accessibilityHidden(true)
-        }
-    }
-}
-
 // Changing the selected ID need only invalidate the background and accessibility
 // traits, not rebuild every realized row's controls.
 private struct RecordSelectionStyle: ViewModifier {
@@ -46,11 +35,7 @@ private struct RecordSelectionStyle: ViewModifier {
         let selected = highlights.ids.contains(id)
         content
             .accessibilityAddTraits(selected ? .isSelected : [])
-            .padding(.trailing, 10)
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
-            .overlay(alignment: .trailing) {
-                InboxRowAccessory(selected: selected)
-            }
             .overlay(alignment: .bottom) {
                 if !selected && !hovered {
                     Rectangle().fill(SuishouTheme.workspaceSeparator).frame(height: 0.5)
@@ -1226,10 +1211,6 @@ struct InboxView: View {
                 }
             }
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
-            .overlay(alignment: .trailing) {
-                InboxRowAccessory(selected: selected)
-                    .padding(.trailing, 2)
-            }
         }
         .overlay(alignment: .bottom) {
             if separator {
@@ -1334,7 +1315,7 @@ struct InboxView: View {
                     .font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText).lineLimit(1)
             }
         }
-        .padding(.leading, 12).padding(.trailing, 26).padding(.vertical, 11)
+        .padding(.horizontal, RecordListInset.insideRow).padding(.vertical, 11)
         .frame(maxWidth: .infinity, alignment: .leading)
         .contentShape(Rectangle())
     }
