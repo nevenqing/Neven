@@ -518,7 +518,18 @@ final class ClipboardShelfController: ObservableObject {
             return false
         }
         let kind = destination?.kind(for: text, link: entry.linkURL, hasAttachment: attachment != nil)
-        guard inbox.add(text, link: entry.linkURL, id: captureID, kindOverride: kind, attachment: attachment, origin: .macClipboard) != nil else {
+        // Preserve Markdown, blank lines, and the position of embedded links
+        // just as the inline editor does. Some apps supply a URL separately.
+        var memo: String?
+        if destination?.unified == .idea, attachment == nil {
+            if let url = entry.linkURL?.absoluteString, !text.contains(url) {
+                memo = text + "\n" + url
+            } else {
+                memo = text
+            }
+        }
+        guard inbox.add(text, link: entry.linkURL, id: captureID, kindOverride: kind, attachment: attachment,
+                        formattedBody: memo.flatMap(CaptureMarkdown.titleAndBody), quickMemoText: memo, origin: .macClipboard) != nil else {
             imported?.discard()
             notice = inbox.errorMessage ?? "记录保存失败"
             return false

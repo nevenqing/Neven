@@ -143,8 +143,18 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
     var unifiedNoteText: String {
         if let quickMemoText { return quickMemoText }
         let body = noteBody
-        let title = noteTitle ?? capturedNoteTitle
-        var content = Self.memoEditorText(title: noteTitle == nil && body.hasPrefix(legacyNoteText) && !body.isEmpty ? nil : title, body: body)
+        var title = noteTitle ?? capturedNoteTitle
+        if noteTitle == nil {
+            if !body.isEmpty && body.hasPrefix(legacyNoteText) { title = nil }
+        } else if !body.isEmpty {
+            // A table or checklist keeps its first line when converted into
+            // a task or bookmark. Do not prepend its derived title on return.
+            let start = String(body.prefix(512)).trimmingCharacters(in: .newlines)
+            if let derived = CaptureMarkdown.titleAndBody(start), derived.markdown == start, derived.title == title {
+                title = nil
+            }
+        }
+        var content = Self.memoEditorText(title: title, body: body)
         if let url = link?.absoluteString, !content.contains(url) {
             content = Self.memoEditorText(title: content, body: url)
         }
@@ -155,15 +165,18 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
         [title ?? "", body].filter { !$0.isEmpty }.joined(separator: "\n")
     }
 
+    // Older versions split off the first table row or dropped links in
+    // headings. Single and batch conversions both have the original memo.
+    fileprivate mutating func prepareMemoForConversion() {
+        guard let source = quickMemoText, let split = CaptureMarkdown.titleAndBody(source) else { return }
+        text = split.title
+        noteTitle = split.title
+        noteMarkdown = split.markdown
+    }
+
     mutating func changeCategory(to category: CaptureCategory) {
         guard self.category != category else { return }
-        // Older phone memos stored the first table row separately as their title.
-        // Derive the converted body from the intact memo only when filing it.
-        if let source = quickMemoText, let split = CaptureMarkdown.titleAndBody(source) {
-            text = split.title
-            noteTitle = split.title
-            noteMarkdown = split.markdown
-        }
+        prepareMemoForConversion()
         let target = category.kind(for: text, link: link, hasAttachment: attachment != nil)
         carryContent(to: target)
         if category == .memo {
@@ -401,6 +414,9 @@ final class CaptureStore: ObservableObject {
     private var deletionHistory: [DeletionBatch] = []
     private var undoTimeout: Task<Void, Never>?
     private var completionUndoTimeout: Task<Void, Never>?
+    // A native menu may still show its action after the transient notice
+    // disappears. Retain only the latest token and revision, never the body.
+    private var lastCompletionAction: (notice: TaskCompletionUndo, revision: Date)?
     var onLocalSyncChange: (() -> Void)?
     var onNewNote: ((Capture, String?) -> Void)?
     var recurringTaskTopic: ((Capture) -> String?)?
@@ -454,6 +470,9 @@ final class CaptureStore: ObservableObject {
         let content = trimmed.isEmpty ? (validLink?.absoluteString ?? attachment?.title ?? "") : text
         guard !content.isEmpty else { return nil }
         guard !document.deletions.contains(where: { $0.id == id }) else { return nil }
+        // A file-only capture can use the filename as its display title. Its
+        // timestamp is metadata, not a task deadline. Keep any selected day.
+        let inferDate = inferDueDate && (attachment == nil || (!trimmed.isEmpty && trimmed != attachment?.title))
         // Explicit capture already knows the destination. Only smart capture
         // needs language normalization, intent detection and classification.
         let kind: CaptureKind
@@ -465,13 +484,13 @@ final class CaptureStore: ObservableObject {
         if let preset = kindOverride ?? (attachment == nil ? nil : .article) {
             kind = preset
             source = validLink ?? CaptureClassifier.foundLink(in: content)
-            match = preset == .task && inferDueDate ? deadline() : nil
+            match = preset == .task && inferDate ? deadline() : nil
         } else {
             let inferred = CaptureClassifier.classify(content, link: validLink, capturedAt: capturedAt)
             kind = inferred.kind
             source = inferred.link
             // A bare clock is relative to the selected day, if there is one.
-            match = kind == .task && inferDueDate ? (fallbackDueDate == nil ? inferred.deadline : deadline()) : nil
+            match = kind == .task && inferDate ? (fallbackDueDate == nil ? inferred.deadline : deadline()) : nil
         }
         let detected = match?.date
         let dueDate = kind == .task ? detected ?? fallbackDueDate.map {
@@ -481,7 +500,7 @@ final class CaptureStore: ObservableObject {
         let capture = Capture(
             id: id, text: formattedBody?.title ?? content, kind: kind, link: source,
             createdAt: capturedAt, dueDate: dueDate, completed: false, updatedAt: Date(), attachment: attachment,
-            dueDateIsManual: kind == .task && (!inferDueDate || (detected == nil && fallbackDueDate != nil)) ? true : nil,
+            dueDateIsManual: kind == .task && (!inferDate || (detected == nil && fallbackDueDate != nil)) ? true : nil,
             manualPrecision: dueDate != nil && detected == nil ? fallbackPrecision : nil,
             taskMarkdown: kind == .task ? formattedBody?.markdown : nil,
             noteTitle: kind == .task ? nil : formattedBody?.title,
@@ -627,6 +646,7 @@ final class CaptureStore: ObservableObject {
 
     private static func changeKind(of capture: inout Capture, to kind: CaptureKind) {
         guard capture.kind != kind else { return }
+        capture.prepareMemoForConversion()
         capture.carryContent(to: kind)
         capture.quickMemoText = nil
         capture.kind = kind
@@ -635,9 +655,10 @@ final class CaptureStore: ObservableObject {
         capture.taskRecurrence = nil
         capture.taskRecurrenceAnchor = nil
         capture.inheritedTaskTopicID = nil
-        capture.dueDateIsManual = nil
+        let fileTitle = kind == .task && capture.text == capture.attachment?.title
+        capture.dueDateIsManual = fileTitle ? true : nil
         capture.manualPrecision = nil
-        capture.dueDate = kind == .task
+        capture.dueDate = kind == .task && !fileTitle
             ? CaptureClassifier.dueDate(in: capture.text, capturedAt: capture.createdAt)
             : nil
     }
@@ -800,6 +821,7 @@ final class CaptureStore: ObservableObject {
                 return (previous.dueDate, true)
             }
         }
+        if revised.text == revised.attachment?.title { return (nil, true) }
         let inferred = CaptureClassifier.dueDate(in: revised.text, capturedAt: revised.createdAt, defaultDay: previous.dueDate)
         return (inferred, nil)
     }
@@ -889,6 +911,7 @@ final class CaptureStore: ObservableObject {
         guard commit(next), offerUndo else { return }
         completionUndoTimeout?.cancel()
         let notice = TaskCompletionUndo(taskID: id, completedAt: now, offeredAt: Date(), successorID: successor?.id)
+        lastCompletionAction = (notice, stamp)
         undoCompletion = notice
         completionUndoTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
@@ -898,9 +921,18 @@ final class CaptureStore: ObservableObject {
 
     @discardableResult
     func undoTaskCompletion(_ notice: TaskCompletionUndo) -> Bool {
-        guard undoCompletion == notice,
+        guard let action = lastCompletionAction, action.notice == notice,
               let index = document.records.firstIndex(where: { isCompletion($0, matching: notice) }) else { return false }
-        return reopenTask(at: index, removingSuccessor: notice.successorID, requireUntouched: true)
+        if undoCompletion == nil {
+            guard document.records[index].updatedAt == action.revision,
+                  (latestUndoDate ?? .distantPast) <= notice.offeredAt else {
+                errorMessage = "任务已发生变化，已保留最新内容。"
+                return false
+            }
+        }
+        guard reopenTask(at: index, removingSuccessor: notice.successorID, requireUntouched: true) else { return false }
+        lastCompletionAction = nil
+        return true
     }
 
     private func isCompletion(_ task: Capture, matching notice: TaskCompletionUndo) -> Bool {
@@ -1012,6 +1044,16 @@ final class CaptureStore: ObservableObject {
             self?.dismissUndoNotice(notice)
         }
         return true
+    }
+
+    @discardableResult
+    func undoDeletionFromMenu(_ notice: DeleteUndoNotice) -> Bool {
+        // Never undo a second deletion of the same item via an older menu.
+        guard let last = deletionHistory.last, Set(last.tombstones.map(\.id)) == notice.ids,
+              last.tombstones.contains(where: { $0.id == notice.deleted.id && $0.updatedAt == notice.deleted.deletedAt }) else {
+            return false
+        }
+        return restoreDeleted(notice.ids)
     }
 
     @discardableResult

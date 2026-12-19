@@ -21,6 +21,30 @@ enum InboxSnapshots {
         app.run()
     }
 
+    static func clipboardNote() async {
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let root = temp.appendingPathComponent("clipboard-note")
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let clipboard = ClipboardStore(storageURL: root.appendingPathComponent("clipboard.json"),
+                                       pasteboard: board, sourceApplication: { nil })
+        let shelf = ClipboardShelfController(store: clipboard, inbox: store, attachmentDirectory: root)
+        clipboard.checkForChanges()
+        let text = "到 [报价单](https://example.org/plan) 确认。\n\n- [ ] 复核\n- [ ] 发出"
+        board.clearContents()
+        precondition(board.setString(text, forType: .string))
+        clipboard.checkForChanges()
+        let entry = clipboard.entries.first!
+        for _ in 0..<2 {
+            let saved = await shelf.addToInbox(entry.id, destination: .idea)
+            precondition(saved && store.records.count == 1)
+        }
+        let note = store.records[0]
+        precondition(note.category == .idea && note.unifiedNoteText == text && note.origin == .macClipboard)
+        precondition(note.matchesSearch(["报价单", "发出"]) && board.string(forType: .string) == text)
+        print("PASS clipboard to note preserves inline link, paragraph break, checklist and duplicate delivery")
+    }
+
     static func intake(_ clipboard: ClipboardStore, board: NSPasteboard) throws {
         clipboard.checkForChanges()
         func copy(_ plain: String) {
@@ -330,6 +354,26 @@ enum InboxSnapshots {
         inline.draft = "第二条"
         precondition(Calendar.current.isDate(inline.saveDraft()!.dueDate!, inSameDayAs: today))
 
+        inline.prepareDraft(category: .task, date: nil, topicID: topic, undated: true)
+        let undatedTitle = "汇总明天到场的人数"
+        inline.draft = undatedTitle
+        precondition(inline.visibleDeadline == nil && !inline.hasDraft(category: .task, date: nil, topicID: topic))
+        inline.prepareDraft(category: .task, date: nil, topicID: topic)
+        precondition(!inline.hasDraft && inline.hasDraft(category: .task, date: nil, topicID: topic, undated: true))
+        inline.draft = "明天联系客户"
+        precondition(inline.visibleDeadline != nil)
+        inline.prepareDraft(category: .task, date: nil, topicID: topic, undated: true)
+        precondition(inline.draft == undatedTitle && inline.visibleDeadline == nil)
+        let undated = inline.saveDraft()!
+        precondition(undated.dueDate == nil && undated.taskDisplayTitle == undatedTitle && models.topicID(for: undated) == topic)
+        inline.draft = "讨论明天的安排"
+        precondition(inline.visibleDeadline == nil)
+        inline.setTaskSchedule(.init(date: today, precision: .allDay))
+        precondition(inline.saveDraft()!.dueDate == today)
+        inline.prepareDraft(category: .task, date: nil, topicID: topic)
+        precondition(inline.draft == "明天联系客户" && inline.saveDraft()!.dueDate == tomorrow)
+        print("PASS undated task and automatic drafts stay independent, including consecutive saves and manual overrides")
+
         let literal = "任务：明天讨论\n\n- [ ] 保留 Markdown\nhttps://example.org"
         inline.prepareDraft(category: .idea, date: nil)
         inline.draft = literal
@@ -408,6 +452,7 @@ enum InboxSnapshots {
         let category: CaptureCategory?
         switch name {
         case "today": (point, text, category) = (.init(x: 369, y: 77), "安排团队复盘", .task)
+        case "undated": (point, text, category) = (.init(x: 369, y: 77), "汇总明天到场的人数", .task)
         case "notes-narrow": (point, text, category) = (.init(x: 140, y: 81), "春日计划", .idea)
         case "collection": (point, text, category) = (.init(x: 350, y: 76), "明天的收藏", .collection)
         case "journal-light": (point, text, category) = (.init(x: 749, y: 174), "傍晚出门散步。", nil)
@@ -460,7 +505,10 @@ enum InboxSnapshots {
                   let record = store.records.first(where: { $0.category == category && $0.text.contains(text) }) else {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
-            if category == .task {
+            if name == "undated" {
+                precondition(record.dueDate == nil && record.taskDisplayTitle == text)
+                try writeSnapshot(window.contentView!, name: "undated-saved")
+            } else if category == .task {
                 precondition(record.dueDate.map(Calendar.current.isDateInToday) == true)
                 precondition(window.firstResponder === editor && editor.string.isEmpty)
                 let body = "一并确认预算和时间"
@@ -1291,6 +1339,7 @@ enum InboxSnapshots {
         defer { board.releaseGlobally() }
         let clipboard = ClipboardStore(storageURL: temp.appendingPathComponent("clipboard.json"), pasteboard: board, sourceApplication: { nil })
         try intake(clipboard, board: board)
+        await clipboardNote()
         try await WorkspaceAIChat.verifyActions(in: temp.appendingPathComponent("assistant"), clipboard: clipboard)
         let detail = InboxDetailSession()
         let quick = QuickCaptureController(store: store, classifications: models)
@@ -1378,7 +1427,7 @@ enum InboxSnapshots {
             ("light",1050,false,nil),("codex",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
             ("compact-detail",720,false,nil),("notes",1000,true,note),
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
-            ("today",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
+            ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
         ]
         for (name,width,dark,record) in cases {
             if name.hasPrefix("journal") { UserDefaults.standard.set(name == "journal-calendar", forKey: "snapshot.diaryCalendar") }
@@ -1392,7 +1441,8 @@ enum InboxSnapshots {
                                  folderSync: name == "codex" ? CaptureFolderSync(store: store, preferences: UserDefaults(suiteName: dragSuite)!) : nil,
                                  onDockModuleChange: { dockModule = $0 },
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,
-                                 selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] : [:])
+                                 selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] :
+                                    (name == "undated" ? [.task: InboxSmartFilter.taskUndated.rawValue] : [:]))
             let dropRows = DropRows()
             let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light)
                 .onPreferenceChange(CodexDropRows.self) { dropRows.frames = $0 })

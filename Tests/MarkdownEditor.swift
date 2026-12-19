@@ -49,10 +49,14 @@ final class MarkdownEditorTest: NSObject, WKScriptMessageHandler {
         // Never order the window on screen or activate this process.
         let frame = NSRect(x: 0, y: 0, width: 720, height: 600)
         let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
-        let view = WKWebView(frame: frame, configuration: config)
-        window.contentView = view
-        view.loadHTMLString(TaskMarkdownEditor.editorPage, baseURL: nil)
-        while view.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+        func openEditor() async throws -> WKWebView {
+            let page = WKWebView(frame: frame, configuration: config)
+            window.contentView = page
+            page.loadHTMLString(TaskMarkdownEditor.editorPage, baseURL: nil)
+            while page.isLoading { try await Task.sleep(for: .milliseconds(20)) }
+            return page
+        }
+        var view = try await openEditor()
 
         func evaluate(_ code: String, _ args: [String: Any] = [:]) async throws -> Any? {
             try await view.callAsyncJavaScript("""
@@ -89,6 +93,10 @@ final class MarkdownEditorTest: NSObject, WKScriptMessageHandler {
         }
         _ = try await evaluate(Self.verify + Self.edgeCases, ["source": Self.fixture])
         _ = try await evaluate(Self.keyboard)
+        // Match TaskMarkdownEditor: a different record gets a fresh page.
+        // Replacing its DOM alone lets WebKit coalesce the previous fixture's
+        // typing and the next record's table deletion into one undo group.
+        view = try await openEditor()
         _ = try await evaluate(Self.tableActions)
         _ = try await evaluate(Self.formats)
     }

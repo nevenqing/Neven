@@ -65,6 +65,77 @@ struct CaptureEntryFlow {
         precondition(find(bookmark).dueDate == nil && find(bookmark).manualPrecision == nil)
         precondition(find(oldID).category == .task && find(oldID).dueDate == calendar.date(byAdding: .day, value: 1, to: created))
         print("PASS screenshot dates, manual overrides, clear, collection switch, original bytes and pre-upgrade share")
+
+        let files = find(automatic).attachment!
+        for origin: CaptureOrigin in [.macQuick, .phoneInput, .macClipboard] {
+            let text = origin == .macClipboard ? files.title : ""
+            let task = store.add(text, kindOverride: .task, attachment: files, origin: origin)!
+            precondition(task.dueDate == nil && task.taskDisplayTitle == files.title && FilingDate(task) == nil)
+        }
+        let dropped = store.add("", kindOverride: .task, attachment: files, fallbackDueDate: day)!
+        precondition(dropped.dueDate == day && dropped.taskDisplayTitle == files.title)
+        let typed = store.add(note, capturedAt: created, kindOverride: .task, attachment: files)!
+        precondition(typed.dueDate == CaptureClassifier.dueDate(in: note, capturedAt: created))
+        precondition(typed.taskDisplayTitle == "核对截图")
+        let bookmarkOnly = store.add(files.title, kindOverride: .article, attachment: files)!
+        precondition(store.setCategory(.task, for: bookmarkOnly.id))
+        precondition(find(bookmarkOnly.id).dueDate == nil && find(bookmarkOnly.id).taskDisplayTitle == files.title)
+        print("PASS filenames never set task dates, including file-only entry, calendar fallback and conversion")
+    }
+
+    @MainActor static func checkShareIntents(in root: URL) async throws {
+        let queue = root.appendingPathComponent("Inbox")
+        let file = root.appendingPathComponent("captures.json")
+        let store = CaptureStore(fileURL: file)
+        let receiver = PhoneShareReceiver()
+        let calendar = Calendar.current
+        let start = calendar.startOfDay(for: Date())
+        let day = calendar.date(byAdding: .day, value: 2, to: start)!
+        let url = URL(string: "https://example.org/article")!
+        let source = "今天更新的分析报告"
+        let instruction = "后天下午三点发送给团队\n确认收件人"
+        let article = SharedCapture(date: start, fragments: [source], urls: [url], note: instruction, destination: .task)
+        let untimed = SharedCapture(date: start, fragments: [source], urls: [url], note: "核对报价", destination: .task)
+        let plain = SharedCapture(date: start, urls: [url], note: "明天核对报价", destination: .task)
+        let cleared = SharedCapture(date: start, urls: [url], note: "明天核对报价", destination: .task, taskDate: .init(date: nil))
+        let notes = ["# 周末出行\n\n- [ ] 订票", "| 产品 | 规格 |\n| --- | --- |\n| a | b |",
+                     "- [ ] 买丝带\n- [ ] 准备包装盒", "# [资料](https://example.org/article)\n\n正文"]
+            .map { SharedCapture(fragments: [$0], destination: .idea) }
+        let oldTitle = "会议通知 2024-03-11"
+        let pageOnly = SharedCapture(date: start, fragments: [oldTitle], urls: [url], destination: .task)
+        var scheduled = SharedCapture(date: start, fragments: [source], urls: [url], destination: .task)
+        scheduled.taskDate = .init(date: day)
+        let sentence = SharedCapture(date: start, fragments: ["后天核对 https://example.org/article"], destination: .task)
+        let shares = [article, untimed, plain, cleared, pageOnly, scheduled, sentence] + notes
+        for share in shares { try share.publish(in: queue) }
+        try await receiver.drain(in: queue, store: store)
+        let reopened = CaptureStore(fileURL: file)
+        precondition(receiver.issue == nil && reopened.records.count == shares.count)
+        func saved(_ share: SharedCapture) -> Capture { reopened.records.first { $0.id == share.id }! }
+        let task = saved(article)
+        precondition(task.taskDisplayTitle == "发送给团队" && task.link == url)
+        precondition(task.dueDate == calendar.date(bySettingHour: 15, minute: 0, second: 0, of: day))
+        precondition(task.taskMarkdown == "确认收件人\n\n\(source)\n\n\(url.absoluteString)")
+        precondition(saved(untimed).dueDate == nil && saved(untimed).taskDisplayTitle == "核对报价")
+        precondition(saved(plain).taskDisplayTitle == "核对报价" && saved(plain).taskMarkdown == url.absoluteString)
+        precondition(saved(cleared).dueDate == nil && saved(cleared).dueDateIsManual == true)
+        precondition(pageOnly.taskDateOverride == .init(date: nil))
+        precondition(saved(pageOnly).dueDate == nil && saved(pageOnly).taskDisplayTitle == oldTitle)
+        precondition(saved(scheduled).dueDate == day && saved(scheduled).taskDisplayTitle == source)
+        precondition(saved(sentence).dueDate == day && saved(sentence).taskDisplayTitle.hasPrefix("核对"))
+        for sample in notes {
+            precondition(saved(sample).category == .idea && saved(sample).unifiedNoteText == sample.text)
+        }
+        precondition(CaptureMarkdown.listPreview(in: notes[1].text, excluding: "产品 · 规格") == "a · b")
+        precondition(CaptureMarkdown.listPreview(in: notes[2].text, excluding: "买丝带") == "准备包装盒")
+        let escaped = "# 计划\n\n| 甲 | 乙 |\n|:--|--:|\n| A\\|B | **第二项** |"
+        precondition(CaptureMarkdown.listPreview(in: escaped, excluding: "计划") == "A|B · 第二项")
+        precondition(CaptureMarkdown.listPreview(in: "A | B\n普通文本", excluding: "测试") == "A | B")
+        precondition(CaptureMarkdown.listPreview(in: "[路线](https://example.org/map) 和 **集合点**", excluding: "计划") == "路线 和 集合点")
+        precondition(CaptureMarkdown.listPreview(in: "| 数量 |\n|---|\n| |", excluding: "数量") == nil)
+        precondition(CaptureMarkdown.listPreview(in: String(repeating: "a", count: 10000), excluding: "标题")?.count == 512)
+        print("PASS bounded list previews for tables, escaped pipes, links, blank rows and checklists")
+        print("PASS shared actions outrank web metadata, preserve source, user date overrides and verbatim Markdown notes")
     }
 
     @MainActor static func main() async throws {
@@ -72,6 +143,7 @@ struct CaptureEntryFlow {
         let temp = fm.temporaryDirectory.appendingPathComponent("capture-test-" + UUID().uuidString)
         defer { try? fm.removeItem(at: temp) }
         try await checkSharedTaskDates(in: temp.appendingPathComponent("share-dates"))
+        try await checkShareIntents(in: temp.appendingPathComponent("share-intents"))
         let queue = temp.appendingPathComponent("Inbox")
         try fm.createDirectory(at: queue, withIntermediateDirectories: true)
         let file = temp.appendingPathComponent("private/captures.json")

@@ -33,6 +33,14 @@ private struct PhoneBrowseScope: Equatable {
     var time: InboxSmartFilter?
     var searchCategory: CaptureCategory?
     var key: String { page.rawValue + "/" + (item?.id ?? "") }
+
+    // A task filter changes the proposed date (or disables date recognition).
+    // Keep the unfiltered key unchanged so existing drafts remain accessible.
+    var entryDraftKey: String {
+        guard page == .task, let time else { return key }
+        return key + "/" + time.rawValue
+    }
+
     var options: [InboxSmartFilter] {
         guard let category = page.category else { return [] }
         return InboxSmartFilter.timeOptions(for: category, selection: item?.id)
@@ -1107,7 +1115,9 @@ struct PhoneInboxView: View {
     private var notice: PhoneIslandNotice? {
         if let postponed {
             return .undo(postponed.id.uuidString, "已顺延 \(postponed.count) 项任务", symbol: "calendar.badge.clock") {
-                guard self.postponed?.id == postponed.id else { return }
+                // An open title menu outlives the short-lived feedback. The
+                // store validates every revision before undoing a batch.
+                if let current = self.postponed, current.id != postponed.id { return }
                 if store.undoPostponement(postponed) {
                     PhoneFeedback.confirm()
                     groupVisibility[.overdue] = true
@@ -1116,20 +1126,20 @@ struct PhoneInboxView: View {
             }
         } else if let completion = completionNotice {
             return .undo("done-\(completion.offeredAt.timeIntervalSince1970)", "任务已完成") {
-                guard completionNotice == completion else { return }
+                if store.undoCompletion != nil && completionNotice != completion { return }
                 completionMotion.undo(completion, store: store, reduceMotion: reduceMotion)
             }
         } else if let deletion = store.undoDeletion {
             return .undo("delete-\(deletion.deadline.timeIntervalSince1970)", "已移入最近删除", symbol: "trash") {
-                guard store.undoDeletion == deletion else { return }
-                if store.restoreDeleted(deletion.ids) { PhoneFeedback.confirm() }
+                if store.undoDeletionFromMenu(deletion) { PhoneFeedback.confirm() }
             }
         } else if let feedback {
             return PhoneIslandNotice.saved(feedback, view: {
-                guard self.feedback?.id == feedback.id else { return }
+                if let current = self.feedback, current.id != feedback.id { return }
                 viewSavedRecord(feedback.recordID)
             }, another: {
-                guard self.feedback?.id == feedback.id, let target = feedback.repeatScope else { return }
+                if let current = self.feedback, current.id != feedback.id { return }
+                guard creation == nil, let target = feedback.repeatScope else { return }
                 self.feedback = nil
                 creation = EntryRequest(scope: target)
             })
@@ -2885,17 +2895,7 @@ private extension Capture {
         }
         if let summary = archivedTaskStatus?.label ?? path { return (title, summary) }
 
-        // Look only as far as the first usable preview line, even for long notes.
-        let prefix = title.hasSuffix("…") ? String(title.dropLast()) : title
-        var rest = phoneBody[...]
-        while !rest.isEmpty {
-            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
-            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
-            if line == "### 滴答清单迁移" { break }
-            let summary = line.replacingOccurrences(of: #"^(?:#{1,6}|[-*+>])\s+(?:\[[ xX]\]\s+)?"#, with: "", options: .regularExpression)
-            if !summary.isEmpty && !summary.hasPrefix(prefix) { return (title, summary) }
-            rest = rest[end...].dropFirst()
-        }
+        if let summary = CaptureMarkdown.listPreview(in: phoneBody, excluding: title) { return (title, summary) }
         let host = link?.host ?? (category == .collection ? phonePreviewURL?.host : nil)
         if let host, host != title { return (title, host) }
         let attachmentTitle = attachment?.title
@@ -3408,7 +3408,7 @@ private struct PhoneNewEntry: View {
     }
 
     private var draftFile: PhoneEntryDraftFile {
-        let scope = journal.map { $0.day + "/" + $0.quotation } ?? target.key
+        let scope = journal.map { $0.day + "/" + $0.quotation } ?? target.entryDraftKey
         return PhoneEntryDraftFile(directory: store.localDirectory, scope: scope)
     }
 
@@ -3599,7 +3599,9 @@ private struct PhoneNewEntry: View {
         .onChange(of: phase == .active && !scheduling && !files.isImporting ? commands.pending?.id : nil) { _, id in
             guard close != nil, let id, let request = commands.pending, request.id == id,
                   case .entry(let filter) = request.target else { return }
-            if category == filter.category {
+            // A Home Screen shortcut may request the same type in another
+            // scope. Flush the open draft before handing off to that editor.
+            if target.item?.smart == filter && target.time == nil {
                 commands.pending = nil
                 markdown.focus()
             } else {

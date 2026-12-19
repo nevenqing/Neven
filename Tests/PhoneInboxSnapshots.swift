@@ -126,6 +126,8 @@ struct PhoneInboxSnapshots: App {
         var first = Capture(id: UUID(), text: "走查", kind: .thought, createdAt: now, completed: false,
                             updatedAt: now, noteTitle: "走查", noteMarkdown: "# 走查\r\n\n- [ ] 检查布局\n后续内容")
         precondition(first.phoneListText.title == "走查" && first.phoneListText.summary == "检查布局")
+        first.noteMarkdown = "| 项目 | 状态 |\n|---|---|\n| **输入** | 正常 |"
+        precondition(first.phoneListText.summary == "输入 · 正常")
         first.noteMarkdown = "\n### 滴答清单迁移\n迁移信息"
         precondition(first.phoneListText.summary == nil)
         let link = Capture(id: UUID(), text: "https://example.com/guide", kind: .article, createdAt: now,
@@ -174,8 +176,11 @@ struct PhoneInboxSnapshots: App {
             precondition(topic.entryTarget.category == record.category && topic.entryTarget.topicID == "design")
             precondition(topic.matches(filed, in: topic.item, dates: topic.dates))
             if page == .task {
+                var draftKeys: Set<String> = [topic.entryDraftKey]
+                precondition(topic.entryDraftKey == topic.key)
                 for filter in [InboxSmartFilter.taskTomorrow, .taskUndated] {
                     topic.time = filter
+                    precondition(draftKeys.insert(topic.entryDraftKey).inserted)
                     let standalone = PhoneBrowseScope(page: page, catalog: catalog, selection: filter.rawValue, now: now, calendar: calendar)
                     let day = filter == .taskTomorrow ? calendar.startOfDay(for: tomorrow) : nil
                     precondition(topic.entryTarget == .init(category: .task, topicID: "design", fallbackDay: day, inferDate: filter != .taskUndated))
@@ -336,8 +341,12 @@ struct PhoneInboxSnapshots: App {
     var body: some Scene {
         WindowGroup {
             PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
-                .sheet(isPresented: .constant(Self.scene == "screenshotShare")) {
-                    ShareSession.screenshotFixture()
+                .sheet(isPresented: .constant(["screenshotShare", "webShare"].contains(Self.scene))) {
+                    let share = Self.scene == "webShare"
+                        ? SharedCapture(fragments: ["今天更新的分析报告"], urls: [URL(string: "https://example.org/article")!],
+                                        note: "明天下午三点发送给团队\n确认收件人")
+                        : SharedCapture(filenames: ["截屏 2024-03-11 09.30.00.png"])
+                    ShareSession.shareFixture(share)
                         .presentationDetents([.medium, .large])
                 }
                 // Latch even a brief dismissal between two XCUI taps. A keyboard

@@ -14,9 +14,9 @@ cp "${inputs[@]}" "$sources/"
 # Exercise the extension's actual composer without receiving or publishing a real share.
 cat >> "$sources/ShareViewController.swift" <<'SWIFT'
 extension ShareSession {
-    static func screenshotFixture() -> some View {
+    static func shareFixture(_ draft: SharedCapture) -> some View {
         let session = ShareSession()
-        session.draft.filenames = ["截屏 2024-03-11 09.30.00.png"]
+        session.draft = draft
         session.busy = false
         session.ready = true
         return ShareCompose(session: session)

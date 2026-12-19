@@ -22,11 +22,13 @@ struct SharedCapture: Codable, Sendable {
     var taskDateOverride: TaskDate? {
         guard category == .task else { return nil }
         if let taskDate { return taskDate }
-        // A screenshot's filename can contain its creation day and clock.
-        // They are not a deadline, even when the name is the only title.
-        if !filenames.isEmpty, fragments.isEmpty, urls.isEmpty,
-           note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return TaskDate(date: nil)
+        // A webpage's publication date and a screenshot's timestamp
+        // describe the source. A plain sentence containing a URL can
+        // still be a typed task, so check for an actual shared URL item.
+        if note.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            let webpage = destination == .task && !urls.isEmpty
+            let filesOnly = !filenames.isEmpty && fragments.isEmpty && urls.isEmpty
+            if webpage || filesOnly { return TaskDate(date: nil) }
         }
         return nil
     }
@@ -51,13 +53,25 @@ struct SharedCapture: Codable, Sendable {
     }
 
     var link: URL? { urls.first ?? CaptureClassifier.foundLink(in: fragments.joined(separator: "\n")) }
-    var text: String {
+    // When sharing a web page as a task the user's own words describe the
+    // action. Keep the page title and URL as reference, out of date parsing.
+    var taskInstruction: String? {
+        guard destination == .task else { return nil }
+        let action = note.trimmingCharacters(in: .whitespacesAndNewlines)
+        return !action.isEmpty && link != nil ? action : nil
+    }
+
+    var materialText: String {
         var parts = fragments
         for url in urls where !parts.contains(where: { $0.contains(url.absoluteString) }) {
             parts.append(url.absoluteString)
         }
+        return parts.joined(separator: "\n\n")
+    }
+
+    var text: String {
         let extra = note.trimmingCharacters(in: .whitespacesAndNewlines)
-        if !extra.isEmpty { parts.append(extra) }
+        let parts = [materialText, extra].filter { !$0.isEmpty }
         return parts.isEmpty ? filenames.joined(separator: "、") : parts.joined(separator: "\n\n")
     }
 

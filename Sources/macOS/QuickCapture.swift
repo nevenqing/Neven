@@ -87,6 +87,7 @@ final class QuickCaptureController: ObservableObject {
     private let isInline: Bool
     private(set) lazy var inlineController = QuickCaptureController(store: store, classifications: classifications, inline: true)
     private var defaultDay: Date?
+    private var defaultUndated = false
     private var defaultTopic: String?
     private var importingDraft: (key: String, draft: Draft)?
     private var archive = DraftArchive()
@@ -176,7 +177,7 @@ final class QuickCaptureController: ObservableObject {
         calendarDate = item == nil ? date : item?.calendarDate
         datePrecision = item?.datePrecision
         taskRecurrence = item?.taskRecurrence
-        calendarDateIsManual = item?.calendarDateIsManual == true
+        calendarDateIsManual = defaultUndated || item?.calendarDateIsManual == true
         suppressedDeadline = item?.suppressedDeadline
         attachmentFolders = item?.attachmentFolders ?? []
         loadingDraft = false
@@ -217,9 +218,12 @@ final class QuickCaptureController: ObservableObject {
         draftKey.split(separator: "@", maxSplits: 1).dropFirst().first.map(String.init)
     }
 
-    private static func draftKey(category: CaptureCategory?, date: Date?, topicID: String?) -> String {
+    private static func draftKey(category: CaptureCategory?, date: Date?, topicID: String?, undated: Bool) -> String {
         let day = category == .task ? date.map { Calendar.current.startOfDay(for: $0) } : nil
         var key = category?.rawValue ?? "auto"
+        // Explicitly undated tasks and automatic capture can both start with
+        // a nil date, but their drafts and recognition policies are distinct.
+        if undated { key += "-undated" }
         if let day {
             let parts = Calendar.current.dateComponents([.year, .month, .day], from: day)
             key += "-\(parts.year ?? 0)-\(parts.month ?? 0)-\(parts.day ?? 0)"
@@ -228,16 +232,17 @@ final class QuickCaptureController: ObservableObject {
         return key
     }
 
-    func hasDraft(category: CaptureCategory, date: Date?, topicID: String?) -> Bool {
-        let key = Self.draftKey(category: category, date: date, topicID: topicID)
+    func hasDraft(category: CaptureCategory, date: Date?, topicID: String?, undated: Bool = false) -> Bool {
+        let key = Self.draftKey(category: category, date: date, topicID: topicID, undated: undated)
         return archive.active == key ? hasDraft : archive.drafts[key] != nil
     }
 
-    func prepareDraft(category: CaptureCategory?, date: Date?, topicID: String? = nil) {
+    func prepareDraft(category: CaptureCategory?, date: Date?, topicID: String? = nil, undated: Bool = false) {
         let day = category == .task ? date.map { Calendar.current.startOfDay(for: $0) } : nil
-        let key = Self.draftKey(category: category, date: day, topicID: topicID)
+        let key = Self.draftKey(category: category, date: day, topicID: topicID, undated: undated)
         if isInline {
             defaultDay = day
+            defaultUndated = undated
             defaultTopic = topicID
             if key != archive.active {
                 if selectingAttachments, importingDraft == nil || importingDraft?.key == archive.active {
@@ -453,7 +458,7 @@ final class QuickCaptureController: ObservableObject {
         draft = ""
         attachment = nil
         attachmentFolders.removeAll()
-        calendarDateIsManual = false
+        calendarDateIsManual = defaultUndated
         calendarDate = defaultDay
         if isInline { destinationID = defaultTopic }
         datePrecision = nil

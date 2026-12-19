@@ -284,7 +284,7 @@ private struct ShareTaskDateRow: View {
 
     private var suggestion: CaptureClassifier.DeadlineMatch? {
         guard draft.taskDateOverride == nil else { return nil }
-        return CaptureClassifier.detectedDeadline(in: draft.text, capturedAt: draft.date)
+        return CaptureClassifier.detectedDeadline(in: draft.taskInstruction ?? draft.text, capturedAt: draft.date)
     }
 
     var body: some View {

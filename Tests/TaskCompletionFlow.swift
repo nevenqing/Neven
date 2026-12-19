@@ -51,5 +51,32 @@ struct TaskCompletionFlow {
         precondition(motion.placement.forGrouping(store.records) == store.records)
         precondition(store.records.contains { $0.id == first.id && $0.completed })
         print("PASS rapid recheck, reduced motion and visual cleanup without additional sync writes")
+
+        // A menu opened while a notice is visible can be used after it fades.
+        let edited = CaptureStore(fileURL: temp.appendingPathComponent("edited.json"))
+        let changed = edited.add("稍后修改", kindOverride: .task)!
+        edited.toggleCompleted(changed.id, offerUndo: true)
+        let stale = edited.undoCompletion!
+        store.toggleCompleted(recurring.id, offerUndo: true)
+        let menu = store.undoCompletion!
+        for _ in 0..<120 where store.undoCompletion != nil || edited.undoCompletion != nil {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        precondition(store.undoCompletion == nil && edited.undoCompletion == nil && !store.undoLastChange())
+        precondition(!store.undoTaskCompletion(oldNotice))
+        precondition(store.undoTaskCompletion(menu) && !store.undoTaskCompletion(menu))
+        precondition(store.records.count == 2 && store.records.contains { $0.id == recurring.id && !$0.completed })
+        precondition(edited.setTaskMarkdown("另一端的修改", for: changed.id))
+        precondition(!edited.undoTaskCompletion(stale) && edited.records[0].completed)
+        precondition(edited.records[0].taskMarkdown == "另一端的修改")
+
+        precondition(store.delete(first.id))
+        let deleted = store.undoDeletion!
+        store.dismissUndoNotice(deleted)
+        precondition(store.undoDeletionFromMenu(deleted))
+        precondition(store.delete(first.id))
+        precondition(!store.undoDeletionFromMenu(deleted))
+        precondition(store.undoDeletionFromMenu(store.undoDeletion!))
+        print("PASS open menu survives feedback timeout, rejects changed tasks, repeated undo and replacement deletions")
     }
 }

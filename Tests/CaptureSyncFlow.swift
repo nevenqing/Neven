@@ -753,7 +753,18 @@ struct CaptureSyncFlow {
             let saved = mac.store.records.first { $0.id == record.id }!
             precondition(saved.category == destination && saved.quickMemoText == nil)
             precondition((destination == .task ? saved.taskMarkdown : saved.noteMarkdown) == revised)
+            precondition(mac.store.setCategory(.idea, for: saved.id))
+            try mac.sync()
+            try phone.sync()
+            precondition(phone.store.records.first { $0.id == saved.id }?.unifiedNoteText == revised)
         }
+        let list = "- [ ] 订票\n- [ ] 打包"
+        var converted = mac.store.add(list, kindOverride: .thought, quickMemoText: list)!
+        converted.changeCategory(to: .task)
+        converted.changeCategory(to: .idea)
+        precondition(converted.unifiedNoteText == list)
+        converted.noteTitle = "行前准备"
+        precondition(converted.unifiedNoteText == "行前准备\n" + list)
         let note = mac.store.add("标题", kindOverride: .thought, formattedBody: ("标题", source))!
         precondition(note.unifiedNoteText == "标题\n" + source)
         let voice = phone.store.add("手表", kindOverride: .thought, quickMemoText: "手表", origin: .watchVoice)!
@@ -765,6 +776,25 @@ struct CaptureSyncFlow {
         precondition(catalog.unifiedNotes == catalog && catalog.topicID(for: note) == "old")
         precondition(received.category == .idea && received.origin == .watchVoice && catalog.topicID(for: received) == nil)
         precondition(InboxSmartFilter.ideaUnsorted.matches(received, hasTopic: false, dates: .init(now: .now, calendar: .current)))
+        // A heading can contain more than one destination. One dedicated URL
+        // field cannot reconstruct it after conversion, even when the title is intact.
+        let links = "# [报价](https://example.org/price) 和 [清单](https://example.org/list)\n\n需要核对。"
+        let legacy = mac.store.add(links, kindOverride: .thought, formattedBody: ("报价 和 清单", "\n需要核对。"), quickMemoText: links)!
+        for destination: CaptureCategory in [.task, .collection] {
+            var changed = legacy
+            changed.changeCategory(to: destination)
+            changed.changeCategory(to: .idea)
+            precondition(changed.unifiedNoteText == links)
+        }
+        let undo = mac.store.convertNotesToTasks([legacy.id])!
+        try mac.sync()
+        try phone.sync()
+        var copy = phone.store.records.first { $0.id == legacy.id }!
+        precondition(copy.category == .task && copy.taskMarkdown == links)
+        copy.changeCategory(to: .idea)
+        precondition(copy.unifiedNoteText == links)
+        precondition(mac.store.undoNoteConversion(undo))
+        precondition(mac.store.records.first { $0.id == legacy.id }?.quickMemoText == links)
         print("PASS Markdown table, task list, memo filing and two-store sync")
     }
 

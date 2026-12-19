@@ -84,10 +84,11 @@ struct InlineRecordPrompt: View {
     let category: CaptureCategory
     let date: Date?
     let topic: String?
+    let undated: Bool
     let action: () -> Void
 
     var body: some View {
-        InlineAddStrip(label: label, hasDraft: controller.hasDraft(category: category, date: date, topicID: topic),
+        InlineAddStrip(label: label, hasDraft: controller.hasDraft(category: category, date: date, topicID: topic, undated: undated),
                        action: action)
             .accessibilityIdentifier("inlineAdd-" + category.rawValue)
     }

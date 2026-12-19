@@ -25,7 +25,7 @@ import XCTest
   // The fixture has no widget extension. List feedback lives in the title menu;
   // a detail editor keeps its own actions.
   private enum MenuSource { case title(String), button(String) }
-  private func menuAction(_ id: String, _ label: String, via menu: MenuSource,
+  private func menuAction(_ id: String, _ label: String, via menu: MenuSource, afterExpiry: Bool = false,
                           file: StaticString = #filePath, line: UInt = #line) {
     switch menu {
     case .title(let title): openTitleMenu(title)
@@ -40,6 +40,8 @@ import XCTest
       XCTFail("Missing \(label) in \(menu)\n\(app.debugDescription)", file: file, line: line)
       return
     }
+    // An open native menu can outlive the eight-second inline notice.
+    if afterExpiry { Thread.sleep(forTimeInterval: 8.2) }
     item.tap()
   }
 
@@ -350,25 +352,84 @@ import XCTest
   func testEntryTaskLayout() { checkEntryLayout("tasks", prompt: "准备做什么？") }
   func testEntryCollectionLayout() { checkEntryLayout("collection", prompt: "粘贴链接或添加收藏内容") }
 
+  private func openHomeMenu(_ springboard: XCUIApplication) {
+    let icon = springboard.icons["Walkthrough"].firstMatch
+    for _ in 0..<3 {
+      if icon.exists && icon.isHittable { break }
+      springboard.swipeLeft()
+    }
+    guard icon.exists && icon.isHittable else {
+      XCTFail("Missing Walkthrough icon on the simulator Home Screen")
+      return
+    }
+    icon.press(forDuration: 1.2)
+  }
+
+  func testHomeTaskFromDatedDraft() {
+    start("today")
+    _ = openEntryFromCenter()
+    typeInEntry("Draft74")
+    let date = node("phoneEntryDate")
+    XCTAssertEqual(date.value as? String, "今天")
+    XCUIDevice.shared.press(.home)
+    XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
+    let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
+    openHomeMenu(springboard)
+    springboard.descendants(matching: .any)["添加任务"].firstMatch.tap()
+    XCTAssertTrue(app.wait(for: .runningForeground, timeout: 10))
+    let automatic = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", "自动识别"), object: date)
+    XCTAssertEqual(XCTWaiter.wait(for: [automatic], timeout: 7), .completed,
+                   "Expected an unscoped task, got \(String(describing: date.value))")
+    XCTAssertFalse(node("phoneSaveNewRecord").isEnabled)
+    tapOutsideEntry()
+    _ = openEntryFromCenter()
+    verifyEntryText("Draft74")
+    XCTAssertEqual(date.value as? String, "今天")
+  }
+
+  func testTaskDraftAcrossFilters() {
+    start("tasks")
+    touch("phoneBrowseCategories")
+    touch("phoneCategory-task.unsorted")
+    func filter(_ name: String) {
+      openTitleMenu("待分类")
+      let id = name == "明天" ? "phoneTime-task.tomorrow" : "phoneTime-task.undated"
+      if node(id).exists {
+        touch(id)
+      } else {
+        app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'phoneGroup-')", name)).firstMatch.tap()
+      }
+      XCTAssertTrue(app.navigationBars["待分类 · " + name].waitForExistence(timeout: 5))
+    }
+    filter("明天")
+    _ = openEntryFromCenter()
+    typeInEntry("Pickup")
+    let date = node("phoneEntryDate")
+    XCTAssertEqual(date.value as? String, "明天")
+    tapOutsideEntry()
+    filter("无日期")
+    _ = openEntryFromCenter()
+    XCTAssertTrue(date.waitForExistence(timeout: 5))
+    XCTAssertEqual(date.value as? String, "无日期")
+    XCTAssertFalse(node("phoneSaveNewRecord").isEnabled)
+    typeInEntry("Read")
+    tapOutsideEntry()
+    filter("明天")
+    _ = openEntryFromCenter()
+    verifyEntryText("Pickup")
+    XCTAssertEqual(date.value as? String, "明天")
+  }
+
   func testHomeScreenCapture() {
     start("today")
     let springboard = XCUIApplication(bundleIdentifier: "com.apple.springboard")
-    let icon = springboard.icons["Walkthrough"].firstMatch
     let actions = ["笔记", "任务", "收藏"]
     for (index, category) in (actions + ["笔记"]).enumerated() {
       XCUIDevice.shared.press(.home)
       XCTAssertTrue(app.wait(for: .runningBackground, timeout: 5) || app.state == .runningBackgroundSuspended)
       // Exercise both scene connection and return to an existing scene.
       if index == 0 { app.terminate() }
-      for _ in 0..<3 {
-        if icon.exists && icon.isHittable { break }
-        springboard.swipeLeft()
-      }
-      guard icon.exists && icon.isHittable else {
-        XCTFail("Missing Walkthrough icon on the simulator Home Screen")
-        return
-      }
-      icon.press(forDuration: 1.2)
+      openHomeMenu(springboard)
       for name in actions {
         let item = springboard.descendants(matching: .any)["添加" + name].firstMatch
         XCTAssertTrue(item.waitForExistence(timeout: 4), "Missing 添加" + name)
@@ -610,6 +671,28 @@ import XCTest
     }
   }
 
+  func testSharedPageDeadline() {
+    start("webShare")
+    verify("今天更新的分析报告")
+    XCTAssertFalse(node("shareDeadlineLabel").exists)
+    touch("shareDestination")
+    let task = app.buttons.matching(NSPredicate(format: "label == '任务' AND NOT (identifier BEGINSWITH 'phoneTab-')")).firstMatch
+    XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    task.tap()
+    verify("shareEditDate")
+    let day = node("shareEditDate")
+    XCTAssertTrue(day.label.contains("明天"), day.label)
+    let preview = XCTAttachment(screenshot: app.screenshot())
+    preview.name = "share-web-instruction"
+    preview.lifetime = .keepAlways
+    add(preview)
+    touch("shareClearDate")
+    verify("shareTomorrow")
+    XCTAssertFalse(day.exists)
+    touch("shareToday")
+    XCTAssertTrue(day.label.contains("今天"), day.label)
+  }
+
   func testScreenshotShare() {
     start("screenshotShare")
     func snapshot(_ name: String) {
@@ -835,7 +918,14 @@ import XCTest
       XCTAssertTrue(node("phoneSaveNewRecord").isHittable)
     }
     app.typeText("2")
-    touch("phoneSaveNewRecord")
+    verifyEntryText("7312")
+    // As in the share sheet, simulated hardware input can move the toolbar
+    // until the software keyboard returns. Verify the actual tap target.
+    XCTAssertTrue(keyboard.keys["delete"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    let save = node("phoneSaveNewRecord")
+    XCTAssertTrue(save.isHittable)
+    XCTAssertLessThanOrEqual(save.frame.maxY, keyboard.frame.minY + 1)
+    save.tap()
     verifyRow("7312")
   }
 
@@ -886,7 +976,7 @@ import XCTest
     let first = verifyRow("整理周末徒步")
     touch("标为完成")
     XCTAssertTrue(first.waitForNonExistence(timeout: 3))
-    menuAction("phoneUndoFeedback", "撤销", via: .title("今天"))
+    menuAction("phoneUndoFeedback", "撤销", via: .title("今天"), afterExpiry: true)
     verifyRow("整理周末徒步")
     XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
     touch("phonePostponeOverdue")
@@ -903,10 +993,25 @@ import XCTest
   }
   func testFiling() {
     start("filing")
-    touch("确认整理 2 条")
+    // Only topics are preselected. A manually selected conversion needs a second confirmation.
+    verify("确认应用 2 条")
+    touch("选择，明天联系产品经理")
+    touch("确认应用 3 条")
     touch("取消")
-    touch("确认整理 2 条")
-    touch("执行 2 项")
+    verify("确认应用 3 条")
+    touch("取消选择，明天联系产品经理")
+    touch("确认应用 2 条")
+    verify("已处理 2 条")
+    touch("一键撤销")
+    verify("返回列表")
+    touch("返回列表")
+  }
+  func testFilingWithConversion() {
+    start("filing")
+    touch("选择，明天联系产品经理")
+    touch("确认应用 3 条")
+    touch("执行 3 项")
+    verify("已处理 3 条")
     verify("一键撤销")
     touch("一键撤销")
     verify("返回列表")

@@ -28,25 +28,65 @@ enum CaptureMarkdown {
         }
     }
 
+    private static func tableCells(_ row: Substring) -> [String] {
+        // Only unescaped pipes separate cells. Keep intentional empty columns inside the row.
+        let row = row.trimmingCharacters(in: .whitespaces)
+        let separated = tablePipe.stringByReplacingMatches(in: row, range: NSRange(row.startIndex..., in: row), withTemplate: "\n")
+        var values = separated.components(separatedBy: "\n")
+        if values.first == "" { values.removeFirst() }
+        if values.last == "" { values.removeLast() }
+        return values.map { $0.trimmingCharacters(in: .whitespaces) }
+    }
+
     static func tableTitle(in source: String) -> String? {
         let rows = source.drop(while: \.isNewline)
             .split(maxSplits: 2, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
         guard rows.count >= 2, rows[0].contains("|"), match(indentedCode, in: String(rows[1])) == nil else { return nil }
-        func cells(_ row: Substring) -> [String] {
-            // Only unescaped pipes separate cells. Keep intentional empty columns inside the row.
-            let row = row.trimmingCharacters(in: .whitespaces)
-            let separated = tablePipe.stringByReplacingMatches(in: row, range: NSRange(row.startIndex..., in: row), withTemplate: "\n")
-            var values = separated.components(separatedBy: "\n")
-            if values.first == "" { values.removeFirst() }
-            if values.last == "" { values.removeLast() }
-            return values.map { $0.trimmingCharacters(in: .whitespaces) }
-        }
-        let alignment = cells(rows[1])
+        let alignment = tableCells(rows[1])
         guard !alignment.isEmpty, alignment.allSatisfy({ match(tableAlignment, in: $0) != nil }) else { return nil }
-        let header = cells(rows[0])
+        let header = tableCells(rows[0])
         guard header.count == alignment.count else { return nil }
         let title = header.filter { !$0.isEmpty }.joined(separator: " · ")
         return title.isEmpty ? "表格" : title
+    }
+
+    private static let previewPrefix = try! NSRegularExpression(
+        pattern: #"^(?:(?:#{1,6}|>|[-+*]|\d+[.)])\s+)?(?:\[[ xX]\]\s+)?"#)
+
+    // List rows need one readable line, never a whole Markdown document.
+    // Keep the source intact for the editor, export, search and sync.
+    static func listPreview(in source: String, excluding title: String) -> String? {
+        let truncated = title.hasSuffix("…") ? String(title.dropLast()) : nil
+        func distinct(_ text: String) -> String? {
+            guard !text.isEmpty, text != title else { return nil }
+            var plain = text
+            if text.contains(where: { "[*_`~\\".contains($0) }),
+               let rendered = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace)) {
+                plain = String(rendered.characters)
+            }
+            if let truncated, !truncated.isEmpty, plain.hasPrefix(truncated) { return nil }
+            return plain.isEmpty || plain == title ? nil : plain
+        }
+
+        var rest = source.prefix(512)
+        while !rest.isEmpty {
+            let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
+            let line = rest[..<end].trimmingCharacters(in: .whitespaces)
+            if line == "### 滴答清单迁移" { break }
+            if line.contains("|"), let header = tableTitle(in: String(rest)) {
+                let rows = rest.split(maxSplits: 3, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
+                if rows.count >= 3, rows[2].contains("|") {
+                    let sample = tableCells(rows[2]).filter { !$0.isEmpty }.joined(separator: " · ")
+                    if let text = distinct(sample) { return text }
+                }
+                return distinct(header)
+            }
+            rest = rest[end...].dropFirst()
+            guard !line.isEmpty, line != title else { continue }
+            let text = previewPrefix.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "")
+            if let preview = distinct(text) { return preview }
+        }
+        return nil
     }
 
     static func titleAndBody(_ text: String) -> (title: String, markdown: String)? {
@@ -72,7 +112,9 @@ enum CaptureMarkdown {
         } else if let match = match(heading, in: line) {
             rawTitle = (line as NSString).substring(with: match.range(at: 1))
                 .replacingOccurrences(of: #"[ \t]+#+[ \t]*$"#, with: "", options: .regularExpression)
-            keepFirstLine = false
+            // A plain title cannot carry link destinations. Keep a linked
+            // heading intact, including a second URL that the link field cannot store.
+            keepFirstLine = rawTitle.contains("](")
         } else {
             rawTitle = line.replacingOccurrences(of: #"^ {0,3}>[ \t]?"#, with: "", options: .regularExpression)
             keepFirstLine = rawTitle != line || match(setext, in: secondLine) != nil

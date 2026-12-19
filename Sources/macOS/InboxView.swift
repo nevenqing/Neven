@@ -1343,19 +1343,7 @@ struct InboxView: View {
         guard let source = record.quickMemoText else {
             return rowSummary(record, title: record.noteTitle ?? record.displayTitle(), audio: nil)
         }
-        var foundTitle = false
-        var line = ""
-        source.enumerateLines { raw, stop in
-            let trimmed = raw.trimmingCharacters(in: .whitespaces)
-            guard !trimmed.isEmpty else { return }
-            if foundTitle { line = trimmed; stop = true }
-            foundTitle = true
-        }
-        guard !line.isEmpty else { return record.attachment?.title }
-        let text = line.replacingOccurrences(of: #"^(?:#{1,6}|>|[-+*]|\d+[.)])\s+(?:\[[ xX]\]\s+)?"#,
-                                             with: "", options: .regularExpression)
-        let plain = try? AttributedString(markdown: text, options: .init(interpretedSyntax: .inlineOnlyPreservingWhitespace))
-        return plain.map { String($0.characters) } ?? text
+        return CaptureMarkdown.listPreview(in: source, excluding: record.noteTitle ?? record.displayTitle()) ?? record.attachment?.title
     }
 
     private func memoRowDateFormat(_ date: Date) -> Date.FormatStyle {
@@ -2183,6 +2171,7 @@ struct InboxView: View {
         let category: CaptureCategory
         let topic: String?
         let date: Date?
+        let undated: Bool
         let section: String
         let calendar: Bool
     }
@@ -2201,7 +2190,9 @@ struct InboxView: View {
             }
         }
         let topic = classifications.selectedTopic(in: category, selection: selection)
-        return InlineScope(category: category, topic: topic, date: date, section: scrollSection, calendar: showingCalendar)
+        let undated = !showingCalendar && filter == InboxSmartFilter.taskUndated.rawValue
+        return InlineScope(category: category, topic: topic, date: date, undated: undated,
+                           section: scrollSection, calendar: showingCalendar)
     }
 
     @ViewBuilder
@@ -2219,7 +2210,8 @@ struct InboxView: View {
                         .id(scope)
                 } else {
                     InlineRecordPrompt(controller: controller, label: day + "添加" + scope.category.label + target,
-                                       category: scope.category, date: scope.date, topic: scope.topic, action: createRecord)
+                                       category: scope.category, date: scope.date, topic: scope.topic,
+                                       undated: scope.undated, action: createRecord)
                         .inlineFileDrop { beginInline(files: $0) }
                 }
             }
@@ -2250,7 +2242,8 @@ struct InboxView: View {
             if showingCalendar || (compact && scope.category != .idea) { selectedID = nil }
             let controller = quickCapture.inlineController
             if inlineScope != scope {
-                controller.prepareDraft(category: scope.category, date: scope.date, topicID: scope.topic)
+                controller.prepareDraft(category: scope.category, date: scope.date, topicID: scope.topic,
+                                        undated: scope.undated)
                 inlineScope = scope
             }
             inlineFocusID = UUID()
@@ -2883,19 +2876,10 @@ struct InboxView: View {
     }
 
     private func rowSummary(_ record: Capture, title: String, audio: IdeaAudio?) -> String? {
-        let candidate: String?
-        switch record.category {
-        case .task: candidate = record.taskMarkdown ?? record.attachment?.title
-        case .collection, .idea, .memo:
-            let snippet = record.noteBody.split(whereSeparator: \.isNewline).first.map(String.init)
-            candidate = snippet ?? audio?.recordedAt ?? record.link?.host ?? record.attachment?.title
-        }
-        guard let first = candidate?.split(whereSeparator: \.isNewline).first else { return nil }
-        let value = String(first)
-            .replacingOccurrences(of: #"^\s*(?:#{1,6}|>|[-*]|\d+\.)\s+"#, with: "", options: .regularExpression)
-            .replacingOccurrences(of: #"^\[[ xX]\]\s+"#, with: "", options: .regularExpression)
-            .trimmingCharacters(in: .whitespacesAndNewlines)
-        return value.isEmpty || value == title ? nil : value
+        let body = record.category == .task ? record.taskMarkdown ?? "" : record.noteBody
+        if let preview = CaptureMarkdown.listPreview(in: body, excluding: title) { return preview }
+        let fallback = record.category == .task ? record.attachment?.title : audio?.recordedAt ?? record.link?.host ?? record.attachment?.title
+        return fallback == title ? nil : fallback
     }
 
     private func handOffSelectedTask() -> Bool {
