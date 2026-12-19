@@ -99,7 +99,7 @@ struct FeishuOAuth {
         if let scopes {
             var query = url.queryItems ?? []
             let settings = ["from": "sdk", "tp": "sdk", "source": "Neven",
-                            "name": "此刻日记", "desc": "在这台 Mac 汇总本人参与的沟通和日程，生成个人日记。",
+                            "name": "NowDot 日记", "desc": "在这台 Mac 汇总本人参与的沟通和日程，生成个人日记。",
                             "addons": try Self.template(scopes: scopes)]
             query.removeAll { settings[$0.name] != nil || ["clientID", "createOnly"].contains($0.name) }
             for key in settings.keys.sorted() { query.append(.init(name: key, value: settings[key])) }

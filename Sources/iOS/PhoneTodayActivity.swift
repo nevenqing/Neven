@@ -60,7 +60,7 @@ final class PhoneTodayActivity: ObservableObject {
     enum CommandError: LocalizedError {
         case changed, failed
         var errorDescription: String? {
-            self == .changed ? "这条待办已更新，请重新查看。" : "操作未保存，请打开此刻重试。"
+            self == .changed ? "这条待办已更新，请重新查看。" : "操作未保存，请打开 NowDot 重试。"
         }
     }
 
@@ -220,7 +220,7 @@ final class PhoneTodayActivity: ObservableObject {
         snapshot = mode == .off ? nil : prepared
         if mode == .off || prepared.count == 0 { UserDefaults.standard.removeObject(forKey: Self.dayKey) }
         guard mode != .off else { return }
-        guard allowed else { issue = "请在系统设置中允许此刻使用实时活动。"; return }
+        guard allowed else { issue = "请在系统设置中允许 NowDot 使用实时活动。"; return }
         guard enabled else { return }
         var state = prepared
         if let live {
@@ -328,7 +328,7 @@ struct PhoneTodaySettings: View {
                 }
                 .pickerStyle(.inline)
             } footer: {
-                Text("开启后，每天首次打开此刻时启动，最长 8 小时。任务标题可能出现在锁屏上，也可以只显示数量。单条任务可在截止前 8 小时内单独开启倒计时，锁屏会显示该条标题。")
+                Text("开启后，每天首次打开 NowDot 时启动，最长 8 小时。任务标题可能出现在锁屏上，也可以只显示数量。单条任务可在截止前 8 小时内单独开启倒计时，锁屏会显示该条标题。")
             }
             if activity.mode != .off {
                 Section {

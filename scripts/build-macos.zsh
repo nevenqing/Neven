@@ -29,8 +29,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCach
 cp "$info_plist" "$app/Contents/Info.plist"
 if [[ "$profile" == --standalone ]]; then
     plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
-    plutil -replace CFBundleDisplayName -string "此刻 Standalone" "$app/Contents/Info.plist"
-    plutil -replace CFBundleName -string "此刻 Standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "NowDot Standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "NowDot Standalone" "$app/Contents/Info.plist"
 elif [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
     preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
     plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"

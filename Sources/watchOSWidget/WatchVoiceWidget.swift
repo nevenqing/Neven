@@ -8,10 +8,10 @@ struct WatchVoiceWidget: Widget {
             VoiceWidgetLabel()
                 .widgetURL(URL(string: "suishou-watch://record"))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("此刻，开始录音")
+                .accessibilityLabel("NowDot，开始录音")
                 .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("此刻 录音")
+        .configurationDisplayName("NowDot 录音")
         .description("点一下开始录音。")
         .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryRectangular, .accessoryCorner])
     }
@@ -49,12 +49,12 @@ private struct VoiceWidgetLabel: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label("此刻 录音", image: "NevenMonogram")
+            Label("NowDot 录音", image: "NevenMonogram")
         case .accessoryRectangular:
             HStack(spacing: 8) {
                 signature(26)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("此刻").font(.system(.headline, design: .serif))
+                    Text("NowDot").font(.headline)
                     Text("轻点录音").font(.caption2).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -62,7 +62,7 @@ private struct VoiceWidgetLabel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .accessoryCorner:
-            signature(20).widgetLabel("此刻 录音")
+            signature(20).widgetLabel("NowDot 录音")
         default:
             ZStack {
                 AccessoryWidgetBackground()

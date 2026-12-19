@@ -374,7 +374,7 @@ private struct JournalSourceIcon: View {
             [row.context].compactMap { $0 } + row.links.map(\.title)
         }
         var seen = Set<String>()
-        return ([source.rawValue] + details).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " · ")
+        return ([DiaryBrowser.sourceLabel(source.rawValue)] + details).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " · ")
     }
 
     private static let wechat = appIcon("com.tencent.xinWeChat")

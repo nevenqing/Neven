@@ -8,7 +8,7 @@ enum IdeaSortSpeech {
 
         var errorDescription: String? {
             switch self {
-            case .authorization: "请在系统设置中允许此刻使用语音识别。"
+            case .authorization: "请在系统设置中允许 NowDot 使用语音识别。"
             case .onDevice: "本机中文语音识别暂不可用。"
             }
         }

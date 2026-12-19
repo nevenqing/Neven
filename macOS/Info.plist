@@ -5,7 +5,7 @@
 	<key>CFBundleDevelopmentRegion</key>
 	<string>zh_CN</string>
 	<key>CFBundleDisplayName</key>
-	<string>此刻</string>
+	<string>NowDot</string>
 	<key>CFBundleExecutable</key>
 	<string>SuishouInbox</string>
 	<key>CFBundleIconFile</key>
@@ -15,13 +15,13 @@
 	<key>CFBundleInfoDictionaryVersion</key>
 	<string>6.0</string>
 	<key>CFBundleName</key>
-	<string>此刻</string>
+	<string>NowDot</string>
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.169</string>
+	<string>0.3.170</string>
 	<key>CFBundleVersion</key>
-	<string>177</string>
+	<string>178</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -32,12 +32,12 @@
 			<key>NSMenuItem</key>
 			<dict>
 				<key>default</key>
-				<string>存入此刻</string>
+				<string>存入 NowDot</string>
 			</dict>
 			<key>NSMessage</key>
 			<string>captureSelection</string>
 			<key>NSPortName</key>
-			<string>此刻</string>
+			<string>NowDot</string>
 			<key>NSSendTypes</key>
 			<array>
 				<string>public.utf8-plain-text</string>
@@ -50,6 +50,6 @@
 	<key>NSAudioCaptureUsageDescription</key>
 	<string>在你为录屏打开系统声音时，录制电脑播放的声音。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
-	<string>允许此刻在本机把语音笔记转成文字。</string>
+	<string>允许 NowDot 在本机把语音笔记转成文字。</string>
 </dict>
 </plist>

@@ -251,7 +251,7 @@ private final class PhoneRecorder: ObservableObject {
         }
         guard !Task.isCancelled, UIApplication.shared.applicationState == .active else {
             phase = .error
-            message = "请回到此刻再开始录音"
+            message = "请回到 NowDot 再开始录音"
             return
         }
         begin(store, retry: false)
@@ -260,7 +260,7 @@ private final class PhoneRecorder: ObservableObject {
     private func begin(_ store: CaptureStore, retry: Bool) {
         guard UIApplication.shared.applicationState == .active else {
             phase = .error
-            message = "请回到此刻再试"
+            message = "请回到 NowDot 再试"
             return
         }
         do {
@@ -280,7 +280,7 @@ private final class PhoneRecorder: ObservableObject {
             if AVAudioApplication.shared.isInputMuted {
                 deactivate()
                 phase = .error
-                message = "此刻的麦克风已静音，请取消静音后重试"
+                message = "NowDot 的麦克风已静音，请取消静音后重试"
                 return
             }
             guard session.isInputAvailable, !session.currentRoute.inputs.isEmpty else {
@@ -390,8 +390,8 @@ private final class PhoneRecorder: ObservableObject {
                 activity.show(.init(phase: .recording, label: "正在录音",
                                     started: Date().addingTimeInterval(-sink.read().seconds)))
             } catch {
-                message = "请回到此刻继续录音，或停止并保存"
-                activity.show(.init(phase: .paused, label: "打开此刻继续录音", seconds: seconds))
+                message = "请回到 NowDot 继续录音，或停止并保存"
+                activity.show(.init(phase: .paused, label: "打开 NowDot 继续录音", seconds: seconds))
             }
         }
     }
@@ -408,7 +408,7 @@ private final class PhoneRecorder: ObservableObject {
             do { try await Task.sleep(for: .milliseconds(350)) } catch { return }
             guard UIApplication.shared.applicationState == .active else {
                 self?.phase = .error
-                self?.message = "未收到声音，回到此刻再试一次"
+                self?.message = "未收到声音，回到 NowDot 再试一次"
                 return
             }
             self?.begin(store, retry: true)

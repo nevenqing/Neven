@@ -41,7 +41,7 @@ struct ExternalTaskPreview: View {
                             .buttonStyle(.plain).accessibilityLabel("恢复默认目录")
                     }
                 }
-                Text("使用 WorkBuddy 默认权限执行，可能修改工作目录中的文件。点任务下方的状态查看本次结果，退出此刻后不保留回复。")
+                Text("使用 WorkBuddy 默认权限执行，可能修改工作目录中的文件。点任务下方的状态查看本次结果，退出 NowDot 后不保留回复。")
                     .font(.callout).foregroundStyle(.secondary)
             }
             HStack {

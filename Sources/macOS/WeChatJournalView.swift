@@ -151,7 +151,7 @@ struct WeChatJournalView: View {
 
     private var journalChatTitle: String {
         let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
-        return ["日记", range, categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · ")
+        return ["日记", range, categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func journalChatRequest() -> ContextInsightRequest {
@@ -290,7 +290,7 @@ struct WeChatJournalView: View {
                     }
                     if !inline && (!categoryFilter.isEmpty || !sourceFilter.isEmpty) {
                         Button { categoryFilter = ""; sourceFilter = ""; resetSelection() } label: {
-                            NevenActionIcon.clear.label([categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · "))
+                            NevenActionIcon.clear.label([categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · "))
                         }.buttonStyle(.plain).font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                         .accessibilityHint("清除类型和来源筛选")
                         .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
@@ -417,7 +417,7 @@ struct WeChatJournalView: View {
                     filterHeading("来源")
                     filterRow("全部来源", value: "", icon: "square.stack", filter: $sourceFilter)
                     ForEach(sourceOptions, id: \.self) { source in
-                        filterRow(source.rawValue, value: source.rawValue,
+                        filterRow(DiaryBrowser.sourceLabel(source.rawValue), value: source.rawValue,
                                   icon: source == .wechat ? "bubble.left.and.bubble.right" : source == .feishu ? "paperplane" : "book.closed", filter: $sourceFilter)
                     }
                     filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: "square.and.pencil", filter: $sourceFilter)

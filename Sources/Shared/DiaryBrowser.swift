@@ -29,6 +29,10 @@ enum DiaryBrowser {
         return result
     }()
     static let manual = "手动记录"
+    // Journal source IDs are part of existing evidence hashes and sync snapshots.
+    static func sourceLabel(_ id: String) -> String {
+        id == "随手记" ? "NowDot" : id
+    }
     static func key(_ date: Date) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)
         return String(format: "%04d-%02d-%02d", c.year!, c.month!, c.day!)
@@ -59,7 +63,7 @@ enum DiaryBrowser {
     static func matches(_ terms: [String], day: String, sentence: String, time: String?,
                         section: String, sources: [String]) -> Bool {
         guard !terms.isEmpty else { return true }
-        let fields = [day, sentence, time ?? "", section] + (sources.isEmpty ? [manual] : sources)
+        let fields = [day, sentence, time ?? "", section] + (sources.isEmpty ? [manual] : sources.map(sourceLabel))
         return terms.allSatisfy { word in fields.contains { $0.localizedStandardContains(word) } }
     }
 
@@ -69,7 +73,7 @@ enum DiaryBrowser {
         let order = ["微信","飞书",manual]
         return (order + counts.keys.filter { !order.contains($0) }.sorted()).compactMap { key -> String? in
             guard source.isEmpty || key == source, let count = counts[key] else { return nil }
-            return "\(key) \(count)"
+            return "\(sourceLabel(key)) \(count)"
         }.joined(separator: "  ·  ")
     }
     static func monthStart(_ date: Date) -> Date {

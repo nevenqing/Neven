@@ -38,8 +38,8 @@ final class MenuBarInboxController: NSObject {
         popover.appearance = NSAppearance(named: .darkAqua)
         if let button = statusItem.button {
             button.image = SuishouMacApp.menuBarMark
-            button.toolTip = "此刻"
-            button.setAccessibilityLabel("此刻")
+            button.toolTip = "NowDot"
+            button.setAccessibilityLabel("NowDot")
             button.target = self
             button.action = #selector(togglePopover(_:))
         }
@@ -180,7 +180,7 @@ private struct MenuBarInboxView: View {
                 Button("启用直接粘贴…", action: requestPasteAccess)
                 Button("设置…", action: showSettings)
                 Divider()
-                Button("退出此刻") { NSApp.terminate(nil) }
+                Button("退出 NowDot") { NSApp.terminate(nil) }
             } label: {
                 NevenActionIcon.more.image().frame(width: 30, height: 30)
             }

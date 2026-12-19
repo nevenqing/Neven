@@ -587,7 +587,7 @@ final class QuickCaptureController: ObservableObject {
             backing: .buffered,
             defer: false
         )
-        panel.title = "此刻"
+        panel.title = "NowDot"
         panel.isMovableByWindowBackground = true
         panel.isReleasedWhenClosed = false
         panel.isFloatingPanel = true

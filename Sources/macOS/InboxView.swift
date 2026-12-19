@@ -2056,7 +2056,7 @@ struct InboxView: View {
                 .allowsHitTesting(showChat)
                 .accessibilityHidden(!showChat)
             }
-            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? "打开此刻 AI 对话，拖入任务" + (codexTasks.target?.action ?? "") : "打开此刻 AI 对话",
+            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? "打开 NowDot AI 对话，拖入任务" + (codexTasks.target?.action ?? "") : "打开 NowDot AI 对话",
                                action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
                                followsPointer: !showChat && recordDrag == nil)

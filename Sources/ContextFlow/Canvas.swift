@@ -38,7 +38,6 @@ func flowArt(_ name: String) -> NSImage {
           let image = NSImage(contentsOf: url) else { return NSImage(size: NSSize(width: 1, height: 1)) }
     return image
 }
-private let wordmarks = [flowArt("WordLight"), flowArt("WordDark")]
 private func show(_ image: NSImage, _ point: P, _ side: F) {
     image.draw(in: center(point, side, side), from: .zero, operation: .sourceOver,
                fraction: 1, respectFlipped: true, hints: [.interpolation: NSImageInterpolation.high])
@@ -95,7 +94,7 @@ extension FlowFrame {
             ellipse(dot,33*u,33*u,.clear,col(0x7295ff,pulse*0.52),1)
         }
         ellipse(dot, size, size, rgb(C(BrandMarkArt.dot(dark: dark)), col(0xc3d7ff), 0.6 * pulse))
-        wordmarks[dark ? 1 : 0].draw(in:center(o.move(0,88*u),95*u,27.23*u),from:.zero,operation:.sourceOver,fraction:1,respectFlipped:true,hints:[.interpolation:NSImageInterpolation.high])
+        text(SuishouBrand.name, o.move(0, 88*u), 22*u, .bold, pal.fg, tracking: -0.65*u)
         text(headline, o.move(0, 116*u), l.width < 870 ? 12 : 13.5, .medium, pal.sub, mono: true)
         chrome()
         for s in FlowSource.allCases { source(s) }

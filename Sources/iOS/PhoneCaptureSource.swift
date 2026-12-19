@@ -248,15 +248,15 @@ private enum PhoneCaptureError: LocalizedError {
     var errorDescription: String? {
         switch self {
         case .busy: "上一条内容正在保存。"
-        case .photosAccess: "请在 iPhone 设置中允许此刻访问照片，再保存截图。"
+        case .photosAccess: "请在 iPhone 设置中允许 NowDot 访问照片，再保存截图。"
         case .noScreenshot: "相册里还没有截图。请先截屏并保存到照片。"
-        case .noAccessibleScreenshot: "此刻可访问的照片中没有截图。请把截图加入允许访问的照片，或授予完整访问权限。"
+        case .noAccessibleScreenshot: "NowDot 可访问的照片中没有截图。请把截图加入允许访问的照片，或授予完整访问权限。"
         case .screenshotUnavailable: "未能读取这张截图。如果原图在 iCloud，请检查网络后重试。"
         case .clipboardEmpty: "剪贴板是空的。请先复制文字、链接或图片。"
-        case .clipboardUnsupported: "请复制文字、网页链接、图片或视频，再存入此刻。"
+        case .clipboardUnsupported: "请复制文字、网页链接、图片或视频，再存入 NowDot。"
         case .clipboardUnreadable: "未能读取剪贴板。请允许粘贴，再复制一次并重试。"
         case .clipboardChanged: "剪贴板内容已更新，请再试一次。"
-        case .saveFailed: "此刻未能写入这条记录。请检查手机存储空间后重试。"
+        case .saveFailed: "NowDot 未能写入这条记录。请检查手机存储空间后重试。"
         }
     }
 }

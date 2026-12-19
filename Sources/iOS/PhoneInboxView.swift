@@ -599,7 +599,7 @@ struct PhoneInboxView: View {
             self.feedback = nil
             reveal = nil
         }
-        .alert("此刻", isPresented: Binding(
+        .alert("NowDot", isPresented: Binding(
             get: { store.errorMessage != nil },
             set: { if !$0 { store.clearError() } }
         )) {
@@ -2949,14 +2949,14 @@ struct PhoneWatchVoiceList: View {
                 Section("后台接收受限") {
                     Text(ProcessInfo.processInfo.isLowPowerModeEnabled
                          ? "低电量模式可能推迟手表录音转写。"
-                         : "请在「设置 → 通用 → 后台 App 刷新」中允许此刻后台接收录音。")
+                         : "请在「设置 → 通用 → 后台 App 刷新」中允许 NowDot 后台接收录音。")
                     if let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("打开此刻设置", destination: settings)
+                        Link("打开 NowDot 设置", destination: settings)
                     }
                 }
             }
             Section("表盘入口") {
-                Text("长按表盘，点「编辑」，在复杂功能里选择「此刻 录音」。第一次开录时允许使用麦克风。")
+                Text("长按表盘，点「编辑」，在复杂功能里选择「NowDot 录音」。第一次开录时允许使用麦克风。")
             }
         }
         .navigationTitle("手表录音")
@@ -3689,7 +3689,7 @@ private struct PhoneInsightButton: View {
     var body: some View {
         Button(action: action) { AIEyeGlyph(size: 22) }
             .tint(PhonePalette.accent)
-            .accessibilityLabel("打开此刻 AI 对话")
+            .accessibilityLabel("打开 NowDot AI 对话")
             .accessibilityIdentifier("phoneContextInsight")
     }
 }
@@ -3780,7 +3780,7 @@ private struct PhoneDiary: View {
 
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
 
-    private var filters: [String] { [category, source].filter { !$0.isEmpty } }
+    private var filters: [String] { [category, DiaryBrowser.sourceLabel(source)].filter { !$0.isEmpty } }
     private var calendarTitle: String {
         "\(String(DiaryBrowser.calendar.component(.year, from: month)))年\(DiaryBrowser.calendar.component(.month, from: month))月"
     }
@@ -4164,7 +4164,7 @@ private struct PhoneDiary: View {
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
-                            Text(([line.section] + DiaryBrowser.sources(line) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
+                            Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
                                 .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                         }.frame(maxWidth: .infinity, alignment: .leading)
                         Button { taskDraft = .init(day: day, quotation: line.sentence) } label: {

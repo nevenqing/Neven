@@ -50,7 +50,7 @@ extension FlowFrame {
         case .theme: return dark ? "切换浅色" : "切换深色"
         case .info: return "统计说明"
         case .back: return "返回"
-        case .hub: return intro ? "跳过演示" : "此刻，" + values.summary + "，重播演示"
+        case .hub: return intro ? "跳过演示" : SuishouBrand.name + "，" + values.summary + "，重播演示"
         }
     }
 
