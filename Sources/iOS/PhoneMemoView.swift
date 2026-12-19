@@ -194,6 +194,7 @@ struct PhoneMemoView: View {
     @State private var autoFocus: Bool
     @State private var saving = false
     @State private var published: PhoneMemo?
+    @State private var newNote = false
     @State private var closed = false
     @Environment(\.scenePhase) private var scenePhase
     @State private var failure: String?
@@ -218,6 +219,7 @@ struct PhoneMemoView: View {
         if draft.isEmpty && !store.hasProcessed(id) { draft.initialTopic = initialTopic }
         _memo = State(initialValue: draft)
         _published = State(initialValue: store.records.first { $0.id == draft.id }.map(PhoneMemo.init))
+        _newNote = State(initialValue: !store.hasProcessed(draft.id))
         _autoFocus = State(initialValue: draft.isEmpty && !store.hasProcessed(draft.id))
         _attachments = StateObject(wrappedValue: PhoneAttachmentDraft(draft.attachment))
     }
@@ -361,6 +363,7 @@ struct PhoneMemoView: View {
             Menu {
                 NevenActionIcon.compose.button("保存并新建笔记") {
                     saveAndPerform {
+                        finishNewNote()
                         var next = PhoneMemo()
                         next.initialTopic = initialTopic
                         load(next)
@@ -368,6 +371,12 @@ struct PhoneMemoView: View {
                     }
                 }
                 .accessibilityIdentifier("phoneMemoNext")
+                if let original = store.records.first(where: { $0.id == memo.id })?.originalTranscript {
+                    Button {
+                        UIPasteboard.general.string = original
+                        PhoneFeedback.confirm()
+                    } label: { NevenActionIcon.copy.label("复制原始转写") }
+                }
                 Divider()
                 ForEach(CaptureCategory.filingDestinations.filter { $0 != .idea }) { category in
                     Button {
@@ -404,6 +413,7 @@ struct PhoneMemoView: View {
     }
 
     private func load(_ entry: PhoneMemo) {
+        newNote = !store.hasProcessed(entry.id)
         published = store.records.first { $0.id == entry.id }.map(PhoneMemo.init)
         memo = entry
         autoFocus = entry.isEmpty && !store.hasProcessed(entry.id)
@@ -529,7 +539,15 @@ struct PhoneMemoView: View {
         finishLeaving(toMemoList: false)
     }
 
+    private func finishNewNote() {
+        guard newNote, let record = store.records.first(where: { $0.id == memo.id }),
+              record.updatedAt == published?.baseRevision, record.unifiedNoteText == memo.text else { return }
+        newNote = false
+        store.onNewNote?(record, nil)
+    }
+
     private func finishLeaving(toMemoList: Bool) {
+        finishNewNote()
         closed = true
         input.dismissKeyboard()
         close(toMemoList)

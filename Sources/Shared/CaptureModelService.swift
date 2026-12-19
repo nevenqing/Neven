@@ -1,0 +1,290 @@
+import Foundation
+import Security
+
+enum CaptureModelProvider: String, Codable, CaseIterable, Identifiable, Sendable {
+    case deepSeek, compatible
+    var id: Self { self }
+    var name: String { self == .deepSeek ? "DeepSeek" : "自定义兼容接口" }
+    var defaultBaseURL: String { self == .deepSeek ? "https://api.deepseek.com" : "" }
+    var defaultModel: String { self == .deepSeek ? "deepseek-flash" : "" }
+    #if NEVEN_STANDALONE
+    fileprivate static let namespace = "com.neven.suishouinbox.standalone.capture-model.v1"
+    #else
+    fileprivate static let namespace = "com.neven.suishouinbox.capture-model.v1"
+    #endif
+    fileprivate var settingsKey: String { Self.namespace + "." + rawValue }
+}
+
+/// Public metadata only. Rendering the preferences never reads a secret or opens a Keychain prompt.
+struct CaptureModelConfig: Codable, Equatable, Sendable {
+    var provider: CaptureModelProvider
+    var baseURL: String
+    var model: String
+
+    init(provider: CaptureModelProvider, baseURL: String? = nil, model: String? = nil) {
+        self.provider = provider
+        self.baseURL = baseURL ?? provider.defaultBaseURL
+        self.model = model ?? provider.defaultModel
+    }
+
+    fileprivate func normalized() throws -> Self {
+        var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        while base.hasSuffix("/") { base.removeLast() }
+        if base.hasSuffix("/chat/completions") { base.removeLast("/chat/completions".count) }
+        guard (provider != .deepSeek || base == provider.defaultBaseURL),
+              base.utf8.count <= 2048, !base.contains("\\"), !base.contains("%"),
+              let url = URL(string: base, encodingInvalidCharacters: false),
+              url.scheme == "https", url.host?.isEmpty == false, url.user == nil, url.password == nil,
+              url.query == nil, url.fragment == nil, (1...65535).contains(url.port ?? 443),
+              !url.pathComponents.contains(where: { $0 == ".." || $0 == "." })
+        else { throw CaptureModelService.Failure.endpoint }
+        let model = model.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !model.isEmpty, model.utf8.count <= 256,
+              model.rangeOfCharacter(from: .controlCharacters) == nil else { throw CaptureModelService.Failure.model }
+        return Self(provider: provider, baseURL: base, model: model)
+    }
+}
+
+enum CaptureModelService {
+    enum Failure: LocalizedError {
+        case endpoint, model, key, changed, storage, authorization, balance, limited, redirect
+        case invalidResponse, interrupted, timeout, network, unavailable
+        var errorDescription: String? {
+            switch self {
+            case .endpoint: "请使用有效的 HTTPS 接口地址，去掉账号、查询参数和片段。"
+            case .model: "请检查接口地址和模型名称。"
+            case .key: "请输入有效的 API Key。更换接口地址时需重新填写。"
+            case .changed: "模型配置已更改，请重试。"
+            case .storage: "无法访问本机钥匙串，请解锁设备后重试。"
+            case .authorization: "验证未通过，请检查 API Key 和模型权限。"
+            case .balance: "模型服务余额不足，请检查账号额度。"
+            case .limited: "请求过于频繁，请稍后再试。"
+            case .redirect: "接口要求跳转，已停止请求。请填写最终接口地址。"
+            case .invalidResponse: "未收到有效结果，请检查模型是否支持对话和 JSON 输出。"
+            case .interrupted: "模型未完成回复，请缩短内容后重试。"
+            case .timeout: "模型响应超时，请稍后重试。"
+            case .network: "无法连接到模型服务，请检查网络和接口地址。"
+            case .unavailable: "模型服务暂时不可用，请稍后重试。"
+            }
+        }
+    }
+
+    private static let client = Client()
+
+    static func config(for provider: CaptureModelProvider, defaults: UserDefaults = .standard) -> CaptureModelConfig? {
+        guard let data = defaults.data(forKey: provider.settingsKey),
+              let value = try? JSONDecoder().decode(CaptureModelConfig.self, from: data),
+              value.provider == provider else { return nil }
+        return try? value.normalized()
+    }
+
+    @discardableResult
+    static func verifyAndSave(_ config: CaptureModelConfig, apiKey: String) async throws -> CaptureModelConfig {
+        try await client.verifyAndSave(config, apiKey: apiKey)
+    }
+
+    static func remove(_ provider: CaptureModelProvider) async throws {
+        try await client.remove(provider)
+    }
+
+    static func complete(_ config: CaptureModelConfig, system: String, prompt: String,
+                         jsonObject: Bool = false) async throws -> String {
+        try await client.complete(config, system: system, prompt: prompt, jsonObject: jsonObject)
+    }
+
+    /// Bind the destination to the credential inside the Keychain, independently of editable preferences.
+    private struct Credential: Codable {
+        let config: CaptureModelConfig
+        let key: String
+    }
+
+    struct Vault: Sendable {
+        var read: @Sendable (CaptureModelProvider) throws -> Data?
+        var write: @Sendable (CaptureModelProvider, Data?) throws -> Void
+
+        private static func query(_ provider: CaptureModelProvider) -> [String: Any] {
+            [kSecClass as String: kSecClassGenericPassword,
+             kSecAttrService as String: CaptureModelProvider.namespace,
+             kSecAttrAccount as String: provider.rawValue]
+        }
+
+        static let keychain = Self(read: { provider in
+            var query = query(provider)
+            query[kSecReturnData as String] = true
+            query[kSecMatchLimit as String] = kSecMatchLimitOne
+            var result: CFTypeRef?
+            let status = SecItemCopyMatching(query as CFDictionary, &result)
+            if status == errSecItemNotFound { return nil }
+            guard status == errSecSuccess, let data = result as? Data else { throw Failure.storage }
+            return data
+        }, write: { provider, data in
+            var query = query(provider)
+            guard let data else {
+                let status = SecItemDelete(query as CFDictionary)
+                guard status == errSecSuccess || status == errSecItemNotFound else { throw Failure.storage }
+                return
+            }
+            var fields = [kSecValueData as String: data] as [String: Any]
+            #if os(iOS)
+            // Watch voice handoff can finish while the phone is locked. Apply the
+            // same policy on rotation so existing entries also gain background access.
+            fields[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #endif
+            let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
+            if status == errSecItemNotFound {
+                query.merge(fields) { _, new in new }
+                query[kSecAttrLabel as String] = "Neven · " + provider.name
+                guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw Failure.storage }
+            } else if status != errSecSuccess { throw Failure.storage }
+        })
+    }
+
+    /// Network requests can overlap. A late verification may never resurrect a deleted or replaced key.
+    actor Client {
+        typealias Transport = @Sendable (URLRequest) async throws -> (Data, HTTPURLResponse)
+        private let vault: Vault
+        private let defaults: UserDefaults
+        private let transport: Transport
+        private var verifying: [CaptureModelProvider: UUID] = [:]
+
+        init(vault: Vault = .keychain, suite: String? = nil,
+             transport: @escaping Transport = { try await fetch($0) }) {
+            self.vault = vault
+            self.defaults = suite.flatMap(UserDefaults.init(suiteName:)) ?? .standard
+            self.transport = transport
+        }
+
+        private func saved(_ provider: CaptureModelProvider) throws -> Credential {
+            guard let data = try vault.read(provider),
+                  let credential = try? JSONDecoder().decode(Credential.self, from: data),
+                  credential.config == config(for: provider, defaults: defaults) else { throw Failure.key }
+            return credential
+        }
+
+        @discardableResult
+        func verifyAndSave(_ proposed: CaptureModelConfig, apiKey: String) async throws -> CaptureModelConfig {
+            try Task.checkCancellation()
+            let value = try proposed.normalized()
+            let provider = value.provider
+            var key = apiKey.trimmingCharacters(in: .whitespacesAndNewlines)
+            if key.isEmpty {
+                let existing = try saved(provider)
+                guard existing.config.baseURL == value.baseURL else { throw Failure.key }
+                key = existing.key
+            }
+            guard key.utf8.count <= 4096, key.utf8.allSatisfy({ (33...126).contains($0) }),
+                  !value.baseURL.contains(key), !value.model.contains(key) else { throw Failure.key }
+            let credential = Credential(config: value, key: key)
+            let id = UUID()
+            verifying[provider] = id
+            defer { if verifying[provider] == id { verifying[provider] = nil } }
+            let reply = try await request(credential, system: "只返回一个 JSON 对象，不添加说明。",
+                                          prompt: #"严格返回 {"ok":true}"#, jsonObject: true)
+            guard (try? JSONDecoder().decode([String: Bool].self, from: Data(reply.utf8))) == ["ok": true]
+            else { throw Failure.invalidResponse }
+            try Task.checkCancellation()
+            guard verifying[provider] == id else { throw Failure.changed }
+            let metadata = try JSONEncoder().encode(value)
+            try vault.write(provider, JSONEncoder().encode(credential))
+            defaults.set(metadata, forKey: provider.settingsKey)
+            return value
+        }
+
+        func remove(_ provider: CaptureModelProvider) throws {
+            try Task.checkCancellation()
+            verifying[provider] = nil
+            try vault.write(provider, nil)
+            defaults.removeObject(forKey: provider.settingsKey)
+        }
+
+        func complete(_ value: CaptureModelConfig, system: String, prompt: String, jsonObject: Bool) async throws -> String {
+            try Task.checkCancellation()
+            let credential = try saved(value.provider)
+            guard value == credential.config else { throw Failure.changed }
+            let text = try await request(credential, system: system, prompt: prompt, jsonObject: jsonObject)
+            guard value == config(for: value.provider, defaults: defaults) else { throw Failure.changed }
+            return text
+        }
+
+        private func request(_ credential: Credential, system: String, prompt: String, jsonObject: Bool) async throws -> String {
+            let value = credential.config
+            guard let url = URL(string: value.baseURL + "/chat/completions") else { throw Failure.endpoint }
+            var body: [String: Any] = [
+                "model": value.model, "stream": false,
+                "messages": [["role": "system", "content": system], ["role": "user", "content": prompt]]
+            ]
+            if value.provider == .deepSeek { body["thinking"] = ["type": "disabled"] }
+            if jsonObject { body["response_format"] = ["type": "json_object"] }
+            var request = URLRequest(url: url)
+            request.httpMethod = "POST"
+            request.httpBody = try JSONSerialization.data(withJSONObject: body)
+            request.setValue("application/json", forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + credential.key, forHTTPHeaderField: "Authorization")
+            let data: Data
+            let response: HTTPURLResponse
+            do {
+                (data, response) = try await transport(request)
+                try Task.checkCancellation()
+            } catch let failure as Failure { throw failure }
+            catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                if (error as? URLError)?.code == .timedOut { throw Failure.timeout }
+                throw Failure.network
+            }
+            guard response.url == url else { throw Failure.redirect }
+            switch response.statusCode {
+            case 200: break
+            case 300..<400: throw Failure.redirect
+            case 401, 403: throw Failure.authorization
+            case 402: throw Failure.balance
+            case 400, 404, 422: throw Failure.model
+            case 429: throw Failure.limited
+            default: throw Failure.unavailable
+            }
+            guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
+                  root["error"] == nil, let first = (root["choices"] as? [[String: Any]])?.first,
+                  let message = first["message"] as? [String: Any],
+                  let content = message["content"] as? String, !content.contains(credential.key)
+            else { throw Failure.invalidResponse }
+            if let reason = first["finish_reason"] as? String, reason != "stop" { throw Failure.interrupted }
+            var text = content.trimmingCharacters(in: .whitespacesAndNewlines)
+            if jsonObject && text.hasPrefix("```") && text.hasSuffix("```") {
+                text = text.components(separatedBy: .newlines).dropFirst().dropLast().joined(separator: "\n")
+            }
+            guard !text.isEmpty else { throw Failure.invalidResponse }
+            return text
+        }
+    }
+
+    private final class NoRedirects: NSObject, URLSessionTaskDelegate {
+        func urlSession(_ session: URLSession, task: URLSessionTask, willPerformHTTPRedirection response: HTTPURLResponse,
+                        newRequest request: URLRequest, completionHandler: @escaping (URLRequest?) -> Void) {
+            completionHandler(nil)
+        }
+    }
+
+    private static let session: URLSession = {
+        let config = URLSessionConfiguration.ephemeral
+        config.urlCache = nil
+        config.httpCookieStorage = nil
+        config.httpShouldSetCookies = false
+        config.urlCredentialStorage = nil
+        config.requestCachePolicy = .reloadIgnoringLocalCacheData
+        config.timeoutIntervalForRequest = 30
+        config.timeoutIntervalForResource = 60
+        return URLSession(configuration: config, delegate: NoRedirects(), delegateQueue: nil)
+    }()
+
+    private static func fetch(_ request: URLRequest) async throws -> (Data, HTTPURLResponse) {
+        let (bytes, response) = try await session.bytes(for: request)
+        defer { bytes.task.cancel() }
+        guard let http = response as? HTTPURLResponse else { throw Failure.invalidResponse }
+        guard http.statusCode == 200 else { return (Data(), http) }
+        var data = Data()
+        for try await byte in bytes {
+            guard data.count < 2_000_000 else { throw Failure.invalidResponse }
+            data.append(byte)
+        }
+        return (data, http)
+    }
+}

@@ -147,7 +147,7 @@ struct RecordEditorToolbar<Metadata: View>: View {
                 Button {
                     NSPasteboard.general.clearContents()
                     NSPasteboard.general.setString(originalInput, forType: .string)
-                } label: { NevenActionIcon.copy.label("复制原始输入") }
+                } label: { NevenActionIcon.copy.label(category == .idea ? "复制原始转写" : "复制原始输入") }
                 Divider()
             }
             ForEach(CaptureCategory.filingDestinations.filter { $0 != category }) { target in

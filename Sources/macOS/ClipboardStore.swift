@@ -472,7 +472,7 @@ final class ClipboardStore: ObservableObject {
 
     @discardableResult
     func register(_ entry: ClipboardEntry) -> Bool {
-        guard isRecording, canWrite else { return false }
+        guard isRecording, canWrite, !Self.containsCredential(entry) else { return false }
         var updated = entry
         var next = archive
         if let imageData = updated.imageData {
@@ -551,6 +551,36 @@ final class ClipboardStore: ObservableObject {
 
     private func hasIgnoredType(_ item: NSPasteboardItem) -> Bool {
         item.types.contains { Self.ignoredTypes.contains($0.rawValue.lowercased()) }
+    }
+
+    // Inspect only the representations we would persist. A web page can put an
+    // innocuous label in plain text and the actual token in a link or rich text.
+    private static let credential = try! NSRegularExpression(
+        pattern: #"(?i)(?<![a-z0-9])(?:sk-[a-z0-9_-]{16,}|bearer[ \t]+[a-z0-9._~+/-]{12,}|(?:authorization|(?:x[-_])?api[-_]?key)["']?\s*[:=]\s*["']?(?:basic[ \t]+)?[a-z0-9._~+/-]{12,})"#
+    )
+
+    private static func containsCredential(_ entry: ClipboardEntry) -> Bool {
+        func matches(_ text: String) -> Bool {
+            let range = NSRange(text.startIndex..., in: text)
+            return credential.firstMatch(in: text, range: range) != nil
+        }
+        func sensitive(_ text: String) -> Bool {
+            matches(text) || (text.contains("%") && text.removingPercentEncoding.map(matches) == true)
+        }
+        if let text = entry.text, sensitive(text) { return true }
+        if let url = entry.linkURL, sensitive(url.absoluteString) { return true }
+        if let html = entry.htmlData {
+            // No HTML renderer here. Importing untrusted HTML could fetch remote resources.
+            let markup = String(decoding: html, as: UTF8.self).replacingOccurrences(of: "\0", with: "")
+            if sensitive(markup) || sensitive(markup.replacingOccurrences(of: #"<[^<>]*>"#, with: "", options: .regularExpression)) {
+                return true
+            }
+        }
+        if let rtf = entry.rtfData {
+            if matches(String(decoding: rtf, as: UTF8.self)) { return true }
+            if let visible = NSAttributedString(rtf: rtf, documentAttributes: nil)?.string, sensitive(visible) { return true }
+        }
+        return false
     }
 
     private func readEntry(_ items: [NSPasteboardItem], sourceName: String?) -> ClipboardEntry? {

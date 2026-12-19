@@ -40,6 +40,7 @@ struct MacMemoEditor: View {
     var body: some View {
         VStack(spacing: 0) {
             RecordEditorToolbar(category: .idea, compact: compact, busy: importing || saving,
+                                originalInput: record?.originalTranscript,
                                 format: markdownSession.apply, attach: chooseFiles, convert: convert, close: close) {
                 RecordEditorTimestamp(date: record?.updatedAt ?? initialDate)
                     .accessibilityIdentifier("macMemoTimestamp")

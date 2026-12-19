@@ -30,6 +30,7 @@ enum ClipboardPrivacy {
             board.clearContents()
             precondition(board.setString(text, forType: .string))
         }
+        try verifyCredentialFiltering(directory: directory, board: board)
 
         let installed = ClipboardStore(storageURL: url, pasteboard: board, sourceApplication: { nil })
         #if NEVEN_STANDALONE
@@ -99,5 +100,40 @@ enum ClipboardPrivacy {
         unwritable.checkForChanges()
         precondition(!unwritable.isRecording && unwritable.errorMessage != nil && reads == 2)
         print("PASS clipboard default \(installed.isRecording), opt-in, pause, resume, erase, corrupt archive and write failure")
+    }
+
+    static func verifyCredentialFiltering(directory: URL, board: NSPasteboard) throws {
+        let file = directory.appendingPathComponent("filtered.json")
+        let store = ClipboardStore(storageURL: file, pasteboard: board, recordByDefault: true, sourceApplication: { nil })
+        store.checkForChanges()
+        func copy(_ text: String, link: String? = nil, html: String? = nil, rtf: String? = nil) {
+            board.clearContents()
+            let item = NSPasteboardItem()
+            item.setString(text, forType: .string)
+            if let link { item.setString(link, forType: .URL) }
+            if let html { item.setData(Data(html.utf8), forType: .html) }
+            if let rtf { item.setData(Data(rtf.utf8), forType: .rtf) }
+            precondition(board.writeObjects([item]))
+            store.checkForChanges()
+        }
+        let value = UUID().uuidString.replacingOccurrences(of: "-", with: "")
+        let key = "sk-" + value
+        copy("记录 API Key 的设置方式", html: "<b>设置</b>")
+        copy("https://example.org/task-" + value)
+        precondition(store.entries.count == 2 && store.entries.last?.htmlData != nil)
+        let before = try Data(contentsOf: file)
+        copy(key)
+        copy("密钥为 sk-proj-" + value + "。")
+        copy("Authorization: Bearer " + value)
+        copy("X-Api-Key: " + value)
+        copy("文档", link: "https://example.org/search?q=sk%2D" + value)
+        copy("示例", html: "<b>sk-</b>" + value)
+        copy("示例", html: "<a href='https://example.org/?key=" + key + "'>打开</a>")
+        copy("示例", rtf: "{\\rtf1\\ansi sk-{\\b " + value + "}}")
+        let after = try Data(contentsOf: file)
+        precondition(before == after && store.entries.count == 2)
+        copy("普通剪贴板文本")
+        precondition(store.entries.count == 3 && store.entries.first?.text == "普通剪贴板文本")
+        print("PASS credentials skipped in new text, links, HTML and RTF without changing history")
     }
 }

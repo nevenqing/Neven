@@ -128,6 +128,7 @@ struct PhoneProfileHeader<Trailing: View>: View {
 }
 
 struct PhoneProfileSheet: View {
+    @AppStorage(CaptureModelPreferences.providerKey) private var model = ""
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject var watch: PhoneWatchVoiceInbox
@@ -172,6 +173,11 @@ struct PhoneProfileSheet: View {
                     .accessibilityIdentifier("phoneHome")
                 }.listRowBackground(PhonePalette.surface)
                 Section {
+                    NavigationLink {
+                        CaptureModelSettingsView()
+                    } label: {
+                        row("智能整理", symbol: "sparkles", value: CaptureModelSettingsView.serviceName(model))
+                    }.accessibilityIdentifier("phoneCaptureModelSettings")
                     NavigationLink {
                         PhoneTodaySettings(activity: today, records: store.records)
                     } label: {

@@ -1,6 +1,8 @@
 import SwiftUI
 
 struct WorkspaceConnectionSettings: View {
+    @AppStorage(CaptureModelPreferences.providerKey) private var model = ""
+    @State private var showingModel = false
     @AppStorage(WorkspaceConfiguration.analysisKey) private var analysis = true
     @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var delivery = true
     @AppStorage(AIContentService.key) private var content = AIContentService.codex.rawValue
@@ -54,9 +56,25 @@ struct WorkspaceConnectionSettings: View {
 
     var body: some View {
         Form {
+            Section {
+                Button { showingModel = true } label: {
+                    HStack {
+                        Text("智能整理")
+                        Spacer()
+                        Text(CaptureModelSettingsView.serviceName(model)).foregroundStyle(.secondary)
+                        NevenActionIcon.forward.image(13).foregroundStyle(.tertiary)
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 22).contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("captureModelSettings")
+            } footer: {
+                Text("连接 DeepSeek 或自定义模型，推荐分类、提取任务、生成标题和优化转写。")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
             if WorkspaceConfiguration.current.allowsPersonalConnections {
                 Section {
-                    Picker("内容处理", selection: contentChoice) {
+                    Picker("工作区对话", selection: contentChoice) {
                         Text("关闭").tag("")
                         ForEach(AIContentService.allCases) { item in
                             Text(item.rawValue).tag(item.rawValue).disabled(item != .workBuddy && !detected.supports(item))
@@ -74,7 +92,7 @@ struct WorkspaceConnectionSettings: View {
                     VStack(alignment: .leading, spacing: 4) {
                         if analysis {
                             Text(AIContentService(rawValue: content).map(detected.supports) == true
-                                 ? "对话和分类整理只把匹配的文本交给 \(content)。"
+                                 ? "工作区对话和分区清理使用 \(content)。"
                                  : "未找到已选内容服务，请检查安装或重新选择。")
                         }
                         Text(targetHint)
@@ -158,6 +176,7 @@ struct WorkspaceConnectionSettings: View {
             }
         }
         .formStyle(.grouped)
+        .sheet(isPresented: $showingModel) { CaptureModelSettingsView() }
         .sheet(item: $buddyIntent) { intent in
             WorkBuddyConnectView(intent: intent) { tools in
                 detected = tools

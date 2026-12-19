@@ -30,6 +30,7 @@ struct SuishouMacApp: App {
         let directory = support.appendingPathComponent(NevenStorage.folder, isDirectory: true)
         WorkspaceConfiguration.prepareInstallation(hasLocalData: FileManager.default.fileExists(atPath: directory.path))
         let store = CaptureStore()
+        NoteEnrichment.install(on: store)
         let history = store.localDirectory.appendingPathComponent("Clipboard/history.json")
         let shelf = ClipboardShelfController(store: ClipboardStore(storageURL: history), inbox: store)
         let classifications = InboxClassificationStore(directory: store.localDirectory)

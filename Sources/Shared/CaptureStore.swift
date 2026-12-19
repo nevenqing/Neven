@@ -133,6 +133,8 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
     var originalTaskInput: String? = nil
     var quickMemoText: String? = nil
     var origin: CaptureOrigin? = nil
+    // Keep the unedited speech recognition result, never the audio or an API credential.
+    var originalTranscript: String? = nil
 
     var category: CaptureCategory {
         quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea
@@ -400,6 +402,7 @@ final class CaptureStore: ObservableObject {
     private var undoTimeout: Task<Void, Never>?
     private var completionUndoTimeout: Task<Void, Never>?
     var onLocalSyncChange: (() -> Void)?
+    var onNewNote: ((Capture, String?) -> Void)?
     var recurringTaskTopic: ((Capture) -> String?)?
     var localDirectory: URL { fileURL.deletingLastPathComponent() }
 
@@ -492,7 +495,33 @@ final class CaptureStore: ObservableObject {
         )
         var next = document
         next.records.append(capture)
-        return commit(next) ? capture : nil
+        guard commit(next) else { return nil }
+        if capture.category == .idea {
+            onNewNote?(capture, nil)
+        }
+        return capture
+    }
+
+    /// A model response may arrive after an edit, move, sync or deletion. Never resurrect a stale snapshot.
+    @discardableResult
+    func applyNoteEnrichment(to expected: Capture, title: String?, corrected: String?, transcript: String?) -> Bool {
+        guard expected.category == .idea, records.contains(expected), title != nil || corrected != nil else { return false }
+        var content = expected.unifiedNoteText
+        if let corrected {
+            guard let transcript, !transcript.isEmpty, content.hasSuffix(transcript) else { return false }
+            content = String(content.dropLast(transcript.count)) + corrected
+        }
+        if let title { content = Capture.memoEditorText(title: title, body: content) }
+        let parts = CaptureMarkdown.titleAndBody(content)
+        return mutate(expected.id) { record in
+            if corrected != nil {
+                record.originalTranscript = [record.originalTranscript, transcript].compactMap { $0 }.joined(separator: "\n\n")
+            }
+            record.text = parts?.title ?? content
+            record.noteTitle = record.text
+            record.noteMarkdown = parts?.markdown ?? ""
+            if record.quickMemoText != nil { record.quickMemoText = content }
+        }
     }
 
     @discardableResult
@@ -1155,7 +1184,7 @@ final class CaptureStore: ObservableObject {
             if content == transcript || content.hasSuffix("\n\n" + transcript) { return body }
             return body + "\n\n" + transcript
         }
-        return mutate(id) { capture in
+        let saved = mutate(id) { capture in
             if record.kind == .task {
                 capture.taskMarkdown = append(to: record.taskMarkdown ?? "")
             } else {
@@ -1174,6 +1203,11 @@ final class CaptureStore: ObservableObject {
                 capture.feishuMedia = receipt
             }
         }
+        if saved, record.category == .idea, record.feishuMedia == nil,
+           let current = records.first(where: { $0.id == id }), current != record {
+            onNewNote?(current, transcript)
+        }
+        return saved
     }
 
     func applyIdeaSortAudio(_ changes: [IdeaSortAudioChange], restoring: Bool = false) -> Bool {
@@ -1352,20 +1386,55 @@ enum FilingDecision: Hashable {
     case topic(String), task, trash(keeping: UUID)
 }
 
+/// The model can point at an existing phrase. Task text and dates are derived locally.
+struct FilingTask: Hashable, Identifiable, Sendable {
+    let id: UUID
+    let source: UUID
+    let phrase: String
+    let title: String
+    let due: Date?
+    let precision: CaptureDeadlinePrecision?
+
+    init(phrase: String, from record: Capture) {
+        source = record.id
+        self.phrase = phrase
+        let match = CaptureClassifier.detectedDeadline(in: phrase, capturedAt: record.createdAt)
+        due = match?.date
+        precision = match?.precision
+        title = Capture(id: record.id, text: phrase, kind: .task, createdAt: record.createdAt,
+                        dueDate: match?.date, completed: false, updatedAt: record.updatedAt).taskDisplayTitle
+        let key = "filing/\(source.uuidString)/" + phrase.lowercased().filter { !$0.isWhitespace }
+        id = Self.identity(key)
+    }
+
+    // Independent previews on two devices identify the same task. After an undo,
+    // retain the tombstone and use the same successor identity on both devices.
+    private static func identity(_ key: String) -> UUID {
+        SHA256.hash(data: Data(key.utf8)).withUnsafeBytes { UUID(uuid: $0.loadUnaligned(as: uuid_t.self)) }
+    }
+
+    func nextID(deleted: (UUID) -> Bool) -> UUID {
+        var candidate = id
+        while deleted(candidate) { candidate = Self.identity("filing/redo/" + candidate.uuidString) }
+        return candidate
+    }
+}
+
 struct FilingReceipt {
     let id = UUID()
     let category: CaptureCategory
     let assignments: [UUID: CaptureTopicAssignment]
     let conversions: [UUID: Capture]
     let stamps: [UUID: Date]
-    var count: Int { assignments.count + stamps.count }
+    let extracted: [Capture]
+    var count: Int { assignments.count + stamps.count + extracted.count }
 }
 
 extension CaptureStore {
     @discardableResult
     func filePreview(_ decisions: [UUID: FilingDecision], category: CaptureCategory,
-                     preview: [UUID: Capture], catalog: CaptureBrowseCatalog) -> Bool {
-        guard category == .idea || category == .collection, !decisions.isEmpty else { return false }
+                     preview: [UUID: Capture], catalog: CaptureBrowseCatalog, tasks: [FilingTask] = []) -> Bool {
+        guard category == .idea || category == .collection, !decisions.isEmpty || !tasks.isEmpty else { return false }
         let indexes = Dictionary(uniqueKeysWithValues: document.records.indices.map { (document.records[$0].id, $0) })
         func unchanged(_ id: UUID) -> Bool {
             guard let index = indexes[id], let original = preview[id] else { return false }
@@ -1379,6 +1448,22 @@ extension CaptureStore {
         var stamps: [UUID: Date] = [:]
         var removed = Set<UUID>()
         let batch = UUID()
+        var extracted = [Capture]()
+        var inserted = Set<UUID>()
+        for task in tasks {
+            let id = task.nextID(deleted: wasDeleted)
+            guard unchanged(task.source),
+                  decisions[task.source].map({ if case .topic = $0 { return true }; return false }) ?? true,
+                  indexes[id] == nil, inserted.insert(id).inserted else {
+                errorMessage = "原记录已变化或任务已提取。整批未执行，请重新预览。"
+                return false
+            }
+            let now = Date()
+            extracted.append(Capture(id: id, text: task.title, kind: .task, createdAt: now,
+                                     dueDate: task.due, completed: false, updatedAt: now,
+                                     dueDateIsManual: true, manualPrecision: task.precision,
+                                     originalTaskInput: task.phrase, origin: .assistant))
+        }
         for (id, decision) in decisions {
             guard unchanged(id), let index = indexes[id] else {
                 errorMessage = "记录已修改、归类或移除。整批未执行，请重新预览。"
@@ -1418,8 +1503,10 @@ extension CaptureStore {
             }
         }
         next.records.removeAll { removed.contains($0.id) }
+        next.records.append(contentsOf: extracted)
         guard commit(next) else { return false }
-        filingReceipts[category] = FilingReceipt(category: category, assignments: assignments, conversions: conversions, stamps: stamps)
+        filingReceipts[category] = FilingReceipt(category: category, assignments: assignments, conversions: conversions, stamps: stamps,
+                                                extracted: extracted)
         return true
     }
 
@@ -1458,6 +1545,16 @@ extension CaptureStore {
                 next.records.append(original)
                 restored.insert(id)
             }
+        }
+        if !receipt.extracted.isEmpty {
+            let ids = Set(receipt.extracted.map(\.id))
+            for task in receipt.extracted {
+                guard let index = indexes[task.id], next.records[index] == task, catalog.topicID(for: task) == nil else {
+                    return conflict()
+                }
+                next.deletions.append(.init(id: task.id, updatedAt: timestamp(after: task.updatedAt)))
+            }
+            next.records.removeAll { ids.contains($0.id) }
         }
         next.deletions.removeAll { restored.contains($0.id) }
         next.recentDeletions?.removeAll { restored.contains($0.id) }

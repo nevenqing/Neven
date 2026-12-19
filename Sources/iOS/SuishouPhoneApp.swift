@@ -15,6 +15,7 @@ struct SuishouPhoneApp: App {
     init() {
         PhoneLiveSession.clearInterruptedSessions()
         let store = CaptureStore.phoneInbox
+        NoteEnrichment.install(on: store)
         let sync = CaptureFolderSync(store: store)
         store.recurringTaskTopic = { [weak sync] in sync?.browseCatalog?.topicID(for: $0) }
         _store = StateObject(wrappedValue: store)
