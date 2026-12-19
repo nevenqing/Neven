@@ -2,7 +2,7 @@ import Foundation
 
 enum WorkspaceAIScope: Hashable, Sendable {
     case all, clipboard, trash
-    case list(CaptureCategory?, classificationID: String?, query: String)
+    case list(CaptureCategory?, classificationID: String?, query: String, time: String? = nil)
     case noteSelection(Set<UUID>)
     case module(CaptureCategory)
     case section(CaptureCategory, String)
@@ -13,7 +13,7 @@ enum WorkspaceAIScope: Hashable, Sendable {
         switch self {
         case .module(let category), .section(let category, _), .classification(let category, _), .selected(let category, _):
             category
-        case .list(let category, _, _):
+        case .list(let category, _, _, _):
             category
         case .noteSelection:
             .idea

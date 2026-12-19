@@ -119,5 +119,56 @@ enum ModelOrganizationTests {
         let extracted = ModelOrganization.voiceTasks(mixed)
         precondition(extracted.count == 1 && extracted.first?.phrase == "明天给物业打电话" && mixed.unifiedNoteText == words)
         print("PASS task filing preview, opt-in dates, stale batch, undo and mixed Watch notes")
+        try await verifySuggestions(store: store, catalog: catalog, then: then)
+    }
+
+    private static func verifySuggestions(store: CaptureStore, catalog: CaptureBrowseCatalog, then: Date) async throws {
+        func memo(_ words: String, _ offset: TimeInterval, _ origin: CaptureOrigin? = .watchVoice) -> Capture {
+            store.add(words, capturedAt: then.addingTimeInterval(offset), kindOverride: .inbox,
+                      quickMemoText: words, origin: origin)!
+        }
+        let notes = [
+            memo("盆栽换土和浇水经验", 0, .phoneInput),
+            memo("阳台植物的生长观察", 1, .phoneInput),
+            memo("室内育苗记录", 2, .phoneInput),
+            memo("录音测试。明天下午三点给物业打电话。", 3),
+            memo("下周去机场接人", 30),
+            memo("明天提醒我做录音测试", 40),
+            memo("这是语音同步测试，明天去游泳", 60, nil),
+            memo("明天去健身", 7200, nil),
+            memo("明天去买水果", 7800),
+            memo("记得给兰花换盆", 8000)
+        ]
+        let records = store.records
+        let req = ContextInsightRequest(title: "待分类", category: .idea, filter: .ideaUnsorted, records: notes)
+        let analysis = InsightAnalysis.build(req, catalog: catalog, examples: [], now: then.addingTimeInterval(3 * 86400))
+        precondition(analysis.output.choices.filter(\.isSample).map(\.entry) == [3, 4, 6, 7])
+        precondition(analysis.output.choices.filter(\.isSample).allSatisfy { !$0.actionable && !$0.confident && $0.topic < 0 })
+        precondition(ModelOrganization.voiceTasks(notes[3]).isEmpty)
+        precondition(!analysis.output.choices[0].confident)
+        let result = try await ModelOrganization.preview(analysis, classify: true, extract: true) { _, _ in
+            """
+            {"items":[
+            {"id":0,"topic":0,"tasks":[],"confidence":"high","evidence":"盆栽换土","reason":"讲解栽培和植物养护"},
+            {"id":1,"topic":0,"tasks":[],"confidence":"medium","evidence":"阳台植物","reason":"记录植物的生长状况"},
+            {"id":2,"topic":0,"tasks":[],"confidence":"high","evidence":"完全虚构","reason":"记录盆栽养护经验"},
+            {"id":3,"topic":0,"tasks":["明天下午三点给物业打电话"],"confidence":"high","evidence":"录音测试","reason":"错误的分类理由"},
+            {"id":4,"topic":0,"tasks":["下周去机场接人"]},
+            {"id":5,"topic":null,"tasks":["明天提醒我做录音测试"]},
+            {"id":6,"topic":null,"tasks":["明天去游泳"]},
+            {"id":7,"topic":null,"tasks":["明天去健身"]},
+            {"id":8,"topic":0,"tasks":[],"confidence":"low","reason":"未明确植物种植意图"},
+            {"id":9,"topic":null,"tasks":["记得给兰花换盆"],"isTest":true,"evidence":"换盆"}
+            ]}
+            """
+        }
+        let choices = result.analysis.output.choices
+        precondition(result.analysis.preselectedTopics == [0])
+        precondition(choices[0].reason.contains("盆栽换土") && choices[0].reason.contains("植物养护"))
+        precondition(choices[1].topic == 0 && !choices[1].confident)
+        precondition(!choices[2].reason.contains("虚构") && choices[8].topic < 0)
+        precondition(choices.filter(\.isSample).map(\.entry) == [3, 4, 6, 7, 9])
+        precondition(result.tasks.keys.sorted() == [5] && store.records == records)
+        print("PASS grounded confidence, manual extraction, local and remote sample exclusion, stale and real reminders")
     }
 }

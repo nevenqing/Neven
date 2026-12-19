@@ -322,6 +322,7 @@ struct InboxView: View {
     @State private var taskView: TaskView = .list
     @State private var taskListSelection: UUID?
     @State private var showingAI = false
+    @State private var expandedAI = false
     @State private var aiScope: WorkspaceAIScope = .all
     @State private var followsDefaultAIScope = true
     @State private var aiChats: [WorkspaceAIScope: WorkspaceAIChat] = [:]
@@ -611,11 +612,11 @@ struct InboxView: View {
             if showingAI { selectAIScope(defaultAIScope) }
         }
         .onChange(of: defaultAIScope) { _, scope in
-            if showingAI && followsDefaultAIScope { selectAIScope(scope, carryDraft: true) }
+            if showingAI && followsDefaultAIScope { selectAIScope(scope) }
         }
         .onChange(of: currentAIListScope) { _, scope in
             if showingAI, !followsDefaultAIScope, case .list = aiScope {
-                selectAIScope(scope, carryDraft: true)
+                selectAIScope(scope)
             }
         }
         .onChange(of: scrollSection) { _, _ in
@@ -791,8 +792,7 @@ struct InboxView: View {
         }
         .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
             if let folderSync {
-                ContextInsightView(request: request, sync: folderSync, store: store,
-                                   onOpenChat: showingJournal || !canOpenChat ? nil : openInsightChat)
+                ContextInsightView(request: request, sync: folderSync, store: store)
             }
         }
         .sheet(item: $trashDetail) { entry in
@@ -1925,7 +1925,7 @@ struct InboxView: View {
     private var currentAIListScope: WorkspaceAIScope {
         if showingTrash { return .trash }
         return .list(searchAll ? nil : selectedCategory, classificationID: searchAll ? nil : selection,
-                     query: searchTerms.joined(separator: " "))
+                     query: searchTerms.joined(separator: " "), time: activeTime?.title)
     }
 
     private var aiNoteSelection: WorkspaceAIScope? {
@@ -1977,32 +1977,32 @@ struct InboxView: View {
         folderSync != nil && selectedCategory != nil && !searchAll && !showingCalendar
     }
 
-    private var insightHint: String {
-        guard usesListInsight else { return "此刻 AI" }
-        switch insightFilter {
-        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: return "智能分类"
-        case .taskToday: return "今日优先级建议"
-        case .ideaToday, .ideaYesterday, .memoWeek, .memoMonth,
-             .collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth,
-             .taskTomorrow, .taskNextSeven, .taskCompleted: return "阶段总结"
-        default: return "梳理当前列表"
+    private func previewDescriptor(for scope: WorkspaceAIScope) -> ContextInsightRequest? {
+        guard folderSync != nil, let category = scope.category else { return nil }
+        let filter: InboxSmartFilter?
+        switch scope {
+        case .list:
+            guard usesListInsight, scope == currentAIListScope else { return nil }
+            filter = insightFilter
+        case .noteSelection:
+            filter = insightFilter
+        case .classification(_, let id):
+            filter = InboxSmartFilter(rawValue: id)
+        case .module, .section:
+            filter = nil
+        default: return nil
         }
+        guard let title = scope.title(in: classifications) else { return nil }
+        return .init(title: title, category: category, filter: filter, records: [])
     }
 
-    private func launchInsight() {
-        guard usesListInsight, let category = selectedCategory else { toggleAI(); return }
+    private func launchInsight(for scope: WorkspaceAIScope) {
         detailSession.leave {
-            let selected = activeNoteSelection
-            let filter = insightFilter
-            let records = filtered.filter {
-                $0.archivedTaskStatus == nil && (filter != .taskAll || !$0.completed)
-                    && (selected.count <= 1 || selected.contains($0.id))
-            }
-            var title = allTitle
-            if let activeTime { title += " · " + activeTime.title }
-            if searching { title += " · 搜索结果" }
-            if selected.count > 1 { title += " · 已选笔记" }
-            insightRequest = ContextInsightRequest(title: title, category: category, filter: filter, records: records)
+            guard scope == aiScope, let descriptor = previewDescriptor(for: scope),
+                  let category = descriptor.category, let list = aiList(for: scope),
+                  let records = scope.records(from: store.records, list: list, in: classifications) else { return }
+            insightRequest = ContextInsightRequest(title: descriptor.title, category: category, filter: descriptor.filter,
+                                                   records: descriptor.filter == .taskAll ? records.filter { !$0.completed } : records)
         }
     }
 
@@ -2012,18 +2012,13 @@ struct InboxView: View {
         chooseFirst()
     }
 
-    private func openInsightChat() {
-        insightRequest = nil
-        if !showingAI { toggleAI() }
-    }
-
     private func toggleAI() {
         guard canOpenChat else { return }
         if !showingAI {
             followsDefaultAIScope = true
             selectAIScope(defaultAIScope)
         }
-        showingAI.toggle()
+        withAnimation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16)) { showingAI.toggle() }
     }
 
     private var aiBottomInset: CGFloat { selectedRecord == nil ? 16 : 56 }
@@ -2065,10 +2060,13 @@ struct InboxView: View {
                     followsDefaultAIScope = scope == defaultAIScope
                     selectAIScope(scope, carryDraft: true)
                 },
-                                 close: { showingAI = false }, send: {
+                                 expanded: $expandedAI, availableHeight: max(240, size.height - 52),
+                                 preview: previewDescriptor(for: activeScope),
+                                 launchPreview: { launchInsight(for: activeScope) },
+                                 close: { showingAI = false }, send: { shortcut in
                     detailSession.leave {
-                        guard let list = aiList(for: activeScope) else { return }
-                        chat.send(store: store, classifications: classifications, clipboard: clipboardStore, list: list)
+                        guard activeScope == aiScope, let list = aiList(for: activeScope) else { return }
+                        chat.send(store: store, classifications: classifications, clipboard: clipboardStore, list: list, shortcut: shortcut)
                     }
                 }, apply: {
                     detailSession.leave {
@@ -2081,21 +2079,19 @@ struct InboxView: View {
                 }, undoCleanup: {
                     detailSession.leave { chat.undoCleanup(store: store, classifications: classifications) }
                 }, openReference: openAIReference)
-                .frame(width: min(424, max(280, size.width - Self.railWidth - 28)), height: min(535, max(240, size.height - 52)))
+                .frame(width: min(expandedAI ? 680 : 424, max(280, size.width - Self.railWidth - 28)))
+                .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.18), value: expandedAI)
+                .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
                 .id(activeScope)
                 .opacity(showChat ? 1 : 0)
                 .allowsHitTesting(showChat)
                 .accessibilityHidden(!showChat)
             }
-            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? insightHint + "，拖入任务" + (codexTasks.target?.action ?? "") : insightHint,
-                               action: launchInsight, drop: offer, targeted: recordDrag?.target == .codex,
+            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? "打开此刻 AI 对话，拖入任务" + (codexTasks.target?.action ?? "") : "打开此刻 AI 对话",
+                               action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
                                followsPointer: !showChat && recordDrag == nil)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
-                .contextMenu {
-                    if usesListInsight { Button(insightHint, action: launchInsight) }
-                    if canOpenChat { Button("打开此刻 AI 对话", action: toggleAI) }
-                }
                 .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
                 .allowsHitTesting(!showChat)
                 .accessibilityHidden(showChat)

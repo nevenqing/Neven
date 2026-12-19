@@ -804,6 +804,16 @@ enum InboxSnapshots {
             try await Task.sleep(for: .milliseconds(380))
             try writeSnapshot(host, name: "codex-" + name)
         }
+        // A click opens an idle conversation; the same control must still
+        // accept a task drag after closing it. No agent or model is contacted.
+        try await mouse(.leftMouseDown, star)
+        try await mouse(.leftMouseUp, star)
+        try await snapshot("chat")
+        precondition(window.attachedSheet == nil && dragClient.request == nil && dragClient.receipts.isEmpty)
+        let close = CGPoint(x: 1009, y: 12 + 370 - 22)
+        try await mouse(.leftMouseDown, close)
+        try await mouse(.leftMouseUp, close)
+        try await Task.sleep(for: .milliseconds(280))
         try await mouse(.leftMouseDown, task)
         try await mouse(.leftMouseDragged, outside)
         try await snapshot("drag")
@@ -1234,7 +1244,37 @@ enum InboxSnapshots {
         try writeSnapshot(host, name: "ai-connections")
     }
 
+    static func verifyConversation() async throws {
+        let sessions = ContextConversations()
+        let chat = sessions.session("idea")
+        let note = Capture(id: UUID(), text: "讨论产品设计", kind: .thought, link: nil, createdAt: Date(),
+                           dueDate: nil, completed: false, updatedAt: Date())
+        let other = Capture(id: UUID(), text: "不在本次范围内", kind: .task, link: nil, createdAt: Date(),
+                            dueDate: nil, completed: false, updatedAt: Date())
+        var resolutions = 0
+        func page() -> ContextInsightRequest {
+            resolutions += 1
+            return .init(title: "全部笔记", category: .idea, filter: .ideaAll, records: [note, other])
+        }
+        chat.draft = "  "
+        chat.send(scope: page, catalog: { .init() })
+        precondition(resolutions == 0 && chat.pending == nil)
+        chat.draft = "没有发送的草稿"
+        precondition(sessions.session("task").draft.isEmpty && sessions.session("idea") === chat)
+        let query = "有多少条笔记？"
+        chat.send(query, scope: page, catalog: { .init() })
+        chat.send(query, scope: page, catalog: { .init() })
+        for _ in 0..<100 where chat.pending != nil { try await Task.sleep(for: .milliseconds(20)) }
+        precondition(resolutions == 1 && chat.draft == "没有发送的草稿" && chat.turns.count == 1)
+        precondition(chat.turns[0].answer.contains("1 条") && Set(chat.turns[0].revisions.keys) == [note.id])
+        let material = ConversationMaterial(page(), catalog: .init(), question: "总结")
+        let text = material.prompt("总结", prior: "", local: false)
+        precondition(text.contains(note.text) && !text.contains(other.text))
+        print("PASS conversation idle, scope isolation, no duplicate submission, local count and draft preservation")
+    }
+
     static func snapshot() async throws {
+        try await verifyConversation()
         try await aiConnectionPreview()
         checkSettingsIcons()
         checkActionIcons()
@@ -1349,6 +1389,7 @@ enum InboxSnapshots {
                                  audioTranscription: audio, detailSession: detail, clipboardStore: clipboard,
                                  openClipboardHistory: {}, weekRequest: .constant(nil),
                                  inboxRequest: .constant(record.map { InboxNavigationRequest(target: .record($0.id)) }),
+                                 folderSync: name == "codex" ? CaptureFolderSync(store: store, preferences: UserDefaults(suiteName: dragSuite)!) : nil,
                                  onDockModuleChange: { dockModule = $0 },
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,
                                  selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] : [:])

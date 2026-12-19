@@ -90,12 +90,12 @@ struct PhoneInboxSnapshots: App {
         precondition(PhoneTodayActivity.canCountDown(now.addingTimeInterval(600), now: now))
         precondition(!PhoneTodayActivity.canCountDown(now.addingTimeInterval(8 * 3600), now: now))
         for (category, filter, expected) in [
-            (CaptureCategory.task, InboxSmartFilter.taskAll, "梳理关联"),
+            (CaptureCategory.task, InboxSmartFilter.taskAll, "梳理任务"),
             (.task, .taskToday, "排优先级"), (.idea, .ideaUnsorted, "智能分类"),
             (.collection, .collectionAll, "提炼要点"), (.idea, .memoWeek, "回顾重点")
         ] {
             let request = ContextInsightRequest(title: "", category: category, filter: filter, records: [])
-            precondition(PhoneInsightCue.label(request) == expected)
+            precondition(request.previewLabel == expected)
         }
 
         // Exercise the same guarded writes as lock-screen actions without requesting a live activity.
@@ -197,7 +197,7 @@ struct PhoneInboxSnapshots: App {
         }
         prefs.removeObject(forKey: "recordsSync.folderName")
         prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
-        let page: CaptureCategory = ["notes", "emptyNote", "memo", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "bookmarkDetail", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
+        let page: CaptureCategory = ["notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "bookmarkDetail", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
         prefs.set(page.rawValue, forKey: "phone.workspace.page")
         if scene == "journalTabs" {
             prefs.set("idea,collection,task,journal", forKey: "phone.workspace.moduleOrder")
@@ -422,7 +422,7 @@ private extension PhoneInboxView {
         if ["today", "large", "drawer", "new", "schedule", "hold", "holdDemo", "tip"].contains(scene) {
             selections = [.task: InboxSmartFilter.taskToday.rawValue]
         }
-        if scene == "filing" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
+        if scene == "filing" || scene == "chat" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
         if scene == "recap" { selections = [.idea: InboxSmartFilter.memoWeek.rawValue] }
         if scene == "priority" { selections = [.task: InboxSmartFilter.taskToday.rawValue] }
         try? await Task.sleep(for: .milliseconds(250))
@@ -433,9 +433,14 @@ private extension PhoneInboxView {
                                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
         }
         switch scene {
-        case "filing", "recap", "priority", "knowledge":
-            insight = scope.insightRequest(records: store.records, terms: [])
-            try? await Task.sleep(for: .milliseconds(800))
+        case "chat", "filing", "recap", "priority", "knowledge":
+            openConversation(scope, terms: [])
+            try? await Task.sleep(for: .milliseconds(650))
+            precondition(insight?.records.isEmpty == true && chatPreview == nil && chatHeight == .medium)
+            if scene != "chat" {
+                chatPreview = scope.insightRequest(records: store.records, terms: [])
+                try? await Task.sleep(for: .milliseconds(800))
+            }
         case "drawer":
             if ProcessInfo.processInfo.environment["COLLAPSE_DRAWER_SECTIONS"] == "1" {
                 sectionVisibility = Dictionary(uniqueKeysWithValues: scope.sections.map { ($0.id, false) })

@@ -35,6 +35,55 @@ struct InsightChoice: Sendable {
     let reason: String
     let duplicate: Int
     let actionable: Bool
+    var isSample = false
+
+    func sample(_ explanation: String) -> Self {
+        .init(entry: entry, topic: -1, confident: false, reason: explanation,
+              duplicate: duplicate, actionable: false, isSample: true)
+    }
+}
+
+/// Only the classification preview uses this context. Never change the original
+/// recording, its type, or a deadline during analysis.
+enum FilingSamples {
+    static func explicit(_ text: String) -> Bool {
+        let line = text.prefix(180).filter { !$0.isWhitespace }
+        let sample = #"^(?:(?:这是|这里是|这条是|这个是|现在是|做个|进行一次|我在).{0,12}?)?(?:(?:录音|语音|转写|麦克风|收音|试音)(?:同步|识别|转写|功能|效果)?|同步)?(?:测试(?:一下|语句|数据|内容)?|试音|试录|示例(?:文本|数据|语句)|样例)(?:[，。,:：、！!?？；;]|$)"#
+        let micCheck = #"^(?:嗯|喂|我|好|现在|先|刚才|一下|说话|来|试试|[，,。]){0,14}(?:能不能听到|能听到吗|听得到吗|能听见吗|有没有声音|能录到吗|有没有波形)"#
+        return line.range(of: sample, options: .regularExpression) != nil
+            || line.range(of: micCheck, options: .regularExpression) != nil
+            || line.range(of: #"我(?:现在)?说话是不是能(?:够)?听(?:得)?到"#, options: .regularExpression) != nil
+    }
+
+    static func reasons(_ records: [Int: Capture], now: Date, calendar: Calendar = .current) -> [Int: String] {
+        var result = [Int: String]()
+        var trials = [CaptureOrigin: [Date]]()
+        var legacyDays = Set<Date>()
+        for (index, record) in records where record.category != .task {
+            let text = record.category == .idea ? record.unifiedNoteText : record.text
+            guard explicit(text) || record.originalTranscript.map(explicit) == true else { continue }
+            result[index] = "原文包含试音或示例用语，保留原文，不建议建任务。"
+            if let origin = record.origin, origin.method == "voice" {
+                trials[origin, default: []].append(record.createdAt)
+            } else if record.origin == nil && record.quickMemoText != nil {
+                legacyDays.insert(calendar.startOfDay(for: record.createdAt))
+            }
+        }
+        guard !trials.isEmpty || !legacyDays.isEmpty else { return result }
+        let today = calendar.startOfDay(for: now)
+        for (index, record) in records where result[index] == nil && record.category == .idea {
+            guard let text = record.quickMemoText, text.count <= 40, !text.contains("\n"),
+                  text.range(of: #"提醒我|记得|别忘|务必|待办|必须|我要|帮我|需要|截止"#, options: .regularExpression) == nil else { continue }
+            if let origin = record.origin, trials[origin]?.contains(where: { abs($0.timeIntervalSince(record.createdAt)) <= 60 }) == true {
+                result[index] = "与同一来源的试音相隔不超过一分钟，暂不提取待办。"
+            } else if record.origin == nil, legacyDays.contains(calendar.startOfDay(for: record.createdAt)),
+                      let date = CaptureClassifier.detectedDeadline(in: text, capturedAt: record.createdAt),
+                      date.date < today, date.recurrence(in: text) == nil {
+                result[index] = "与试录在同一天，提到的日期已过，暂不提取待办。"
+            }
+        }
+        return result
+    }
 }
 
 struct ContextInsightRequest: Identifiable, Sendable {
@@ -42,17 +91,19 @@ struct ContextInsightRequest: Identifiable, Sendable {
     let mode: InsightMode
     let title: String
     let category: CaptureCategory?
+    let filter: InboxSmartFilter?
     let records: [Capture]
     let days: [String: [CaptureBrowseCatalog.DiaryLine]]
 
     init(title: String, category: CaptureCategory, filter: InboxSmartFilter?, records: [Capture]) {
         self.title = title
         self.category = category
+        self.filter = filter
         days = [:]
         let action: InsightMode
         switch filter {
         case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: action = .organize
-        case .taskToday: action = .priority
+        case .taskToday, .taskOverdue: action = .priority
         case .ideaToday, .ideaYesterday, .memoWeek, .memoMonth,
              .collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth,
              .taskTomorrow, .taskNextSeven, .taskCompleted: action = .recap
@@ -68,6 +119,45 @@ struct ContextInsightRequest: Identifiable, Sendable {
         records = []
         mode = .recap
         category = nil
+        filter = nil
+    }
+
+    // Descriptors use navigation state only. Never inspect records or call a
+    // provider to propose actions when opening or switching a conversation.
+    var previewLabel: String {
+        switch mode {
+        case .organize: return "智能分类"
+        case .priority: return filter == .taskOverdue ? "梳理逾期任务" : "排优先级"
+        case .recap:
+            if filter == .taskTomorrow || filter == .taskNextSeven { return "梳理安排" }
+            return category == nil ? "回顾日记" : category == .task ? "回顾进展" : "回顾重点"
+        case .knowledge: return category == .collection ? "提炼要点" : category == .task ? "梳理任务" : "梳理关联"
+        }
+    }
+
+    func suggestedQuestions(local: Bool) -> [String] {
+        if category == nil { return ["总结主要进展", "还有哪些事需要跟进？"] }
+        if filter == .taskCompleted { return ["总结已完成的任务", "完成了多少项任务？"] }
+        if filter == .taskOverdue { return ["汇总逾期任务", "有多少逾期任务？"] }
+        if filter == .taskUndated { return ["汇总未完成的任务", "还有几项任务未完成？"] }
+        if mode == .organize && !local {
+            switch category {
+            case .idea, .memo: return ["哪些笔记有明确的行动计划？", "找出内容相近的笔记"]
+            case .collection: return ["找出可能重复的收藏", "哪些内容值得优先阅读？"]
+            default: return ["找出重复的待办", "建议先处理哪些任务？"]
+            }
+        }
+        switch category {
+        case .task:
+            if filter == .taskTomorrow || filter == .taskNextSeven {
+                return ["汇总未完成的任务", "有多少任务未完成？"]
+            }
+            return local ? ["找出未完成的任务", "有多少逾期任务？"] : ["建议先处理哪些任务？", "哪些任务需要跟进？"]
+        case .collection:
+            return local ? ["回顾最近的收藏", "有多少条收藏？"] : ["找出内容相近的收藏", "推荐优先阅读的内容"]
+        default:
+            return local ? ["回顾最近的笔记", "有多少条笔记？"] : ["总结这些笔记", "提取需要跟进的事项"]
+        }
     }
 }
 
@@ -77,7 +167,16 @@ struct InsightAnalysis: Sendable {
     let targets: [String]
     let records: [Int: Capture]
 
-    static func build(_ request: ContextInsightRequest, catalog: CaptureBrowseCatalog, examples: [Capture]) -> Self {
+    var preselectedTopics: Set<Int> {
+        Set(output.choices.compactMap { choice in
+            guard choice.confident, !choice.isSample, !choice.actionable, choice.duplicate < 0,
+                  targets.indices.contains(choice.topic) else { return nil }
+            return choice.entry
+        })
+    }
+
+    static func excerpts(_ request: ContextInsightRequest, catalog: CaptureBrowseCatalog,
+                         examples: [Capture] = []) -> (input: InsightInput, targets: [String], records: [Int: Capture]) {
         let items = request.category.flatMap { catalog.sections[$0.rawValue] } ?? []
         let candidates = items.flatMap { group in
             group.items.filter { $0.smart == nil }.map { (item: $0, parent: group.name) }
@@ -135,8 +234,21 @@ struct InsightAnalysis: Sendable {
             }
         }
         let input = InsightInput(mode: request.mode, title: request.title, entries: entries, topics: topics)
-        return .init(input: input, output: LocalInsights.analyze(input, classifyingTasks: request.category == .task),
-                     targets: candidates.map { $0.item.id }, records: records)
+        return (input, candidates.map { $0.item.id }, records)
+    }
+
+    static func build(_ request: ContextInsightRequest, catalog: CaptureBrowseCatalog, examples: [Capture],
+                      now: Date = Date()) -> Self {
+        let (input, targets, records) = excerpts(request, catalog: catalog, examples: examples)
+        var output = LocalInsights.analyze(input, classifyingTasks: request.category == .task)
+        if request.mode == .organize {
+            let samples = FilingSamples.reasons(records, now: now)
+            output.choices = output.choices.map { choice in
+                guard let reason = samples[choice.entry] else { return choice }
+                return choice.sample(reason)
+            }
+        }
+        return .init(input: input, output: output, targets: targets, records: records)
     }
 }
 
@@ -161,7 +273,7 @@ enum InsightSynthesis {
         return instruction + "\n以下是材料：\n" + String(source.prefix(1350))
     }
 
-    static func localSummary(_ prompt: String) async -> String? {
+    static func localSummary(_ prompt: String, instructions: String = InsightSynthesis.instructions) async -> String? {
         #if canImport(FoundationModels)
         if #available(macOS 26.0, iOS 26.0, *) {
             let model = SystemLanguageModel.default

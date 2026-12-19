@@ -214,8 +214,17 @@ enum LocalInsights {
             let winner = margin >= 2 ? ranked.first : nil
             let suggestion = index < 100 && duplicate == -1 ? semantic?.suggestion(doc) : nil
             let semanticOnly = ranked.isEmpty ? suggestion : nil
-            let reason = winner.map { "分类关键词匹配「" + $0.evidence.prefix(3).joined(separator: "、") + "」" }
-                ?? (semanticOnly != nil ? "本机语义匹配，需手动确认" : ranked.isEmpty ? "没有匹配的分类" : "有多个相近分类，需手动确认")
+            let reason: String
+            if let winner {
+                let terms = winner.evidence.prefix(3).joined(separator: "、")
+                reason = "「\(terms)」与「\(topics[winner.id].name)」的名称或已有内容吻合。"
+            } else if let semanticOnly {
+                reason = "与「\(topics[semanticOnly].name)」的已有内容语义相近，缺少明确关键词。"
+            } else if ranked.count > 1 {
+                reason = "「\(topics[ranked[0].id].name)」和「\(topics[ranked[1].id].name)」都匹配，暂不预选。"
+            } else {
+                reason = "原文与已有分类没有明确的共同关键词。"
+            }
             let supported = winner.map { match in
                 if let suggestion { return match.id == suggestion && match.score >= 5 }
                 return match.score >= 7

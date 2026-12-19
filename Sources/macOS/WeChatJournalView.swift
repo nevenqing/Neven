@@ -95,6 +95,9 @@ struct WeChatJournalView: View {
     @State private var foldedDates = Set<QuickMemoPeriod>()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
+    @State private var showsJournalChat = false
+    @State private var expandsJournalChat = false
+    @State private var journalConversations = ContextConversations()
     @State private var showsSearch = false
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
@@ -146,16 +149,34 @@ struct WeChatJournalView: View {
         return entries.sorted { DiaryBrowser.timeRank($0.timeLabel) < DiaryBrowser.timeRank($1.timeLabel) }
     }
 
-    private func reviewJournal() {
+    private var journalChatTitle: String {
+        let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
+        return ["日记", range, categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · ")
+    }
+
+    private func journalChatRequest() -> ContextInsightRequest {
         let selectedDays = windowFilter == .all && searchTerms.isEmpty ? [dayKey] : dateGroups.flatMap(\.days)
         var days: [String: [CaptureBrowseCatalog.DiaryLine]] = [:]
         for day in selectedDays {
             let content = previewLines(day)
             if !content.isEmpty { days[day] = content }
         }
-        let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
-        let title = ["日记", range, categoryFilter, sourceFilter].filter { !$0.isEmpty }.joined(separator: " · ")
-        presentInsight(ContextInsightRequest(title: title, days: days))
+        return ContextInsightRequest(title: journalChatTitle, days: days)
+    }
+
+    private var journalChat: some View {
+        let key = journalChatTitle + "/" + windowFilter.rawValue + "/" + searchText
+        return ContextConversationView(page: .init(title: journalChatTitle, days: [:]),
+            chat: journalConversations.session(key), resolve: journalChatRequest, catalog: { CaptureBrowseCatalog() },
+            preview: presentInsight, close: { showsJournalChat = false },
+            expand: { expandsJournalChat.toggle() }, expanded: expandsJournalChat)
+            .frame(maxWidth: expandsJournalChat ? 680 : 424, maxHeight: expandsJournalChat ? 800 : 535)
+            .background(SuishouTheme.paper, in: RoundedRectangle(cornerRadius: 16))
+            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
+            .shadow(color: .black.opacity(0.16), radius: 15, y: 4)
+            .animation(foldAnimation, value: expandsJournalChat)
+            .padding(14)
+            .id(key)
     }
 
     private var activeSource: JournalSource? {
@@ -352,9 +373,12 @@ struct WeChatJournalView: View {
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SuishouTheme.paper)
         .overlay(alignment: .bottomTrailing) {
-            MacInsightLauncher(hint: windowFilter == .all ? "回顾所选日期的日记" : "回顾" + windowFilter.rawValue + "的日记",
-                               action: reviewJournal)
-                .padding(.trailing, 14).padding(.bottom, 16)
+            if showsJournalChat {
+                journalChat
+            } else {
+                MacInsightLauncher(hint: "打开日记 AI 对话", action: { showsJournalChat = true })
+                    .padding(.trailing, 14).padding(.bottom, 16)
+            }
         }
         .sheet(item: $taskDraft) { draft in
             JournalTaskSheet(draft: draft, topics: taskTopics) { title, topic, date in

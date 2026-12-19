@@ -39,6 +39,7 @@
 		A100000000000000000000E4 /* NoteEnrichment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E4 /* NoteEnrichment.swift */; };
 		A100000000000000000000E5 /* ModelOrganization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E5 /* ModelOrganization.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
+		C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908121 /* ContextConversation.swift */; };
 		A100000000000000000000D7 /* DiaryBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D7 /* DiaryBrowser.swift */; };
 		A100000000000000000000D2 /* LocalInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D2 /* LocalInsights.swift */; };
 		A100000000000000000000D1 /* ContextInsight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D1 /* ContextInsight.swift */; };
@@ -120,6 +121,7 @@
 		A200000000000000000000E4 /* NoteEnrichment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteEnrichment.swift; sourceTree = "<group>"; };
 		A200000000000000000000E5 /* ModelOrganization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOrganization.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
+		C2049CEFF9EB8717CB908121 /* ContextConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextConversation.swift; sourceTree = "<group>"; };
 		A200000000000000000000D7 /* DiaryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryBrowser.swift; sourceTree = "<group>"; };
 		A200000000000000000000D2 /* LocalInsights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalInsights.swift; sourceTree = "<group>"; };
 		A200000000000000000000D1 /* ContextInsight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsight.swift; sourceTree = "<group>"; };
@@ -343,6 +345,7 @@
 				A200000000000000000000E4 /* NoteEnrichment.swift */,
 				A200000000000000000000E5 /* ModelOrganization.swift */,
 				A200000000000000000000D3 /* ContextInsightView.swift */,
+				C2049CEFF9EB8717CB908121 /* ContextConversation.swift */,
 				A200000000000000000000D7 /* DiaryBrowser.swift */,
 				A200000000000000000000D2 /* LocalInsights.swift */,
 				A200000000000000000000D1 /* ContextInsight.swift */,
@@ -609,6 +612,7 @@
 				A100000000000000000000E4 /* NoteEnrichment.swift in Sources */,
 				A100000000000000000000E5 /* ModelOrganization.swift in Sources */,
 				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
+				C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */,
 				A100000000000000000000D7 /* DiaryBrowser.swift in Sources */,
 				A100000000000000000000D2 /* LocalInsights.swift in Sources */,
 				A100000000000000000000D1 /* ContextInsight.swift in Sources */,

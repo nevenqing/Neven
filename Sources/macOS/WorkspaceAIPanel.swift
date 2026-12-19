@@ -26,14 +26,22 @@ struct WorkspaceAIPanel: View {
     let currentList: WorkspaceAIScope
     let noteSelection: WorkspaceAIScope?
     let selectScope: (WorkspaceAIScope) -> Void
+    @Binding var expanded: Bool
+    let availableHeight: CGFloat
+    let preview: ContextInsightRequest?
+    let launchPreview: () -> Void
     let close: () -> Void
-    let send: () -> Void
+    let send: (String?) -> Void
     let apply: () -> Void
     let previewCleanup: () -> Void
     let applyCleanup: () -> Void
     let undoCleanup: () -> Void
     let openReference: (WorkspaceAIItem) -> Void
     @FocusState private var composerFocused: Bool
+
+    private var showSuggestions: Bool {
+        chat.messages.isEmpty && chat.pendingQuestion == nil && chat.cleanupPlan == nil && chat.appliedMessage == nil
+    }
 
     private var selectedCount: Int { chat.proposals.filter(\.selected).count }
 
@@ -44,7 +52,7 @@ struct WorkspaceAIPanel: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
-                        if chat.messages.isEmpty && chat.pendingQuestion == nil && chat.cleanupPlan == nil && chat.appliedMessage == nil {
+                        if showSuggestions {
                             suggestions
                         }
                         ForEach(chat.messages) { message in
@@ -99,6 +107,7 @@ struct WorkspaceAIPanel: View {
             }
             composer
         }
+        .frame(height: min(availableHeight, expanded ? 800 : (showSuggestions ? 370 : 535)))
         .font(.system(size: 13))
         .foregroundStyle(SuishouTheme.ink)
         .background(SuishouTheme.paper)
@@ -120,10 +129,20 @@ struct WorkspaceAIPanel: View {
                     .disabled(chat.progress != nil || scopeTitle == nil)
                     .accessibilityIdentifier("workspaceAIPreviewCleanup")
             }
+            if let preview, !chat.messages.isEmpty, !chat.canPreviewCleanup {
+                Button(preview.previewLabel, action: launchPreview)
+                    .buttonStyle(.borderless).disabled(chat.progress != nil)
+            }
+            Button { expanded.toggle() } label: {
+                (expanded ? NevenActionIcon.collapse : .expand).control(target: 26)
+            }
+            .buttonStyle(WorkspaceControlStyle())
+            .accessibilityLabel(expanded ? "恢复对话框大小" : "放大对话框")
             Button(action: close) {
                 NevenActionIcon.close.control(target: 26)
             }
             .buttonStyle(WorkspaceControlStyle())
+            .keyboardShortcut(.cancelAction)
             .help("关闭 AI 助手")
             .accessibilityLabel("关闭 AI 助手")
         }
@@ -133,16 +152,30 @@ struct WorkspaceAIPanel: View {
 
     private var suggestions: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Text("想怎么整理？").font(.system(size: 15, weight: .semibold))
+            scopeMenu.controlSize(.large)
+            if let preview {
+                Button(action: launchPreview) {
+                    HStack(spacing: 10) {
+                        NevenActionIcon.stack.image(16)
+                        Text(preview.previewLabel).fontWeight(.medium)
+                        Spacer()
+                        if preview.mode == .organize { Text("先预览").font(.caption) }
+                        NevenActionIcon.forward.image(12)
+                    }
+                    .padding(.horizontal, 12).padding(.vertical, 11)
+                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
+                    .background(SuishouTheme.accentWash, in: RoundedRectangle(cornerRadius: 9))
+                    .contentShape(Rectangle())
+                }
+                .buttonStyle(WorkspaceControlStyle())
+                .accessibilityIdentifier("workspaceAIPreview")
+            }
             ForEach(examples, id: \.self) { example in
-                Button {
-                    chat.input = example
-                    composerFocused = true
-                } label: {
+                Button { send(example) } label: {
                     HStack {
                         Text(example).multilineTextAlignment(.leading)
                         Spacer()
-                        NevenActionIcon.insert.image(16).foregroundStyle(SuishouTheme.workspaceUpcoming)
+                        NevenActionIcon.message.image(16).foregroundStyle(SuishouTheme.workspaceUpcoming)
                     }
                     .padding(.horizontal, 12).padding(.vertical, 10)
                     .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 8))
@@ -156,6 +189,7 @@ struct WorkspaceAIPanel: View {
     private var local: Bool { WorkspaceIntelligence.provider?.usesLocalWorkspace == true }
 
     private var examples: [String] {
+        if let preview { return preview.suggestedQuestions(local: local) }
         if local {
             switch scope.category {
             case .task: return ["找出本周未完成的任务", "有多少逾期任务"]
@@ -270,9 +304,9 @@ struct WorkspaceAIPanel: View {
     private var composer: some View {
         VStack(spacing: 7) {
             HStack(spacing: 8) {
-                scopeMenu
-                Text(local ? "本机问答 · 仅查阅当前范围" : "提问时会向 \(WorkspaceIntelligence.provider?.name ?? "AI") 发送范围内的文字").font(.caption2).foregroundStyle(SuishouTheme.muted)
-                    .lineLimit(1).fixedSize()
+                if !showSuggestions { scopeMenu }
+                Text(local ? "本机问答 · 仅查阅当前范围" : "提问时发送至 \(WorkspaceIntelligence.provider?.name ?? "AI")").font(.caption2).foregroundStyle(SuishouTheme.muted)
+                    .lineLimit(1)
                 Spacer(minLength: 0)
             }
             HStack(alignment: .bottom, spacing: 8) {
@@ -287,7 +321,7 @@ struct WorkspaceAIPanel: View {
                 if chat.progress != nil && !chat.applying {
                     Button("停止", action: chat.cancel).buttonStyle(.bordered)
                 } else {
-                    Button(action: send) {
+                    Button { send(nil) } label: {
                         NevenActionIcon.send.image(15)
                     }
                     .buttonStyle(.borderedProminent)

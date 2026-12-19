@@ -17,7 +17,7 @@ enum InsightSnapshots {
                 }
                 for (name, dark, filter) in [("filing", false, InboxSmartFilter.ideaUnsorted), ("connections", true, .ideaAll)] {
                     let request = ContextInsightRequest(title: filter.title, category: .idea, filter: filter, records: store.records)
-                    let view = ContextInsightView(request: request, sync: sync, store: store, onOpenChat: {})
+                    let view = ContextInsightView(request: request, sync: sync, store: store)
                     let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
                     let frame = NSRect(x: -15000, y: -15000, width: 500, height: 550)
                     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)

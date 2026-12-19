@@ -108,7 +108,7 @@ private struct PhoneBrowseScope: Equatable {
         let scoped = Array(eligible)
         let name = displayTitle + (terms.isEmpty ? "" : " · 搜索结果")
         // Rank only the selected overdue items, never the entire Today list.
-        return ContextInsightRequest(title: name, category: category, filter: filter == .taskOverdue ? .taskToday : filter, records: scoped)
+        return ContextInsightRequest(title: name, category: category, filter: filter, records: scoped)
     }
 
     func matches(_ record: Capture, in selected: InboxClassificationItem?, dates: InboxSmartFilter.DateRanges) -> Bool {
@@ -328,6 +328,11 @@ struct PhoneInboxView: View {
     @State private var sidebarAddition: PhoneSidebarAddition?
     @State private var newSectionID: String?
     @State private var insight: ContextInsightRequest?
+    @State private var conversations = ContextConversations()
+    @State private var chatScope: PhoneBrowseScope?
+    @State private var chatTerms: [String] = []
+    @State private var chatHeight: PresentationDetent = .medium
+    @State private var chatPreview: ContextInsightRequest?
     private struct VoiceRequest: Identifiable {
         let id = UUID()
         let target: PhoneVoiceDraft.Target
@@ -510,8 +515,8 @@ struct PhoneInboxView: View {
             }
         }
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
-        .sheet(item: $insight) { request in
-            ContextInsightView(request: request, sync: folderSync, store: store)
+        .sheet(item: $insight, onDismiss: { chatPreview = nil; chatHeight = .medium }) { request in
+            conversationSheet(request)
         }
         .sheet(item: $rowAction) { action in
             if let record = store.records.first(where: { $0.id == action.id }) {
@@ -710,7 +715,7 @@ struct PhoneInboxView: View {
     @ViewBuilder private var navigation: some View {
         if page == .journal {
             PhoneDiary(sync: folderSync, store: store, linkedDay: $linkedJournalDay, now: now,
-                       showInsight: { insight = $0 }, viewTask: { id in
+                       showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewTask: { id in
                 diaryDetail = nil
                 viewSavedRecord(id)
                 feedback = nil
@@ -813,10 +818,7 @@ struct PhoneInboxView: View {
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
                     if !searching && page.category != nil {
-                        PhoneInsightButton(caption: scope.insightRequest(records: [], terms: []).map(PhoneInsightCue.label),
-                                           pageTitle: scope.displayTitle) {
-                            analyze(scope, terms: terms)
-                        }
+                        PhoneInsightButton { openConversation(scope, terms: terms) }
                     }
                     Button(action: toggleSearch) {
                         (searching ? NevenActionIcon.close : .search).label(searching ? "关闭搜索" : "搜索", size: 22)
@@ -1063,9 +1065,31 @@ struct PhoneInboxView: View {
         groupVisibility = memory.visibility[scope.key] ?? [:]
     }
 
-    private func analyze(_ scope: PhoneBrowseScope, terms: [String]) {
+    private func openConversation(_ scope: PhoneBrowseScope, terms: [String]) {
         searchFocused = false
-        insight = scope.insightRequest(records: store.records, terms: terms)
+        chatScope = scope
+        chatTerms = terms
+        insight = scope.insightRequest(records: [], terms: terms)
+    }
+
+    private func conversationSheet(_ request: ContextInsightRequest) -> some View {
+        let selection = chatScope
+        let terms = chatTerms
+        let key = [selection?.key ?? "journal", request.title, terms.joined(separator: " ")].joined(separator: "\u{1f}")
+        return ContextConversationView(page: request, chat: conversations.session(key), resolve: {
+            selection?.insightRequest(records: store.records, terms: terms) ?? request
+        }, catalog: { folderSync.insightCatalog }, preview: { chatPreview = $0 },
+           close: { insight = nil }, expand: { chatHeight = .large })
+            .padding(.top, 8)
+            .tint(PhonePalette.accent)
+            .presentationDragIndicator(.visible)
+            .presentationBackground(PhonePalette.surface)
+            .presentationDetents([.medium, .large], selection: $chatHeight)
+            .sheet(item: $chatPreview) { preview in
+                ContextInsightView(request: preview, sync: folderSync, store: store,
+                                   onReturnToList: { insight = nil })
+                    .presentationDetents([.large])
+            }
     }
 
     @ViewBuilder
@@ -3658,27 +3682,13 @@ private struct PhoneNewEntry: View {
 }
 
 private struct PhoneInsightButton: View {
-    var caption: String?
-    var pageTitle = ""
     let action: () -> Void
-    @Environment(\.dynamicTypeSize) private var typeSize
 
     var body: some View {
-        Button(action: action) {
-            ViewThatFits(in: .horizontal) {
-                if let caption, !typeSize.isAccessibilitySize, pageTitle.count <= 8 {
-                    HStack(spacing: 4) {
-                        AIEyeGlyph(size: 20)
-                        Text(caption).font(.subheadline.weight(.medium)).lineLimit(1)
-                    }
-                    .fixedSize(horizontal: true, vertical: false)
-                }
-                AIEyeGlyph(size: 22)
-            }
-        }
-        .tint(PhonePalette.accent)
-        .accessibilityLabel(caption.map { "此刻 AI，" + $0 } ?? "此刻 AI")
-        .accessibilityIdentifier("phoneContextInsight")
+        Button(action: action) { AIEyeGlyph(size: 22) }
+            .tint(PhonePalette.accent)
+            .accessibilityLabel("打开此刻 AI 对话")
+            .accessibilityIdentifier("phoneContextInsight")
     }
 }
 
@@ -3986,7 +3996,7 @@ private struct PhoneDiary: View {
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
-                PhoneInsightButton(caption: "回顾日记", pageTitle: range.rawValue) { review(visible, days, title: calendarMode ? calendarTitle : range.rawValue) }
+                PhoneInsightButton { review(visible, days, title: calendarMode ? calendarTitle : range.rawValue) }
                     .disabled(visible.isEmpty)
                 Button {
                     searching = true

@@ -5,9 +5,10 @@ extension WorkspaceAIScope {
     func title(in classifications: InboxClassificationStore) -> String? {
         switch self {
         case .all: "全部记录"
-        case .list(let category, let id, let query):
+        case .list(let category, let id, let query, let time):
             if let category {
                 category.label + " › " + classifications.title(in: category, selection: id)
+                    + (time.map { " · " + $0 } ?? "") + (query.isEmpty ? "" : " · 搜索结果")
             } else {
                 query.isEmpty ? "全部记录" : "全部记录 › 搜索结果"
             }

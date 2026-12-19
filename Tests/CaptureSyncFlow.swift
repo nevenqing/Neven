@@ -529,6 +529,17 @@ struct CaptureSyncFlow {
     }
 
     static func insightModes() {
+        for filter in InboxSmartFilter.allCases {
+            let page = ContextInsightRequest(title: filter.title, category: filter.category, filter: filter, records: [])
+            precondition((page.previewLabel == "智能分类") == filter.isUnsorted)
+            for local in [true, false] {
+                let questions = page.suggestedQuestions(local: local)
+                precondition(questions.count == 2 && Set(questions).count == 2)
+            }
+            if filter == .taskOverdue { precondition(page.mode == .priority && page.previewLabel.contains("逾期")) }
+        }
+        let journal = ContextInsightRequest(title: "今天", days: [:])
+        precondition(journal.previewLabel == "回顾日记" && journal.category == nil)
         let now = Date()
         func sample(_ text: String, _ kind: CaptureKind = .thought) -> Capture {
             Capture(id: UUID(), text: text, kind: kind, link: nil, createdAt: now, dueDate: nil, completed: false, updatedAt: now)

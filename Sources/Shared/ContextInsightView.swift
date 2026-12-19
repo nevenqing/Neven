@@ -4,7 +4,7 @@ struct ContextInsightView: View {
     let request: ContextInsightRequest
     let sync: CaptureFolderSync
     @ObservedObject var store: CaptureStore
-    var onOpenChat: (() -> Void)? = nil
+    var onReturnToList: (() -> Void)? = nil
 
     @Environment(\.dismiss) private var dismiss
     @State private var analysis: InsightAnalysis?
@@ -57,10 +57,6 @@ struct ContextInsightView: View {
                     Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
                 }
                 Spacer()
-                if let onOpenChat, !finished {
-                    NevenActionIcon.message.button("打开 AI 对话", action: onOpenChat)
-                        .buttonStyle(.borderless)
-                }
                 Button { dismiss() } label: {
                     NevenActionIcon.close.image().foregroundStyle(.secondary)
                         .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -80,7 +76,7 @@ struct ContextInsightView: View {
                         }
                         if let message { Text(message).font(.callout).foregroundStyle(.secondary) }
                         if finished {
-                            Button("返回列表") { dismiss() }.buttonStyle(.borderedProminent)
+                            Button("返回列表") { dismiss(); onReturnToList?() }.buttonStyle(.borderedProminent)
                         } else if analysis.input.entries.isEmpty {
                             VStack(spacing: 12) {
                                 (request.mode == .organize ? NevenActionIcon.tray : .documentSearch).image(34)
@@ -212,7 +208,7 @@ struct ContextInsightView: View {
             var phrases = [Int: [FilingTask]]()
             var dates = [Int: FilingDate]()
             if input.mode == .organize {
-                for choice in result.output.choices where choice.duplicate < 0 {
+                for choice in result.output.choices where choice.duplicate < 0 && !choice.isSample {
                     guard let record = result.records[choice.entry] else { continue }
                     if let proposed = FilingDate(record) { dates[choice.entry] = proposed }
                     let tasks = ModelOrganization.voiceTasks(record)
@@ -225,11 +221,11 @@ struct ContextInsightView: View {
         let result = await organize(local, using: connection)
         guard !Task.isCancelled, !finished else { return }
         dateSuggestions = dates
-        for (index, tasks) in voiceTasks where taskSuggestions[index] == nil {
+        for (index, tasks) in voiceTasks where taskSuggestions[index] == nil && !result.output.choices[index].isSample {
             let fresh = tasks.filter { !store.hasProcessed($0.nextID(deleted: store.wasDeleted)) }
             if !fresh.isEmpty { taskSuggestions[index] = fresh }
         }
-        for choice in result.output.choices where choice.duplicate < 0 {
+        for choice in result.output.choices where choice.duplicate < 0 && !choice.isSample {
             if choice.actionable, request.category != .task, taskSuggestions[choice.entry] == nil {
                 suggestions[choice.entry] = .task
             } else if result.targets.indices.contains(choice.topic) {
@@ -307,11 +303,7 @@ struct ContextInsightView: View {
     }
 
     private func defaults(_ result: InsightAnalysis) -> Set<Int> {
-        Set(result.output.choices.compactMap { choice in
-            guard choice.confident, choice.duplicate < 0, !choice.actionable, result.targets.indices.contains(choice.topic),
-                  recommended[choice.entry] == .topic(result.targets[choice.topic]) else { return nil }
-            return choice.entry
-        })
+        result.preselectedTopics
     }
 
     @ViewBuilder private func report(_ result: InsightAnalysis) -> some View {
@@ -358,6 +350,7 @@ struct ContextInsightView: View {
     }
 
     private func groupKey(_ choice: InsightChoice) -> Int {
+        if choice.isSample { return -4 }
         if choice.duplicate >= 0 { return -3 }
         if (choice.actionable && taskSuggestions[choice.entry] == nil) || (choice.topic < 0 && taskSuggestions[choice.entry] != nil) { return -2 }
         return choice.topic
@@ -365,17 +358,17 @@ struct ContextInsightView: View {
 
     @ViewBuilder private func preview(_ result: InsightAnalysis) -> some View {
         let groups = Dictionary(grouping: result.output.choices, by: groupKey)
-        let keys = result.input.topics.map(\.id) + [-2, -3, -1]
+        let keys = result.input.topics.map(\.id) + [-2, -3, -4, -1]
         Text(organizationStatus ?? "本机分析了 \(result.input.entries.count) 条")
             .font(.subheadline).foregroundStyle(.secondary)
-        Text(taskSuggestions.isEmpty ? "仅预选匹配明确的分类。未勾选的内容保持原样。" : "勾选待办会另建任务，保留原文。时间按原记录日期识别。")
+        Text(taskSuggestions.isEmpty ? "仅预选高置信度分类，确认后才会移动。" : "仅预选高置信度分类。另建任务需单独勾选，保留原文。")
             .font(.footnote).foregroundStyle(.secondary)
         if result.targets.isEmpty {
             Text("尚无可用分类，可在侧栏添加。").font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(keys, id: \.self) { key in
             if let choices = groups[key] {
-                let label = key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "暂无匹配" : result.input.topics[key].name
+                let label = key == -4 ? "疑似测试" : key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "暂无匹配" : result.input.topics[key].name
                 HStack {
                     Text(label).font(.headline)
                     Spacer()
@@ -414,8 +407,7 @@ struct ContextInsightView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityHint(duplicate == nil ? "查看原文" : "对照两条记录")
-                Text(duplicate == nil ? (choice.actionable && taskSuggestions[index] == nil ? "包含行动提示，转任务需勾选" : choice.reason)
-                    : (exact ? "文字相同，点标题对照保留项" : "摘要相似，全文或附件不同，仅供对照"))
+                Text(detail(for: choice, exact: exact))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 Menu {
                     Button("暂不处理") {
@@ -456,7 +448,7 @@ struct ContextInsightView: View {
                             .font(.subheadline).frame(minHeight: 34)
                     }.buttonStyle(.borderless)
                 }
-                if let tasks = taskSuggestions[index], picked != .task {
+                if let tasks = taskSuggestions[index], picked != .task, !choice.isSample {
                     Divider()
                     Text("提取待办 · 保留原文").font(.caption).foregroundStyle(.secondary)
                     ForEach(tasks) { task in
@@ -465,6 +457,16 @@ struct ContextInsightView: View {
                 }
             }.padding(.vertical, 6)
         }.padding(9).background(surface, in: RoundedRectangle(cornerRadius: 13))
+    }
+
+    private func detail(for choice: InsightChoice, exact: Bool) -> String {
+        if choice.isSample { return choice.reason }
+        if choice.duplicate >= 0 {
+            return exact ? "文字相同，点标题对照保留项" : "摘要相似，全文或附件不同，仅供对照"
+        }
+        if choice.actionable && taskSuggestions[choice.entry] == nil { return "包含行动提示，转任务需勾选" }
+        if choice.topic < 0 { return choice.reason }
+        return (choice.confident ? "高置信度 · " : "待确认 · ") + choice.reason
     }
 
     private func extractionRow(_ task: FilingTask) -> some View {

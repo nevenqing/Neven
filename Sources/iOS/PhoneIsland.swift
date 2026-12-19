@@ -109,18 +109,6 @@ private final class PhoneTransientIsland {
     }
 }
 
-/// A short label on the existing AI button. Work starts only on tap.
-enum PhoneInsightCue {
-    static func label(_ request: ContextInsightRequest) -> String {
-        switch request.mode {
-        case .organize: return "智能分类"
-        case .priority: return "排优先级"
-        case .recap: return request.category == .task ? "回顾进展" : "回顾重点"
-        case .knowledge: return request.category == .collection ? "提炼要点" : "梳理关联"
-        }
-    }
-}
-
 struct PhoneIslandActivityFeedback: View {
     @ObservedObject var watch: PhoneWatchVoiceInbox
     @ObservedObject var sync: CaptureFolderSync

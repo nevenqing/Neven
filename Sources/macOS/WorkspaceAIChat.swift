@@ -60,8 +60,9 @@ final class WorkspaceAIChat: ObservableObject {
         return false
     }
 
-    func send(store: CaptureStore, classifications: InboxClassificationStore, clipboard: ClipboardStore, list: [Capture]) {
-        let request = input.trimmingCharacters(in: .whitespacesAndNewlines)
+    func send(store: CaptureStore, classifications: InboxClassificationStore, clipboard: ClipboardStore, list: [Capture],
+              shortcut: String? = nil) {
+        let request = (shortcut ?? input).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty, job == nil else { return }
         if scope.category == .task, TaskPartitionCleanup.matchesRequest(request) {
             guard canPreviewCleanup else {
@@ -127,7 +128,7 @@ final class WorkspaceAIChat: ObservableObject {
             let references = message.references.prefix(30).map { $0.id.uuidString + " " + $0.title }
             return [message.question, String(message.answer.prefix(2200))] + references
         }
-        input = ""
+        if shortcut == nil { input = "" }
         error = nil
         appliedMessage = nil
         proposals = []
@@ -164,10 +165,10 @@ final class WorkspaceAIChat: ObservableObject {
                                       references: references, availableIDs: availableIDs))
                 successID = messages.last?.id.uuidString
             } catch is CancellationError {
-                input = request
+                if shortcut == nil { input = request }
             } catch {
                 self.error = error.localizedDescription
-                input = request
+                if shortcut == nil { input = request }
             }
         }
     }
