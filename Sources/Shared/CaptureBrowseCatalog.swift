@@ -146,8 +146,7 @@ struct InboxClassificationItem: Codable, Identifiable, Equatable, Sendable {
     var name: String
     var smart: InboxSmartFilter? { InboxSmartFilter(rawValue: id) }
     var symbol: String { smart?.symbol ?? "folder" }
-    // Unfiled records have no topic membership. The built-in row can move
-    // between custom sections but cannot be renamed, deleted or assigned.
+    // Dropping a record on the unfiled row clears its topic. The row itself stays pinned.
     var isFilingDestination: Bool { smart?.isUnsorted ?? true }
 }
 
@@ -453,10 +452,11 @@ enum HistoryWindow: String, CaseIterable {
 
 extension InboxClassificationSection {
     static func standard(_ original: [Self], _ category: CaptureCategory) -> [Self] {
-        var sections = original
+        var sections = original.filter { !$0.isUnfiledSection }
         let filters = InboxSmartFilter.allCases.filter { $0.category == category }
         let types: [InboxSmartFilter] = [.collectionWeb, .collectionImage, .collectionFile]
         for i in sections.indices { sections[i].items.removeAll { $0.smart?.category == category } }
+        sections.removeAll { $0.isUngrouped && $0.items.isEmpty }
         func insert(_ suffix: String, _ title: String, _ filters: [InboxSmartFilter], at index: Int) {
             let id = category.rawValue + suffix
             var group = Self(id: id, name: title, items: [])
@@ -470,18 +470,13 @@ extension InboxClassificationSection {
         insert(".overview", "速览", filters.filter { !$0.isUnsorted && !types.contains($0) }, at: 0)
         if category == .collection { insert(".types", "类型", types, at: 1) }
 
-        // Retain the original filter ID so saved selections and time filters
-        // survive the move out of Overview. A later drag wins on every reload.
+        // Keep the filter ID for saved selections, but never inherit the old
+        // parent, its collapsed state, or a stale position from another device.
         if let filter = filters.first(where: \.isUnsorted) {
             let row = InboxClassificationItem(id: filter.rawValue, name: filter.title)
-            if let group = original.first(where: { !$0.reserved && $0.items.contains { $0.id == row.id } }),
-               let position = group.items.firstIndex(where: { $0.id == row.id }),
-               let i = sections.firstIndex(where: { $0.id == group.id }) {
-                sections[i].items.insert(row, at: min(position, sections[i].items.count))
-            } else if let i = sections.firstIndex(where: { !$0.reserved && $0.id != "task.importedHistory" }) {
-                sections[i].items.insert(row, at: 0)
-            } else {
-                let group = Self(id: category.rawValue + ".topics", name: category == .idea ? "我的主题" : "我的分类", items: [row])
+            sections.insert(Self(id: category.rawValue + ".unfiled", name: filter.title, items: [row]), at: 1)
+            if sections.allSatisfy({ $0.reserved || $0.id == "task.importedHistory" }) {
+                let group = Self(id: category.rawValue + ".topics", name: category == .idea ? "我的主题" : "我的分类", items: [])
                 sections.insert(group, at: sections.firstIndex { !$0.reserved } ?? sections.endIndex)
             }
         }
@@ -550,7 +545,10 @@ extension InboxSmartFilter {
 
 extension InboxClassificationSection {
     var isOverview: Bool { id.hasSuffix(".overview") }
-    var reserved: Bool { isOverview || id == "collection.types" }
+    var isUnfiledSection: Bool { id.hasSuffix(".unfiled") }
+    var isHeaderless: Bool { isUngrouped || isUnfiledSection }
+    var isPinned: Bool { isOverview || isUnfiledSection }
+    var reserved: Bool { isPinned || id == "collection.types" }
 }
 
 // A phone sends only the objects it created. Never replace a Mac section
@@ -653,11 +651,11 @@ struct SidebarOrder: Codable, Equatable, Sendable {
         var remaining = Dictionary(groups.flatMap { group in group.items.map { ($0.id, (group.id, $0)) } },
                                    uniquingKeysWith: { a,_ in a })
         var used = Set<String>()
-        var result = (groups.filter(\.isOverview).map(\.id) + sections + groups.map(\.id)).compactMap { id -> InboxClassificationSection? in
+        var result = (groups.filter(\.isPinned).map(\.id) + sections + groups.map(\.id)).compactMap { id -> InboxClassificationSection? in
             guard var group = known[id], used.insert(id).inserted else { return nil }
             group.items = (items[id] ?? []).compactMap { key in
                 guard let (origin, item) = remaining[key],
-                      origin == id || (item.isFilingDestination && !group.reserved) else { return nil }
+                      origin == id || (item.smart == nil && !group.reserved) else { return nil }
                 remaining[key] = nil
                 return item
             }
@@ -665,16 +663,7 @@ struct SidebarOrder: Codable, Equatable, Sendable {
         }
         for i in result.indices {
             let id = result[i].id
-            // Legacy orders put the unfiled row in Overview or omit it. Keep
-            // its local position until a new client explicitly reorders it.
-            for (position, item) in (known[id]?.items ?? []).enumerated() where remaining[item.id] != nil {
-                if item.smart?.isUnsorted == true {
-                    let index = min(position, result[i].items.count)
-                    result[i].items.insert(item, at: index)
-                } else {
-                    result[i].items.append(item)
-                }
-            }
+            result[i].items += known[id]?.items.filter { remaining[$0.id] != nil } ?? []
         }
         return result.filter { !$0.isUngrouped || !$0.items.isEmpty }
     }
@@ -687,7 +676,8 @@ struct SidebarOrder: Codable, Equatable, Sendable {
             guard let from = next.firstIndex(where: { $0.items.contains { $0.id == id } }),
                   let row = next[from].items.firstIndex(where: { $0.id == id }),
                   let to = next.firstIndex(where: { $0.id == section }),
-                  from == to || (next[from].items[row].isFilingDestination && !next[to].reserved) else { return false }
+                  !next[from].isUnfiledSection,
+                  from == to || (next[from].items[row].smart == nil && !next[to].reserved) else { return false }
             let item = next[from].items.remove(at: row)
             let index = next[to].items.firstIndex { $0.id == target }
             guard target == nil || index != nil else { return false }
@@ -695,9 +685,9 @@ struct SidebarOrder: Codable, Equatable, Sendable {
             next[to].collapsed = false
             if next[from].isUngrouped && next[from].items.isEmpty { next.remove(at: from) }
         } else {
-            guard let from = next.firstIndex(where: { $0.id == id && !$0.isOverview && !$0.isUngrouped }) else { return false }
+            guard let from = next.firstIndex(where: { $0.id == id && !$0.isPinned && !$0.isUngrouped }) else { return false }
             let section = next.remove(at: from)
-            let index = next.firstIndex { $0.id == target && !$0.isOverview }
+            let index = next.firstIndex { $0.id == target && !$0.isPinned }
             guard target == nil || index != nil else { return false }
             next.insert(section, at: index ?? next.count)
         }

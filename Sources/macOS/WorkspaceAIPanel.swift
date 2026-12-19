@@ -311,11 +311,15 @@ struct WorkspaceAIPanel: View {
             if let category = module.category {
                 scopeOption("全部" + category.label, module)
                 ForEach(sections) { section in
-                    Menu(section.name) {
-                        scopeOption("整个分区", .section(category, section.id))
-                        if !section.items.isEmpty { Divider() }
-                        ForEach(section.items) { item in
-                            scopeOption(item.name, .classification(category, item.id))
+                    if section.isUnfiledSection, let item = section.items.first {
+                        scopeOption(item.name, .classification(category, item.id))
+                    } else {
+                        Menu(section.name) {
+                            scopeOption("整个分区", .section(category, section.id))
+                            if !section.items.isEmpty { Divider() }
+                            ForEach(section.items) { item in
+                                scopeOption(item.name, .classification(category, item.id))
+                            }
                         }
                     }
                 }

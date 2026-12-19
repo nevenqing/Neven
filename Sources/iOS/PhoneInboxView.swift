@@ -2571,6 +2571,12 @@ private struct PhoneCategoryDrawer<Content: View>: View {
     }
 }
 
+private extension InboxClassificationSection {
+    func expandedInDrawer(_ visibility: [String: Bool], selected: String?) -> Bool {
+        isHeaderless || (visibility[id] ?? (!collapsed || items.contains { $0.id == selected }))
+    }
+}
+
 private struct PhoneCategoryList: View {
     let sync: CaptureFolderSync
     @ScaledMetric(relativeTo: .subheadline) private var folderSize: CGFloat = 18
@@ -2620,7 +2626,7 @@ private struct PhoneCategoryList: View {
             let group = visible.filter { $0.section.id == section.id }
             guard let first = group.first, let last = group.last else { continue }
             if source.item == nil {
-                guard !section.isOverview, !section.isUngrouped else { continue }
+                guard !section.isPinned, !section.isUngrouped else { continue }
                 slots.append(Slot(section: nil, before: section.id, y: first.frame.minY))
                 if section.id == sections.last?.id {
                     slots.append(Slot(section: nil, before: nil, y: last.frame.maxY))
@@ -2659,7 +2665,7 @@ private struct PhoneCategoryList: View {
                             })
                         .onTapGesture {
                             if let item = row.item { select(item.id) }
-                            else { visibility[row.id] = !(visibility[row.id] ?? (!row.section.collapsed || row.section.items.contains { $0.id == selected })) }
+                            else { visibility[row.id] = !row.section.expandedInDrawer(visibility, selected: selected) }
                         }
                         .position(x: row.frame.minX + 22, y: row.frame.midY)
                 }
@@ -2706,16 +2712,16 @@ private struct PhoneCategoryList: View {
             ScrollView {
                 VStack(spacing: 0) {
                     ForEach(sections) { section in
-                        let containsSelection = section.items.contains { $0.id == selected }
-                        let expanded = section.isUngrouped || (visibility[section.id] ?? (containsSelection || !section.collapsed))
-                        if !section.isUngrouped {
+                        let expanded = section.expandedInDrawer(visibility, selected: selected)
+                        if !section.isHeaderless {
+                            let containsSelection = section.items.contains { $0.id == selected }
                             measured(Button {
                                 withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) {
                                     visibility[section.id] = !expanded
                                 }
                             } label: {
                                 HStack(spacing: 8) {
-                                    if !section.id.hasSuffix(".overview") {
+                                    if !section.isOverview {
                                         SidebarIcon.folder.glyph(folderSize, selected: expanded)
                                     }
                                     Text(section.name)
@@ -2734,7 +2740,12 @@ private struct PhoneCategoryList: View {
                             .accessibilityAddTraits(.isHeader)
                             .accessibilityValue(expanded ? "已展开" : "已折叠")
                         }
-                        if expanded {
+                        if section.isUnfiledSection {
+                            // A direct button has no drag overlay, including over its icon.
+                            Divider().padding(.horizontal, 12).padding(.bottom, 6)
+                            ForEach(section.items) { item in categoryRow(item).id(item.id) }
+                            Divider().padding(.horizontal, 12).padding(.vertical, 6)
+                        } else if expanded {
                             ForEach(section.items) { item in
                                 measured(categoryRow(item), section: section, item: item.id)
                             }

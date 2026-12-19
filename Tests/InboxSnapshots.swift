@@ -594,7 +594,7 @@ enum InboxSnapshots {
         let models = InboxClassificationStore(directory: root)
         let section = category.rawValue + ".topics"
         let topic = models.addTopic("旅行", to: section, in: category)!
-        let record = store.add("出行计划", kindOverride: category == .idea ? .thought : .article,
+        let record = store.add("出行计划", kindOverride: category.kind(for: "出行计划"),
                                formattedBody: ("出行计划", "地图与行程"))!
         let session = InboxDetailSession()
         let view = InboxView(store: store, quickCapture: QuickCaptureController(store: store, classifications: models),
@@ -627,6 +627,20 @@ enum InboxSnapshots {
         precondition(models.counts(for: [record], in: category)[filter.rawValue] == nil)
         precondition(!models.deleteItem(filter.rawValue, in: category))
         precondition(!models.rename(filter.rawValue, to: "重命名", in: category))
+        let groups = models.sections(in: category)
+        precondition(groups[0].isOverview && groups[1].isUnfiledSection && groups[1].isHeaderless)
+        precondition(groups[1].items.map(\.id) == [filter.rawValue])
+        let headers = groups.filter { !$0.isHeaderless && !$0.collapsed }
+        for group in headers { models.toggleSection(group.id, in: category) }
+        try await Task.sleep(for: .milliseconds(300))
+        precondition(target.frame.isEmpty)
+        guard let pinned = target.areas[filter.rawValue]?.frame, !pinned.isEmpty,
+              pinned.minY < unfiledFrame.minY else { throw CocoaError(.validationMissingMandatoryProperty) }
+        try writeSnapshot(host, name: "standalone-collapsed-" + category.rawValue)
+        print("PASS unfiled remains visible with all sections collapsed", category.rawValue)
+        if category == .task { return }
+        for group in headers { models.toggleSection(group.id, in: category) }
+        try await Task.sleep(for: .milliseconds(300))
         let start = CGPoint(x: 405, y: frame.height - 160)
         guard let surface = host.hitTest(host.superview?.convert(start, from: nil) ?? start) as? InboxRecordDragSurface.Surface,
               !target.frame.isEmpty else {
@@ -634,6 +648,7 @@ enum InboxSnapshots {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
         let destination = CGPoint(x: target.frame.midX, y: frame.height - target.frame.midY)
+        let folderHeader = target.frame.midY - target.frame.height
         let overview = CGPoint(x: destination.x, y: frame.height - 106)
         let mouse = dragEvents(in: window)
         try await mouse(.leftMouseDown, start)
@@ -653,8 +668,7 @@ enum InboxSnapshots {
         try await mouse(.leftMouseDown, start)
         if category == .idea {
             // A collapsed parent should spring open without releasing the row.
-            let header = unfiledFrame.midY - unfiledFrame.height
-            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: frame.height - header))
+            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: frame.height - folderHeader))
             for _ in 0..<60 where target.frame.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
             precondition(!target.frame.isEmpty)
         }
@@ -1082,11 +1096,13 @@ enum InboxSnapshots {
         precondition(group?.items == [.init(id: topic, name: "产品研发")])
 
         let unfiled = InboxSmartFilter.taskUnsorted.rawValue
-        precondition(mobile.reorderSidebar(unfiled, in: .task, section: section, before: topic))
+        precondition(!mobile.reorderSidebar(unfiled, in: .task, section: section, before: topic))
+        precondition(!restored.moveItem(unfiled, to: section, before: topic, in: .task))
         await exchange(mobile)
         await exchange(reopened)
         let afterMove = InboxClassificationStore(directory: mac.localDirectory)
-        precondition(afterMove.sections(in: .task).first { $0.id == section }?.items.map(\.id) == [unfiled, topic])
+        precondition(afterMove.sections(in: .task)[1].items.map(\.id) == [unfiled])
+        precondition(afterMove.sections(in: .task).first { $0.id == section }?.items.map(\.id) == [topic])
         precondition(!afterMove.includes(task, in: .task, selection: unfiled))
         precondition(afterMove.topics(in: .task).map(\.id) == [topic])
         precondition(!afterMove.deleteItem(unfiled, in: .task))
@@ -1270,6 +1286,7 @@ enum InboxSnapshots {
         defer { UserDefaults(suiteName: dragSuite)?.removePersistentDomain(forName: dragSuite) }
         try await prepareDrop(models.topicID(for: dragRecord)!)
         try await inspectFiling(.ideaUnsorted, clipboard: clipboard)
+        try await inspectFiling(.taskUnsorted, clipboard: clipboard)
         try await inspectFiling(.collectionUnsorted, clipboard: clipboard)
         let note = store.add("花市记录", kindOverride: .inbox,
                              formattedBody: ("花市记录", "浇水与日照"), quickMemoText: "花市记录\n浇水与日照\n\n- 兰花\n- 迷迭香")!

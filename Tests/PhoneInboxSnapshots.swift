@@ -151,9 +151,19 @@ struct PhoneInboxSnapshots: App {
         let task = Capture(id: UUID(), text: "回电", kind: .task, createdAt: now, completed: false, updatedAt: now)
         for (page, record) in [(PhonePage.idea, first), (.task, task), (.collection, link)] {
             let key = page.rawValue
-            let group = InboxClassificationSection(id: key + ".topics", name: "工作", items: [.init(id: "design", name: "设计")])
+            let group = InboxClassificationSection(id: key + ".topics", name: "工作", collapsed: true, items: [
+                .init(id: "design", name: "设计"), .init(id: key + ".unsorted", name: "待分类")
+            ])
             let catalog = CaptureBrowseCatalog(sections: [key: [group]]).unifiedNotes
             let unfiled = PhoneBrowseScope(page: page, catalog: catalog, selection: key + ".unsorted", now: now, calendar: calendar)
+            let sections = unfiled.sections
+            precondition(sections.first?.isOverview == true && sections[1].isUnfiledSection)
+            let collapsed = Dictionary(uniqueKeysWithValues: sections.map { ($0.id, false) })
+            for selection in [unfiled.item?.id, "design", nil] {
+                let visible = sections.filter { $0.expandedInDrawer(collapsed, selected: selection) }
+                precondition(visible == [sections[1]] && visible.flatMap(\.items).map(\.id) == [key + ".unsorted"])
+            }
+            precondition(unfiled.insightRequest(records: [record], terms: [])?.mode == .organize)
             precondition(unfiled.title == "待分类" && unfiled.entryTarget.topicID == nil && unfiled.entryTarget.category == record.category)
             precondition(unfiled.counts(for: [record])[unfiled.item!.id] == nil)
             precondition(unfiled.matches(record, in: unfiled.item, dates: unfiled.dates))
@@ -426,7 +436,12 @@ private extension PhoneInboxView {
         case "filing", "recap", "priority", "knowledge":
             insight = scope.insightRequest(records: store.records, terms: [])
             try? await Task.sleep(for: .milliseconds(800))
-        case "drawer": setCategories(open: true)
+        case "drawer":
+            if ProcessInfo.processInfo.environment["COLLAPSE_DRAWER_SECTIONS"] == "1" {
+                sectionVisibility = Dictionary(uniqueKeysWithValues: scope.sections.map { ($0.id, false) })
+                selections = [.task: InboxSmartFilter.taskUnsorted.rawValue]
+            }
+            setCategories(open: true)
         case "profile", "profileLarge":
             setCategories(open: true)
             try? await Task.sleep(for: .milliseconds(320))

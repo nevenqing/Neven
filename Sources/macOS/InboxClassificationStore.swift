@@ -810,7 +810,8 @@ final class InboxClassificationStore: ObservableObject {
 
     private func restoreSectionShell(_ entry: DeletedInboxClassification, in sections: inout [InboxClassificationSection]) -> Int {
         if let index = sections.firstIndex(where: { $0.id == entry.section.id }) { return index }
-        let index = sections.firstIndex(where: { $0.id == entry.followingSectionID }) ?? min(entry.sectionIndex, sections.count)
+        let original = sections.firstIndex(where: { $0.id == entry.followingSectionID }) ?? min(entry.sectionIndex, sections.count)
+        let index = max(original, sections.prefix(while: \.isPinned).count)
         var shell = entry.section
         shell.items = []
         sections.insert(shell, at: index)
@@ -819,7 +820,7 @@ final class InboxClassificationStore: ObservableObject {
 
     func toggleSection(_ id: String, in category: CaptureCategory) {
         editSections(in: category) { sections in
-            guard let i = sections.firstIndex(where: { $0.id == id && !$0.isUngrouped }) else { return false }
+            guard let i = sections.firstIndex(where: { $0.id == id && !$0.isHeaderless }) else { return false }
             sections[i].collapsed.toggle()
             return true
         }

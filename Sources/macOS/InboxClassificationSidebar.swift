@@ -10,6 +10,7 @@ private struct ClassificationFrames: PreferenceKey {
 private struct ClassificationRow: Equatable {
     let id: String
     let section: String
+    let isPinned: Bool
     var isHeader: Bool { id == section }
 }
 
@@ -204,18 +205,19 @@ struct InboxClassificationSidebar: View {
                         }
                         ForEach(sections) { original in
                             let section = displayedSection(original)
+                            let expanded = section.isHeaderless || !section.collapsed
                             VStack(alignment: .leading, spacing: 2) {
-                                if !section.isUngrouped {
-                                    sectionHeader(section, sections: sections.filter { !$0.isUngrouped })
+                                if !section.isHeaderless {
+                                    sectionHeader(section, sections: sections.filter { !$0.isHeaderless })
                                         .id(section.id)
                                 }
-                                if section.isUngrouped || !section.collapsed {
+                                if expanded {
                                     ForEach(section.items) { item in
                                         itemRow(item, section: section, sections: sections, count: counts[item.id] ?? 0)
                                             .id(item.id)
                                     }
                                 }
-                                if !section.collapsed && !section.items.isEmpty && section.id != sections.last?.id {
+                                if expanded && !section.items.isEmpty && section.id != sections.last?.id {
                                     Rectangle().fill(SuishouTheme.workspaceSeparator)
                                         .frame(height: 1)
                                         .padding(.horizontal, 8)
@@ -397,13 +399,13 @@ struct InboxClassificationSidebar: View {
             .help(item.name)
             .contextMenu {
                 if item.smart == nil { NevenActionIcon.compose.button("重命名分类…") { edit = .renameItem(item.id, item.name) } }
-                if let i = section.items.firstIndex(where: { $0.id == item.id }) {
+                if !section.isUnfiledSection, let i = section.items.firstIndex(where: { $0.id == item.id }) {
                     NevenActionIcon.up.button("上移分类") { model.moveItem(item.id, to: section.id, before: section.items[i - 1].id, in: category) }
                         .disabled(i == 0)
                     NevenActionIcon.down.button("下移分类") { model.moveItem(item.id, to: section.id, before: section.items.dropFirst(i + 2).first?.id, in: category) }
                         .disabled(i + 1 == section.items.count)
                 }
-                if item.isFilingDestination && sections.contains(where: { !$0.reserved && $0.id != section.id }) {
+                if item.smart == nil && sections.contains(where: { !$0.reserved && $0.id != section.id }) {
                     Menu("移至分区") {
                         ForEach(sections.filter { !$0.reserved && $0.id != section.id }) { target in
                             Button(target.name) { model.moveItem(item.id, to: target.id, before: nil, in: category) }
@@ -517,9 +519,9 @@ struct InboxClassificationSidebar: View {
 
     private func visibleRows() -> [ClassificationRow] {
         model.sections(in: category).map(displayedSection).flatMap { section in
-            let header = section.isUngrouped ? [] : [ClassificationRow(id: section.id, section: section.id)]
-            let items = section.isUngrouped || !section.collapsed ? section.items : []
-            return header + items.map { ClassificationRow(id: $0.id, section: section.id) }
+            let header = section.isHeaderless ? [] : [ClassificationRow(id: section.id, section: section.id, isPinned: section.isPinned)]
+            let items = section.isHeaderless || !section.collapsed ? section.items : []
+            return header + items.map { ClassificationRow(id: $0.id, section: section.id, isPinned: section.isUnfiledSection) }
         }
     }
 
@@ -544,9 +546,11 @@ struct InboxClassificationSidebar: View {
         guard let viewport = frames[viewportID], viewport.contains(point) else { return nil }
         // Keep the gaps between sections and the empty space below the last row valid destinations.
         if let next = rows.first(where: { (frames[$0.id]?.maxY ?? -.infinity) >= point.y }), let frame = frames[next.id] {
+            guard !next.isPinned else { return nil }
             return ClassificationDrop(row: next, after: point.y >= frame.midY)
         }
-        return rows.last.map { ClassificationDrop(row: $0, after: true) }
+        guard let last = rows.last, !last.isPinned else { return nil }
+        return ClassificationDrop(row: last, after: true)
     }
 
     private var reorderGesture: some Gesture {
@@ -555,7 +559,7 @@ struct InboxClassificationSidebar: View {
                 guard let viewport = frames[viewportID], viewport.contains(value.startLocation) else { return }
                 let rows = visibleRows()
                 if dragging == nil {
-                    dragging = rows.first { frames[$0.id]?.contains(value.startLocation) == true }
+                    dragging = rows.first { !$0.isPinned && frames[$0.id]?.contains(value.startLocation) == true }
                 }
                 guard dragging != nil else { return }
                 dragPoint = value.location
@@ -568,7 +572,7 @@ struct InboxClassificationSidebar: View {
                 defer { resetDrag() }
                 let rows = visibleRows()
                 guard frames[viewportID]?.contains(value.startLocation) == true,
-                      let source = dragging ?? rows.first(where: { frames[$0.id]?.contains(value.startLocation) == true }),
+                      let source = dragging ?? rows.first(where: { !$0.isPinned && frames[$0.id]?.contains(value.startLocation) == true }),
                       let dest = destination(at: value.location, in: rows), source.id != dest.row.id else { return }
                 let sections = model.sections(in: category)
                 guard let sectionIndex = sections.firstIndex(where: { $0.id == dest.row.section }) else { return }
