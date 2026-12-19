@@ -7,6 +7,10 @@ enum Fixture {
     static var queueScans = 0
     static var probes = 0
     static var inaccessible: UUID?
+    static var unreadable: UUID?
+    static var undecodable: UUID?
+    static var scheduledRefreshes = 0
+    static var audioReads = 0
     static func probe(_ url: URL, id: UUID) -> Int32 {
         probes += 1
         if id == inaccessible { errno = EACCES; return -1 }
@@ -38,9 +42,24 @@ struct AVAudioSession {
     func setCategory(_ category: Category, mode: Mode) throws {}
     func setActive(_ active: Bool) throws { Fixture.sessionActive = active }
 }
+final class AVAudioPCMBuffer {
+    var frameLength = 0
+    init?(pcmFormat: Int, frameCapacity: Int) {}
+}
 struct AVAudioFile {
+    let processingFormat = 1
+    let id: UUID
     let length: Int
-    init(forReading url: URL) throws { length = try Data(contentsOf: url).count }
+    init(forReading url: URL) throws {
+        Fixture.audioReads += 1
+        id = UUID(uuidString: url.deletingLastPathComponent().lastPathComponent)!
+        if id == Fixture.unreadable { throw CocoaError(.fileReadNoPermission) }
+        length = try Data(contentsOf: url).count
+    }
+    func read(into buffer: AVAudioPCMBuffer) throws {
+        if id == Fixture.undecodable { throw CocoaError(.fileReadCorruptFile) }
+        buffer.frameLength = min(length, 1024)
+    }
 }
 final class AVAudioRecorder {
     let url: URL
@@ -81,7 +100,7 @@ struct WKApplication {
     static func shared() -> Self { Self() }
     func scheduleBackgroundRefresh(
         withPreferredDate: Date, userInfo: [String: Any]?, completion: @escaping (Error?) -> Void
-    ) {}
+    ) { Fixture.scheduledRefreshes += 1 }
 }
 protocol WCSessionDelegate: AnyObject {}
 enum WCSessionActivationState: Int { case activated, inactive }

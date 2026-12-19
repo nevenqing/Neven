@@ -6,7 +6,8 @@ import WatchConnectivity
 import WatchKit
 
 enum WatchVoiceStatus: Equatable {
-    case ready, waiting, transcribing, needsAttention, saved, discarded
+    case ready, waiting, received, transcribing, awaitingResult, needsAttention, saved, discarded
+    case awaitingRead
     case microphoneDenied, failedToStart, failedToSave, cleanupPending
 }
 
@@ -143,13 +144,25 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     func stop() {
         guard let entry = recording else { return }
         finishSession()
-        if isPlayable(entry.id) {
-            latestStoppedID = entry.id
-            status = .waiting
-            deliverPending(justValidated: entry.id)
-        } else {
+        // The file may still be finalizing or temporarily protected. A failed
+        // read does not prove the recording is empty.
+        if (try? spool.audio(for: entry.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0 {
             try? spool.remove(entry.id)
             status = .failedToSave
+            return
+        }
+        latestStoppedID = entry.id
+        preferredWakeID = entry.id
+        status = .awaitingRead
+        deliverPending()
+        guard status == .awaitingRead else { return }
+        // Give the codec one short retry and one background opportunity. A
+        // damaged file alone must not create a recurring wake-up loop.
+        scheduleRetry()
+        Task { [weak self] in
+            do { try await Task.sleep(for: .milliseconds(650)) } catch { return }
+            guard let self, latestStoppedID == entry.id, status == .awaitingRead else { return }
+            deliverPending()
         }
     }
 
@@ -195,13 +208,16 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    func deliverPending() {
-        deliverPending(justValidated: nil)
+    private func scheduleRetry() {
+        guard !scheduledRetry else { return }
+        scheduledRetry = true
+        WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: Date().addingTimeInterval(90), userInfo: nil) { [weak self] error in
+            if error != nil { Task { @MainActor in self?.scheduledRetry = false } }
+        }
     }
 
-    private func deliverPending(justValidated: UUID?) {
+    func deliverPending() {
         defer { report("queue") }
-        if let justValidated { preferredWakeID = justValidated }
         for id in Array(cleanupIDs) { receiveSaved(id) }
         // A stored receipt can outlive either process. Reconcile before sending
         // bytes, without allowing a previous take to change the visible result.
@@ -217,24 +233,37 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             let previous = WatchVoiceQuery(metadata: connection.applicationContext)?.ids ?? []
             if previous != query.ids { try? connection.updateApplicationContext(query.metadata) }
         }
+        guard !all.isEmpty else { hasPendingTransfers = false; return }
         // Keep the watch copy until the text is confirmed. If iPhone already
         // holds the audio, avoid waking it and resending the same failed clips.
-        let received = Set(lastFeedback?.pending ?? [])
-        let pending = all.filter { !received.contains($0.id) && !cleanupIDs.contains($0.id) }
-        hasPendingTransfers = !pending.isEmpty
-        guard !all.isEmpty else { return }
-        if !scheduledRetry && (!pending.isEmpty || !cleanupIDs.isEmpty) {
-            scheduledRetry = true
-            WKApplication.shared().scheduleBackgroundRefresh(withPreferredDate: Date().addingTimeInterval(90), userInfo: nil) { [weak self] error in
-                if error != nil { Task { @MainActor in self?.scheduledRetry = false } }
-            }
+        var received = Set(lastFeedback?.pending ?? [])
+        if let feedback = lastFeedback {
+            received.formUnion(feedback.needsAttention)
+            if let id = feedback.transcribing { received.insert(id) }
         }
+        // Do not decode the whole offline backlog again on every reachability
+        // change. Recheck a queued file only if we actually send its bytes.
+        let now = Date()
+        var queued = Set(connection.outstandingFileTransfers.compactMap {
+            WatchVoiceRecording(metadata: $0.file.metadata)?.id
+        })
+        for (id, sent) in recentTransfers where now.timeIntervalSince(sent) < 120 {
+            queued.insert(id)
+        }
+        let pending = all.filter {
+            !received.contains($0.id) && !cleanupIDs.contains($0.id) && (queued.contains($0.id) || isPlayable($0.id))
+        }
+        if status == .awaitingRead, let id = latestStoppedID, pending.contains(where: { $0.id == id }) {
+            status = .waiting
+        }
+        hasPendingTransfers = !pending.isEmpty
+        if !pending.isEmpty || !cleanupIDs.isEmpty { scheduleRetry() }
         guard connection.activationState == .activated, !pending.isEmpty else { return }
         // Keep the durable file queue even if the interactive wake fails.
         var wakePacket: (id: UUID, payload: [String: Any])?
-        let now = Date()
-        if connection.isReachable, let entry = nextWake(in: pending, now: now) {
-            preferredWakeID = nil
+        if connection.isReachable, let entry = nextWake(in: pending, now: now),
+           !queued.contains(entry.id) || isPlayable(entry.id) {
+            if preferredWakeID == entry.id { preferredWakeID = nil }
             lastInteractiveWake = now
             lastWake[entry.id] = now
             let payload = packet(entry)
@@ -244,16 +273,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 Task { @MainActor in self?.report("send error \(code)") }
             }
         }
-        let queued = Set(connection.outstandingFileTransfers.compactMap {
-            WatchVoiceRecording(metadata: $0.file.metadata)?.id
-        })
         lazy var queuedInfo = Set(connection.outstandingUserInfoTransfers.compactMap {
             WatchVoiceRecording(metadata: $0.userInfo)?.id
         })
         for entry in pending where !queued.contains(entry.id) {
-            guard recentTransfers[entry.id].map({ Date().timeIntervalSince($0) < 120 }) != true,
-                  entry.id == justValidated || isPlayable(entry.id) else { continue }
-            recentTransfers[entry.id] = Date()
+            recentTransfers[entry.id] = now
             connection.transferFile(spool.audio(for: entry.id), metadata: entry.metadata)
             if !queuedInfo.contains(entry.id) {
                 if let wakePacket, wakePacket.id == entry.id {
@@ -276,8 +300,12 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     private func isPlayable(_ id: UUID) -> Bool {
-        guard let file = try? AVAudioFile(forReading: spool.audio(for: id)) else { return false }
-        return file.length > 0
+        guard let file = try? AVAudioFile(forReading: spool.audio(for: id)), file.length > 0,
+              let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024) else { return false }
+        do {
+            try file.read(into: buffer)
+            return buffer.frameLength > 0
+        } catch { return false }
     }
 
     func handleConnectivityWake() async {
@@ -345,16 +373,24 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard let id = latestStoppedID, recording == nil, !isStarting,
               status != .saved, status != .cleanupPending else { return }
         if feedback.transcribing == id {
-            status = .transcribing
             progressTimeout?.cancel()
+            guard Date().timeIntervalSince(feedback.updatedAt) < 90 else {
+                status = .awaitingResult
+                return
+            }
+            status = .transcribing
             progressTimeout = Task { [weak self] in
                 do { try await Task.sleep(for: .seconds(90)) } catch { return }
                 guard let self, latestStoppedID == id, status == .transcribing else { return }
-                status = .waiting
+                // Missing a progress update does not undo iPhone's receipt.
+                status = .awaitingResult
             }
         } else if feedback.needsAttention.contains(id) {
             progressTimeout?.cancel()
             status = .needsAttention
+        } else if feedback.pending.contains(id) {
+            progressTimeout?.cancel()
+            status = .received
         }
     }
 

@@ -125,6 +125,7 @@ struct PhoneIslandActivityFeedback: View {
     @ObservedObject var watch: PhoneWatchVoiceInbox
     @ObservedObject var sync: CaptureFolderSync
     @State private var message: String?
+    @State private var savedRecording = false
     @State private var failure: String?
     @State private var lastReportedFailure: String?
     @State private var expiry: UUID?
@@ -139,7 +140,7 @@ struct PhoneIslandActivityFeedback: View {
                     sync.syncNow()
                 }]).delivery
             } else if let message {
-                PhoneIslandNotice(id: message, title: message, symbol: watch.pendingItems.isEmpty ? "checkmark.circle.fill" : "applewatch").delivery
+                PhoneIslandNotice(id: message, title: message, symbol: savedRecording ? "checkmark.circle.fill" : "applewatch").delivery
             }
         }
         .onChange(of: sync.state) { _, state in
@@ -154,11 +155,11 @@ struct PhoneIslandActivityFeedback: View {
             default: break
             }
         }
-        .onChange(of: watch.isProcessing) { old, busy in
-            if old && !busy {
-                message = watch.pendingItems.isEmpty ? "手表录音已存入笔记" : "有手表录音待重试"
-                expiry = UUID()
-            }
+        .onChange(of: watch.lastOutcome) { _, outcome in
+            guard let outcome else { return }
+            savedRecording = outcome.saved
+            message = outcome.saved ? "手表录音已存入笔记" : "手表录音已保留，转写待重试"
+            expiry = UUID()
         }
         .task(id: expiry) {
             guard expiry != nil else { return }

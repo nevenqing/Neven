@@ -56,12 +56,16 @@ private final class PhoneAudioSink: @unchecked Sendable {
     private var file: AVAudioFile?
     private var frames: Int64 = 0
     private var peak: Float = 0
+    private var hasSignal = false
     private var failed = false
     private let rate: Double
 
     init(_ url: URL, format: AVAudioFormat) throws {
         rate = format.sampleRate
-        file = try AVAudioFile(forWriting: url, settings: format.settings)
+        var settings = format.settings
+        settings[AVLinearPCMIsNonInterleaved] = false
+        file = try AVAudioFile(forWriting: url, settings: settings,
+                               commonFormat: format.commonFormat, interleaved: format.isInterleaved)
     }
 
     static func amplitude(_ buffer: AVAudioPCMBuffer) -> Float {
@@ -69,7 +73,9 @@ private final class PhoneAudioSink: @unchecked Sendable {
         var maxSample: Float = 0
         for c in 0..<Int(buffer.format.channelCount) {
             for f in 0..<Int(buffer.frameLength) {
-                maxSample = max(maxSample, abs(channels[c][f * buffer.stride]))
+                let sample = channels[c][f * buffer.stride]
+                guard sample.isFinite else { return 1 } // Never classify invalid data as silence.
+                maxSample = max(maxSample, abs(sample))
             }
         }
         return maxSample
@@ -84,14 +90,15 @@ private final class PhoneAudioSink: @unchecked Sendable {
                 try file.write(from: buffer)
                 frames += Int64(buffer.frameLength)
                 peak = max(peak, Self.amplitude(buffer))
+                hasSignal = hasSignal || peak > 0
             } catch { failed = true }
         }
     }
 
-    func read() -> (seconds: Double, peak: Float, failed: Bool) {
+    func read() -> (seconds: Double, peak: Float, hasSignal: Bool, failed: Bool) {
         lock.lock()
         defer { peak = 0; lock.unlock() }
-        return (Double(frames) / rate, peak, failed)
+        return (Double(frames) / rate, peak, hasSignal, failed)
     }
 
     func finish() {
@@ -100,17 +107,58 @@ private final class PhoneAudioSink: @unchecked Sendable {
         file = nil
     }
 
-    // Skip only confirmed silence. Leave unreadable or ambiguous files available for recovery.
+    // A quiet recording can still contain speech. Only skip digital zeroes.
     static func silent(_ url: URL) -> Bool {
-        guard let audio = try? AVAudioFile(forReading: url) else { return false }
-        guard audio.length > 0 else { return true }
+        guard let audio = try? AVAudioFile(forReading: url), audio.length >= 0 else { return false }
         guard let buffer = AVAudioPCMBuffer(pcmFormat: audio.processingFormat, frameCapacity: 4096) else { return false }
         while audio.framePosition < audio.length {
             do { try audio.read(into: buffer) } catch { return false }
-            if buffer.frameLength == 0 { return false }
-            if amplitude(buffer) > 0.00005 { return false }
+            guard buffer.frameLength > 0, buffer.floatChannelData != nil, amplitude(buffer) == 0 else { return false }
         }
         return true
+    }
+
+    private struct FileStamp: Codable, Equatable {
+        let number: UInt64
+        let size: UInt64
+        let modified: Date
+
+        init?(_ url: URL) {
+            guard let attributes = try? FileManager.default.attributesOfItem(atPath: url.path),
+                  let number = attributes[.systemFileNumber] as? NSNumber,
+                  let size = attributes[.size] as? NSNumber,
+                  let modified = attributes[.modificationDate] as? Date else { return nil }
+            self.number = number.uint64Value
+            self.size = size.uint64Value
+            self.modified = modified
+        }
+    }
+
+    // Never move or remove an unsaved recording. The disposable index contains no audio.
+    static func firstRecoverable(_ drafts: [PhoneVoiceDraft],
+                                 index: URL = URL.cachesDirectory.appendingPathComponent("phone-voice-zero-v1.plist"),
+                                 probe: (URL) -> Bool = silent) -> PhoneVoiceDraft? {
+        guard !drafts.isEmpty else { return nil }
+        let cached = (try? PropertyListDecoder().decode([String: FileStamp].self, from: Data(contentsOf: index))) ?? [:]
+        let names = Set(drafts.map { $0.url.lastPathComponent })
+        var confirmed = cached.filter { names.contains($0.key) }
+        defer {
+            if confirmed != cached, let data = try? PropertyListEncoder().encode(confirmed) {
+                try? data.write(to: index, options: .atomic)
+            }
+        }
+        return drafts.first { draft in
+            let name = draft.url.lastPathComponent
+            let stamp = FileStamp(draft.url)
+            if let stamp, confirmed[name] == stamp { return false }
+            confirmed[name] = nil
+            guard probe(draft.url) else { return true }
+            if let stamp {
+                guard stamp == FileStamp(draft.url) else { return true }
+                confirmed[name] = stamp
+            }
+            return false
+        }
     }
 }
 
@@ -136,7 +184,7 @@ private final class PhoneRecorder: ObservableObject {
         do {
             let candidates = try PhoneVoiceDraft.pending(in: store)
             let pending = await Task.detached {
-                candidates.first { !PhoneAudioSink.silent($0.url) }
+                PhoneAudioSink.firstRecoverable(candidates)
             }.value
             guard !Task.isCancelled else { return }
             if let pending {
@@ -196,6 +244,16 @@ private final class PhoneRecorder: ObservableObject {
                 message = "此刻的麦克风已静音，请取消静音后重试"
                 return
             }
+            guard session.isInputAvailable, !session.currentRoute.inputs.isEmpty else {
+                deactivate()
+                if retry {
+                    phase = .error
+                    message = "麦克风暂不可用，请结束通话或断开外接设备后重试"
+                } else {
+                    retryStart(store, retry: false)
+                }
+                return
+            }
             let audio = AVAudioEngine()
             let input = audio.inputNode
             let format = input.outputFormat(forBus: 0)
@@ -217,28 +275,29 @@ private final class PhoneRecorder: ObservableObject {
             monitor = Task { [weak self] in
                 var last = 0.0
                 var stalled = 0
-                var heard = false
-                var tick = 0
                 while !Task.isCancelled {
                     do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
                     guard let self, self.sink === writer else { return }
                     guard phase == .recording else { stalled = 0; continue }
-                    tick += 1
                     let sample = writer.read()
-                    heard = heard || sample.peak > 0.00005
                     stalled = sample.seconds > last ? 0 : stalled + 1
                     last = sample.seconds
                     seconds = Int(last)
                     let level = CGFloat(max(0, min(1, (20 * log10(max(0.000001, sample.peak)) + 65) / 55)))
                     levels = Array(levels.dropFirst()) + [level]
-                    if sample.failed || stalled >= 15 || (!heard && tick >= 30) {
+                    if sample.hasSignal {
+                        if !message.isEmpty { message = "" }
+                    } else if sample.seconds >= 2, message.isEmpty {
+                        message = "还没收到声音，请对着麦克风说话"
+                    }
+                    if sample.failed || stalled >= 15 || (!sample.hasSignal && sample.seconds >= 5) {
                         let muted = AVAudioApplication.shared.isInputMuted
                         let port = AVAudioSession.sharedInstance().currentRoute.inputs.first
                         let route = port?.selectedDataSource?.dataSourceName ?? port?.portName ?? "无输入"
                         let status = "retry=\(retry) muted=\(muted) route=\(route) seconds=\(last) writeFailed=\(sample.failed) stalled=\(stalled)"
                         try? status.write(to: URL.cachesDirectory.appendingPathComponent("phone-input-status.txt"), atomically: true, encoding: .utf8)
                         deactivate()
-                        if heard {
+                        if sample.hasSignal {
                             phase = .draft
                             message = "录音中断，已保留录到的部分"
                         } else if muted {
@@ -299,7 +358,7 @@ private final class PhoneRecorder: ObservableObject {
     private func retryStart(_ store: CaptureStore, retry: Bool) {
         draft = nil
         if retry {
-            message = "两次都未收到声音，请断开外接设备或重启手机后再试"
+            message = "未收到麦克风声音，请结束通话或断开外接设备后重试"
             phase = .error
             return
         }

@@ -102,12 +102,14 @@ struct Cases {
         let old = try await start()
         recorder.stop()
         let second = try await start()
+        let reads = Fixture.audioReads
         recorder.pause()
         try await ack(second)
         precondition(ids == [old.id, second.id] && recorder.isPaused)
         Fixture.refuseDelete = second.id
         precondition(!recorder.discard())
         recorder.deliverPending()
+        precondition(Fixture.audioReads == reads, "offline queued items were decoded again")
         precondition(ids == [old.id, second.id] && recorder.isPaused && !session.transferred.contains(second.id))
         Fixture.refuseDelete = nil
         precondition(recorder.discard())
@@ -335,12 +337,26 @@ struct Cases {
     static func verifyTimeoutAndCleanup() async throws {
         let current = try await start()
         recorder.stop()
+        let delayed = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [], transcribing: current.id,
+            updatedAt: Date(timeIntervalSinceNow: -300))
+        try await deliver(delayed.metadata)
+        precondition(recorder.status == .awaitingResult && ids == [current.id])
+        let queued = WatchVoiceFeedback(
+            saved: [], pending: [current.id], needsAttention: [], transcribing: nil)
+        try await deliver(queued.metadata)
+        precondition(recorder.status == .received && ids == [current.id])
+        let sends = session.sends
+        recorder.deliverPending()
+        precondition(session.sends == sends)
         let update = WatchVoiceFeedback(
             saved: [], pending: [current.id], needsAttention: [], transcribing: current.id)
         try await deliver(update.metadata)
         precondition(recorder.status == .transcribing)
         try await Task.sleep(for: .milliseconds(330))
-        precondition(recorder.status == .waiting && ids.contains(current.id))
+        precondition(recorder.status == .awaitingResult && ids.contains(current.id))
+        try await deliver(queued.metadata, via: .message)
+        precondition(recorder.status == .awaitingResult && session.sends == sends)
         let retry = WatchVoiceFeedback(
             saved: [], pending: [current.id], needsAttention: [], transcribing: current.id)
         try await deliver(retry.metadata)
@@ -356,6 +372,51 @@ struct Cases {
         precondition(recorder.status == .saved)
         session.receivedApplicationContext = [:]
         print("simulated progress timeout / cleanup retry without duplicate audio / saved state persists OK")
+    }
+
+    static func verifyReadRecovery() async throws {
+        let protected = try await start()
+        let file = spool.audio(for: protected.id)
+        let original = try Data(contentsOf: file)
+        Fixture.unreadable = protected.id
+        recorder.stop()
+        precondition(recorder.status == .awaitingRead && ids == [protected.id])
+        precondition(!session.transferred.contains(protected.id))
+        Fixture.unreadable = nil
+        for _ in 0..<100 where recorder.status == .awaitingRead {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(recorder.status == .waiting && session.sent.contains(protected.id))
+        let recovered = try Data(contentsOf: file)
+        precondition(recovered == original)
+        try await ack(protected)
+        precondition(ids.isEmpty && recorder.status == .saved)
+
+        let corrupt = try await start()
+        Fixture.undecodable = corrupt.id
+        recorder.stop()
+        let refreshes = Fixture.scheduledRefreshes
+        await recorder.retryAfterReconnect()
+        recorder.deliverPending()
+        precondition(Fixture.scheduledRefreshes == refreshes)
+        precondition(recorder.status == .awaitingRead && ids == [corrupt.id])
+        precondition(!session.transferred.contains(corrupt.id))
+        let fresh = try await start()
+        recorder.stop()
+        precondition(!session.transferred.contains(corrupt.id) && session.sent.contains(fresh.id))
+        try await ack(fresh)
+        Fixture.undecodable = nil
+        recorder.deliverPending()
+        precondition(session.transferred.contains(corrupt.id) && ids == [corrupt.id])
+        try await ack(corrupt)
+        precondition(recorder.status == .saved && ids.isEmpty)
+
+        let empty = try await start()
+        try Data().write(to: spool.audio(for: empty.id))
+        recorder.stop()
+        precondition(recorder.status == .failedToSave && !session.transferred.contains(empty.id))
+        precondition(!FileManager.default.fileExists(atPath: spool.audio(for: empty.id).path))
+        print("read protection, decoder failure, bounded retry, fresh take isolation and empty clip OK")
     }
 
     static func verifyInterruption() async throws {
@@ -426,6 +487,7 @@ struct Cases {
         defer { try? FileManager.default.removeItem(at: Fixture.root) }
         try verifyProtocol()
         try await verifyLaunch()
+        try await verifyTimeoutAndCleanup()
         let entry = try await start()
         recorder.deliverPending()
         precondition(!session.transferred.contains(entry.id))
@@ -442,7 +504,7 @@ struct Cases {
         try await verifyReceiptProbes()
         try await verifyFeedback()
         try await verifyActiveAndDiscarded()
-        try await verifyTimeoutAndCleanup()
         try await verifyReconciliation()
+        try await verifyReadRecovery()
     }
 }

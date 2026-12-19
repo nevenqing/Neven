@@ -5,6 +5,7 @@ enum Fixture {
     static let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     static let prefs = UserDefaults(suiteName: "test.suishou.voice." + base.lastPathComponent)!
     static var attempts: [UUID] = []
+    static var fallbacks: [UUID] = []
     static var failing = Set<UUID>()
 }
 final class SimulatorStore {
@@ -29,14 +30,17 @@ final class SimulatorStore {
     }
 }
 typealias CaptureStore = SimulatorStore
-class CaptureFolderSync { func flushPendingChanges() async {} }
+class CaptureFolderSync {
+    var requests = 0
+    func syncNow() { requests += 1 }
+}
 typealias UIBackgroundTaskIdentifier = Int
 extension Int { static let invalid = 0 }
 @MainActor class UIApplication {
     static let shared = UIApplication()
-    var applicationState: State = .on
+    var applicationState: State = .active
     var backgroundRefreshStatus: State = .on
-    enum State: Int { case on }
+    enum State: Int { case on, active }
     var assertions = 0
     func beginBackgroundTask(withName: String, expirationHandler: @escaping () -> Void) -> Int {
         assertions += 1

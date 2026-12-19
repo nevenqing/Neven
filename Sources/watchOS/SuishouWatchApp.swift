@@ -66,8 +66,11 @@ private struct WatchVoiceView: View {
         if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
         switch recorder.status {
         case .ready: return ("此刻", "waveform", WatchPalette.glow, "轻点开始录音")
+        case .awaitingRead: return ("录音暂不可读", "clock", .orange, "已保留，稍后自动重试")
         case .waiting: return ("已录好", "checkmark.circle", WatchPalette.glow, "等待 iPhone 接收")
+        case .received: return ("iPhone 已接收", "iphone", WatchPalette.glow, "等待转写")
         case .transcribing: return ("转写中", "waveform", WatchPalette.glow, "iPhone 正在处理")
+        case .awaitingResult: return ("iPhone 已接收", "clock", WatchPalette.glow, "等待结果，可在手机查看")
         case .needsAttention: return ("录音已保留", "exclamationmark.circle", .orange, "在手机「手表录音」重试")
         case .discarded: return ("已放弃本次录音", "xmark.circle", .secondary, "轻点再录一条")
         case .saved: return ("已存入笔记", "checkmark.circle.fill", .green, "轻点再录一条")

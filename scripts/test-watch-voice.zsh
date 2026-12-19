@@ -35,13 +35,20 @@ assert 'Fixture.refuseDelete' in p
 Path('Spool.swift').write_text(p.replace('URL.applicationSupportDirectory','Fixture.root'))
 s=(root/'iOS/PhoneWatchVoiceInbox.swift').read_text()
 s='import Foundation\nimport Combine\n'+s[s.index('@MainActor'):]
+policy=s[s.index('    private static func recognize('):s.index('    @available(iOS 26.0, *)\n    private static func transcribe<')]
 s=s[:s.index('    private static func transcribe')] + '''    private static func transcribe(_ url:URL) async throws -> String {
       let id=UUID(uuidString:url.deletingLastPathComponent().lastPathComponent)!
       Fixture.attempts.append(id)
-      if Fixture.failing.contains(id){throw TranscriptionError.empty}
-      return "新速记"
+      return try await recognize(primaryLimit: 0.1, fallbackLimit: 0.1, primary: {
+          if Fixture.failing.contains(id){throw TranscriptionError.empty}
+          return "新速记"
+      }, fallback: {
+          Fixture.fallbacks.append(id)
+          if Fixture.failing.contains(id){return "  "}
+          return "备用听写"
+      })
     }
-''' +s[s.index('    nonisolated func session('):]
+''' +policy.replace('private static func recognize(', 'static func recognize(')+s[s.index('    nonisolated func session('):]
 s=s.replace('UserDefaults.standard','Fixture.prefs').replace('URL.cachesDirectory','Fixture.base').replace('ProcessInfo.processInfo.isLowPowerModeEnabled','false')
 Path('Inbox.swift').write_text(s)
 Path('Shared.swift').write_text((root/'Shared/WatchVoiceExchange.swift').read_text().replace('URL.applicationSupportDirectory','Fixture.base'))
