@@ -404,7 +404,9 @@ struct CaptureSyncFlow {
         let topic = try offline.createSidebarTopic("Roadmap", in: .idea, sectionID: section)
         try rejected { try offline.createSidebarTopic("roadmap", in: .idea, sectionID: section) }
         let sync = CaptureFolderSync(store: phone.store, preferences: defaults)
-        precondition(sync.browseCatalog?.sections["collection"]?.last?.items == [.init(id: first, name: "阅读")])
+        precondition(sync.browseCatalog?.sections["collection"]?.last?.items == [
+            .init(id: InboxSmartFilter.collectionUnsorted.rawValue, name: "待分类"), .init(id: first, name: "阅读")
+        ])
         precondition(sync.browseCatalog?.containsTopic(topic, in: .idea) == true)
 
         // A failed migration must leave the offline catalog and selection usable.
@@ -456,6 +458,27 @@ struct CaptureSyncFlow {
         for kind in CaptureCategory.filingDestinations {
             let key = kind.rawValue
             var groups = catalog.sections[key]!
+            let unfiled = InboxSmartFilter(rawValue: key + ".unsorted")!
+            let unfiledID = unfiled.rawValue
+            precondition(unfiled.isUnsorted && unfiled.title == "待分类")
+            precondition(groups.filter(\.reserved).flatMap(\.items).allSatisfy { $0.smart?.isUnsorted == false })
+            precondition(groups.first { !$0.reserved }?.items.first?.id == unfiledID)
+            precondition(!catalog.containsTopic(unfiledID, in: kind))
+            precondition(InboxSmartFilter.timeOptions(for: kind, selection: unfiledID) ==
+                         InboxSmartFilter.timeOptions(for: kind, selection: "custom"))
+
+            // Older clients put the row in Overview for notes and bookmarks,
+            // and did not know about the task row. Preserve their custom order.
+            var legacy = groups
+            legacy[0].items.swapAt(0, 1)
+            legacy[legacy.count - 1].items = [.init(id: "legacy", name: "旧分类")]
+            if kind != .task { legacy[0].items.insert(.init(id: unfiledID, name: "待整理"), at: 1) }
+            let migrated = InboxClassificationSection.standard(legacy, kind)
+            precondition(migrated[0].items == legacy[0].items.filter { $0.id != unfiledID })
+            precondition(migrated.last?.items.map(\.id) == [unfiledID, "legacy"])
+            precondition(SidebarOrder(legacy).applying(to: migrated) == migrated)
+            precondition(InboxClassificationSection.standard(migrated, kind) == migrated)
+
             let overview = groups[0].id
             let first = groups[0].items[0].id
             let second = groups[0].items[1].id
@@ -465,10 +488,13 @@ struct CaptureSyncFlow {
             try mac.sync(catalog)
             precondition(!SidebarOrder.move(first, section: "b", before: nil, in: &groups))
             precondition(!SidebarOrder.move("x", section: overview, before: nil, in: &groups))
+            precondition(!SidebarOrder.move(unfiledID, section: overview, before: nil, in: &groups))
             precondition(!SidebarOrder.move(overview, section: nil, before: nil, in: &groups))
             precondition(SidebarOrder.move(second, section: overview, before: first, in: &groups))
             precondition(SidebarOrder.move("b", section: nil, before: "a", in: &groups))
             precondition(SidebarOrder.move("x", section: "b", before: nil, in: &groups))
+            precondition(SidebarOrder.move(unfiledID, section: "b", before: nil, in: &groups))
+            precondition(groups.first { $0.id == "b" }?.items.map(\.id) == ["x", unfiledID])
             let order = SidebarOrder(groups)
             _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, mobileOrders: [key: order])
             catalog.sections[key]?.append(.init(id: "c", name: "C", items: []))
@@ -476,6 +502,7 @@ struct CaptureSyncFlow {
             groups.append(.init(id: "c", name: "C", items: []))
             precondition(catalog.sections[key] == groups)
             precondition(SidebarOrder.move(first, section: overview, before: second, in: &groups))
+            precondition(SidebarOrder.move(unfiledID, section: "b", before: "x", in: &groups))
             catalog.mergeOrders([key: SidebarOrder(groups, after: order)])
             try mac.sync(catalog)
             let result = try phone.sync()?.unifiedNotes
@@ -556,7 +583,7 @@ struct CaptureSyncFlow {
         precondition(InboxSmartFilter.timeOptions(for: .collection, selection: "collection.web").contains(.collectionWeek))
         let catalog = CaptureBrowseCatalog().unifiedNotes
         precondition(catalog.unifiedNotes == catalog)
-        precondition(catalog.sections["collection"]?.map { $0.name } == ["速览","类型"])
+        precondition(catalog.sections["collection"]?.map { $0.name } == ["速览","类型","我的分类"])
         let keys = ["2025-12-26","2026-01-02","2026-01-03"]
         precondition(HistoryWindow.groups(keys, window: .week, now: now, calendar: calendar).flatMap { $0.days } == ["2026-01-03","2026-01-02"])
     }

@@ -173,7 +173,7 @@ struct WorkspaceAIPanel: View {
             switch scope {
             case .clipboard: ["找出可能重复的剪贴板记录"]
             case .trash: ["帮我查看最近删除的记录"]
-            default: ["找出本周未完成的任务", "为待整理的笔记建议主题", "找出可能重复的收藏"]
+            default: ["找出本周未完成的任务", "为待分类的笔记建议主题", "找出可能重复的收藏"]
             }
         }
     }

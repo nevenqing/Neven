@@ -295,7 +295,7 @@ struct PhoneMemoView: View {
                     return false
                 }
                 lastEdit = record.id
-                lastMessage = id == nil ? "已移到待整理" : "已移至所选主题"
+                lastMessage = id == nil ? "已移到待分类" : "已移至所选主题"
                 return true
             }
         }
@@ -325,7 +325,7 @@ struct PhoneMemoView: View {
             }
             Button("继续编辑", role: .cancel) {}
         } message: {
-            Text("保留两份会把当前修改另存到待整理，另一端的内容保持原样。")
+            Text("保留两份会把当前修改另存到待分类，另一端的内容保持原样。")
         }
         .onChange(of: attachments.attachment) { _, attachment in
             guard !closed, memo.attachment != attachment else { return }

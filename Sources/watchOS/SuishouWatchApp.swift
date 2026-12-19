@@ -73,7 +73,8 @@ private struct WatchVoiceView: View {
         case .awaitingResult: return ("iPhone 已接收", "clock", WatchPalette.glow, "等待结果，可在手机查看")
         case .needsAttention: return ("录音已保留", "exclamationmark.circle", .orange, "在手机「手表录音」重试")
         case .discarded: return ("已放弃本次录音", "xmark.circle", .secondary, "轻点再录一条")
-        case .saved: return ("已存入笔记", "checkmark.circle.fill", .green, "轻点再录一条")
+        case .saved: return ("已存入笔记", "note.text", .green, "待分类 · 轻点再录一条")
+        case .savedTask: return ("已存入任务", "checkmark.circle.fill", .green, "待分类 · 轻点再录一条")
         case .microphoneDenied: return ("麦克风未开启", "mic.slash.fill", .orange, "请在设置中允许录音")
         case .failedToStart: return ("录音未启动", "exclamationmark.circle.fill", .orange, "轻点重试")
         case .failedToSave: return ("录音未保存", "exclamationmark.circle.fill", .orange, "请重新录制")
@@ -232,7 +233,7 @@ private struct RecordingPanel: View {
                     .buttonStyle(VoiceControlStyle())
                     .accessibilityIdentifier("voicePause")
                     .accessibilityLabel(paused ? "继续录音" : "暂停录音")
-                    .accessibilityHint(paused ? "继续录入同一条笔记" : "暂停后仍可继续或保存")
+                    .accessibilityHint(paused ? "继续本次录音" : "暂停后仍可继续或保存")
                 }
                 .position(x: width / 2, y: height * 0.555)
 

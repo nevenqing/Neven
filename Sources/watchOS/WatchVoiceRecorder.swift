@@ -6,7 +6,7 @@ import WatchConnectivity
 import WatchKit
 
 enum WatchVoiceStatus: Equatable {
-    case ready, waiting, received, transcribing, awaitingResult, needsAttention, saved, discarded
+    case ready, waiting, received, transcribing, awaitingResult, needsAttention, saved, savedTask, discarded
     case awaitingRead
     case microphoneDenied, failedToStart, failedToSave, cleanupPending
 }
@@ -26,6 +26,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var recorder: AVAudioRecorder?
     private var pausedDuration: TimeInterval = 0
     private var latestStoppedID: UUID?
+    private var latestSavedAsTask = false
     private var recentTransfers: [UUID: Date] = [:]
     private var lastWake: [UUID: Date] = [:]
     private var lastFeedback: WatchVoiceFeedback?
@@ -152,6 +153,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             return
         }
         latestStoppedID = entry.id
+        latestSavedAsTask = false
         preferredWakeID = entry.id
         status = .awaitingRead
         deliverPending()
@@ -355,7 +357,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         if let id = WatchVoiceRecording.savedID(userInfo) {
-            Task { @MainActor [weak self] in self?.receiveSaved(id) }
+            let isTask = userInfo["isTask"] as? Bool == true
+            Task { @MainActor [weak self] in self?.receiveSaved(id, isTask: isTask) }
         } else if let feedback = WatchVoiceFeedback(metadata: userInfo) {
             Task { @MainActor [weak self] in self?.receive(feedback) }
         }
@@ -368,10 +371,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         // confirmed absences in this snapshot. Active takes and errors retry.
         reconciledIDs.formIntersection(feedback.saved)
         for id in feedback.saved where !reconciledIDs.contains(id) {
-            if receiveSaved(id) { reconciledIDs.insert(id) }
+            if receiveSaved(id, isTask: feedback.savedTasks?.contains(id) == true) { reconciledIDs.insert(id) }
         }
         guard let id = latestStoppedID, recording == nil, !isStarting,
-              status != .saved, status != .cleanupPending else { return }
+              status != .saved, status != .savedTask, status != .cleanupPending else { return }
         if feedback.transcribing == id {
             progressTimeout?.cancel()
             guard Date().timeIntervalSince(feedback.updatedAt) < 90 else {
@@ -395,7 +398,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     @discardableResult
-    private func receiveSaved(_ id: UUID) -> Bool {
+    private func receiveSaved(_ id: UUID, isTask: Bool = false) -> Bool {
         guard recording?.id != id else { return false }
         // fileExists also reports false while protected files are inaccessible.
         guard access(spool.audio(for: id).path, F_OK) == 0 else {
@@ -406,14 +409,18 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         for transfer in connection.outstandingFileTransfers
         where WatchVoiceRecording(metadata: transfer.file.metadata)?.id == id { transfer.cancel() }
         let current = latestStoppedID == id && recording == nil && !isStarting
-        if current { progressTimeout?.cancel() }
+        if current {
+            progressTimeout?.cancel()
+            // A cleanup retry may run without a new receipt.
+            if isTask { latestSavedAsTask = true }
+        }
         do {
             try spool.remove(id)
             cleanupIDs.remove(id)
             recentTransfers.removeValue(forKey: id)
             lastWake.removeValue(forKey: id)
             if preferredWakeID == id { preferredWakeID = nil }
-            if current { status = .saved }
+            if current { status = latestSavedAsTask ? .savedTask : .saved }
             return true
         } catch {
             cleanupIDs.insert(id)

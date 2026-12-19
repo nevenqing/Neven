@@ -40,7 +40,7 @@ enum LocalWorkspaceAnswer {
             start = offset(monday); end = offset(monday + 6)
         }
         let count = mentions("多少", "几条", "几项", "几个", "数量")
-        let unfiled = mentions("待整理", "未分类")
+        let unfiled = mentions("待分类", "待整理", "未分类")
         let keyword = searchTerm(q)
         let filter = WorkspaceAIQuery(categories: categories, recordIDs: [], keywords: keyword.map { [$0] } ?? [],
             completion: completion, createdFrom: byDeadline ? "" : start, createdTo: byDeadline ? "" : end,
@@ -71,7 +71,7 @@ enum LocalWorkspaceAnswer {
         var plain = query
         for stem in ["帮我", "找出", "查找", "搜索", "查询", "找一下", "有没有", "全部", "当前范围", "最近", "回顾",
                      "昨天", "明天", "今天", "本周", "这周", "上周", "过去 7 天", "最近 7 天", "7天", "未完成", "已完成",
-                     "待整理", "未分类", "待办", "逾期", "过期", "到期", "任务", "笔记", "速记", "收藏", "记录", "剪贴板", "的"] {
+                     "待分类", "待整理", "未分类", "待办", "逾期", "过期", "到期", "任务", "笔记", "速记", "收藏", "记录", "剪贴板", "的"] {
             plain = plain.replacingOccurrences(of: stem, with: "")
         }
         let term = plain.trimmingCharacters(in: .whitespacesAndNewlines)

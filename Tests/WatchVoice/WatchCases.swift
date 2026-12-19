@@ -16,7 +16,7 @@ struct Cases {
         return new[0]
     }
     static func ack(_ record: WatchVoiceRecording) async throws {
-        recorder.session(session, didReceiveUserInfo: record.receipt)
+        recorder.session(session, didReceiveUserInfo: record.receipt(isTask: false))
         try await Task.sleep(for: .milliseconds(15))
     }
     static func noQueueWork(_ operation: () async throws -> Void) async throws {
@@ -41,7 +41,7 @@ struct Cases {
         precondition(decoded.transcribing == sample[0])
         precondition(WatchVoiceFeedback(metadata: ["suishou.voice.feedback.v1": Data([0x7f])]) == nil)
         let original = WatchVoiceRecording()
-        precondition(WatchVoiceRecording.savedID(original.receipt) == original.id)
+        precondition(WatchVoiceRecording.savedID(original.receipt(isTask: true)) == original.id)
         precondition(WatchVoiceRecording.savedID(progress.metadata) == nil)
         print("bounded queries and progress / corrupt payload / v1 receipt compatibility OK")
     }
@@ -54,6 +54,32 @@ struct Cases {
         try await ack(stale)
         precondition(recorder.status == .ready && ids.isEmpty)
         print("historical backlog and receipt invisible on new session OK")
+    }
+
+    static func verifyTaskReceipts() async throws {
+        let first = try await start()
+        recorder.stop()
+        try await deliver(first.receipt(isTask: true), via: .message)
+        precondition(ids.isEmpty && recorder.status == .savedTask)
+        let next = try await start()
+        recorder.stop()
+        try await deliver(first.receipt(isTask: true))
+        precondition(ids == [next.id] && recorder.status == .waiting)
+        let feedback = WatchVoiceFeedback(saved: [next.id], savedTasks: [first.id, next.id],
+                                          pending: [], needsAttention: [], transcribing: nil)
+        precondition(WatchVoiceFeedback(metadata: feedback.metadata)?.savedTasks == [next.id])
+        Fixture.refuseDelete = next.id
+        try await deliver(feedback.metadata)
+        precondition(ids == [next.id] && recorder.status == .cleanupPending)
+        Fixture.refuseDelete = nil
+        recorder.deliverPending()
+        precondition(ids.isEmpty && recorder.status == .savedTask)
+        let legacy = try await start()
+        recorder.stop()
+        try await deliver(["kind": "suishou.voice.saved.v1", "id": legacy.id.uuidString], via: .userInfo)
+        precondition(ids.isEmpty && recorder.status == .saved)
+        session.receivedApplicationContext = [:]
+        print("task receipts by message and context, retry, old note-only phone OK")
     }
 
     static func verifyPauseResume() async throws {
@@ -506,5 +532,6 @@ struct Cases {
         try await verifyActiveAndDiscarded()
         try await verifyReconciliation()
         try await verifyReadRecovery()
+        try await verifyTaskReceipts()
     }
 }

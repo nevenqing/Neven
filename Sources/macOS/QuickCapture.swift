@@ -12,7 +12,7 @@ final class QuickCaptureController: ObservableObject {
             persistDraft()
         }
     }
-    @Published var categoryOverride: CaptureCategory? {
+    @Published var categoryOverride: CaptureCategory = .idea {
         didSet {
             guard !loadingDraft, oldValue != categoryOverride else { return }
             destinationID = nil
@@ -22,7 +22,6 @@ final class QuickCaptureController: ObservableObject {
     @Published var destinationID: String? { didSet { persistDraft() } }
     @Published var expanded = false
     var destinations: [InboxClassificationItem] {
-        guard let categoryOverride else { return [] }
         return classifications?.topics(in: categoryOverride.unified) ?? []
     }
     var previewLink: URL? {
@@ -170,7 +169,7 @@ final class QuickCaptureController: ObservableObject {
         draftID = item?.id ?? UUID()
         referenceDate = item?.referenceDate ?? Date()
         draft = item?.text ?? ""
-        categoryOverride = item == nil ? category : item?.category
+        categoryOverride = (item?.category ?? category ?? .idea).unified
         let savedTopic = item?.destination ?? Self.topic(in: key)
         destinationID = destinations.first { $0.id == savedTopic }?.id
         attachment = item?.attachment
@@ -314,7 +313,7 @@ final class QuickCaptureController: ObservableObject {
 
     func show() {
         guard !selectingAttachments else { return }
-        if !hasDraft || Self.topic(in: archive.active) != nil { prepareDraft(category: nil, date: nil) }
+        prepareDraft(category: nil, date: nil)
         openPanel()
     }
 
@@ -430,20 +429,14 @@ final class QuickCaptureController: ObservableObject {
     func saveDraft() -> Capture? {
         guard hasDraft, !selectingAttachments else { return nil }
         filingWarning = nil
-        let keyword = draftKeyword
-        var kind = keyword?.kind ?? selectedDraftKind
-        if kind == nil, attachment == nil, suppressedDeadline != nil,
-           let match = CaptureClassifier.detectedDeadline(in: draft, capturedAt: referenceDate, defaultDay: calendarDate) {
-            let remainder = draft.replacingCharacters(in: match.range, with: "")
-            kind = CaptureClassifier.classify(remainder, capturedAt: referenceDate).kind
-        }
-        let content = keyword?.content ?? draft
+        let content = draft
+        let kind = categoryOverride.kind(for: content, hasAttachment: attachment != nil)
         guard let capture = store.add(content, id: draftID, capturedAt: referenceDate, kindOverride: kind,
                                       attachment: attachment,
                                       inferDueDate: suppressedDeadline == nil && !calendarDateIsManual,
                                       fallbackDueDate: calendarDate, fallbackPrecision: datePrecision, taskRecurrence: taskRecurrence,
                                       formattedBody: QuickCaptureMarkdown.titleAndBody(content),
-                                      quickMemoText: categoryOverride?.unified == .idea ? draft : nil, origin: .macQuick) else {
+                                      quickMemoText: categoryOverride.unified == .idea ? draft : nil, origin: .macQuick) else {
             error = store.errorMessage ?? "保存失败，请再试一次。"
             store.clearError()
             return nil
@@ -567,23 +560,7 @@ final class QuickCaptureController: ObservableObject {
         CaptureClassifier.detectedDeadline(in: draft, capturedAt: referenceDate, defaultDay: calendarDate).map { String(draft[$0.range]) }
     }
 
-    private var selectedDraftKind: CaptureKind? {
-        categoryOverride?.kind(for: draft, hasAttachment: attachment != nil)
-    }
-
-    private var draftKeyword: CaptureClassifier.EntryKeyword? {
-        guard categoryOverride == nil else { return nil }
-        let keyword = CaptureClassifier.leadingEntryKeyword(in: draft)
-        // In a header such as “任务 | 负责人”, the first column belongs to the table.
-        if keyword?.content?.first == "|", QuickCaptureMarkdown.tableTitle(in: draft) != nil { return nil }
-        return keyword
-    }
-
-    var isTaskDraft: Bool {
-        let kind = draftKeyword?.kind ?? selectedDraftKind
-            ?? (attachment == nil ? CaptureClassifier.classify(draft, capturedAt: referenceDate).kind : .article)
-        return kind == .task
-    }
+    var isTaskDraft: Bool { categoryOverride == .task }
 
     var visibleDeadline: CaptureClassifier.DeadlineMatch? {
         guard isTaskDraft, suppressedDeadline == nil, !calendarDateIsManual else { return nil }
@@ -657,7 +634,6 @@ struct QuickCaptureView: View {
         case .idea: "记下想法…"
         case .collection: "粘贴链接，或拖入图片和文件…"
         case .memo: "记点什么…"
-        case nil: "写一句，或粘贴链接…"
         }
     }
 
@@ -672,10 +648,8 @@ struct QuickCaptureView: View {
                     (controller.expanded ? NevenActionIcon.collapse : .expand).image()
                         .frame(width: 26, height: 26)
                 }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
-                if let category = controller.categoryOverride {
-                    CaptureDestinationMenu(category: category, topics: controller.destinations,
-                                           selection: $controller.destinationID)
-                }
+                CaptureDestinationMenu(category: controller.categoryOverride, topics: controller.destinations,
+                                       selection: $controller.destinationID)
                 Button(action: controller.addAttachments) {
                     NevenActionIcon.attachment.label(controller.selectingAttachments ? "添加中…" : "添加附件")
                         .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
@@ -686,10 +660,9 @@ struct QuickCaptureView: View {
             }
             .padding(.bottom, 12)
 
-            Picker("记录分类", selection: $controller.categoryOverride) {
-                Text("智能识别").tag(nil as CaptureCategory?)
-                ForEach(CaptureCategory.filingDestinations) { category in
-                    Text(category.label).tag(Optional(category))
+            Picker("记录类型", selection: $controller.categoryOverride) {
+                ForEach([CaptureCategory.idea, .task, .collection]) { category in
+                    Text(category.label).tag(category)
                 }
             }
             .labelsHidden()

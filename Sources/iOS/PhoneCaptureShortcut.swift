@@ -6,10 +6,11 @@ extension CaptureStore {
 }
 
 struct PhoneCaptureShortcut: AppIntent {
-    static var title: LocalizedStringResource = "存入此刻"
-    static var description = IntentDescription("自动识别最近的截图或复制内容，并保存到 iPhone 上的此刻。")
+    static var title: LocalizedStringResource = "快速收藏"
+    static var description = IntentDescription("把最近的截图或剪贴板内容存入收藏。可在「轻点背面」中绑定轻点两下。")
     // Reading another app's pasteboard and requesting photo access require foreground UI.
     static var openAppWhenRun: Bool = true
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
 
     // Old personal shortcuts with a fixed source keep their behavior.
     @Parameter(title: "指定来源（可选）")
@@ -17,17 +18,29 @@ struct PhoneCaptureShortcut: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        let result: PhoneCaptureSource?
-        if let source {
-            try await source.save(to: .phoneInbox)
-            result = source
-        } else {
-            result = try await PhoneCaptureSource.saveAutomatically(to: .phoneInbox)
+        switch try await PhoneCaptureSource.capture(.collection, source: source, to: .phoneInbox) {
+        case .saved: return .result(dialog: "已存入收藏")
+        case .alreadySaved: return .result(dialog: "这条内容已收藏")
+        case .noChange: return .result(dialog: "没有新的截图或复制内容")
         }
-        switch result {
-        case .screenshot: return .result(dialog: "截图已存入此刻")
-        case .clipboard: return .result(dialog: "剪贴板内容已存入此刻")
-        case nil: return .result(dialog: "没有新的截图或复制内容")
+    }
+}
+
+struct PhoneTaskCaptureShortcut: AppIntent {
+    static var title: LocalizedStringResource = "快速添加任务"
+    static var description = IntentDescription("把最近的截图或剪贴板内容添加为任务。可在「轻点背面」中绑定轻点三下。")
+    static var openAppWhenRun: Bool = true
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+
+    @Parameter(title: "指定来源（可选）")
+    var source: PhoneCaptureSource?
+
+    @MainActor
+    func perform() async throws -> some IntentResult & ProvidesDialog {
+        switch try await PhoneCaptureSource.capture(.task, source: source, to: .phoneInbox) {
+        case .saved: return .result(dialog: "已添加任务")
+        case .alreadySaved: return .result(dialog: "这条内容已添加为任务")
+        case .noChange: return .result(dialog: "没有新的截图或复制内容")
         }
     }
 }
@@ -40,9 +53,15 @@ struct PhoneAppShortcuts: AppShortcutsProvider {
                     shortTitle: "快速笔记", systemImageName: "square.and.pencil")
         AppShortcut(
             intent: PhoneCaptureShortcut(),
-            phrases: ["快速存入\(.applicationName)"],
-            shortTitle: "此刻快速收集",
-            systemImageName: "tray.and.arrow.down"
+            phrases: ["快速存入\(.applicationName)", "收藏到\(.applicationName)"],
+            shortTitle: "快速收藏",
+            systemImageName: "bookmark.fill"
+        )
+        AppShortcut(
+            intent: PhoneTaskCaptureShortcut(),
+            phrases: ["用\(.applicationName)快速添加任务"],
+            shortTitle: "快速添加任务",
+            systemImageName: "checkmark.circle"
         )
     }
 }
@@ -68,23 +87,18 @@ struct NoteCaptureShortcut: AppIntent {
 }
 
 extension PhoneEntryCommands {
-    private static var collecting = false
-
     func invoke(_ target: NevenCaptureTarget) async throws {
         switch target {
         case .note: pending = Request(target: .entry(.ideaUnsorted)); return
         case .voice: pending = Request(target: .voice); return
         case .clipboard: break
         }
-        guard !Self.collecting else { return }
-        Self.collecting = true
-        defer { Self.collecting = false }
-        for _ in 0..<40 where UIApplication.shared.applicationState != .active {
-            try await Task.sleep(for: .milliseconds(100))
+        switch try await PhoneCaptureSource.capture(.collection, source: .clipboard, to: .phoneInbox) {
+        case .saved:
+            UINotificationFeedbackGenerator().notificationOccurred(.success)
+            result = "剪贴板内容已收藏"
+        case .alreadySaved: result = "这条内容已收藏"
+        case .noChange: result = "没有新的复制内容"
         }
-        guard UIApplication.shared.applicationState == .active else { throw CocoaError(.userCancelled) }
-        try await PhoneCaptureSource.clipboard.save(to: .phoneInbox)
-        UINotificationFeedbackGenerator().notificationOccurred(.success)
-        result = "剪贴板内容已保存"
     }
 }

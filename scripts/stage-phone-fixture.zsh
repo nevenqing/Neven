@@ -50,6 +50,7 @@ cp ThirdParty/markdown-it/markdown-it.min.js macOS/MarkdownDocument.js "$app/"
             showDiarySnapshot(keys)
 ' Sources/iOS/PhoneInboxView.swift
     sed -n '/^extension Capture {/,/^}/p' Sources/iOS/SuishouPhoneApp.swift
+    sed -n '/^struct PhoneVoiceDraft {/,/^}/p' Sources/iOS/PhoneVoiceCapture.swift
     cat Tests/PhoneInboxSnapshots.swift
 } > "$out/PhoneInboxView.swift"
 sed '/^        BGTaskScheduler.shared.register/,/^    }$/c\

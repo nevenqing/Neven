@@ -4,6 +4,7 @@ import UniformTypeIdentifiers
 enum InboxSmartFilter: String, CaseIterable {
     case taskAll = "task.all", taskToday = "task.today", taskTomorrow = "task.tomorrow", taskNextSeven = "task.week"
     case taskOverdue = "task.overdue", taskUndated = "task.undated", taskCompleted = "task.completed"
+    case taskUnsorted = "task.unsorted"
     case ideaAll = "idea.all", ideaToday = "idea.today", ideaYesterday = "idea.yesterday"
     case memoAll = "memo.all", memoWeek = "memo.week", memoMonth = "memo.month", ideaUnsorted = "idea.unsorted"
     case collectionAll = "collection.all", collectionToday = "collection.today", collectionYesterday = "collection.yesterday"
@@ -13,7 +14,7 @@ enum InboxSmartFilter: String, CaseIterable {
 
     var category: CaptureCategory {
         switch self {
-        case .taskAll, .taskToday, .taskTomorrow, .taskOverdue, .taskNextSeven, .taskUndated, .taskCompleted: .task
+        case .taskAll, .taskToday, .taskTomorrow, .taskOverdue, .taskNextSeven, .taskUndated, .taskCompleted, .taskUnsorted: .task
         case .ideaAll, .ideaToday, .ideaYesterday, .ideaUnsorted: .idea
         case .memoAll: .memo
         case .memoWeek, .memoMonth: .idea
@@ -35,7 +36,7 @@ enum InboxSmartFilter: String, CaseIterable {
         case .memoWeek, .collectionWeek: "过去 7 天"
         case .memoMonth, .collectionMonth: "过去 30 天"
         case .ideaAll: "全部笔记"
-        case .ideaUnsorted, .collectionUnsorted: "待整理"
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: "待分类"
         case .collectionAll: "全部收藏"
         case .collectionWeb: "网页"
         case .collectionImage: "图片与视频"
@@ -57,12 +58,16 @@ enum InboxSmartFilter: String, CaseIterable {
         case .memoWeek, .collectionWeek: "calendar.badge.clock"
         case .memoMonth, .collectionMonth: "calendar"
         case .ideaAll: "note.text"
-        case .ideaUnsorted, .collectionUnsorted: "tray"
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: "tray"
         case .collectionAll: "books.vertical"
         case .collectionWeb: "globe"
         case .collectionImage: "photo.on.rectangle"
         case .collectionFile: "doc"
         }
+    }
+
+    var isUnsorted: Bool {
+        self == .ideaUnsorted || self == .taskUnsorted || self == .collectionUnsorted
     }
 
     static func initial(for category: CaptureCategory) -> Self {
@@ -114,7 +119,7 @@ enum InboxSmartFilter: String, CaseIterable {
         case .memoWeek, .collectionWeek, .memoMonth, .collectionMonth:
             let start = self == .memoWeek || self == .collectionWeek ? dates.pastSevenStart : dates.pastThirtyStart
             return record.createdAt >= start && record.createdAt < dates.tomorrow
-        case .ideaUnsorted, .collectionUnsorted: return !hasTopic
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: return !hasTopic
         case .collectionWeb: return record.link != nil
         case .collectionImage, .collectionFile:
             let visual = self == .collectionImage
@@ -141,6 +146,9 @@ struct InboxClassificationItem: Codable, Identifiable, Equatable, Sendable {
     var name: String
     var smart: InboxSmartFilter? { InboxSmartFilter(rawValue: id) }
     var symbol: String { smart?.symbol ?? "folder" }
+    // Unfiled records have no topic membership. The built-in row can move
+    // between custom sections but cannot be renamed, deleted or assigned.
+    var isFilingDestination: Bool { smart?.isUnsorted ?? true }
 }
 
 struct InboxClassificationSection: Codable, Identifiable, Equatable, Sendable {
@@ -255,15 +263,6 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let legacy = result.sections.removeValue(forKey: old) ?? []
         guard !legacy.isEmpty || !groups.isEmpty else { return self }
         let existing = Set(groups.flatMap { $0.items.map(\.id) })
-        let missing = InboxSmartFilter.allCases.filter { $0.category == .idea && !existing.contains($0.rawValue) }
-            .map { InboxClassificationItem(id: $0.rawValue, name: $0.title) }
-        if !missing.isEmpty {
-            if let i = groups.firstIndex(where: { $0.id == "idea.overview" }) {
-                groups[i].items += missing
-            } else {
-                groups.insert(.init(id: "idea.overview", name: "速览", items: missing), at: 0)
-            }
-        }
         for var group in legacy {
             group.items.removeAll { $0.smart != nil || existing.contains($0.id) }
             if group.items.isEmpty && ["memo.overview", "memo.topics"].contains(group.id) { continue }
@@ -455,6 +454,7 @@ enum HistoryWindow: String, CaseIterable {
 extension InboxClassificationSection {
     static func standard(_ original: [Self], _ category: CaptureCategory) -> [Self] {
         var sections = original
+        let filters = InboxSmartFilter.allCases.filter { $0.category == category }
         let types: [InboxSmartFilter] = [.collectionWeb, .collectionImage, .collectionFile]
         for i in sections.indices { sections[i].items.removeAll { $0.smart?.category == category } }
         func insert(_ suffix: String, _ title: String, _ filters: [InboxSmartFilter], at index: Int) {
@@ -467,8 +467,24 @@ extension InboxClassificationSection {
             group.items.insert(contentsOf: ordered.map { InboxClassificationItem(id: $0.rawValue, name: $0.title) }, at: 0)
             sections.insert(group, at: suffix == ".overview" ? 0 : max(1, position ?? index))
         }
-        insert(".overview", "速览", InboxSmartFilter.allCases.filter { $0.category == category && !types.contains($0) }, at: 0)
+        insert(".overview", "速览", filters.filter { !$0.isUnsorted && !types.contains($0) }, at: 0)
         if category == .collection { insert(".types", "类型", types, at: 1) }
+
+        // Retain the original filter ID so saved selections and time filters
+        // survive the move out of Overview. A later drag wins on every reload.
+        if let filter = filters.first(where: \.isUnsorted) {
+            let row = InboxClassificationItem(id: filter.rawValue, name: filter.title)
+            if let group = original.first(where: { !$0.reserved && $0.items.contains { $0.id == row.id } }),
+               let position = group.items.firstIndex(where: { $0.id == row.id }),
+               let i = sections.firstIndex(where: { $0.id == group.id }) {
+                sections[i].items.insert(row, at: min(position, sections[i].items.count))
+            } else if let i = sections.firstIndex(where: { !$0.reserved && $0.id != "task.importedHistory" }) {
+                sections[i].items.insert(row, at: 0)
+            } else {
+                let group = Self(id: category.rawValue + ".topics", name: category == .idea ? "我的主题" : "我的分类", items: [row])
+                sections.insert(group, at: sections.firstIndex { !$0.reserved } ?? sections.endIndex)
+            }
+        }
         return sections
     }
 }
@@ -519,7 +535,7 @@ extension InboxSmartFilter {
     static func timeOptions(for category: CaptureCategory, selection: String?) -> [Self] {
         if let smart = selection.flatMap(Self.init(rawValue:)) {
             switch smart {
-            case .collectionFile, .collectionImage, .collectionWeb, .ideaUnsorted, .collectionUnsorted: break
+            case .collectionFile, .collectionImage, .collectionWeb, .ideaUnsorted, .taskUnsorted, .collectionUnsorted: break
             default: return []
             }
         }
@@ -641,7 +657,7 @@ struct SidebarOrder: Codable, Equatable, Sendable {
             guard var group = known[id], used.insert(id).inserted else { return nil }
             group.items = (items[id] ?? []).compactMap { key in
                 guard let (origin, item) = remaining[key],
-                      origin == id || (item.smart == nil && !group.reserved) else { return nil }
+                      origin == id || (item.isFilingDestination && !group.reserved) else { return nil }
                 remaining[key] = nil
                 return item
             }
@@ -649,7 +665,16 @@ struct SidebarOrder: Codable, Equatable, Sendable {
         }
         for i in result.indices {
             let id = result[i].id
-            result[i].items += known[id]?.items.filter { remaining[$0.id] != nil } ?? []
+            // Legacy orders put the unfiled row in Overview or omit it. Keep
+            // its local position until a new client explicitly reorders it.
+            for (position, item) in (known[id]?.items ?? []).enumerated() where remaining[item.id] != nil {
+                if item.smart?.isUnsorted == true {
+                    let index = min(position, result[i].items.count)
+                    result[i].items.insert(item, at: index)
+                } else {
+                    result[i].items.append(item)
+                }
+            }
         }
         return result.filter { !$0.isUngrouped || !$0.items.isEmpty }
     }
@@ -662,7 +687,7 @@ struct SidebarOrder: Codable, Equatable, Sendable {
             guard let from = next.firstIndex(where: { $0.items.contains { $0.id == id } }),
                   let row = next[from].items.firstIndex(where: { $0.id == id }),
                   let to = next.firstIndex(where: { $0.id == section }),
-                  from == to || (next[from].items[row].smart == nil && !next[to].reserved) else { return false }
+                  from == to || (next[from].items[row].isFilingDestination && !next[to].reserved) else { return false }
             let item = next[from].items.remove(at: row)
             let index = next[to].items.firstIndex { $0.id == target }
             guard target == nil || index != nil else { return false }

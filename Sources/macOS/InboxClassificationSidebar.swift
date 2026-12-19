@@ -367,7 +367,7 @@ struct InboxClassificationSidebar: View {
                 HStack(spacing: 4) {
                     SidebarItemLabel(item: item, active: active)
                     Spacer(minLength: 2)
-                    if count > 0 {
+                    if count > 0, item.smart?.isUnsorted != true {
                         Text(count, format: .number)
                             .font(.system(size: 11))
                             .monospacedDigit()
@@ -392,7 +392,7 @@ struct InboxClassificationSidebar: View {
                 else if hoveredItemID == item.id { hoveredItemID = nil }
             }
             .accessibilityLabel(item.name)
-            .accessibilityValue("\(count) 条记录")
+            .accessibilityValue(item.smart?.isUnsorted == true ? "" : "\(count) 条记录")
             .accessibilityAddTraits(active ? .isSelected : [])
             .help(item.name)
             .contextMenu {
@@ -403,7 +403,7 @@ struct InboxClassificationSidebar: View {
                     NevenActionIcon.down.button("下移分类") { model.moveItem(item.id, to: section.id, before: section.items.dropFirst(i + 2).first?.id, in: category) }
                         .disabled(i + 1 == section.items.count)
                 }
-                if item.smart == nil && sections.contains(where: { !$0.reserved && $0.id != section.id }) {
+                if item.isFilingDestination && sections.contains(where: { !$0.reserved && $0.id != section.id }) {
                     Menu("移至分区") {
                         ForEach(sections.filter { !$0.reserved && $0.id != section.id }) { target in
                             Button(target.name) { model.moveItem(item.id, to: target.id, before: nil, in: category) }
@@ -417,7 +417,7 @@ struct InboxClassificationSidebar: View {
             }
         }
         return Group {
-            if item.smart == nil {
+            if item.isFilingDestination {
                 row.background {
                     GeometryReader { geometry in
                         let frame = geometry.frame(in: .global)
@@ -441,16 +441,9 @@ struct InboxClassificationSidebar: View {
     }
 
     private func confirmItemDeletion(_ item: InboxClassificationItem) {
-        let message: String
-        if item.smart != nil {
-            message = "将删除这个筛选分类。「" + category.label + "」中的所有记录都会保留。"
-        } else if category == .idea, model.hasItem(InboxSmartFilter.ideaUnsorted.rawValue, in: .idea) {
-            let unsorted = model.title(in: .idea, selection: InboxSmartFilter.ideaUnsorted.rawValue)
-            message = "这个分类中的笔记将回到「" + unsorted + "」，所有笔记都会保留。"
-        } else {
-            message = "这个分类中的记录将解除分类归属，仍保存在「" + category.label + "」中。"
-        }
-        let members = item.smart == nil ? model.recordIDs(in: item.id, category: category, records: records) : []
+        guard item.smart == nil else { return }
+        let message = "这个分类中的记录将回到「待分类」，所有记录都会保留。"
+        let members = model.recordIDs(in: item.id, category: category, records: records)
         if members.isEmpty {
             if confirmDeletion(of: item.name, kind: "分类", message: message) { deleteItem(item, nil) }
             return

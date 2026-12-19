@@ -91,7 +91,7 @@ struct PhoneInboxSnapshots: App {
         precondition(!PhoneTodayActivity.canCountDown(now.addingTimeInterval(8 * 3600), now: now))
         for (category, filter, expected) in [
             (CaptureCategory.task, InboxSmartFilter.taskAll, "梳理关联"),
-            (.task, .taskToday, "排优先级"), (.idea, .ideaUnsorted, "智能整理"),
+            (.task, .taskToday, "排优先级"), (.idea, .ideaUnsorted, "智能分类"),
             (.collection, .collectionAll, "提炼要点"), (.idea, .memoWeek, "回顾重点")
         ] {
             let request = ContextInsightRequest(title: "", category: category, filter: filter, records: [])
@@ -147,6 +147,32 @@ struct PhoneInboxSnapshots: App {
         let assigned = scope(.idea, day: tomorrow, catalog: catalog)
         precondition(cache.counts(records, revision: 1, scope: assigned)["design"] == 1)
         precondition(cache.counts([link], revision: 2, scope: assigned).isEmpty)
+
+        let task = Capture(id: UUID(), text: "回电", kind: .task, createdAt: now, completed: false, updatedAt: now)
+        for (page, record) in [(PhonePage.idea, first), (.task, task), (.collection, link)] {
+            let key = page.rawValue
+            let group = InboxClassificationSection(id: key + ".topics", name: "工作", items: [.init(id: "design", name: "设计")])
+            let catalog = CaptureBrowseCatalog(sections: [key: [group]]).unifiedNotes
+            let unfiled = PhoneBrowseScope(page: page, catalog: catalog, selection: key + ".unsorted", now: now, calendar: calendar)
+            precondition(unfiled.title == "待分类" && unfiled.entryTarget.topicID == nil && unfiled.entryTarget.category == record.category)
+            precondition(unfiled.counts(for: [record])[unfiled.item!.id] == nil)
+            precondition(unfiled.matches(record, in: unfiled.item, dates: unfiled.dates))
+            var filed = record
+            filed.topicAssignment = .init(category: record.category, topicID: "design", changedAt: now)
+            precondition(!unfiled.matches(filed, in: unfiled.item, dates: unfiled.dates))
+            var topic = PhoneBrowseScope(page: page, catalog: catalog, selection: "design", now: now, calendar: calendar)
+            precondition(topic.entryTarget.category == record.category && topic.entryTarget.topicID == "design")
+            precondition(topic.matches(filed, in: topic.item, dates: topic.dates))
+            if page == .task {
+                for filter in [InboxSmartFilter.taskTomorrow, .taskUndated] {
+                    topic.time = filter
+                    let standalone = PhoneBrowseScope(page: page, catalog: catalog, selection: filter.rawValue, now: now, calendar: calendar)
+                    let day = filter == .taskTomorrow ? calendar.startOfDay(for: tomorrow) : nil
+                    precondition(topic.entryTarget == .init(category: .task, topicID: "design", fallbackDay: day, inferDate: filter != .taskUndated))
+                    precondition(standalone.entryTarget == .init(category: .task, topicID: nil, fallbackDay: day, inferDate: filter != .taskUndated))
+                }
+            }
+        }
     }
 
     init() {
@@ -335,6 +361,7 @@ struct PhoneInboxSnapshots: App {
 // Match the recorder sheet's initializer without linking the microphone implementation.
 private struct PhoneVoiceCapture: View {
     let store: CaptureStore
+    let target: PhoneVoiceDraft.Target
     let saved: (Capture) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var logged = false

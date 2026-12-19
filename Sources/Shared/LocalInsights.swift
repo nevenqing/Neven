@@ -3,13 +3,13 @@ import NaturalLanguage
 
 /// Offline, extractive fallback. References always use the input ID, not the sorted position.
 enum LocalInsights {
-    static func analyze(_ input: InsightInput) -> InsightOutput {
+    static func analyze(_ input: InsightInput, classifyingTasks: Bool = false) -> InsightOutput {
         guard !input.entries.isEmpty else { return .init(sections: [], choices: []) }
         if input.mode == .priority { return .init(sections: priorities(input.entries), choices: []) }
         let tokenizer = NLTokenizer(unit: .word)
         let docs = input.entries.map { Document($0, tokenizer) }
         if input.mode == .organize {
-            return .init(sections: [], choices: organize(docs, input.topics, tokenizer))
+            return .init(sections: [], choices: organize(docs, input.topics, tokenizer, classifyingTasks: classifyingTasks))
         }
         let sections = input.mode == .knowledge ? connections(docs) : recap(docs)
         return .init(sections: sections, choices: [])
@@ -182,7 +182,8 @@ enum LocalInsights {
         }
     }
 
-    private static func organize(_ docs: [Document], _ topics: [InsightTopic], _ tokenizer: NLTokenizer) -> [InsightChoice] {
+    private static func organize(_ docs: [Document], _ topics: [InsightTopic], _ tokenizer: NLTokenizer,
+                                 classifyingTasks: Bool) -> [InsightChoice] {
         let profiles = topics.map { topic in
             Profile(topic: topic, labels: words(topic.name, tokenizer),
                     examples: words(topic.examples.prefix(20).joined(separator: "\n"), tokenizer))
@@ -195,9 +196,9 @@ enum LocalInsights {
         let semantic = docs.isEmpty ? nil : SemanticIndex(topics)
         var prior: [String: Int] = [:]
         return docs.enumerated().map { index, doc in
-            let duplicate = prior[doc.fingerprint] ?? -1
+            let duplicate = classifyingTasks ? -1 : prior[doc.fingerprint] ?? -1
             if doc.fingerprint.count >= 4, duplicate == -1 { prior[doc.fingerprint] = doc.entry.id }
-            let action = doc.entry.title.range(of: #"^(?:[-*]?\s*\[ \]|待办|提醒我|记得|别忘|请|TODO\b)|(?:今天|明天|明早|下周|周[一二三四五六日]|之前|需要|务必).{0,16}(?:联系|提交|回复|发送|确认|买|去|约|开会|沟通|安排|跟进|交付|完成|检查|处理)"#, options: [.regularExpression, .caseInsensitive]) != nil
+            let action = !classifyingTasks && doc.entry.title.range(of: #"^(?:[-*]?\s*\[ \]|待办|提醒我|记得|别忘|请|TODO\b)|(?:今天|明天|明早|下周|周[一二三四五六日]|之前|需要|务必).{0,16}(?:联系|提交|回复|发送|确认|买|去|约|开会|沟通|安排|跟进|交付|完成|检查|处理)"#, options: [.regularExpression, .caseInsensitive]) != nil
             let ranked = profiles.compactMap { profile -> (id: Int, score: Int, evidence: [String])? in
                 let labels = doc.terms.intersection(profile.labels)
                 let shared = doc.terms.intersection(profile.examples).subtracting(labels)

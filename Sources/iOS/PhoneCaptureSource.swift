@@ -25,72 +25,82 @@ enum PhoneCaptureSource: String, AppEnum {
         lastObservation = (Date(), UIPasteboard.general.changeCount)
     }
 
+    enum Outcome { case saved, alreadySaved, noChange }
+
     @MainActor
-    static func saveAutomatically(to store: CaptureStore) async throws -> Self? {
+    static func capture(
+        _ destination: PhoneCaptureDestination, source: Self? = nil, to store: CaptureStore
+    ) async throws -> Outcome {
         guard !collecting else { throw PhoneCaptureError.busy }
         collecting = true
         defer { collecting = false }
-
         let triggeredAt = Date()
+        // App Intents may run before the foreground transition has completed.
+        for _ in 0..<40 where UIApplication.shared.applicationState != .active {
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        guard UIApplication.shared.applicationState == .active else { throw CocoaError(.userCancelled) }
         let checkpoint = UserDefaults.standard.data(forKey: checkpointKey)
             .flatMap { try? JSONDecoder().decode(PhoneCaptureCheckpoint.self, from: $0) }
         var asset: PHAsset?
         var accessIssue: PhoneCaptureError?
-        do {
-            asset = try await latestScreenshot()
-        } catch PhoneCaptureError.noScreenshot {
-            // A phone without screenshots can still collect from the clipboard.
-        } catch let error as PhoneCaptureError {
-            accessIssue = error
+        if source != .clipboard {
+            do {
+                asset = try await latestScreenshot()
+            } catch let error as PhoneCaptureError {
+                if source == .screenshot { throw error }
+                if error != .noScreenshot { accessIssue = error }
+            }
         }
         try Task.checkCancellation()
         let board = UIPasteboard.general
         let count = board.changeCount
-        let sampledAt = Date()
-        let decision = PhoneCaptureDecision.choose(
-            now: triggeredAt, screenshotID: asset?.localIdentifier, screenshotDate: asset?.creationDate,
-            clipboardCount: count, hasClipboard: board.hasStrings || board.hasURLs || board.hasImages ||
-                board.types.contains { Self.isMovieType($0) || $0 == UTType.fileURL.identifier },
-            previous: checkpoint, lastObservation: lastObservation
-        )
-        let result: Self
-        switch decision {
-        case .screenshot:
-            guard let asset else { throw PhoneCaptureError.screenshotUnavailable }
-            try await saveScreenshot(asset, in: store)
-            result = .screenshot
-        case .clipboard:
-            guard try await saveClipboard(from: board, in: store) != nil else { throw PhoneCaptureError.saveFailed }
-            result = .clipboard
-        case .noChange:
+        let hasClipboard = source != .screenshot && (board.hasStrings || board.hasURLs || board.hasImages ||
+            board.types.contains { Self.isMovieType($0) || $0 == UTType.fileURL.identifier })
+        let choice = source.map { $0 == .screenshot ? PhoneCaptureDecision.Choice.screenshot : .clipboard } ??
+            PhoneCaptureDecision.choose(
+                now: triggeredAt, screenshotID: asset?.localIdentifier, screenshotDate: asset?.creationDate,
+                clipboardCount: count, hasClipboard: hasClipboard, previous: checkpoint, lastObservation: lastObservation
+            )
+        let route = PhoneCaptureDecision.route(choice, to: destination, now: triggeredAt,
+            screenshotID: asset?.localIdentifier, clipboardCount: count, hasClipboard: hasClipboard, previous: checkpoint)
+        var handled = PhoneCaptureCheckpoint(date: Date(), clipboardCount: count,
+            screenshotID: asset?.localIdentifier ?? checkpoint?.screenshotID, source: choice)
+        let material: PhoneCaptureMaterial
+        switch route {
+        case .alreadySaved:
+            return .alreadySaved
+        case .noChange, .read(.noChange):
             if let accessIssue { throw accessIssue }
-            return nil
+            return .noChange
+        case .reuse(let id):
+            guard let checkpoint, let original = store.records.first(where: { $0.id == id }),
+                  let saved = PhoneCaptureMaterial.reusing(original) else { return .noChange }
+            guard original.category != (destination == .task ? .task : .collection) else { return .alreadySaved }
+            material = saved
+            handled = checkpoint
+        case .read(.screenshot):
+            guard let asset else { throw PhoneCaptureError.screenshotUnavailable }
+            let data = try await imageData(for: asset)
+            let title = asset.creationDate.map { "截图 · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "截图"
+            material = try await image(data, title: title, origin: .phoneScreenshot, in: store.localDirectory)
+        case .read(.clipboard):
+            material = try await readClipboard(from: board, in: store.localDirectory)
+            guard board.changeCount == count else { throw PhoneCaptureError.clipboardChanged }
         }
-
-        let handled = PhoneCaptureCheckpoint(date: sampledAt, clipboardCount: count,
-                                             screenshotID: asset?.localIdentifier ?? checkpoint?.screenshotID)
+        try Task.checkCancellation()
+        guard let record = material.save(to: destination, in: store, at: triggeredAt) else {
+            throw PhoneCaptureError.saveFailed
+        }
+        handled.remember(record.id, for: destination)
         UserDefaults.standard.set(try JSONEncoder().encode(handled), forKey: checkpointKey)
-        return result
+        return .saved
     }
 
-    @MainActor
-    func save(to store: CaptureStore) async throws {
-        try Task.checkCancellation()
-        switch self {
-        case .screenshot:
-            let asset = try await Self.latestScreenshot()
-            try await Self.saveScreenshot(asset, in: store)
-        case .clipboard:
-            guard try await Self.saveClipboard(from: .general, in: store) != nil else { throw PhoneCaptureError.saveFailed }
-        }
-    }
-
-    @MainActor
-    private static func saveScreenshot(_ asset: PHAsset, in store: CaptureStore) async throws {
-        let data = try await imageData(for: asset)
-        try Task.checkCancellation()
-        let title = asset.creationDate.map { "截图 · " + $0.formatted(date: .abbreviated, time: .shortened) } ?? "截图"
-        guard store.add(title, attachment: .image(data), origin: .phoneScreenshot) != nil else { throw PhoneCaptureError.saveFailed }
+    private static func image(_ data: Data, title: String, origin: CaptureOrigin, in directory: URL) async throws -> PhoneCaptureMaterial {
+        try await Task.detached(priority: .userInitiated) {
+            try PhoneCaptureMaterial.image(data, title: title, origin: origin, in: directory)
+        }.value
     }
 
     @MainActor
@@ -139,11 +149,10 @@ enum PhoneCaptureSource: String, AppEnum {
     }
 
     @MainActor
-    static func saveClipboard(from pasteboard: UIPasteboard, in store: CaptureStore) async throws -> Capture? {
+    private static func readClipboard(from pasteboard: UIPasteboard, in directory: URL) async throws -> PhoneCaptureMaterial {
         // A copied movie can also offer a poster image or a caption.
         if let movieType = pasteboard.types.first(where: isMovieType),
            let provider = pasteboard.itemProviders.first(where: { $0.hasItemConformingToTypeIdentifier(movieType) }) {
-            let directory = store.localDirectory
             let ext = UTType(movieType)?.preferredFilenameExtension ?? "mov"
             let suggested = provider.suggestedName.map { URL(fileURLWithPath: $0).lastPathComponent }
             let file: URL = try await withCheckedThrowingContinuation { continuation in
@@ -158,13 +167,12 @@ enum PhoneCaptureSource: String, AppEnum {
                     continuation.resume(with: Result { try keepMediaFile(temporary, named: name, in: directory) })
                 }
             }
-            return store.add(file.lastPathComponent, attachment: .files([file]), origin: .phoneClipboard)
+            return PhoneCaptureMaterial(text: file.lastPathComponent, attachment: .files([file]), origin: .phoneClipboard)
         }
         let fileURL = pasteboard.contains(pasteboardTypes: [UTType.fileURL.identifier])
             ? pasteboard.value(forPasteboardType: UTType.fileURL.identifier) as? URL : nil
         let url = fileURL ?? (pasteboard.hasURLs ? pasteboard.url : nil)
         if let url, url.isFileURL, [.video, .image].contains(AttachmentFileKind(url)) {
-            let directory = store.localDirectory
             let file = try await Task.detached(priority: .userInitiated) {
                 let scoped = url.startAccessingSecurityScopedResource()
                 defer { if scoped { url.stopAccessingSecurityScopedResource() } }
@@ -177,25 +185,25 @@ enum PhoneCaptureSource: String, AppEnum {
                 guard let copied else { throw PhoneCaptureError.clipboardUnreadable }
                 return try copied.get()
             }.value
-            return store.add(file.lastPathComponent, attachment: .files([file]), origin: .phoneClipboard)
+            return PhoneCaptureMaterial(text: file.lastPathComponent, attachment: .files([file]), origin: .phoneClipboard)
         }
         if pasteboard.hasImages {
             // Some apps also supply a caption or URL. Keep the actual image when one is available.
             for identifier in pasteboard.types where UTType(identifier)?.conforms(to: .image) == true {
                 if let data = pasteboard.data(forPasteboardType: identifier),
                    let source = CGImageSourceCreateWithData(data as CFData, nil), CGImageSourceGetCount(source) > 0 {
-                    return store.add("剪贴板图片", attachment: .image(data), origin: .phoneClipboard)
+                    return try await image(data, title: "剪贴板图片", origin: .phoneClipboard, in: directory)
                 }
             }
             guard let data = pasteboard.image?.pngData() else { throw PhoneCaptureError.clipboardUnreadable }
-            return store.add("剪贴板图片", attachment: .image(data), origin: .phoneClipboard)
+            return try await image(data, title: "剪贴板图片", origin: .phoneClipboard, in: directory)
         }
         let text = pasteboard.hasStrings ? pasteboard.string : nil
         if let text, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
-            return store.add(text, link: url, formattedBody: CaptureMarkdown.titleAndBody(text), origin: .phoneClipboard)
+            return PhoneCaptureMaterial(text: text, link: url, origin: .phoneClipboard)
         }
         if let url, ["http", "https"].contains(url.scheme?.lowercased() ?? ""), url.host != nil {
-            return store.add(url.absoluteString, link: url, origin: .phoneClipboard)
+            return PhoneCaptureMaterial(text: url.absoluteString, link: url, origin: .phoneClipboard)
         }
         if pasteboard.numberOfItems == 0 || text != nil { throw PhoneCaptureError.clipboardEmpty }
         if pasteboard.hasStrings || (pasteboard.hasURLs && url == nil) { throw PhoneCaptureError.clipboardUnreadable }
@@ -235,7 +243,7 @@ enum PhoneCaptureSource: String, AppEnum {
 private enum PhoneCaptureError: LocalizedError {
     case busy
     case photosAccess, noScreenshot, noAccessibleScreenshot, screenshotUnavailable
-    case clipboardEmpty, clipboardUnsupported, clipboardUnreadable, saveFailed
+    case clipboardEmpty, clipboardUnsupported, clipboardUnreadable, clipboardChanged, saveFailed
 
     var errorDescription: String? {
         switch self {
@@ -247,6 +255,7 @@ private enum PhoneCaptureError: LocalizedError {
         case .clipboardEmpty: "剪贴板是空的。请先复制文字、链接或图片。"
         case .clipboardUnsupported: "请复制文字、网页链接、图片或视频，再存入此刻。"
         case .clipboardUnreadable: "未能读取剪贴板。请允许粘贴，再复制一次并重试。"
+        case .clipboardChanged: "剪贴板内容已更新，请再试一次。"
         case .saveFailed: "此刻未能写入这条记录。请检查手机存储空间后重试。"
         }
     }

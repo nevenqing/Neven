@@ -124,6 +124,56 @@ enum CaptureClassifier {
     private static let linkOrInlineCode = expression(linkPattern + #"|\x60+[^\x60\n]*\x60+"#)
     private static let taskSeparator = expression(#"^(?:\s|之前|以前|前|[,，:：\-])+"#)
 
+    private static let watchCommand = expression(
+        #"^(?:请\s*)?(?:(?:帮我|给我|我要)\s*)?(?:(?:新建|添加|创建|设置|加|记下?)(?:一?[个条项])?(?:待办(?:事项)?|任务|提醒)|(?:待办(?:事项)?|任务)(?=[:：，,\s]|$)|提醒我|记得|别忘(?:了|记)?|remind me\b|todo\b)"#)
+    private static let watchCommitment = expression(#"^(?:我(?:答应|承诺|需要|必须|要|得(?!出))|需要|必须|务必|要(?!是|不要))"#)
+    private static let watchAmbiguous = expression(
+        #"[，,。！？!?；;\n]|([\p{Han}])不\1|已经|已完成|刚才|昨天|昨晚|前天|上周|了|很|如果|觉得|考虑|或许|能否|想法|也许|不必|不用|不需要|取消提醒|不打算|不想|吗|呢|的话|然后|另外|顺便|但是|还是"#)
+    private static let watchAction = expression(
+        #"^(?:去|参加|见|取|吃药|交费|缴费|复诊|还款|(?:和|跟|与).{1,12}(?:开会|见面|吃饭|对齐|沟通|讨论))"#)
+
+    /// A watch recording has no selected destination. Require a single clear
+    /// commitment or dated action. A date alone (including in a story) is not enough.
+    /// Keep the date phrase in the stored title for taskDisplayTitle and precision.
+    static func watchTaskTitle(in text: String, capturedAt: Date) -> String? {
+        guard text.utf8.count <= 480 else { return nil }
+        let separators = CharacterSet.whitespacesAndNewlines.union(.init(charactersIn: "，,。.!！：:"))
+        let date = detectedDeadline(in: text, capturedAt: capturedAt)
+        var command = false
+        func action(_ part: Substring) -> String {
+            let trimmed = part.trimmingCharacters(in: separators)
+            guard let cue = firstMatch(watchCommand, in: trimmed) else { return trimmed }
+            command = true
+            return substring(trimmed, after: cue.range).trimmingCharacters(in: separators)
+        }
+        var when = ""
+        let title: String
+        if let date {
+            let before = action(text[..<date.range.lowerBound])
+            let after = action(text[date.range.upperBound...])
+            let commitment = firstMatch(watchCommitment, in: before)
+            guard before.isEmpty || after.isEmpty || commitment?.range.length == before.utf16.count ||
+                ["我", "在", "于", "请", "帮我", "帮我在", "请在"].contains(before) else { return nil }
+            when = String(text[date.range])
+            title = after.isEmpty ? before : after
+            guard detectedDeadline(in: title, capturedAt: capturedAt) == nil else { return nil }
+        } else {
+            title = action(text[...])
+        }
+        guard title.count >= 2, !matches(watchAmbiguous, in: title), !matches(thoughtSignal, in: title),
+              !matches(thoughtLead, in: title), !matches(framedQuote, in: title) else { return nil }
+        if !command {
+            if let date, date.date < (date.hasTime ? capturedAt : captureCalendar.startOfDay(for: capturedAt)) { return nil }
+            let action = date.flatMap { _ in firstMatch(taskSeparator, in: title) }
+                .map { substring(title, after: $0.range) } ?? title
+            let commitment = firstMatch(watchCommitment, in: action)
+            let verb = commitment.map { substring(action, after: $0.range).trimmingCharacters(in: .whitespaces) } ?? action
+            guard date != nil || commitment != nil,
+                  matches(taskLead, in: verb) || matches(watchAction, in: verb) else { return nil }
+        }
+        return when.isEmpty ? title : when + " " + title
+    }
+
     static func classify(_ text: String, link: URL? = nil, capturedAt: Date = Date()) -> Classification {
         let source = validWebURL(link) ?? foundLink(in: text)
         let normalized = normalizedText(removingLinks(from: text))

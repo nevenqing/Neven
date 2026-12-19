@@ -69,6 +69,21 @@ private struct PhoneBrowseScope: Equatable {
     }
 
     var title: String { item?.name ?? page.category.map { "全部" + $0.label } ?? "全部记录" }
+    // Resolve once at capture time. Retrying a recording must not use the currently visible page.
+    var entryTarget: PhoneVoiceDraft.Target {
+        let selected = item
+        let category = page.category?.unified ?? .idea
+        let filter = time ?? selected?.smart
+        let today = calendar.startOfDay(for: Date())
+        var day: Date?
+        if category == .task {
+            if filter == .taskToday { day = today }
+            if filter == .taskTomorrow || filter == .taskNextSeven { day = calendar.date(byAdding: .day, value: 1, to: today) }
+        }
+        return .init(category: category, topicID: selected?.smart == nil ? selected?.id : nil,
+                     fallbackDay: day, inferDate: filter != .taskUndated)
+    }
+
     var displayTitle: String { title + (time.map { " · " + $0.title } ?? "") }
 
     func matchesSearch(_ record: Capture, terms: [String]) -> Bool {
@@ -83,7 +98,7 @@ private struct PhoneBrowseScope: Equatable {
         guard let category = page.category else { return nil }
         let selected = item
         let smart = selected?.smart
-        let unfiled = smart == .ideaUnsorted || smart == .collectionUnsorted
+        let unfiled = smart?.isUnsorted == true
         let filter = unfiled ? smart : time ?? smart
         let dates = dates
         let eligible = records.lazy.filter {
@@ -104,7 +119,7 @@ private struct PhoneBrowseScope: Equatable {
         guard let selected else { return true }
         guard let smart = selected.smart else { return catalog?.topicID(for: record) == selected.id }
         if smart == .taskAll { return record.archivedTaskStatus == nil }
-        let topic = (smart == .ideaUnsorted || smart == .collectionUnsorted) ? catalog?.topicID(for: record) : nil
+        let topic = smart.isUnsorted ? catalog?.topicID(for: record) : nil
         return matches(smart, record: record, topic: topic, dates: dates)
     }
 
@@ -116,7 +131,7 @@ private struct PhoneBrowseScope: Equatable {
     func counts(for records: [Capture]) -> [String: Int] {
         let sections = sections
         let items = sections.flatMap(\.items)
-        let smartFilters = items.compactMap(\.smart)
+        let smartFilters = items.compactMap(\.smart).filter { !$0.isUnsorted }
         let historyTopics = Set(sections.filter { $0.id == "task.importedHistory" }.flatMap(\.items).map(\.id))
         let dates = dates
         let category = page.category
@@ -313,7 +328,12 @@ struct PhoneInboxView: View {
     @State private var sidebarAddition: PhoneSidebarAddition?
     @State private var newSectionID: String?
     @State private var insight: ContextInsightRequest?
-    @State private var showingPhoneVoice = false
+    private struct VoiceRequest: Identifiable {
+        let id = UUID()
+        let target: PhoneVoiceDraft.Target
+    }
+    @State private var voiceRequest: VoiceRequest?
+    private var showingPhoneVoice: Bool { voiceRequest != nil }
     @State private var voiceHoldStart: ContinuousClock.Instant?
     @State private var rowAction: PhoneRowAction?
     @State private var searching = false
@@ -513,7 +533,7 @@ struct PhoneInboxView: View {
                                                 catalog: folderSync.browseCatalog) else { return false }
                         if let moved = store.records.first(where: { $0.id == record.id }) {
                             let destination = topic.flatMap { id in folderSync.browseCatalog?.sections[moved.category.rawValue]?
-                                .flatMap(\.items).first { $0.id == id }?.name } ?? (moved.category == .task ? "未分类" : "待整理")
+                                .flatMap(\.items).first { $0.id == id }?.name } ?? "待分类"
                             showSaved(moved, message: "已移至" + destination)
                         }
                         return true
@@ -524,9 +544,9 @@ struct PhoneInboxView: View {
                     .presentationDetents([.medium])
             }
         }
-        .sheet(isPresented: $showingPhoneVoice) {
-            PhoneVoiceCapture(store: store) { record in
-                showSaved(record, message: "已存入笔记")
+        .sheet(item: $voiceRequest) { request in
+            PhoneVoiceCapture(store: store, target: request.target) { record in
+                showSaved(record, message: "已存入" + record.category.label)
             }
         }
         .sheet(item: $sidebarAddition) { addition in
@@ -604,7 +624,7 @@ struct PhoneInboxView: View {
             }
             clearSearch()
             setCategories(open: false)
-            showingPhoneVoice = true
+            voiceRequest = VoiceRequest(target: .note)
         }
     }
 
@@ -1116,7 +1136,7 @@ struct PhoneInboxView: View {
     private var addButton: some View {
         PhoneCaptureButton(category: page.category ?? .idea, holdStart: $voiceHoldStart,
                            available: canRouteToday && !showingCategories,
-                           record: { showingPhoneVoice = true }) {
+                           record: { voiceRequest = VoiceRequest(target: scope.entryTarget) }) {
             switch page {
             case .journal: break
             case .memo, .idea, .all, .task, .collection:
@@ -1578,11 +1598,11 @@ private struct PhoneEmptyState {
                 label = "添加任务"
             case .collection:
                 symbol = "bookmark"
-                title = smart == .collectionUnsorted ? "收藏都整理好了" : "这里还没有收藏"
+                title = "这里还没有收藏"
                 label = "添加收藏"
             default:
                 symbol = "square.and.pencil"
-                title = smart == .ideaUnsorted ? "笔记都整理好了" : "这里还没有笔记"
+                title = "这里还没有笔记"
                 label = "写笔记"
             }
         }
@@ -2266,7 +2286,7 @@ struct PhoneMoveSheet: View {
     var body: some View {
         NavigationStack {
             List {
-                Section { destination(nil, name: record.category == .task ? "未分类" : "待整理") }
+                Section { destination(nil, name: "待分类") }
                     .listRowBackground(PhonePalette.surface)
                 ForEach(catalog?.sections[record.category.rawValue] ?? []) { section in
                     let items = section.items.filter { $0.smart == nil }
@@ -2606,7 +2626,7 @@ private struct PhoneCategoryList: View {
                     slots.append(Slot(section: nil, before: nil, y: last.frame.maxY))
                 }
             } else {
-                guard section.id == source.section.id || (source.item?.smart == nil && !section.reserved) else { continue }
+                guard section.id == source.section.id || (source.item?.isFilingDestination == true && !section.reserved) else { continue }
                 for row in group where row.item != nil {
                     slots.append(Slot(section: section.id, before: row.id, y: row.frame.minY))
                 }
@@ -2744,7 +2764,7 @@ private struct PhoneCategoryList: View {
                 PhoneCategoryLabel(name: item.name, symbol: item.symbol, active: active, filter: item.smart)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Spacer(minLength: 4)
-                if count > 0 {
+                if count > 0, item.smart?.isUnsorted != true {
                     Text(count, format: .number).font(.subheadline).monospacedDigit().lineLimit(1)
                         .layoutPriority(1)
                         .foregroundStyle(active ? PhonePalette.accent : PhonePalette.secondaryText)
@@ -2760,7 +2780,7 @@ private struct PhoneCategoryList: View {
         .buttonStyle(PhonePressStyle())
         .padding(.vertical, 1)
         .accessibilityLabel(item.name)
-        .accessibilityValue("\(count) 条")
+        .accessibilityValue(item.smart?.isUnsorted == true ? "" : "\(count) 条")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("phoneCategory-" + item.id)
     }
@@ -2887,7 +2907,7 @@ struct PhoneWatchVoiceList: View {
                     }
                     .font(.subheadline)
                 } footer: {
-                    Text("转写成功后，文字存入笔记，录音自动移除。")
+                    Text("明确的待办存为任务，其他内容存为笔记。文字保存后自动移除录音。")
                 }
             }
             if UIApplication.shared.backgroundRefreshStatus != .available {
@@ -3511,7 +3531,8 @@ private struct PhoneNewEntry: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
-            topicID = target.item.flatMap { $0.smart == nil ? $0.id : nil }
+            let destination = target.entryTarget
+            topicID = destination.topicID
             persistedDraft = draftFile.load(Draft.self)
             if let saved = persistedDraft, !store.hasProcessed(saved.id) {
                 entryID = saved.id
@@ -3525,11 +3546,8 @@ private struct PhoneNewEntry: View {
                 return
             }
             guard journal == nil else { return }
-            let filter = target.time ?? target.item?.smart
-            let today = target.calendar.startOfDay(for: Date())
-            if filter == .taskToday { date = today }
-            if filter == .taskNextSeven || filter == .taskTomorrow { date = target.calendar.date(byAdding: .day, value: 1, to: today) }
-            if filter == .taskUndated { automatic = false }
+            date = destination.fallbackDay
+            automatic = destination.inferDate
         }
         .task(id: draft) {
             do { try await Task.sleep(for: .milliseconds(280)) } catch { return }

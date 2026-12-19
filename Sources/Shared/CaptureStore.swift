@@ -490,7 +490,7 @@ final class CaptureStore: ObservableObject {
             taskRecurrenceAnchor: recurrence == nil ? nil : dueDate,
             topicAssignment: topicID.map { .init(category: quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea,
                                                  topicID: $0, changedAt: Date()) },
-            originalTaskInput: match == nil ? nil : content,
+            originalTaskInput: match != nil || (kind == .task && origin == .watchVoice) ? content : nil,
             quickMemoText: quickMemoText, origin: origin
         )
         var next = document
@@ -1420,6 +1420,23 @@ struct FilingTask: Hashable, Identifiable, Sendable {
     }
 }
 
+/// A date proposal is grounded in the original text. Only suggest missing dates,
+/// never override a user's explicit “无日期” or an existing recurring schedule.
+struct FilingDate: Equatable, Sendable {
+    let date: Date
+    let precision: CaptureDeadlinePrecision
+
+    init?(_ record: Capture) {
+        guard record.category == .task, !record.completed, record.archivedTaskStatus == nil,
+              record.dueDate == nil, record.dueDateIsManual != true, record.taskRecurrence == nil else { return nil }
+        let text = [record.text, String((record.taskMarkdown ?? "").prefix(800))].joined(separator: "\n")
+        guard let match = CaptureClassifier.detectedDeadline(in: text, capturedAt: record.createdAt),
+              match.recurrence(in: text) == nil else { return nil }
+        date = match.date
+        precision = match.precision
+    }
+}
+
 struct FilingReceipt {
     let id = UUID()
     let category: CaptureCategory
@@ -1427,14 +1444,19 @@ struct FilingReceipt {
     let conversions: [UUID: Capture]
     let stamps: [UUID: Date]
     let extracted: [Capture]
-    var count: Int { assignments.count + stamps.count + extracted.count }
+    var count: Int { Set(assignments.keys).union(stamps.keys).count + extracted.count }
 }
 
 extension CaptureStore {
     @discardableResult
     func filePreview(_ decisions: [UUID: FilingDecision], category: CaptureCategory,
-                     preview: [UUID: Capture], catalog: CaptureBrowseCatalog, tasks: [FilingTask] = []) -> Bool {
-        guard category == .idea || category == .collection, !decisions.isEmpty || !tasks.isEmpty else { return false }
+                     preview: [UUID: Capture], catalog: CaptureBrowseCatalog, tasks: [FilingTask] = [],
+                     dates: [UUID: FilingDate] = [:]) -> Bool {
+        guard CaptureCategory.filingDestinations.contains(category), !decisions.isEmpty || !tasks.isEmpty || !dates.isEmpty,
+              dates.isEmpty || category == .task else { return false }
+        if category == .task {
+            guard tasks.isEmpty, decisions.values.allSatisfy({ if case .topic = $0 { return true }; return false }) else { return false }
+        }
         let indexes = Dictionary(uniqueKeysWithValues: document.records.indices.map { (document.records[$0].id, $0) })
         func unchanged(_ id: UUID) -> Bool {
             guard let index = indexes[id], let original = preview[id] else { return false }
@@ -1502,6 +1524,18 @@ extension CaptureStore {
                 next.recentDeletions?.append(.init(record: original, deletedAt: stamp, batchID: batch))
             }
         }
+        for (id, proposed) in dates {
+            guard unchanged(id), let index = indexes[id], FilingDate(document.records[index]) == proposed else {
+                errorMessage = "任务或日期已变化。整批未执行，请重新预览。"
+                return false
+            }
+            let original = document.records[index]
+            conversions[id] = original
+            let stamp = timestamp(after: original.updatedAt)
+            next.records[index].applyWorkspaceSchedule(proposed.date, recurrence: nil, precision: proposed.precision)
+            next.records[index].updatedAt = stamp
+            stamps[id] = stamp
+        }
         next.records.removeAll { removed.contains($0.id) }
         next.records.append(contentsOf: extracted)
         guard commit(next) else { return false }
@@ -1531,7 +1565,9 @@ extension CaptureStore {
             if var original = receipt.conversions[id] {
                 guard let index = indexes[id], next.records[index].category == .task,
                       next.records[index].updatedAt == stamp, catalog.topicID(for: next.records[index]) == nil,
-                      catalog.topicID(for: original) == nil else { return conflict() }
+                      receipt.assignments[id] != nil || catalog.topicID(for: original) == nil else { return conflict() }
+                // Keep the newer “unfiled” stamp when undoing both a folder and a date.
+                if receipt.assignments[id] != nil { original.topicAssignment = next.records[index].topicAssignment }
                 original.updatedAt = timestamp(after: stamp)
                 original.attachment = next.records[index].attachment
                 original.feishuMedia = next.records[index].feishuMedia

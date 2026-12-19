@@ -373,7 +373,7 @@ struct InboxView: View {
         var title: String {
             switch change {
             case .conversion: "\(ids.count) 条笔记已转为任务"
-            case .move: "\(ids.count) 条笔记已归入主题"
+            case .move(let undo): undo.destination == nil ? "\(ids.count) 条笔记已移回待分类" : "\(ids.count) 条笔记已归入主题"
             }
         }
     }
@@ -1446,7 +1446,7 @@ struct InboxView: View {
         let currentID = classifications.topicID(for: record)
         let current = topics.first { $0.id == currentID }
         let label = record.category.topicLabel
-        let title = current?.name ?? (record.category == .task ? "移入分类…" : "待整理")
+        let title = current?.name ?? "待分类"
         let action = record.category == .idea ? "归入主题" : "移动到分类"
         func move(to topic: String?) {
             detailSession.leave {
@@ -1456,7 +1456,7 @@ struct InboxView: View {
         }
         return HStack {
             Menu {
-                if currentID != nil { Button("移出" + label) { move(to: nil) } }
+                if currentID != nil { Button("移回待分类") { move(to: nil) } }
                 ForEach(classifications.sections(in: record.category)) { section in
                     let custom = section.items.filter { $0.smart == nil }
                     if !custom.isEmpty {
@@ -1665,6 +1665,10 @@ struct InboxView: View {
                 .accessibilityIdentifier("noteBatchConvert")
             Menu("归入主题") {
                 let topics = classifications.topics(in: .idea)
+                if selection != InboxSmartFilter.ideaUnsorted.rawValue && !topics.isEmpty {
+                    Button("移回待分类") { organizeNotes(moveTo: InboxSmartFilter.ideaUnsorted.rawValue) }
+                    Divider()
+                }
                 if topics.isEmpty { Text("还没有主题") }
                 ForEach(topics) { topic in
                     Button(topic.name) { organizeNotes(moveTo: topic.id) }
@@ -1694,7 +1698,8 @@ struct InboxView: View {
             guard ids.isSubset(of: Set(previous)) else { return }
             let change: NoteBatchUndo.Change
             if let topicID {
-                guard let undo = classifications.moveNotes(ids, to: topicID) else { return }
+                let destination = topicID == InboxSmartFilter.ideaUnsorted.rawValue ? nil : topicID
+                guard let undo = classifications.moveNotes(ids, to: destination) else { return }
                 change = .move(undo)
             } else {
                 guard let undo = store.convertNotesToTasks(ids) else { return }
@@ -1786,10 +1791,11 @@ struct InboxView: View {
 
     private func moveDraggedRecord(_ id: UUID, to topic: String, in category: CaptureCategory) {
         detailSession.leave {
+            let destination = InboxSmartFilter(rawValue: topic)?.isUnsorted == true ? nil : topic
             guard selectedCategory == category,
                   let record = store.records.first(where: { $0.id == id && $0.category == category }),
-                  classifications.topicID(for: record) != topic,
-                  classifications.move(record, to: topic) else { return }
+                  classifications.topicID(for: record) != destination,
+                  classifications.move(record, to: destination) else { return }
             // Keep the source list open so several records can be filed in succession.
             if (selectedID == id || selectedResult == id), !filtered.contains(where: { $0.id == id }) {
                 if selectedResult == id { selectedResult = nil }
@@ -1963,7 +1969,7 @@ struct InboxView: View {
 
     private var insightFilter: InboxSmartFilter? {
         let base = selection.flatMap(InboxSmartFilter.init(rawValue:))
-        if base == .ideaUnsorted || base == .collectionUnsorted { return base }
+        if base?.isUnsorted == true { return base }
         return activeTime ?? base
     }
 
@@ -1974,7 +1980,7 @@ struct InboxView: View {
     private var insightHint: String {
         guard usesListInsight else { return "此刻 AI" }
         switch insightFilter {
-        case .ideaUnsorted, .collectionUnsorted: return "预览整理建议"
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: return "智能分类"
         case .taskToday: return "今日优先级建议"
         case .ideaToday, .ideaYesterday, .memoWeek, .memoMonth,
              .collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth,
@@ -2151,7 +2157,7 @@ struct InboxView: View {
                 Text(listHeading).font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(SuishouTheme.ink)
                     .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("inboxPageHeading")
-                if selectedCategory == .idea {
+                if selectedCategory == .idea, selection != InboxSmartFilter.ideaUnsorted.rawValue || searching || searchAll {
                     Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
                         .font(.system(size: 11)).monospacedDigit().lineLimit(1)
                 }

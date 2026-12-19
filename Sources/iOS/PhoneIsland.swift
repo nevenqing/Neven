@@ -113,7 +113,7 @@ private final class PhoneTransientIsland {
 enum PhoneInsightCue {
     static func label(_ request: ContextInsightRequest) -> String {
         switch request.mode {
-        case .organize: return "智能整理"
+        case .organize: return "智能分类"
         case .priority: return "排优先级"
         case .recap: return request.category == .task ? "回顾进展" : "回顾重点"
         case .knowledge: return request.category == .collection ? "提炼要点" : "梳理关联"
@@ -158,7 +158,7 @@ struct PhoneIslandActivityFeedback: View {
         .onChange(of: watch.lastOutcome) { _, outcome in
             guard let outcome else { return }
             savedRecording = outcome.saved
-            message = outcome.saved ? "手表录音已存入笔记" : "手表录音已保留，转写待重试"
+            message = outcome.saved ? (outcome.isTask ? "手表录音已存入任务" : "手表录音已存入笔记") : "手表录音已保留，转写待重试"
             expiry = UUID()
         }
         .task(id: expiry) {

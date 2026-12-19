@@ -229,7 +229,7 @@ struct PhoneEditorBar: View {
            let item = groups.lazy.flatMap(\.items).first(where: { $0.id == key }) {
             return item.name
         }
-        return category == .task ? "未分类" : "待整理"
+        return "待分类"
     }
 
     var body: some View {
@@ -419,7 +419,7 @@ struct PhoneRecordView: View {
             Button("保留两份") { keepDraftCopy() }
             Button("继续编辑", role: .cancel, action: resumeEditing)
         } message: {
-            Text("原记录已在另一端修改或移除。保留两份会把本机内容和附件另存到「笔记 · 待整理」，原记录保持不变。")
+            Text("原记录已在另一端修改或移除。保留两份会把本机内容和附件另存到「笔记 · 待分类」，原记录保持不变。")
         }
         .alert("移入最近删除？", isPresented: $confirmingDeletion) {
             Button("取消", role: .cancel) {}

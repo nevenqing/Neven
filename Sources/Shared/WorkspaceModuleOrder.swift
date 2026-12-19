@@ -13,7 +13,7 @@ extension InboxSmartFilter {
         case .taskUndated: .undated
         case .taskCompleted: .completed
         case .taskOverdue: .overdue
-        case .ideaUnsorted, .collectionUnsorted: .tray
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: .tray
         case .collectionWeb: .web
         case .collectionImage: .photo
         case .collectionFile: .file

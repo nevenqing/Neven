@@ -7,16 +7,44 @@ struct PhoneVoiceDraft {
     let url: URL
     let id: UUID
     let date: Date
+    let target: Target
+
+    struct Target: Codable, Equatable, Sendable {
+        let category: CaptureCategory
+        let topicID: String?
+        let fallbackDay: Date?
+        let inferDate: Bool
+
+        static let note = Self(category: .idea, topicID: nil, fallbackDay: nil, inferDate: true)
+    }
+
+    private struct Context: Codable {
+        let date: Date
+        let target: Target
+    }
+
+    private var contextURL: URL { url.deletingPathExtension().appendingPathExtension("json") }
+
+    func removeContext() { try? FileManager.default.removeItem(at: contextURL) }
+
+    func discard() throws {
+        try FileManager.default.removeItem(at: url)
+        removeContext()
+    }
 
     static func directory(_ root: URL) -> URL {
         root.appendingPathComponent("PhoneVoiceDrafts", isDirectory: true)
     }
 
-    static func make(in root: URL) throws -> Self {
+    static func make(in root: URL, target: Target = .note) throws -> Self {
         let folder = directory(root)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
         let id = UUID()
-        return Self(url: folder.appendingPathComponent(id.uuidString + ".caf"), id: id, date: Date())
+        let draft = Self(url: folder.appendingPathComponent(id.uuidString + ".caf"), id: id, date: Date(), target: target)
+        if target != .note {
+            try JSONEncoder().encode(Context(date: draft.date, target: target)).write(to: draft.contextURL, options: .atomic)
+        }
+        return draft
     }
 
     @MainActor static func pending(in store: CaptureStore) throws -> [Self] {
@@ -26,26 +54,34 @@ struct PhoneVoiceDraft {
         return files.compactMap { url -> Self? in
             guard ["caf", "m4a"].contains(url.pathExtension), let id = UUID(uuidString: url.deletingPathExtension().lastPathComponent)
             else { return nil }
+            let contextURL = url.deletingPathExtension().appendingPathExtension("json")
             if store.hasProcessed(id) {
                 try? FileManager.default.removeItem(at: url)
+                try? FileManager.default.removeItem(at: contextURL)
                 return nil
             }
+            // Legacy recordings had no destination metadata and were always notes.
+            let context = try? JSONDecoder().decode(Context.self, from: Data(contentsOf: contextURL))
             let date = try? url.resourceValues(forKeys: [.creationDateKey]).creationDate
-            return Self(url: url, id: id, date: date ?? Date())
+            return Self(url: url, id: id, date: context?.date ?? date ?? Date(), target: context?.target ?? .note)
         }.sorted { $0.date < $1.date }
     }
 
     @MainActor func commit(_ text: String, to store: CaptureStore, audio: RecordAttachmentPicker.Selection? = nil) throws -> Capture {
         let content = text.trimmingCharacters(in: .whitespacesAndNewlines)
         let parts = content.split(separator: "\n", maxSplits: 1, omittingEmptySubsequences: false)
-        guard let first = parts.first, let record = store.add(content, id: id, capturedAt: date, kindOverride: .inbox,
-            attachment: audio?.attachment, inferDueDate: false,
-            formattedBody: (String(first), String(parts.dropFirst().first ?? "")), quickMemoText: content, origin: .phoneVoice) else {
+        let category = target.category.unified
+        let kind = category.kind(for: content, hasAttachment: audio != nil)
+        guard !content.isEmpty, let first = parts.first, let record = store.add(content, id: id, capturedAt: date, kindOverride: kind,
+            attachment: audio?.attachment, inferDueDate: category == .task && target.inferDate,
+            fallbackDueDate: target.fallbackDay,
+            formattedBody: (String(first), String(parts.dropFirst().first ?? "")), topicID: target.topicID,
+            quickMemoText: category == .idea ? content : nil, origin: .phoneVoice) else {
             audio?.discard()
             throw CocoaError(.fileWriteUnknown)
         }
         audio?.finish(keeping: record.attachment)
-        try? FileManager.default.removeItem(at: url)
+        try? discard()
         return record
     }
 }
@@ -180,7 +216,10 @@ private final class PhoneRecorder: ObservableObject {
     private var backgroundID = UIBackgroundTaskIdentifier.invalid
     private var work: Task<Void, Never>?
 
-    func open(_ store: CaptureStore) async {
+    private var target: PhoneVoiceDraft.Target = .note
+
+    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target) async {
+        self.target = target
         do {
             let candidates = try PhoneVoiceDraft.pending(in: store)
             let pending = await Task.detached {
@@ -189,7 +228,7 @@ private final class PhoneRecorder: ObservableObject {
             guard !Task.isCancelled else { return }
             if let pending {
                 draft = pending
-                message = "有一段录音还没存入笔记"
+                message = "有一段录音还没存入" + pending.target.category.label
                 phase = .draft
                 return
             }
@@ -259,8 +298,10 @@ private final class PhoneRecorder: ObservableObject {
             let format = input.outputFormat(forBus: 0)
             guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32
             else { throw CocoaError(.fileReadUnknown) }
-            let item = try PhoneVoiceDraft.make(in: store.localDirectory)
-            let writer = try PhoneAudioSink(item.url, format: format)
+            let item = try PhoneVoiceDraft.make(in: store.localDirectory, target: target)
+            let writer: PhoneAudioSink
+            do { writer = try PhoneAudioSink(item.url, format: format) }
+            catch { item.removeContext(); throw error }
             writer.attach(to: input)
             engine = audio
             sink = writer
@@ -420,7 +461,7 @@ private final class PhoneRecorder: ObservableObject {
                     try Task.checkCancellation()
                     record = try draft.commit(text, to: store)
                 }
-                progress.finish("已存入笔记")
+                progress.finish("已存入" + record.category.label)
                 didSave(record)
             } catch {
                 progress.finish("录音已保留，打开重试", failed: true)
@@ -439,13 +480,14 @@ private final class PhoneRecorder: ObservableObject {
 
     func discard() -> Bool {
         guard let draft, phase == .draft else { return false }
-        do { try FileManager.default.removeItem(at: draft.url); return true }
+        do { try draft.discard(); return true }
         catch { message = "删除失败，录音仍在本机"; return false }
     }
 }
 
 struct PhoneVoiceCapture: View {
     let store: CaptureStore
+    let target: PhoneVoiceDraft.Target
     let saved: (Capture) -> Void
     @StateObject private var mic = PhoneRecorder()
     @Environment(\.dismiss) private var dismiss
@@ -458,7 +500,7 @@ struct PhoneVoiceCapture: View {
     var body: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("语音录入").font(.headline)
+                Text("语音录入 · " + (mic.draft?.target ?? target).category.label).font(.headline)
                 Spacer()
                 if !busy {
                     Button { dismiss() } label: {
@@ -501,7 +543,7 @@ struct PhoneVoiceCapture: View {
                 }.buttonStyle(.borderedProminent)
             case .error:
                 Text(mic.message)
-                Button("重试") { Task { await mic.open(store) } }.buttonStyle(.borderedProminent)
+                Button("重试") { Task { await mic.open(store, target: target) } }.buttonStyle(.borderedProminent)
             case .draft:
                 if let draft = mic.draft {
                     Text(draft.date.formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(.secondary)
@@ -524,7 +566,7 @@ struct PhoneVoiceCapture: View {
         .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(330), .large])
         .presentationDragIndicator(.visible)
         .interactiveDismissDisabled(busy)
-        .task { await mic.open(store) }
+        .task { await mic.open(store, target: target) }
         .onDisappear { if mic.phase != .saving { mic.deactivate() } }
         .onChange(of: mic.storedFromIsland?.id) { _, _ in
             if let record = mic.storedFromIsland { complete(record) }

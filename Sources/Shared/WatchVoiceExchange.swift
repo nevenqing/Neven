@@ -20,8 +20,8 @@ struct WatchVoiceRecording: Codable, Identifiable, Sendable {
         self.init(id: id, startedAt: Date(timeIntervalSince1970: timestamp))
     }
 
-    var receipt: [String: Any] {
-        ["kind": "suishou.voice.saved.v1", "id": id.uuidString]
+    func receipt(isTask: Bool) -> [String: Any] {
+        ["kind": "suishou.voice.saved.v1", "id": id.uuidString, "isTask": isTask]
     }
 
     static func savedID(_ info: [String: Any]) -> UUID? {
@@ -113,13 +113,17 @@ struct WatchVoiceQuery: Codable, Sendable {
 struct WatchVoiceFeedback: Codable, Sendable {
     private static let key = "suishou.voice.feedback.v1"
     let saved: [UUID]
+    // Older phones only created notes. Never treat this optional hint as a receipt.
+    let savedTasks: Set<UUID>?
     let pending: [UUID]
     let needsAttention: [UUID]
     let transcribing: UUID?
     let updatedAt: Date
 
-    init(saved: [UUID], pending: [UUID], needsAttention: [UUID], transcribing: UUID?, updatedAt: Date = Date()) {
+    init(saved: [UUID], savedTasks: Set<UUID> = [], pending: [UUID], needsAttention: [UUID],
+         transcribing: UUID?, updatedAt: Date = Date()) {
         self.saved = Array(saved.prefix(256))
+        self.savedTasks = savedTasks.isEmpty ? nil : savedTasks.intersection(self.saved)
         self.pending = Array(pending.prefix(128))
         self.needsAttention = Array(needsAttention.prefix(128))
         self.transcribing = transcribing

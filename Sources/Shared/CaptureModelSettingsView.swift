@@ -100,7 +100,7 @@ struct CaptureModelSettingsView: View {
                 } footer: {
                     Text(classify || extract
                          ? "整理时每条记录最多发送 800 字给 \(current.provider.name)。\(classify ? "推荐分类还会发送分类名。" : "")确认后再应用建议。"
-                         : "待整理的记录只在本机分析。")
+                         : "待分类的记录只在本机分析。")
                         .fixedSize(horizontal: false, vertical: true)
                 }
                 Section {

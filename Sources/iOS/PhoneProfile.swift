@@ -205,6 +205,12 @@ struct PhoneProfileSheet: View {
                         row("手表录音", symbol: "applewatch",
                             value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "无待处理" : "\(watch.pendingItems.count) 条待处理")
                     }.accessibilityIdentifier("phoneWatchVoice")
+                    DisclosureGroup {
+                        Text("在 iPhone「设置 → 辅助功能 → 触控 → 轻点背面」中，两下选「快速收藏」，三下选「快速添加任务」。如果没找到，先在「快捷指令」里分别新建包含这两个动作的指令。")
+                            .font(.subheadline).foregroundStyle(.secondary)
+                    } label: {
+                        row("轻点背面", symbol: "hand.tap", value: "")
+                    }
                 }.listRowBackground(PhonePalette.surface)
             }
             .listStyle(.insetGrouped)

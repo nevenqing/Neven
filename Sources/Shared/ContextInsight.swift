@@ -4,7 +4,7 @@ import FoundationModels
 #endif
 
 enum InsightMode: String, Sendable {
-    case organize = "整理预览", knowledge = "知识梳理", priority = "今日优先级", recap = "阶段回顾"
+    case organize = "智能分类", knowledge = "知识梳理", priority = "今日优先级", recap = "阶段回顾"
 }
 struct InsightEntry: Codable, Sendable, Identifiable {
     let id: Int
@@ -51,7 +51,7 @@ struct ContextInsightRequest: Identifiable, Sendable {
         days = [:]
         let action: InsightMode
         switch filter {
-        case .ideaUnsorted, .collectionUnsorted: action = .organize
+        case .ideaUnsorted, .taskUnsorted, .collectionUnsorted: action = .organize
         case .taskToday: action = .priority
         case .ideaToday, .ideaYesterday, .memoWeek, .memoMonth,
              .collectionToday, .collectionYesterday, .collectionWeek, .collectionMonth,
@@ -135,7 +135,8 @@ struct InsightAnalysis: Sendable {
             }
         }
         let input = InsightInput(mode: request.mode, title: request.title, entries: entries, topics: topics)
-        return .init(input: input, output: LocalInsights.analyze(input), targets: candidates.map { $0.item.id }, records: records)
+        return .init(input: input, output: LocalInsights.analyze(input, classifyingTasks: request.category == .task),
+                     targets: candidates.map { $0.item.id }, records: records)
     }
 }
 

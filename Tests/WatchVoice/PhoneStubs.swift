@@ -7,30 +7,9 @@ enum Fixture {
     static var attempts: [UUID] = []
     static var fallbacks: [UUID] = []
     static var failing = Set<UUID>()
+    static var transcripts: [UUID: String] = [:]
 }
-final class SimulatorStore {
-    var records: [Capture] = []
-    var deleted = Set<UUID>()
-    struct Capture {
-        let id: UUID
-        let quickMemoText: String?
-    }
-    enum Kind { case inbox, thought }
-    func hasProcessed(_ id: UUID) -> Bool { records.contains { $0.id == id } || deleted.contains(id) }
-    enum Origin { case watchVoice }
-    func add(
-        _ text: String, id: UUID, capturedAt: Date, kindOverride: Kind, formattedBody: (String, String),
-        quickMemoText: String, origin: Origin
-    ) -> Capture? {
-        precondition(kindOverride == .thought)
-        guard !hasProcessed(id) else { preconditionFailure() }
-        let c = Capture(id: id, quickMemoText: quickMemoText)
-        records.append(c)
-        return c
-    }
-}
-typealias CaptureStore = SimulatorStore
-class CaptureFolderSync {
+class FixtureSync {
     var requests = 0
     func syncNow() { requests += 1 }
 }

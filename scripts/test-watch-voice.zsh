@@ -41,7 +41,7 @@ s=s[:s.index('    private static func transcribe')] + '''    private static func
       Fixture.attempts.append(id)
       return try await recognize(primaryLimit: 0.1, fallbackLimit: 0.1, primary: {
           if Fixture.failing.contains(id){throw TranscriptionError.empty}
-          return "新速记"
+          return Fixture.transcripts[id] ?? "新速记"
       }, fallback: {
           Fixture.fallbacks.append(id)
           if Fixture.failing.contains(id){return "  "}
@@ -50,6 +50,7 @@ s=s[:s.index('    private static func transcribe')] + '''    private static func
     }
 ''' +policy.replace('private static func recognize(', 'static func recognize(')+s[s.index('    nonisolated func session('):]
 s=s.replace('UserDefaults.standard','Fixture.prefs').replace('URL.cachesDirectory','Fixture.base').replace('ProcessInfo.processInfo.isLowPowerModeEnabled','false')
+s=s.replace('CaptureFolderSync','FixtureSync')
 Path('Inbox.swift').write_text(s)
 Path('Shared.swift').write_text((root/'Shared/WatchVoiceExchange.swift').read_text().replace('URL.applicationSupportDirectory','Fixture.base'))
 PY
@@ -57,5 +58,7 @@ tests="$project/Tests/WatchVoice"
 compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$project/build/ModuleCache" -parse-as-library -j 2)
 "${compiler[@]}" Spool.swift Recorder.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
 ./watch
-"${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift -o phone
+"${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift \
+    "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker}.swift \
+    "$project"/Sources/macOS/IdeaSortPlan.swift -o phone
 ./phone

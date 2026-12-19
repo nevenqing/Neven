@@ -12,11 +12,12 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     @Published private(set) var pendingItems: [WatchVoiceRecording] = []
     @Published private(set) var activeID: UUID?
     var pendingCount: Int { pendingItems.count }
-    @Published private(set) var status = "手表录音会自动存入笔记 · 待整理"
+    @Published private(set) var status = "明确的待办存入任务，其余存入笔记"
     @Published private(set) var isProcessing = false
     struct Outcome: Equatable {
         let id = UUID()
         let saved: Bool
+        let isTask: Bool
     }
     @Published private(set) var lastOutcome: Outcome?
 
@@ -177,7 +178,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                     await process(entry, notify: notify)
                     let saved = store.hasProcessed(entry.id)
                     if !wasSaved && saved { wroteText = true }
-                    if notify && !Task.isCancelled { lastOutcome = Outcome(saved: saved) }
+                    if notify && !Task.isCancelled {
+                        lastOutcome = Outcome(saved: saved, isTask: saved && savedAsTask(entry.id))
+                    }
                     if refreshRequested { break }
                 }
                 target = nil
@@ -188,7 +191,11 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             refreshItems()
             publishFeedback()
             if pendingItems.isEmpty {
-                status = "文字已存入笔记 · 待整理"
+                if attempted.count == 1, let id = attempted.first {
+                    status = savedAsTask(id) ? "已存入任务 · 待分类" : "已存入笔记 · 待分类"
+                } else {
+                    status = "手表录音已处理"
+                }
                 report("saved")
                 BGTaskScheduler.shared.cancel(taskRequestWithIdentifier: Self.processingIdentifier)
             } else {
@@ -224,17 +231,23 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 progress?.beginWork("正在转写手表录音")
                 defer {
                     let saved = store.hasProcessed(id)
-                    progress?.finish(saved ? "已存入笔记" : "转写待重试", failed: !saved)
+                    progress?.finish(saved ? (savedAsTask(id) ? "已存入任务" : "已存入笔记") : "转写待重试", failed: !saved)
                 }
                 #endif
                 let text = try await Self.transcribe(spool.audio(for: id))
                 try Task.checkCancellation()
-                let lines = text.split(separator: "\n", maxSplits: 1)
                 if !store.hasProcessed(id) {
-                    guard let title = lines.first,
-                          store.add(text, id: id, capturedAt: recording.startedAt, kindOverride: .thought,
-                                    formattedBody: (String(title), lines.count == 2 ? String(lines[1]) : ""),
-                                    quickMemoText: text, origin: .watchVoice) != nil else { throw TranscriptionError.save }
+                    let task = CaptureClassifier.watchTaskTitle(in: text, capturedAt: recording.startedAt)
+                    let lines = text.split(separator: "\n", maxSplits: 1)
+                    guard let first = lines.first else { throw TranscriptionError.empty }
+                    let body = task == nil && lines.count == 2 ? String(lines[1]) : ""
+                    // One atomic write with the original transcript and recording ID.
+                    // An offline take's "tomorrow" refers to when it was recorded.
+                    guard store.add(text, id: id, capturedAt: recording.startedAt,
+                                    kindOverride: task == nil ? .thought : .task,
+                                    formattedBody: (task ?? String(first), body),
+                                    quickMemoText: task == nil ? text : nil,
+                                    origin: .watchVoice) != nil else { throw TranscriptionError.save }
                 }
             }
             acknowledge(recording)
@@ -255,6 +268,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         UserDefaults.standard.set(receiptIDs.map(\.uuidString), forKey: receiptsKey)
     }
 
+    private func savedAsTask(_ id: UUID) -> Bool {
+        store.records.first { $0.id == id }?.kind == .task
+    }
+
     // Keep confirmations beyond the lifetime of the phone's audio. The watch
     // can request them again even after both apps restart or either is offline.
     private func acknowledge(_ recording: WatchVoiceRecording) {
@@ -265,11 +282,12 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             saveReceiptIDs()
         }
         guard connection.activationState == .activated else { return }
+        let receipt = recording.receipt(isTask: savedAsTask(recording.id))
         if !connection.outstandingUserInfoTransfers.contains(where: {
             WatchVoiceRecording.savedID($0.userInfo) == recording.id
-        }) { connection.transferUserInfo(recording.receipt) }
+        }) { connection.transferUserInfo(receipt) }
         if connection.isReachable {
-            connection.sendMessage(recording.receipt, replyHandler: nil, errorHandler: nil)
+            connection.sendMessage(receipt, replyHandler: nil, errorHandler: nil)
         }
     }
 
@@ -281,7 +299,15 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         let attention = pending.filter { retries[$0] != nil && $0 != activeID }
         if !force, let old = lastFeedback, old.saved == saved, old.pending == pending,
            old.needsAttention == attention, old.transcribing == activeID { return }
-        let feedback = WatchVoiceFeedback(saved: saved, pending: pending, needsAttention: attention, transcribing: activeID)
+        let tasks: Set<UUID>
+        if let old = lastFeedback, old.saved == saved {
+            tasks = old.savedTasks ?? []
+        } else {
+            let ids = Set(saved)
+            tasks = Set(store.records.lazy.filter { $0.kind == .task && ids.contains($0.id) }.map(\.id))
+        }
+        let feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
+                                          needsAttention: attention, transcribing: activeID)
         let payload = feedback.metadata
         guard !payload.isEmpty else { return }
         do {

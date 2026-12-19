@@ -16,7 +16,7 @@ enum ModelOrganizationTests {
         let photo = store.add("", kindOverride: .thought, attachment: .files([folder.appendingPathComponent("私人图片.jpg")]))!
         var catalog = CaptureBrowseCatalog().unifiedNotes
         catalog.sections["idea", default: []].append(.init(id: "test", name: "主题", items: [.init(id: "plants", name: "园艺")]))
-        let request = ContextInsightRequest(title: "待整理", category: .idea, filter: .ideaUnsorted, records: [note, other, photo])
+        let request = ContextInsightRequest(title: "待分类", category: .idea, filter: .ideaUnsorted, records: [note, other, photo])
         let local = InsightAnalysis.build(request, catalog: catalog, examples: store.records)
         let seen = [note.id: note]
         let reply = try await ModelOrganization.preview(local, classify: true, extract: true) { _, prompt in
@@ -84,5 +84,40 @@ enum ModelOrganizationTests {
         }
         precondition(calls == 2 && preview.count == 13)
         print("PASS collection batches and classification opt-out")
+        catalog.sections["task", default: []].append(.init(id: "task.project", name: "项目", items: [.init(id: "garden", name: "园艺")]))
+        let existing = store.add("提醒我跟进园艺", capturedAt: then, kindOverride: .task,
+                                 formattedBody: ("提醒我跟进园艺", "明天下午三点采购花盆 https://example.com/secret"))!
+        let scheduled = store.add("明天下午五点浇花", capturedAt: then, kindOverride: .task)!
+        let manual = store.add("明天浇花", capturedAt: then, kindOverride: .task, inferDueDate: false)!
+        precondition(FilingDate(scheduled) == nil && FilingDate(manual) == nil)
+        let dates = [existing.id: FilingDate(existing)!]
+        let input = ContextInsightRequest(title: "待分类", category: .task, filter: .taskUnsorted, records: [existing, scheduled])
+        let model = InsightAnalysis.build(input, catalog: catalog, examples: [])
+        precondition(model.input.mode == .organize && model.output.choices.allSatisfy { !$0.actionable && $0.duplicate < 0 })
+        let unchanged = store.records
+        let suggestions = try await ModelOrganization.preview(model, classify: true, extract: true) { system, prompt in
+            precondition(prompt.contains("采购花盆") && !prompt.contains("secret") && system.contains("tasks 必须为空数组"))
+            return #"{"items":[{"id":0,"topic":0,"tasks":[]},{"id":1,"topic":0,"tasks":[]}]}"#
+        }
+        precondition(store.records == unchanged && suggestions.tasks.isEmpty && suggestions.analysis.output.choices.allSatisfy { $0.topic == 0 })
+        let snapshot = [existing.id: existing, scheduled.id: scheduled]
+        let actions = [existing.id: FilingDecision.topic("garden"), scheduled.id: .topic("garden")]
+        precondition(!store.filePreview([existing.id: .task], category: .task, preview: snapshot, catalog: catalog))
+        precondition(!store.filePreview([:], category: .task, preview: snapshot, catalog: catalog, tasks: tasks))
+        precondition(store.filePreview(actions, category: .task, preview: snapshot, catalog: catalog, dates: dates))
+        let receipt = store.filingReceipts[.task]!
+        precondition(receipt.count == 2 && store.records.count == unchanged.count)
+        let moved = store.records.first { $0.id == existing.id }!
+        precondition(moved.dueDate == dates[existing.id]?.date && catalog.topicID(for: moved) == "garden")
+        precondition(store.records.first { $0.id == scheduled.id }?.dueDate == scheduled.dueDate)
+        precondition(store.undoFiling(receipt, catalog: catalog))
+        let undone = store.records.first { $0.id == existing.id }!
+        precondition(undone.dueDate == nil && catalog.topicID(for: undone) == nil && undone.taskMarkdown == existing.taskMarkdown)
+        precondition(!store.filePreview(actions, category: .task, preview: snapshot, catalog: catalog, dates: dates))
+        let words = "今天有个想法。明天给物业打电话。明天给物业打电话。"
+        let mixed = store.add(words, capturedAt: then, kindOverride: .thought, quickMemoText: words, origin: .watchVoice)!
+        let extracted = ModelOrganization.voiceTasks(mixed)
+        precondition(extracted.count == 1 && extracted.first?.phrase == "明天给物业打电话" && mixed.unifiedNoteText == words)
+        print("PASS task filing preview, opt-in dates, stale batch, undo and mixed Watch notes")
     }
 }

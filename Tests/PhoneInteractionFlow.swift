@@ -397,7 +397,7 @@ import XCTest
       let topic = node("phoneEntryTopic")
       // Categories use a menu with a value. With no categories the same
       // destination is exposed as the label of a noninteractive view.
-      let expected = category == "任务" ? "未分类" : "待整理"
+      let expected = "待分类"
       XCTAssertTrue(topic.label == expected || topic.value as? String == expected, topic.debugDescription)
       if category == "任务" {
         // The fixture starts on Today. A Home Screen task must not inherit that date.
@@ -418,7 +418,7 @@ import XCTest
     _ = openEntryFromCenter()
     let topic = node("phoneEntryTopic")
     XCTAssertTrue(topic.waitForExistence(timeout: 5))
-    XCTAssertEqual(topic.value as? String, "未分类")
+    XCTAssertEqual(topic.value as? String, "待分类")
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
     app.typeText("Draft")
     menuAction("阅读清单", "阅读清单", via: .button("phoneEntryTopic"))
@@ -428,8 +428,8 @@ import XCTest
     XCTAssertTrue(topic.waitForExistence(timeout: 5))
     XCTAssertEqual(topic.value as? String, "阅读清单")
     verifyEntryText("Draft")
-    menuAction("未分类", "未分类", via: .button("phoneEntryTopic"))
-    XCTAssertEqual(topic.value as? String, "未分类")
+    menuAction("待分类", "待分类", via: .button("phoneEntryTopic"))
+    XCTAssertEqual(topic.value as? String, "待分类")
     verifyEntryText("Draft")
   }
 

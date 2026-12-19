@@ -77,7 +77,7 @@ struct MacMemoEditor: View {
             if editConflict {
                 HStack {
                     Text("两端的修改无法自动合并。")
-                    Button("另存本机内容到笔记待整理") {
+                    Button("另存本机内容到笔记待分类") {
                         markdownSession.flush { ready in
                             if ready { keepEditCopy() } else { failure = "正文暂未保存，请重试。" }
                         }

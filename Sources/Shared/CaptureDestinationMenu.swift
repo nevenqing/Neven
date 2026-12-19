@@ -7,7 +7,7 @@ struct CaptureDestinationMenu: View {
     @Binding var selection: String?
 
     var body: some View {
-        let fallback = category == .task ? "未分类" : "待整理"
+        let fallback = "待分类"
         let current = topics.first { $0.id == selection }
         let name = current?.name ?? fallback
         let label = HStack(spacing: 4) {

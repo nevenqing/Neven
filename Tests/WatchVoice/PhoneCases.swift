@@ -32,12 +32,13 @@ import Foundation
     }
     static func main() async throws {
         try await verifyEngines()
-        let store = CaptureStore()
+        let file = Fixture.base.appendingPathComponent("captures.json")
+        let store = CaptureStore(fileURL: file)
         let spool = WatchVoiceSpool.local
         let wc = WCSession.default
-        let sync = CaptureFolderSync()
+        let sync = FixtureSync()
         let old = UUID()
-        store.records = [.init(id: old, quickMemoText: "已有速记")]
+        store.add("已有速记", id: old, kindOverride: .thought, quickMemoText: "已有速记")
         defer {
             Fixture.prefs.removePersistentDomain(forName: "test.suishou.voice." + Fixture.base.lastPathComponent)
             try? FileManager.default.removeItem(at: Fixture.base)
@@ -84,7 +85,7 @@ import Foundation
         precondition(second.pendingItems.allSatisfy { second.issueLabel(for: $0.id) == "未识别到文字" })
         let recovered = UUID()
         let missing = UUID()
-        store.records.append(.init(id: recovered, quickMemoText: "旧编号回执"))
+        store.add("旧编号回执", id: recovered, kindOverride: .thought, quickMemoText: "旧编号回执")
         second.session(wc, didReceiveApplicationContext: WatchVoiceQuery(ids: [recovered, missing]).metadata)
         try await complete(second)
         precondition(wc.updates.last!.saved.contains(recovered) && !wc.updates.last!.saved.contains(missing))
@@ -123,5 +124,84 @@ import Foundation
         precondition(restarted.pendingCount == 0 && restarted.lastOutcome?.saved == true && store.hasProcessed(stale.id))
         precondition(Fixture.attempts.count == 17 && spool.pending().isEmpty)
         print("PASS repeated empty clips retained without spurious alerts, recovery by explicit retry")
+
+        let calendar = Calendar(identifier: .gregorian)
+        let recorded = calendar.date(from: DateComponents(year: 2024, month: 12, day: 31, hour: 23, minute: 55))!
+        let expected = calendar.date(from: DateComponents(year: 2025, month: 1, day: 1, hour: 15))!
+        func capture(_ text: String) async throws -> Capture {
+            let entry = WatchVoiceRecording(startedAt: recorded)
+            Fixture.transcripts[entry.id] = text
+            try insert(entry)
+            restarted.resumePending()
+            try await complete(restarted)
+            let fresh = CaptureStore(fileURL: file)
+            let capture = fresh.records.first { $0.id == entry.id }!
+            let task = capture.kind == .task
+            precondition(capture.createdAt == recorded && capture.origin == .watchVoice && capture.topicAssignment == nil)
+            precondition(spool.pending().isEmpty && restarted.lastOutcome?.isTask == task)
+            let receipt = wc.messages.first { WatchVoiceRecording.savedID($0) == entry.id }!
+            precondition((receipt["isTask"] as? Bool) == task && receipt.count == 3)
+            precondition((wc.updates.last?.savedTasks?.contains(entry.id) == true) == task)
+            return capture
+        }
+        let command = "明天下午三点提醒我给物业打电话。"
+        let task = try await capture(command)
+        precondition(task.kind == .task && task.quickMemoText == nil && task.dueDate == expected)
+        precondition(task.taskDisplayTitle == "给物业打电话" && task.originalTaskInput == command)
+        let item = try await capture("记个任务，明天去银行。")
+        precondition(item.taskDisplayTitle == "去银行" && item.dueDate == calendar.startOfDay(for: expected))
+        let undated = try await capture("提醒我买牛奶。")
+        precondition(undated.kind == .task && undated.dueDate == nil && undated.taskDisplayTitle == "买牛奶")
+        precondition(undated.originalTaskInput == "提醒我买牛奶。")
+        let future = try await capture("明早九点去买咖啡。")
+        precondition(future.kind == .task && calendar.component(.hour, from: future.dueDate!) == 9)
+        let alarm = try await capture("半小时后提醒我关火。")
+        precondition(alarm.taskDisplayTitle == "关火" && alarm.dueDate == recorded.addingTimeInterval(1800))
+        let morning = try await capture("明天早上给薄荷浇水。")
+        precondition(morning.kind == .task && morning.deadlinePrecision == .period("早上"))
+        for text in ["我答应周五给他发一份报价。", "下周三之前提交报告。", "任务：明天去银行。",
+                     "我需要预约看牙。", "明天和同事开会。", "提醒我买水果。"] {
+            precondition(CaptureClassifier.watchTaskTitle(in: text, capturedAt: recorded) != nil, text)
+        }
+        let mixed = "今天和客户聊了新产品，对方非常感兴趣，我答应周五给他发一份报价。"
+        let note = try await capture(mixed)
+        precondition(note.kind == .thought && note.quickMemoText == mixed && note.dueDate == nil)
+        for text in ["我觉得明天应该再想想。", "下周是不是可以考虑去一趟上海，看看有没有合作机会。",
+                     "明天去银行吗？", "记个想法，明天早上给大家打电话。", "今天给客户发了报价。",
+                     "今天阳光很好。", "昨天去银行。", "明天下午三点。", "明天开会，后天去图书馆。",
+                     "https://example.org/", "收藏这篇文章", "任务完成得不错。", "今天开会很顺利。",
+                     "明天去不去银行", "明天买些水果，顺便逛街。"] {
+            precondition(CaptureClassifier.watchTaskTitle(in: text, capturedAt: recorded) == nil, text)
+        }
+        print("PASS watch notes and tasks, original text, offline dates, questions, history and mixed content")
+
+        let target = CaptureStore(fileURL: Fixture.base.appendingPathComponent("target.json"))
+        let snapshot = try JSONEncoder().encode(store.folderSyncDocument!)
+        let received = try JSONDecoder().decode(CaptureDocument.self, from: snapshot)
+        for _ in 0..<2 {
+            let success = try target.applyFolderSync(received)
+            precondition(success)
+        }
+        precondition(target.records.filter { $0.id == task.id } == [task])
+        precondition(target.records.filter { $0.id == note.id } == [note])
+        print("PASS repeated sync snapshot keeps task date, transcript, note, source and IDs")
+
+        // Force the actual atomic store write to fail after initialization.
+        let blocked = Fixture.base.appendingPathComponent("blocked.json")
+        let unwritable = CaptureStore(fileURL: blocked)
+        try FileManager.default.createDirectory(at: blocked, withIntermediateDirectories: false)
+        let failed = PhoneWatchVoiceInbox(store: unwritable, sync: sync)
+        let unsafe = WatchVoiceRecording(startedAt: recorded)
+        Fixture.transcripts[unsafe.id] = command
+        let prior = sync.requests
+        try insert(unsafe)
+        failed.resumePending()
+        try await complete(failed)
+        precondition(!unwritable.hasProcessed(unsafe.id) && failed.issueLabel(for: unsafe.id) == "保存失败")
+        precondition(spool.pending().map(\.id) == [unsafe.id] && sync.requests == prior)
+        precondition(!wc.messages.contains { WatchVoiceRecording.savedID($0) == unsafe.id })
+        precondition(!wc.outstandingUserInfoTransfers.contains { WatchVoiceRecording.savedID($0.userInfo) == unsafe.id })
+        precondition(!wc.updates.contains { $0.saved.contains(unsafe.id) })
+        print("PASS failed task write retains recording without sending a receipt")
     }
 }

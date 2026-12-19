@@ -361,6 +361,18 @@ enum InboxSnapshots {
         precondition(!relaunched.inlineController.hasDraft(category: .task, date: nil, topicID: nil))
         relaunched.prepareDraft(category: nil, date: nil)
         precondition(relaunched.draft == "全局窗口独立草稿")
+        precondition(relaunched.categoryOverride == .idea)
+        let globalLiteral = "任务 明天给供应商打电话 https://example.com"
+        relaunched.draft = globalLiteral
+        precondition(!relaunched.isTaskDraft && relaunched.visibleDeadline == nil)
+        let plainNote = relaunched.saveDraft()
+        precondition(plainNote?.category == .idea && plainNote?.quickMemoText == globalLiteral)
+        relaunched.categoryOverride = .task
+        relaunched.draft = "明天给供应商打电话"
+        precondition(relaunched.visibleDeadline != nil && relaunched.saveDraft()?.dueDate != nil)
+        relaunched.categoryOverride = .collection
+        relaunched.draft = "明天读完这篇文章"
+        precondition(relaunched.saveDraft()?.category == .collection)
 
         // Simulate a classification failure after the record itself has committed.
         let topicsURL = root.appendingPathComponent("classifications.json")
@@ -609,6 +621,12 @@ enum InboxSnapshots {
         window.setContentSize(frame.size)
         window.orderBack(nil)
         try await Task.sleep(for: .milliseconds(650))
+        let unfiledFrame = target.areas[filter.rawValue]!.frame
+        precondition(!unfiledFrame.isEmpty)
+        precondition(models.effectiveSelection(in: category, selection: filter.rawValue) == filter.rawValue)
+        precondition(models.counts(for: [record], in: category)[filter.rawValue] == nil)
+        precondition(!models.deleteItem(filter.rawValue, in: category))
+        precondition(!models.rename(filter.rawValue, to: "重命名", in: category))
         let start = CGPoint(x: 405, y: frame.height - 160)
         guard let surface = host.hitTest(host.superview?.convert(start, from: nil) ?? start) as? InboxRecordDragSurface.Surface,
               !target.frame.isEmpty else {
@@ -635,7 +653,8 @@ enum InboxSnapshots {
         try await mouse(.leftMouseDown, start)
         if category == .idea {
             // A collapsed parent should spring open without releasing the row.
-            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: destination.y + 35))
+            let header = unfiledFrame.midY - unfiledFrame.height
+            try await mouse(.leftMouseDragged, CGPoint(x: destination.x, y: frame.height - header))
             for _ in 0..<60 where target.frame.isEmpty { try await Task.sleep(for: .milliseconds(25)) }
             precondition(!target.frame.isEmpty)
         }
@@ -651,6 +670,27 @@ enum InboxSnapshots {
         if category == .idea {
             precondition(models.sections(in: category).first { $0.id == section }?.collapsed == true)
             models.toggleSection(section, in: category)
+        }
+
+        // Select the destination and drag the record back to the built-in row.
+        // The stored assignment must become nil, never the virtual filter ID.
+        try await Task.sleep(for: .milliseconds(300))
+        try await mouse(.leftMouseDown, destination)
+        try await mouse(.leftMouseUp, destination)
+        try await Task.sleep(for: .milliseconds(350))
+        let unfiledPoint = CGPoint(x: unfiledFrame.midX, y: frame.height - unfiledFrame.midY)
+        try await mouse(.leftMouseDown, start)
+        try await mouse(.leftMouseDragged, unfiledPoint)
+        try await mouse(.leftMouseUp, unfiledPoint)
+        for _ in 0..<60 where models.topicID(for: record) != nil { try await Task.sleep(for: .milliseconds(25)) }
+        precondition(InboxClassificationStore(directory: root).includes(record, in: category, selection: filter.rawValue))
+        precondition(models.move(record, to: topic))
+        try await mouse(.leftMouseDown, unfiledPoint)
+        try await mouse(.leftMouseUp, unfiledPoint)
+        try await Task.sleep(for: .milliseconds(300))
+        print("PASS AppKit return to unfiled without storing a synthetic topic", category.rawValue)
+
+        if category == .idea {
             let a = store.add("路线", kindOverride: .thought)!
             let b = store.add("车票", kindOverride: .thought)!
             try await Task.sleep(for: .milliseconds(350))
@@ -667,6 +707,11 @@ enum InboxSnapshots {
             try writeSnapshot(host, name: "filing-batch")
             try await mouse(.leftMouseUp, destination)
             for _ in 0..<60 where models.topicID(for: a) == nil { try await Task.sleep(for: .milliseconds(25)) }
+            precondition(models.topicID(for: a) == topic && models.topicID(for: b) == topic)
+            let batch = models.moveNotes([a.id, b.id], to: nil)!
+            precondition(models.includes(a, in: category, selection: filter.rawValue))
+            precondition(models.includes(b, in: category, selection: filter.rawValue))
+            precondition(models.undoNoteTopicMove(batch, records: store.records))
             precondition(models.topicID(for: a) == topic && models.topicID(for: b) == topic)
             print("PASS AppKit command-select and file multiple notes")
         } else {
@@ -1036,12 +1081,34 @@ enum InboxSnapshots {
         let group = mobile.browseCatalog?.sections["task"]?.first { $0.id == section }
         precondition(group?.items == [.init(id: topic, name: "产品研发")])
 
+        let unfiled = InboxSmartFilter.taskUnsorted.rawValue
+        precondition(mobile.reorderSidebar(unfiled, in: .task, section: section, before: topic))
+        await exchange(mobile)
+        await exchange(reopened)
+        let afterMove = InboxClassificationStore(directory: mac.localDirectory)
+        precondition(afterMove.sections(in: .task).first { $0.id == section }?.items.map(\.id) == [unfiled, topic])
+        precondition(!afterMove.includes(task, in: .task, selection: unfiled))
+        precondition(afterMove.topics(in: .task).map(\.id) == [topic])
+        precondition(!afterMove.deleteItem(unfiled, in: .task))
+        // This is the same path as the iPhone Move sheet.
+        precondition(phone.moveToTopic(task.id, category: .task, topicID: nil, catalog: mobile.browseCatalog))
+        await exchange(mobile)
+        await exchange(reopened)
+        precondition(restored.includes(task, in: .task, selection: unfiled))
+        precondition(phone.moveToTopic(task.id, category: .task, topicID: topic, catalog: mobile.browseCatalog))
+        await exchange(mobile)
+        await exchange(reopened)
+        precondition(restored.topicID(for: task) == topic)
+
         // An offline phone can republish its original snapshot even after Mac deleted both IDs.
         precondition(restored.deleteItem(topic, in: .task) && restored.deleteSection(section, in: .task))
         try offline.write(to: snapshot, options: .atomic)
         await exchange(reopened)
         await exchange(mobile)
         precondition(!restored.hasItem(topic, in: .task) && restored.topicID(for: task) == nil)
+        precondition(restored.includes(task, in: .task, selection: unfiled))
+        precondition(restored.counts(for: [task], in: .task)[unfiled] == nil)
+        precondition(restored.sections(in: .task).flatMap(\.items).filter { $0.id == unfiled }.count == 1)
         precondition(!restored.sections(in: .task).contains { $0.id == section })
         precondition(mobile.browseCatalog?.containsTopic(topic, in: .task) == false)
         precondition(mobile.browseCatalog?.sections["task"]?.contains { $0.id == section } == false)

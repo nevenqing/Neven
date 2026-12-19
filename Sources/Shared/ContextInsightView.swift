@@ -25,7 +25,9 @@ struct ContextInsightView: View {
     @State private var organizationStatus: String?
     @State private var taskSuggestions = [Int: [FilingTask]]()
     @State private var selectedTasks = Set<FilingTask>()
-    private var changeCount: Int { checked.count + selectedTasks.count }
+    @State private var dateSuggestions = [Int: FilingDate]()
+    @State private var selectedDates = Set<Int>()
+    private var changeCount: Int { checked.union(selectedDates).count + selectedTasks.count }
 
     private var receipt: FilingReceipt? {
         guard request.mode == .organize, let category = request.category else { return nil }
@@ -70,7 +72,7 @@ struct ContextInsightView: View {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if let receipt {
                             HStack {
-                                Text("已整理 \(receipt.count) 条").font(.subheadline)
+                                Text("已处理 \(receipt.count) 条").font(.subheadline)
                                 Spacer()
                                 Button { undo(receipt) } label: { NevenActionIcon.undo.label("一键撤销") }
                                     .buttonStyle(.borderless).controlSize(.large)
@@ -82,7 +84,7 @@ struct ContextInsightView: View {
                         } else if analysis.input.entries.isEmpty {
                             VStack(spacing: 12) {
                                 (request.mode == .organize ? NevenActionIcon.tray : .documentSearch).image(34)
-                                Text(request.mode == .organize ? "没有待整理的内容" : "当前范围内没有可分析的记录")
+                                Text(request.mode == .organize ? "这里还没有内容" : "当前范围内没有可分析的记录")
                             }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 60)
                         } else if let organizationJob {
                             HStack(spacing: 10) {
@@ -108,7 +110,7 @@ struct ContextInsightView: View {
                 Divider()
                 HStack {
                     if changeCount > 0 {
-                        Button("清空选择") { checked.removeAll(); selectedTasks.removeAll() }.buttonStyle(.borderless)
+                        Button("清空选择") { checked.removeAll(); selectedTasks.removeAll(); selectedDates.removeAll() }.buttonStyle(.borderless)
                     } else if !defaults(analysis).isEmpty {
                         Button("选中推荐") {
                             checked = defaults(analysis)
@@ -118,7 +120,13 @@ struct ContextInsightView: View {
                         Text("逐条选择处理方式").font(.footnote).foregroundStyle(.secondary)
                     }
                     Spacer()
-                    Button("确认整理 \(changeCount) 条") { confirming = true }
+                    Button("确认应用 \(changeCount) 条") {
+                        if trashCount > 0 || checked.contains(where: { suggestions[$0] == .task }) {
+                            confirming = true
+                        } else {
+                            apply(analysis)
+                        }
+                    }
                         .buttonStyle(.borderedProminent).controlSize(.large).disabled(changeCount == 0)
                 }.padding(16)
                 .alert("确认整理这批记录？", isPresented: $confirming) {
@@ -199,14 +207,30 @@ struct ContextInsightView: View {
         progress.beginWork(label)
         defer { progress.cancel() }
         #endif
-        let local = await Task.detached(priority: .userInitiated) {
-            InsightAnalysis.build(input, catalog: catalog, examples: examples)
+        let (local, voiceTasks, dates) = await Task.detached(priority: .userInitiated) {
+            let result = InsightAnalysis.build(input, catalog: catalog, examples: examples)
+            var phrases = [Int: [FilingTask]]()
+            var dates = [Int: FilingDate]()
+            if input.mode == .organize {
+                for choice in result.output.choices where choice.duplicate < 0 {
+                    guard let record = result.records[choice.entry] else { continue }
+                    if let proposed = FilingDate(record) { dates[choice.entry] = proposed }
+                    let tasks = ModelOrganization.voiceTasks(record)
+                    if !tasks.isEmpty { phrases[choice.entry] = tasks }
+                }
+            }
+            return (result, phrases, dates)
         }.value
         guard !Task.isCancelled else { return }
         let result = await organize(local, using: connection)
         guard !Task.isCancelled, !finished else { return }
+        dateSuggestions = dates
+        for (index, tasks) in voiceTasks where taskSuggestions[index] == nil {
+            let fresh = tasks.filter { !store.hasProcessed($0.nextID(deleted: store.wasDeleted)) }
+            if !fresh.isEmpty { taskSuggestions[index] = fresh }
+        }
         for choice in result.output.choices where choice.duplicate < 0 {
-            if choice.actionable {
+            if choice.actionable, request.category != .task, taskSuggestions[choice.entry] == nil {
                 suggestions[choice.entry] = .task
             } else if result.targets.indices.contains(choice.topic) {
                 suggestions[choice.entry] = .topic(result.targets[choice.topic])
@@ -237,7 +261,7 @@ struct ContextInsightView: View {
         if !Task.isCancelled && !result.input.entries.isEmpty { eyeCompletion = request.id.uuidString }
         #if NEVEN_PHONE
         if !Task.isCancelled {
-            let count = suggestions.count + taskSuggestions.values.reduce(0) { $0 + $1.count }
+            let count = suggestions.count + dates.count + taskSuggestions.values.reduce(0) { $0 + $1.count }
             progress.finish(request.mode == .organize ? "有 \(count) 条建议待查看" : "分析已就绪")
         }
         #endif
@@ -248,7 +272,7 @@ struct ContextInsightView: View {
               let config = connection, config == CaptureModelPreferences.config else { return local }
         let classify = CaptureModelPreferences.classify
         let extract = CaptureModelPreferences.extract
-        guard classify || extract else { return local }
+        guard (classify && !local.input.topics.isEmpty) || (extract && request.category != .task) else { return local }
         let name = config.provider.name
         organizationStatus = "\(name) 正在整理…"
         let job = Task {
@@ -270,7 +294,7 @@ struct ContextInsightView: View {
                 let fresh = tasks.filter { !store.hasProcessed($0.nextID(deleted: store.wasDeleted)) }
                 if !fresh.isEmpty { taskSuggestions[id] = fresh }
             }
-            organizationStatus = "\(name) 已分析 \(result.count) 条 · 本机已核对重复项"
+            organizationStatus = "\(name) 已分析 \(result.count) 条"
             return result.analysis
         } catch {
             organizationStatus = nil
@@ -335,7 +359,7 @@ struct ContextInsightView: View {
 
     private func groupKey(_ choice: InsightChoice) -> Int {
         if choice.duplicate >= 0 { return -3 }
-        if choice.actionable || (choice.topic < 0 && taskSuggestions[choice.entry] != nil) { return -2 }
+        if (choice.actionable && taskSuggestions[choice.entry] == nil) || (choice.topic < 0 && taskSuggestions[choice.entry] != nil) { return -2 }
         return choice.topic
     }
 
@@ -344,14 +368,14 @@ struct ContextInsightView: View {
         let keys = result.input.topics.map(\.id) + [-2, -3, -1]
         Text(organizationStatus ?? "本机分析了 \(result.input.entries.count) 条")
             .font(.subheadline).foregroundStyle(.secondary)
-        Text(taskSuggestions.isEmpty ? "只预选匹配明确的分类，未选内容留在待整理。" : "勾选待办会另建任务，保留原文。时间按原记录日期识别。")
+        Text(taskSuggestions.isEmpty ? "仅预选匹配明确的分类。未勾选的内容保持原样。" : "勾选待办会另建任务，保留原文。时间按原记录日期识别。")
             .font(.footnote).foregroundStyle(.secondary)
         if result.targets.isEmpty {
             Text("尚无可用分类，可在侧栏添加。").font(.footnote).foregroundStyle(.secondary)
         }
         ForEach(keys, id: \.self) { key in
             if let choices = groups[key] {
-                let label = key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "待判断" : result.input.topics[key].name
+                let label = key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "暂无匹配" : result.input.topics[key].name
                 HStack {
                     Text(label).font(.headline)
                     Spacer()
@@ -390,25 +414,28 @@ struct ContextInsightView: View {
                         .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                 }.buttonStyle(.plain)
                     .accessibilityHint(duplicate == nil ? "查看原文" : "对照两条记录")
-                Text(duplicate == nil ? (choice.actionable ? "包含行动提示，转任务需勾选" : choice.reason)
+                Text(duplicate == nil ? (choice.actionable && taskSuggestions[index] == nil ? "包含行动提示，转任务需勾选" : choice.reason)
                     : (exact ? "文字相同，点标题对照保留项" : "摘要相似，全文或附件不同，仅供对照"))
                     .font(.caption).foregroundStyle(.secondary).lineLimit(3)
                 Menu {
                     Button("暂不处理") {
                         suggestions[index] = nil
                         checked.remove(index)
+                        selectedDates.remove(index)
                         selectedTasks.subtract(taskSuggestions[index] ?? [])
                     }
                     ForEach(result.input.topics) { topic in
                         Button(topic.name) { suggestions[index] = .topic(result.targets[topic.id]); checked.insert(index) }
                     }
-                    Divider()
-                    Button("转为任务") {
-                        selectedTasks.subtract(taskSuggestions[index] ?? [])
-                        suggestions[index] = .task
-                        checked.insert(index)
+                    if request.category != .task {
+                        Divider()
+                        Button("转为任务") {
+                            selectedTasks.subtract(taskSuggestions[index] ?? [])
+                            suggestions[index] = .task
+                            checked.insert(index)
+                        }
                     }
-                    if exact, let duplicate {
+                    if request.category != .task, exact, let duplicate {
                         Button("将此条移至最近删除", role: .destructive) {
                             suggestions[index] = .trash(keeping: duplicate.id)
                             checked.insert(index)
@@ -420,6 +447,15 @@ struct ContextInsightView: View {
                         NevenActionIcon.down.image(14)
                     }.font(.subheadline).frame(minHeight: 30)
                 }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
+                if let proposal = dateSuggestions[index] {
+                    Button {
+                        if !selectedDates.insert(index).inserted { selectedDates.remove(index) }
+                    } label: {
+                        Label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date),
+                              systemImage: selectedDates.contains(index) ? "checkmark.square.fill" : "square")
+                            .font(.subheadline).frame(minHeight: 34)
+                    }.buttonStyle(.borderless)
+                }
                 if let tasks = taskSuggestions[index], picked != .task {
                     Divider()
                     Text("提取待办 · 保留原文").font(.caption).foregroundStyle(.secondary)
@@ -489,7 +525,13 @@ struct ContextInsightView: View {
                 }
             }
         }
-        guard store.filePreview(actions, category: category, preview: snapshot, catalog: catalog, tasks: Array(selectedTasks)) else {
+        var dates = [UUID: FilingDate]()
+        for index in selectedDates {
+            guard let record = result.records[index], let proposed = dateSuggestions[index] else { return }
+            dates[record.id] = proposed
+        }
+        guard store.filePreview(actions, category: category, preview: snapshot, catalog: catalog,
+                                tasks: Array(selectedTasks), dates: dates) else {
             error = store.errorMessage ?? "保存失败，未执行本次整理。"
             store.clearError()
             return
@@ -497,7 +539,7 @@ struct ContextInsightView: View {
         finished = true
         error = sync.publishFiling() ? nil : "已在本机保存，分类索引将在同步时重试。"
         if error == nil { eyeCompletion = UUID().uuidString }
-        message = "退出应用前，可在「待整理」的「智能整理」中撤销最近一批。"
+        message = "退出应用前，可在「待分类」的「智能分类」中撤销最近一批。"
     }
 
     private func undo(_ receipt: FilingReceipt) {
@@ -508,7 +550,7 @@ struct ContextInsightView: View {
             return
         }
         error = sync.publishFiling() ? nil : "已在本机撤销，分类索引将在同步时重试。"
-        message = "已撤销，原记录已恢复到待整理。"
+        message = "已撤销，原记录已恢复。"
         finished = true
     }
 }

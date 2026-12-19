@@ -27,7 +27,7 @@ struct DeletedInboxClassification: Codable, Equatable, Identifiable {
 
 struct NoteTopicMoveUndo {
     fileprivate let originalTopics: [UUID: String?]
-    fileprivate let destination: String
+    let destination: String?
 
     var ids: Set<UUID> { Set(originalTopics.keys) }
 }
@@ -76,12 +76,7 @@ final class InboxClassificationStore: ObservableObject {
             var doc = Self()
             doc.updatedSidebarLabels = true
             for category in CaptureCategory.filingDestinations {
-                let rows = InboxSmartFilter.allCases.filter { $0.category == category }
-                    .map { InboxClassificationItem(id: $0.rawValue, name: $0.title) }
-                doc.sections[category.rawValue] = InboxClassificationSection.standard([
-                    .init(id: category.rawValue + ".overview", name: "速览", items: rows),
-                    .init(id: category.rawValue + ".topics", name: category == .idea ? "我的主题" : "我的分类", items: [])
-                ], category)
+                doc.sections[category.rawValue] = InboxClassificationSection.standard([], category)
             }
             return doc
         }
@@ -427,7 +422,7 @@ final class InboxClassificationStore: ObservableObject {
     }
 
     func counts(for records: [Capture], in category: CaptureCategory, now: Date = Date(), calendar: Calendar = .current) -> [String: Int] {
-        let filters = InboxSmartFilter.allCases.filter { $0.category == category && hasItem($0.rawValue, in: category) }
+        let filters = InboxSmartFilter.allCases.filter { $0.category == category && !$0.isUnsorted && hasItem($0.rawValue, in: category) }
         let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         var counts: [String: Int] = [:]
         for record in records where record.category == category {
@@ -473,7 +468,7 @@ final class InboxClassificationStore: ObservableObject {
         guard record.category == category else { return false }
         if id == Self.allRecordsID { return true }
         if let smart {
-            let hasTopic = (smart == .ideaUnsorted || smart == .collectionUnsorted) && topicID(for: record) != nil
+            let hasTopic = smart.isUnsorted && topicID(for: record) != nil
             return smart.category == category && smart.matches(record, hasTopic: hasTopic, dates: dates)
         }
         return topicID(for: record) == id
@@ -496,11 +491,11 @@ final class InboxClassificationStore: ObservableObject {
         }
     }
 
-    func moveNotes(_ ids: Set<UUID>, to topicID: String) -> NoteTopicMoveUndo? {
+    func moveNotes(_ ids: Set<UUID>, to topicID: String?) -> NoteTopicMoveUndo? {
         let key = CaptureCategory.idea.rawValue
         var originals: [UUID: String?] = [:]
         let saved = change { doc in
-            guard isTopic(topicID, in: .idea, document: doc) else { return false }
+            if let topicID, !isTopic(topicID, in: .idea, document: doc) { return false }
             var memberships = doc.memberships[key] ?? [:]
             for id in ids {
                 let prior = memberships[id.uuidString]
@@ -741,7 +736,7 @@ final class InboxClassificationStore: ObservableObject {
             }
             sections.remove(at: source)
             if !items.isEmpty && target == nil {
-                sections.insert(.ungrouped(in: category, items: items), at: 0)
+                sections.insert(.ungrouped(in: category, items: items), at: source)
             }
             doc.sections[key] = sections
             return deletion
@@ -875,12 +870,11 @@ final class InboxClassificationStore: ObservableObject {
     }
 
     func recordMenu(for record: Capture) -> RecordMenuAction {
-        let label = record.category.topicLabel
         let groups = sections(in: record.category)
         let current = topicID(for: record)
         var actions: [RecordMenuAction] = []
         if current != nil {
-            actions.append(RecordMenuAction("移出" + label, symbol: "folder.badge.minus") { self.move(record, to: nil) })
+            actions.append(RecordMenuAction("移回待分类", symbol: "tray") { self.move(record, to: nil) })
         }
         for section in groups {
             let items = section.items.filter { $0.smart == nil }
@@ -890,14 +884,14 @@ final class InboxClassificationStore: ObservableObject {
                 }))
             }
         }
-        actions.append(RecordMenuAction("新建" + label + "…", symbol: "folder.badge.plus") {
+        actions.append(RecordMenuAction("新建" + record.category.topicLabel + "…", symbol: "folder.badge.plus") {
             self.promptForTopic(for: record)
         })
         return RecordMenuAction(record.category == .idea ? "归入主题" : "移至分类", children: actions)
     }
 
     func promptForTopic(for record: Capture) {
-        let groups = sections(in: record.category)
+        let groups = sections(in: record.category).filter { !$0.reserved }
         let label = record.category.topicLabel
         let alert = NSAlert()
         alert.messageText = "新建" + label

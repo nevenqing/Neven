@@ -211,6 +211,25 @@ struct CaptureEntryFlow {
         precondition(final.records.first(where: {$0.id == item.id})?.quickMemoText == text)
         precondition(changes >= 6)
         print("PASS draft recovery, empty transcript protection, commit & cleanup, sync signal")
+        for category in CaptureCategory.filingDestinations {
+            let target = PhoneVoiceDraft.Target(category: category, topicID: "project", fallbackDay: nil, inferDate: true)
+            let new = try PhoneVoiceDraft.make(in: final.localDirectory, target: target)
+            try Data("audio".utf8).write(to: new.url)
+            let recovered = try PhoneVoiceDraft.pending(in: final).first!
+            precondition(recovered.id == new.id && recovered.target == target && recovered.date == new.date)
+            let command = "明天下午三点给物业打电话"
+            let saved = try recovered.commit(command, to: final)
+            precondition(saved.category == category && saved.topicAssignment?.topicID == "project")
+            precondition((saved.dueDate != nil) == (category == .task))
+            precondition((saved.quickMemoText != nil) == (category == .idea))
+            precondition(!fm.fileExists(atPath: new.url.deletingPathExtension().appendingPathExtension("json").path))
+        }
+        let noDate = PhoneVoiceDraft.Target(category: .task, topicID: nil, fallbackDay: nil, inferDate: false)
+        let undated = try PhoneVoiceDraft.make(in: final.localDirectory, target: noDate)
+        try Data("audio".utf8).write(to: undated.url)
+        let explicit = try undated.commit("明天跟进", to: final)
+        precondition(explicit.category == .task && explicit.dueDate == nil && explicit.dueDateIsManual == true)
+        print("PASS phone voice respects type, folder and date options across interruptions")
         let badFile = temp.appendingPathComponent("broken.json")
         try Data("invalid".utf8).write(to: badFile)
         let readOnly = CaptureStore(fileURL: badFile)
