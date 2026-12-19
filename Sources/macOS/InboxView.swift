@@ -2793,6 +2793,17 @@ struct InboxView: View {
                     VStack(alignment: .leading, spacing: 4) {
                         rowHeadline(record, title: title)
                             .alignmentGuide(.recordTitle) { $0[VerticalAlignment.center] }
+                        if record.kind == .task && (record.taskPriorityLabel != nil || record.taskTags?.isEmpty == false) {
+                            HStack(spacing: 8) {
+                                if let priority = record.taskPriorityLabel {
+                                    Label(priority, systemImage: "flag.fill")
+                                        .foregroundStyle(record.taskPriority == 3 ? Color.red : SuishouTheme.accent)
+                                }
+                                if let tags = record.taskTags {
+                                    Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(metadataColor)
+                                }
+                            }.font(.system(size: 11)).lineLimit(1)
+                        }
                         if let summary {
                             let text = searching ? Text(InboxSearchMatch.highlight(summary, terms: searchTerms)) : Text(summary)
                             text.font(searching ? .caption : .system(size: 12))

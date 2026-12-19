@@ -25,7 +25,12 @@ struct PhoneVoiceDraft {
 
     private var contextURL: URL { url.deletingPathExtension().appendingPathExtension("json") }
 
-    func removeContext() { try? FileManager.default.removeItem(at: contextURL) }
+    var reviewURL: URL { url.deletingPathExtension().appendingPathExtension("review") }
+
+    func removeContext() {
+        try? FileManager.default.removeItem(at: contextURL)
+        try? FileManager.default.removeItem(at: reviewURL)
+    }
 
     func discard() throws {
         try FileManager.default.removeItem(at: url)
@@ -58,6 +63,7 @@ struct PhoneVoiceDraft {
             if store.hasProcessed(id) {
                 try? FileManager.default.removeItem(at: url)
                 try? FileManager.default.removeItem(at: contextURL)
+                try? FileManager.default.removeItem(at: url.deletingPathExtension().appendingPathExtension("review"))
                 return nil
             }
             // Legacy recordings had no destination metadata and were always notes.
@@ -199,11 +205,13 @@ private final class PhoneAudioSink: @unchecked Sendable {
 }
 
 @MainActor
-private final class PhoneRecorder: ObservableObject {
-    enum Phase: Equatable { case preparing, recording, paused, saving, draft, blocked, error }
+final class PhoneRecorder: ObservableObject {
+    enum Phase: Equatable { case preparing, recording, paused, saving, review, draft, blocked, error }
     @Published private(set) var phase: Phase = .preparing
     @Published private(set) var message = ""
     @Published private(set) var draft: PhoneVoiceDraft?
+    @Published private(set) var review: VoiceTaskPlan?
+    @Published private(set) var canFinishHold = false
     @Published var seconds = 0
     @Published var levels = Array(repeating: CGFloat(0), count: 31)
     @Published private(set) var storedFromIsland: Capture?
@@ -221,13 +229,22 @@ private final class PhoneRecorder: ObservableObject {
     func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target) async {
         self.target = target
         do {
-            let candidates = try PhoneVoiceDraft.pending(in: store)
+            // An unfinished task review belongs to task capture. It must
+            // not intercept the next note, bookmark or shortcut recording.
+            let candidates = try PhoneVoiceDraft.pending(in: store).filter {
+                $0.target.category == target.category || !FileManager.default.fileExists(atPath: $0.reviewURL.path)
+            }
             let pending = await Task.detached {
                 PhoneAudioSink.firstRecoverable(candidates)
             }.value
             guard !Task.isCancelled else { return }
             if let pending {
                 draft = pending
+                if pending.target.category == .task, let plan = VoiceTaskPlan.load(pending) {
+                    review = plan
+                    phase = .review
+                    return
+                }
                 message = "有一段录音还没存入" + pending.target.category.label
                 phase = .draft
                 return
@@ -243,6 +260,8 @@ private final class PhoneRecorder: ObservableObject {
     func start(_ store: CaptureStore) async {
         guard engine == nil, work == nil else { return }
         phase = .preparing
+        review = nil
+        canFinishHold = false
         draft = nil
         guard await AVAudioApplication.requestRecordPermission() else { phase = .blocked; return }
         // The first permission dialog can dismiss just before UIKit becomes active.
@@ -321,6 +340,7 @@ private final class PhoneRecorder: ObservableObject {
                     guard let self, self.sink === writer else { return }
                     guard phase == .recording else { stalled = 0; continue }
                     let sample = writer.read()
+                    if !canFinishHold, sample.hasSignal, sample.seconds >= 0.5 { canFinishHold = true }
                     stalled = sample.seconds > last ? 0 : stalled + 1
                     last = sample.seconds
                     seconds = Int(last)
@@ -357,6 +377,11 @@ private final class PhoneRecorder: ObservableObject {
         }
     }
 
+    func finishHeldRecording(_ store: CaptureStore) {
+        guard inSession else { return }
+        save(store) { [weak self] record in self?.storedFromIsland = record }
+    }
+
     private func beginActivity(_ store: CaptureStore) {
         let session = PhoneLiveSession(.voice)
         activity = session
@@ -378,6 +403,7 @@ private final class PhoneRecorder: ObservableObject {
     func togglePause() {
         guard let engine, let sink, let activity, inSession else { return }
         if phase == .recording {
+            canFinishHold = false
             engine.pause()
             seconds = Int(sink.read().seconds)
             phase = .paused
@@ -416,6 +442,7 @@ private final class PhoneRecorder: ObservableObject {
     }
 
     func deactivate() {
+        canFinishHold = false
         activity?.cancel()
         activity = nil
         monitor?.cancel()
@@ -459,6 +486,19 @@ private final class PhoneRecorder: ObservableObject {
                     }
                     let text = try await PhoneWatchVoiceInbox.transcribePhoneRecording(draft.url)
                     try Task.checkCancellation()
+                    if draft.target.category == .task {
+                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
+                            throw CocoaError(.fileReadCorruptFile)
+                        }
+                        let ai = UserDefaults.standard.object(forKey: VoiceTaskModel.modeKey) as? Bool ?? true
+                        let plan = VoiceTaskPlan(recordingID: draft.id, text: text, ai: ai)
+                        // Background stops must never publish unconfirmed tasks.
+                        try plan.persist(draft)
+                        review = plan
+                        phase = .review
+                        progress.finish("已转写，打开应用确认任务")
+                        return
+                    }
                     record = try draft.commit(text, to: store)
                 }
                 progress.finish("已存入" + record.category.label)
@@ -479,7 +519,7 @@ private final class PhoneRecorder: ObservableObject {
     }
 
     func discard() -> Bool {
-        guard let draft, phase == .draft else { return false }
+        guard let draft, phase == .draft || phase == .review else { return false }
         do { try draft.discard(); return true }
         catch { message = "删除失败，录音仍在本机"; return false }
     }
@@ -488,8 +528,24 @@ private final class PhoneRecorder: ObservableObject {
 struct PhoneVoiceCapture: View {
     let store: CaptureStore
     let target: PhoneVoiceDraft.Target
-    let saved: (Capture) -> Void
-    @StateObject private var mic = PhoneRecorder()
+    @ObservedObject var sync: CaptureFolderSync
+    private let alreadyStarted: Bool
+    private let stopOnAppear: Bool
+    private let saved: (Capture, Int) -> Void
+    @StateObject private var mic: PhoneRecorder
+    @AppStorage(VoiceTaskModel.modeKey) private var ai = true
+    @State private var opened = false
+
+    @MainActor init(store: CaptureStore, target: PhoneVoiceDraft.Target, sync: CaptureFolderSync,
+                    recorder: PhoneRecorder?, stopOnAppear: Bool, saved: @escaping (Capture, Int) -> Void) {
+        self.store = store
+        self.target = target
+        self.sync = sync
+        self.alreadyStarted = recorder != nil
+        self.stopOnAppear = stopOnAppear
+        self.saved = saved
+        _mic = StateObject(wrappedValue: recorder ?? PhoneRecorder())
+    }
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @State private var confirmDelete = false
@@ -498,10 +554,51 @@ struct PhoneVoiceCapture: View {
     private var busy: Bool { [.preparing, .recording, .paused, .saving].contains(mic.phase) }
 
     var body: some View {
+        Group {
+            if let plan = mic.review, let draft = mic.draft, mic.phase == .review {
+                VoiceTaskReview(store: store, draft: draft, plan: plan, sync: sync, saved: saved,
+                                recordAgain: { Task { await mic.start(store) } })
+                    .id(draft.id)
+            } else {
+                recording
+            }
+        }
+        .presentationDetents(mic.phase == .review || typeSize.isAccessibilitySize ? [.large] : [.height(340), .large])
+        .presentationDragIndicator(.visible)
+        .interactiveDismissDisabled(busy)
+        .task {
+            guard !opened else { return }
+            opened = true
+            if !alreadyStarted { await mic.open(store, target: target) }
+            else if stopOnAppear { mic.finishHeldRecording(store) }
+        }
+        .onDisappear { if mic.phase != .saving { mic.deactivate() } }
+        .onChange(of: mic.storedFromIsland?.id) { _, _ in
+            if let record = mic.storedFromIsland { complete(record) }
+        }
+        .onChange(of: scene) { _, new in
+            if new == .background, mic.inSession, !mic.canContinueInBackground { save() }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
+            if mic.inSession { save() }
+        }
+        .confirmationDialog("删除这段尚未保存的录音？", isPresented: $confirmDelete, titleVisibility: .visible) {
+            Button("删除录音", role: .destructive) { if mic.discard() { dismiss() } }
+        }
+    }
+
+    private var recording: some View {
         VStack(spacing: 12) {
             HStack {
-                Text("语音录入 · " + (mic.draft?.target ?? target).category.label).font(.headline)
-                Spacer()
+                if (mic.draft?.target ?? target).category == .task && mic.inSession {
+                    VoiceAIModeButton(enabled: $ai)
+                    Spacer()
+                    Text("语音任务").font(.headline)
+                } else {
+                    Text("语音录入 · " + (mic.draft?.target ?? target).category.label).font(.headline)
+                    Spacer()
+                }
                 if !busy {
                     Button { dismiss() } label: {
                         NevenActionIcon.close.image().foregroundStyle(.secondary)
@@ -511,6 +608,8 @@ struct PhoneVoiceCapture: View {
             }.frame(height: 44)
             Spacer(minLength: 0)
             switch mic.phase {
+            case .review:
+                EmptyView()
             case .preparing:
                 ProgressView("正在准备麦克风…")
             case .recording, .paused:
@@ -534,7 +633,7 @@ struct PhoneVoiceCapture: View {
                     mic.canContinueInBackground ? "切到后台继续录音，停止后自动转写" : "离开时自动停止并转写") : mic.message)
                     .font(.footnote).foregroundStyle(.secondary)
             case .saving:
-                ProgressView("正在处理语音…")
+                ProgressView("正在转写录音…")
             case .blocked:
                 Text("需要允许访问麦克风才能录音").font(.callout)
                 Button("打开设置") {
@@ -563,31 +662,13 @@ struct PhoneVoiceCapture: View {
             Spacer(minLength: 0)
         }
         .padding(.horizontal, 24).padding(.vertical, 16)
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(330), .large])
-        .presentationDragIndicator(.visible)
-        .interactiveDismissDisabled(busy)
-        .task { await mic.open(store, target: target) }
-        .onDisappear { if mic.phase != .saving { mic.deactivate() } }
-        .onChange(of: mic.storedFromIsland?.id) { _, _ in
-            if let record = mic.storedFromIsland { complete(record) }
-        }
-        .onChange(of: scene) { _, new in
-            if new == .background, mic.inSession, !mic.canContinueInBackground { save() }
-        }
-        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
-            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
-            if mic.inSession { save() }
-        }
-        .confirmationDialog("删除这段尚未保存的录音？", isPresented: $confirmDelete, titleVisibility: .visible) {
-            Button("删除录音", role: .destructive) { if mic.discard() { dismiss() } }
-        }
     }
 
     private func save() { mic.save(store, didSave: complete) }
-    private func complete(_ record: Capture) { dismiss(); saved(record) }
+    private func complete(_ record: Capture) { dismiss(); saved(record, 1) }
 }
 
-private struct PhoneVoiceLevel: View {
+struct PhoneVoiceLevel: View {
     let levels: [CGFloat]
     var body: some View {
         HStack(spacing: 3) {

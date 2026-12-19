@@ -78,6 +78,9 @@
 		B0000000000000000000000A /* SharedCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000000 /* SharedCapture.swift */; };
 		B0000000000000000000000B /* PhoneShareReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* PhoneShareReceiver.swift */; };
 		B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* PhoneVoiceCapture.swift */; };
+		AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */; };
+		AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */; };
+		AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */; };
 		E10000000000000000000003 /* PhoneContextFlow.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000003 /* PhoneContextFlow.swift */; };
 		E10000000000000000000002 /* Models.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000002 /* Models.swift */; };
 		E10000000000000000000001 /* Statistics.swift in Sources */ = {isa = PBXBuildFile; fileRef = E20000000000000000000001 /* Statistics.swift */; };
@@ -162,6 +165,9 @@
 		B00000000000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/Share/ShareViewController.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000002 /* PhoneShareReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneShareReceiver.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000003 /* PhoneVoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneVoiceCapture.swift"; sourceTree = SOURCE_ROOT; };
+		AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskPlanner.swift"; sourceTree = SOURCE_ROOT; };
+		AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskAnalysis.swift"; sourceTree = SOURCE_ROOT; };
+		AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskReview.swift"; sourceTree = SOURCE_ROOT; };
 		E20000000000000000000003 /* PhoneContextFlow.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneContextFlow.swift"; sourceTree = SOURCE_ROOT; };
 		E20000000000000000000002 /* Models.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/ContextFlow/Models.swift"; sourceTree = SOURCE_ROOT; };
 		E20000000000000000000001 /* Statistics.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/ContextFlow/Statistics.swift"; sourceTree = SOURCE_ROOT; };
@@ -403,6 +409,9 @@
 				B00000000000000000000001 /* ShareViewController.swift */,
 				B00000000000000000000002 /* PhoneShareReceiver.swift */,
 				B00000000000000000000003 /* PhoneVoiceCapture.swift */,
+				AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */,
+				AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */,
+				AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */,
 				E20000000000000000000003 /* PhoneContextFlow.swift */,
 				E20000000000000000000002 /* Models.swift */,
 				E20000000000000000000001 /* Statistics.swift */,
@@ -572,6 +581,9 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */,
+				AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */,
+				AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */,
+				AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */,
 				E10000000000000000000003 /* PhoneContextFlow.swift in Sources */,
 				E10000000000000000000002 /* Models.swift in Sources */,
 				E10000000000000000000001 /* Statistics.swift in Sources */,

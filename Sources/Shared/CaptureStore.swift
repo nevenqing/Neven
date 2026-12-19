@@ -135,6 +135,19 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
     var origin: CaptureOrigin? = nil
     // Keep the unedited speech recognition result, never the audio or an API credential.
     var originalTranscript: String? = nil
+    // Task metadata survives a round trip through a note or bookmark.
+    var taskPriority: Int? = nil
+    var taskTags: [String]? = nil
+
+    var taskPriorityLabel: String? {
+        guard kind == .task else { return nil }
+        switch taskPriority {
+        case 1: return "低优先级"
+        case 2: return "中优先级"
+        case 3: return "高优先级"
+        default: return nil
+        }
+    }
 
     var category: CaptureCategory {
         quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea
@@ -272,7 +285,11 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
 
     func matchesSearch(_ terms: [String], extraFields: [String] = []) -> Bool {
         guard !terms.isEmpty else { return true }
-        let fields = kind == .task ? [text, taskMarkdown ?? ""] : noteContentForSearch
+        var fields = kind == .task ? [text, taskMarkdown ?? ""] : noteContentForSearch
+        if let label = taskPriorityLabel { fields.append(label) }
+        if kind == .task, let taskTags {
+            for tag in taskTags { fields.append("#" + tag) }
+        }
         // A manually dated task's displayed title is already in its original text.
         var parsedTitle: String?
         return terms.allSatisfy { term in
@@ -583,6 +600,45 @@ final class CaptureStore: ObservableObject {
         return ids
     }
 
+    enum VoiceTaskError: LocalizedError {
+        case invalid, processed, missingTopic, save
+
+        var errorDescription: String? {
+            switch self {
+            case .invalid: "请检查任务标题和选项，每次可保存 1 至 20 条任务。"
+            case .processed: "这段录音已处理，未重复添加。"
+            case .missingTopic: "有分类已被移除，请重新选择或改为待分类。"
+            case .save: "本次任务未保存，请稍后重试。"
+            }
+        }
+    }
+
+    // Use the recording ID on the first retained task. A crash between the
+    // atomic write and audio cleanup cannot replay even a reordered preview.
+    func addVoiceTasks(_ tasks: [Capture], recordingID: UUID, catalog: CaptureBrowseCatalog?) throws -> [Capture] {
+        guard (1...20).contains(tasks.count), tasks.first?.id == recordingID else { throw VoiceTaskError.invalid }
+        var ids = Set<UUID>()
+        for task in tasks {
+            guard task.kind == .task, task.category == .task, task.origin == .phoneVoice,
+                  !task.completed, task.archivedTaskStatus == nil,
+                  !task.text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
+                  (0...3).contains(task.taskPriority ?? 0), ids.insert(task.id).inserted else {
+                throw VoiceTaskError.invalid
+            }
+            if let assignment = task.topicAssignment {
+                guard assignment.category == .task else { throw VoiceTaskError.invalid }
+                if let id = assignment.topicID, catalog?.containsTopic(id, in: .task) != true {
+                    throw VoiceTaskError.missingTopic
+                }
+            }
+        }
+        guard processedIDs.isDisjoint(with: ids) else { throw VoiceTaskError.processed }
+        var next = document
+        next.records.append(contentsOf: tasks)
+        guard commit(next) else { throw VoiceTaskError.save }
+        return tasks
+    }
+
     func importRecords(_ incoming: [Capture]) -> Int? {
         var knownIDs = processedIDs
         let newRecords = incoming.filter { knownIDs.insert($0.id).inserted }
@@ -689,6 +745,8 @@ final class CaptureStore: ObservableObject {
             capture.link = link
             capture.attachment = mergedAttachment
             capture.taskMarkdown = revised.taskMarkdown
+            capture.taskPriority = revised.taskPriority
+            capture.taskTags = revised.taskTags
             capture.collectionNote = revised.collectionNote
             capture.noteTitle = revised.noteTitle
             capture.noteMarkdown = revised.noteMarkdown
@@ -983,7 +1041,8 @@ final class CaptureStore: ObservableObject {
             attachment: task.attachment, dueDateIsManual: true, manualPrecision: previous.precision,
             taskMarkdown: task.taskMarkdown, taskRecurrence: rule,
             taskRecurrenceAnchor: task.taskRecurrenceAnchor ?? previous.date,
-            inheritedTaskTopicID: recurringTaskTopic?(task), origin: .recurrence
+            inheritedTaskTopicID: recurringTaskTopic?(task), origin: .recurrence,
+            taskPriority: task.taskPriority, taskTags: task.taskTags
         )
     }
 
@@ -1418,7 +1477,8 @@ extension Capture {
         guard category == other.category, attachment == nil, other.attachment == nil,
               feishuMedia == nil, other.feishuMedia == nil, link == other.link else { return false }
         return text == other.text && noteTitle == other.noteTitle && noteMarkdown == other.noteMarkdown &&
-            quickMemoText == other.quickMemoText && collectionNote == other.collectionNote && taskMarkdown == other.taskMarkdown
+            quickMemoText == other.quickMemoText && collectionNote == other.collectionNote && taskMarkdown == other.taskMarkdown &&
+            taskPriority == other.taskPriority && taskTags == other.taskTags
     }
 }
 
@@ -1779,6 +1839,8 @@ enum CaptureEdits {
         apply(\.kind)
         apply(\.feishuMedia)
         apply(\.originalTaskInput)
+        apply(\.taskPriority)
+        apply(\.taskTags)
         apply(\.completed)
         apply(\.taskCompletedAt)
         apply(\.recurringTaskSuccessorID)

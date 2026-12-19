@@ -1017,6 +1017,58 @@ import XCTest
     verify("返回列表")
     touch("返回列表")
   }
+  func testVoiceTaskGestures() {
+    start("tasks")
+    let button = node("phoneNewRecord")
+    XCTAssertTrue(button.waitForExistence(timeout: 8))
+    button.press(forDuration: 2.5)
+    verify("fixtureVoiceMode")
+    XCTAssertEqual(node("fixtureVoiceMode").label, "松开转写")
+    touch("关闭")
+    let plus = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    plus.press(forDuration: 2.4, thenDragTo: plus.withOffset(CGVector(dx: -95, dy: 0)))
+    verify("fixtureVoiceMode")
+    XCTAssertEqual(node("fixtureVoiceMode").label, "免持录音")
+    touch("关闭")
+    XCTAssertFalse(node("phoneSaveNewRecord").exists)
+  }
+
+  func testVoiceTaskReview() {
+    start("voiceReview")
+    let button = node("phoneNewRecord")
+    XCTAssertTrue(button.waitForExistence(timeout: 8))
+    button.press(forDuration: 2.4)
+    verify("拆成 3 项")
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "voice-tasks"
+    shot.lifetime = .keepAlways
+    add(shot)
+    touch("voiceTaskInclude")
+    XCTAssertEqual(node("voiceTaskSave").label, "保存 2 项")
+    touch("voiceTaskInclude")
+    XCTAssertEqual(node("voiceTaskSave").label, "保存 3 项")
+    touch("合为一项")
+    XCTAssertEqual(node("voiceTaskSave").label, "保存")
+    touch("拆成 3 项")
+    touch("voiceTaskAI")
+    verify("voiceRawText")
+    touch("voiceTaskAI")
+    verify("voiceTaskMore")
+    touch("voiceTaskMore")
+    touch("移除这项")
+    verify("拆成 2 项")
+    touch("关闭并保留草稿")
+    XCTAssertTrue(button.wait(for: \.isHittable, toEqual: true, timeout: 6))
+    button.press(forDuration: 2.4)
+    verify("拆成 2 项")
+    touch("voiceTaskPriority")
+    touch("中优先级")
+    touch("voiceTaskSave")
+    verifyRow("给小李打电话")
+    verifyRow("取快递")
+    XCTAssertFalse(row(containing: "回复客户邮件").exists)
+  }
+
   func testVoice() {
     start("tasks")
     let button = node("phoneNewRecord")

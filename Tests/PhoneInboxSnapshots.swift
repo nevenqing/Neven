@@ -48,6 +48,15 @@ struct PhoneInboxSnapshots: App {
         precondition(outcome(after: 1000) == .voice)
         precondition(outcome(after: 1100, travel: 28) == .cancel)
         precondition(outcome(after: 90, travel: 28) == .cancel)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: 0, height: 0)) == .lift)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -8, height: 2)) == .lift)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: 90, height: 0)) == .lift)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -70, height: -130)) == .lift)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -72, height: -20)) == .lock)
+        precondition(PhoneVoiceRelease.lift.shouldStop(ready: true))
+        precondition(!PhoneVoiceRelease.lift.shouldStop(ready: false))
+        precondition(!PhoneVoiceRelease.lock.shouldStop(ready: true))
+        precondition(!PhoneVoiceRelease.interruption.shouldStop(ready: true))
         var delayed = PhoneCapturePress()
         let touch = Date()
         delayed.track(distance: 0, eventTime: touch, now: origin)
@@ -377,17 +386,64 @@ struct PhoneInboxSnapshots: App {
 }
 
 #if PHONE_INBOX_SNAPSHOTS
+@MainActor private final class PhoneRecorder: ObservableObject {
+    enum Phase { case preparing, recording, draft }
+    @Published var phase = Phase.preparing
+    @Published var canFinishHold = false
+    var seconds = 0
+    var levels = Array(repeating: CGFloat(0.5), count: 31)
+    var inSession: Bool { phase == .recording }
+    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target) async {
+        phase = .recording
+        try? await Task.sleep(for: .milliseconds(500))
+        canFinishHold = phase == .recording
+    }
+    func finishHeldRecording(_ store: CaptureStore) { phase = .draft }
+}
+
+private struct PhoneVoiceLevel: View {
+    let levels: [CGFloat]
+    var body: some View { Image(systemName: "waveform") }
+}
+
 // Match the recorder sheet's initializer without linking the microphone implementation.
 private struct PhoneVoiceCapture: View {
     let store: CaptureStore
     let target: PhoneVoiceDraft.Target
-    let saved: (Capture) -> Void
+    let sync: CaptureFolderSync
+    let recorder: PhoneRecorder?
+    let stopOnAppear: Bool
+    let saved: (Capture, Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var logged = false
+    @State private var sample: PhoneVoiceDraft?
 
-    var body: some View {
+    @ViewBuilder var body: some View {
+        if PhoneInboxSnapshots.scene == "voiceReview" {
+            if let sample {
+                let plan = VoiceTaskPlan.load(sample) ?? VoiceTaskPlan(recordingID: sample.id,
+                    text: "明天上午九点提醒我回复客户邮件，设为高优先级。下午三点给小李打电话，晚上八点取快递。", ai: true)
+                VoiceTaskReview(store: store, draft: sample, plan: plan, sync: sync, saved: saved)
+            } else {
+                ProgressView().onAppear {
+                    let folder = PhoneVoiceDraft.directory(store.localDirectory)
+                    try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                    if let previous = try! PhoneVoiceDraft.pending(in: store).first {
+                        sample = previous
+                    } else {
+                        let draft = try! PhoneVoiceDraft.make(in: store.localDirectory, target: target)
+                        try! Data([1]).write(to: draft.url)
+                        sample = draft
+                    }
+                }
+            }
+        } else { feedback }
+    }
+
+    private var feedback: some View {
         VStack(spacing: 24) {
             Text("语音录入")
+            Text(stopOnAppear ? "松开转写" : "免持录音").accessibilityIdentifier("fixtureVoiceMode")
             Button("关闭") { dismiss() }
         }
         .onAppear {

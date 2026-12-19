@@ -284,6 +284,14 @@ private enum PhoneRowAction: Identifiable {
     }
 }
 
+private struct PhoneVoiceRequest: Identifiable {
+    let id = UUID()
+    let target: PhoneVoiceDraft.Target
+    var recorder: PhoneRecorder?
+    var locked = false
+    var stopOnAppear = false
+}
+
 struct PhoneInboxView: View {
     @ObservedObject var store: CaptureStore
     @ObservedObject var folderSync: CaptureFolderSync
@@ -341,12 +349,9 @@ struct PhoneInboxView: View {
     @State private var chatTerms: [String] = []
     @State private var chatHeight: PresentationDetent = .medium
     @State private var chatPreview: ContextInsightRequest?
-    private struct VoiceRequest: Identifiable {
-        let id = UUID()
-        let target: PhoneVoiceDraft.Target
-    }
-    @State private var voiceRequest: VoiceRequest?
-    private var showingPhoneVoice: Bool { voiceRequest != nil }
+    @State private var voiceRequest: PhoneVoiceRequest?
+    @State private var heldVoice: PhoneVoiceRequest?
+    private var showingPhoneVoice: Bool { voiceRequest != nil || heldVoice != nil }
     @State private var voiceHoldStart: ContinuousClock.Instant?
     @State private var rowAction: PhoneRowAction?
     @State private var searching = false
@@ -389,12 +394,16 @@ struct PhoneInboxView: View {
             browseLayout
                 .overlay {
                     // Keep the countdown in the visible workspace, away from the thumb and the footer.
-                    PhoneVoiceHoldIndicator(start: voiceHoldStart)
-                        .allowsHitTesting(false)
-                        .accessibilityHidden(true)
+                    if let recorder = heldVoice?.recorder {
+                        PhoneHeldVoiceIndicator(mic: recorder, locked: heldVoice?.locked == true, release: releaseVoice)
+                    } else {
+                        PhoneVoiceHoldIndicator(start: voiceHoldStart)
+                            .allowsHitTesting(false)
+                            .accessibilityHidden(true)
+                    }
                 }
                 .ignoresSafeArea(.keyboard, edges: showingMemo ? .bottom : [])
-                .allowsHitTesting(!showingMemo)
+                .allowsHitTesting(!showingMemo && heldVoice == nil)
                 .accessibilityHidden(showingMemo)
 
             // A sibling of both navigation stacks. SwiftUI recreates overlays
@@ -412,6 +421,7 @@ struct PhoneInboxView: View {
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: creation != nil)
                     }
                     moduleBar
+                        .allowsHitTesting(heldVoice == nil)
                 }
                 .padding(.bottom, 4)
                 .transition(.opacity)
@@ -558,8 +568,9 @@ struct PhoneInboxView: View {
             }
         }
         .sheet(item: $voiceRequest) { request in
-            PhoneVoiceCapture(store: store, target: request.target) { record in
-                showSaved(record, message: "已存入" + record.category.label)
+            PhoneVoiceCapture(store: store, target: request.target, sync: folderSync,
+                              recorder: request.recorder, stopOnAppear: request.stopOnAppear) { record, count in
+                showSaved(record, message: count > 1 ? "已保存 \(count) 项任务" : "已存入" + record.category.label)
             }
         }
         .sheet(item: $sidebarAddition) { addition in
@@ -637,7 +648,7 @@ struct PhoneInboxView: View {
             }
             clearSearch()
             setCategories(open: false)
-            voiceRequest = VoiceRequest(target: .note)
+            voiceRequest = PhoneVoiceRequest(target: .note)
         }
     }
 
@@ -1169,8 +1180,8 @@ struct PhoneInboxView: View {
 
     private var addButton: some View {
         PhoneCaptureButton(category: page.category ?? .idea, holdStart: $voiceHoldStart,
-                           available: canRouteToday && !showingCategories,
-                           record: { voiceRequest = VoiceRequest(target: scope.entryTarget) }) {
+                           available: (canRouteToday || heldVoice != nil) && !showingCategories,
+                           heldVoice: $heldVoice, record: startVoice, release: releaseVoice) {
             switch page {
             case .journal: break
             case .memo, .idea, .all, .task, .collection:
@@ -1179,6 +1190,30 @@ struct PhoneInboxView: View {
             }
         }
         .id(page)
+    }
+
+    // Presenting a sheet cancels the gesture. Keep the finger on the original
+    // plus until lift, then hand the very same session to the sheet.
+    private func startVoice(holding: Bool) {
+        guard !showingPhoneVoice else { return }
+        let target = scope.entryTarget
+        guard holding else {
+            voiceRequest = PhoneVoiceRequest(target: target)
+            return
+        }
+        let recorder = PhoneRecorder()
+        heldVoice = PhoneVoiceRequest(target: target, recorder: recorder)
+        Task { await recorder.open(store, target: target) }
+    }
+
+    private func releaseVoice(_ action: PhoneVoiceRelease) {
+        guard var request = heldVoice, let mic = request.recorder else { return }
+        heldVoice = nil
+        if action == .interruption && mic.inSession {
+            mic.finishHeldRecording(store)
+        }
+        request.stopOnAppear = action.shouldStop(ready: mic.phase == .recording && mic.canFinishHold)
+        voiceRequest = request
     }
 
     private var moduleBar: some View {
@@ -1292,14 +1327,71 @@ private struct PhoneVoiceHoldIndicator: View {
     }
 }
 
+private enum PhoneVoiceRelease {
+    case lift, lock, interruption
+
+    static func gesture(_ movement: CGSize) -> Self {
+        movement.width <= -64 && -movement.width > abs(movement.height) ? .lock : .lift
+    }
+
+    // A short lift at the one-second haptic still opens hands-free recording.
+    func shouldStop(ready: Bool) -> Bool { self == .lift && ready }
+}
+
+private struct PhoneHeldVoiceIndicator: View {
+    @ObservedObject var mic: PhoneRecorder
+    let locked: Bool
+    let release: (PhoneVoiceRelease) -> Void
+
+    var body: some View {
+        VStack(spacing: 12) {
+            if mic.phase == .recording {
+                HStack(spacing: 7) {
+                    Circle().fill(.red).frame(width: 8, height: 8)
+                    Text(String(format: "%02d:%02d", mic.seconds / 60, mic.seconds % 60))
+                        .font(.system(.title3, design: .rounded).weight(.medium)).monospacedDigit()
+                }
+                PhoneVoiceLevel(levels: mic.levels)
+                Text(locked ? "已锁定" : mic.canFinishHold ? "松开转写" : "请说话").font(.headline)
+                Label(locked ? "松手继续录音" : "左滑免持录音", systemImage: locked ? "lock.fill" : "arrow.left")
+                    .font(.subheadline)
+                    .foregroundStyle(.white.opacity(0.8))
+            } else {
+                ProgressView().tint(.white)
+                Text("正在准备麦克风…").font(.headline)
+            }
+        }
+        .foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .padding(.horizontal, 24).padding(.vertical, 20)
+        .frame(minWidth: 204)
+        .background(Color(red: 0.10, green: 0.12, blue: 0.17).opacity(0.97),
+                    in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .shadow(color: .black.opacity(0.19), radius: 22, y: 9)
+        .onChange(of: mic.phase, initial: true) { _, phase in
+            // An older draft, interrupted take or review belongs in the
+            // recorder, never process it using this new finger's release.
+            if phase != .preparing && phase != .recording { release(.lock) }
+        }
+        .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
+            if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
+                release(.interruption)
+            }
+        }
+    }
+}
+
 private struct PhoneCaptureButton: View {
     let category: CaptureCategory
     @Binding var holdStart: ContinuousClock.Instant?
     let available: Bool
-    let record: () -> Void
+    @Binding var heldVoice: PhoneVoiceRequest?
+    let record: (Bool) -> Void
+    let release: (PhoneVoiceRelease) -> Void
     let create: () -> Void
 
     @Environment(\.scenePhase) private var scene
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @AppStorage("phone.capture.holdHintSeen") private var hintSeen = false
     @State private var showTip = false
@@ -1307,10 +1399,23 @@ private struct PhoneCaptureButton: View {
     @GestureState private var touching = false
 
     private var enabled: Bool { available && scene == .active }
+    private var holdingVoice: Bool { heldVoice != nil }
+
+    private var canHold: Bool {
+        // First use needs a permission dialog, which interrupts any touch.
+        guard category == .task, !voiceOver else { return false }
+        #if PHONE_INBOX_SNAPSHOTS
+        return true
+        #else
+        return AVAudioApplication.shared.recordPermission == .granted
+        #endif
+    }
 
     var body: some View {
         ZStack {
-            if let start = holdStart {
+            if holdingVoice {
+                appearance(elapsed: PhoneCapturePress.holdTime, tip: false)
+            } else if let start = holdStart {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
                     appearance(elapsed: start.duration(to: .now), tip: false)
                 }
@@ -1332,11 +1437,22 @@ private struct PhoneCaptureButton: View {
             .updating($touching) { _, down, _ in down = true }
             .onChanged { gesture in
                 guard enabled else { return }
+                if holdingVoice {
+                    if heldVoice?.locked != true && PhoneVoiceRelease.gesture(gesture.translation) == .lock {
+                        UISelectionFeedbackGenerator().selectionChanged()
+                        heldVoice?.locked = true
+                    }
+                    return
+                }
                 showTip = false
                 press.track(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time)
             }
             .onEnded { gesture in
                 guard enabled else { return }
+                if holdingVoice {
+                    release(heldVoice?.locked == true ? .lock : PhoneVoiceRelease.gesture(gesture.translation))
+                    return
+                }
                 switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time) {
                 case .create: create()
                 case .voice: beginVoice()
@@ -1344,13 +1460,23 @@ private struct PhoneCaptureButton: View {
                 }
             })
         .onChange(of: touching) { _, down in
-            if !down { resetPress() }
+            if !down {
+                if holdingVoice { release(.interruption) }
+                resetPress()
+            }
         }
         .onChange(of: enabled) { _, active in
-            if !active { showTip = false; press.cancel() }
-            else if !touching { resetPress() }
+            if !active {
+                if holdingVoice { release(.interruption) }
+                showTip = false
+                press.cancel()
+            } else if !touching { resetPress() }
         }
-        .onDisappear { resetPress(); showTip = false }
+        .onDisappear {
+            if holdingVoice { release(.interruption) }
+            resetPress()
+            showTip = false
+        }
         #if PHONE_INBOX_SNAPSHOTS
         .task {
             guard PhoneInboxSnapshots.scene == "holdDemo",
@@ -1376,7 +1502,7 @@ private struct PhoneCaptureButton: View {
             catch { return }
             guard enabled, touching, press.start == start, !Task.isCancelled else { return }
             press.cancel()
-            beginVoice()
+            beginVoice(holding: canHold)
         }
         .task(id: enabled) {
             guard enabled else { return }
@@ -1408,10 +1534,10 @@ private struct PhoneCaptureButton: View {
         if holdStart != nil { holdStart = nil }
     }
 
-    private func beginVoice() {
+    private func beginVoice(holding: Bool = false) {
         hintSeen = true
         UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-        record()
+        record(holding)
     }
 
     private func appearance(elapsed: Duration?, tip: Bool) -> some View {
@@ -1996,6 +2122,17 @@ private struct PhoneRecordRow: View {
                                 .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                                 .fixedSize(horizontal: false, vertical: true)
+                            if record.kind == .task && (record.taskPriorityLabel != nil || record.taskTags?.isEmpty == false) {
+                                HStack(spacing: 8) {
+                                    if let priority = record.taskPriorityLabel {
+                                        Label(priority, systemImage: "flag.fill")
+                                            .foregroundStyle(record.taskPriority == 3 ? PhonePalette.overdue : PhonePalette.accent)
+                                    }
+                                    if let tags = record.taskTags {
+                                        Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(PhonePalette.secondaryText)
+                                    }
+                                }.font(.caption).lineLimit(1)
+                            }
                             if let summary = text.summary {
                                 Text(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)

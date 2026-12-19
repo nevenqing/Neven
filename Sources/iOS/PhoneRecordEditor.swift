@@ -530,7 +530,7 @@ struct PhoneRecordView: View {
                     }
                     Button {
                         saveChanges { showingOptions = true }
-                    } label: { NevenActionIcon.adjust.label("更改类型与链接") }
+                    } label: { NevenActionIcon.adjust.label(record.category == .task && record.origin == .phoneVoice ? "任务设置" : "更改类型与链接") }
                     .accessibilityIdentifier("phoneRecordOptions")
                     if hasDraftChanges {
                         Button("放弃修改", role: .destructive, action: requestCancel)
@@ -982,6 +982,8 @@ private struct PhoneRecordOptions: View {
     let saved: (Capture) -> Void
     @State private var category: CaptureCategory
     @State private var linkText: String
+    @State private var priority: Int
+    @State private var tags: String
     // nil follows the title. A schedule with a nil date explicitly suppresses inference.
     @State private var conversionSchedule: TaskSchedule?
     @State private var showingConversionDate = false
@@ -995,6 +997,8 @@ private struct PhoneRecordOptions: View {
         self.saved = saved
         _category = State(initialValue: record.category)
         _linkText = State(initialValue: record.link?.absoluteString ?? "")
+        _priority = State(initialValue: record.taskPriority ?? 0)
+        _tags = State(initialValue: record.taskTags?.joined(separator: " ") ?? "")
     }
 
     var body: some View {
@@ -1007,13 +1011,21 @@ private struct PhoneRecordOptions: View {
                 if category == .task && record.category != .task {
                     dateButton
                 }
+                if category == .task && record.origin == .phoneVoice {
+                    Picker("优先级", selection: $priority) {
+                        ForEach(0...3, id: \.self) { level in
+                            Text(["无", "低", "中", "高"][level]).tag(level)
+                        }
+                    }
+                    TextField("标签，用空格分隔", text: $tags)
+                }
                 if category == .collection || record.link != nil {
                     TextField("网页链接", text: $linkText)
                         .keyboardType(.URL).autocorrectionDisabled()
                 }
                 if let failure { Text(failure).foregroundStyle(PhonePalette.overdue) }
             }
-            .navigationTitle("更改类型与链接")
+            .navigationTitle(category == .task && record.origin == .phoneVoice ? "任务设置" : "更改类型与链接")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) {
@@ -1077,7 +1089,9 @@ private struct PhoneRecordOptions: View {
     }
 
     private var hasChanges: Bool {
-        category != record.category || linkText != (record.link?.absoluteString ?? "")
+        category != record.category || linkText != (record.link?.absoluteString ?? "") ||
+            (category == .task && record.origin == .phoneVoice &&
+                (priority != (record.taskPriority ?? 0) || VoiceTaskItem.tags(from: tags) != (record.taskTags ?? [])))
     }
 
     private func save() {
@@ -1098,6 +1112,18 @@ private struct PhoneRecordOptions: View {
                 return
             }
             updated.link = input.isEmpty ? nil : link
+        }
+        if category == .task && record.origin == .phoneVoice {
+            let values = VoiceTaskItem.tags(from: tags)
+            let priorityChanged = priority != (record.taskPriority ?? 0)
+            let tagsChanged = values != (record.taskTags ?? [])
+            guard !priorityChanged || updated.taskPriority == record.taskPriority,
+                  !tagsChanged || updated.taskTags == record.taskTags else {
+                failure = "另一端已修改优先级或标签，请重新打开任务设置。"
+                return
+            }
+            if priorityChanged { updated.taskPriority = priority == 0 ? nil : priority }
+            if tagsChanged { updated.taskTags = values.isEmpty ? nil : values }
         }
         var preserveDueDate: Bool?
         if category != updated.category {
