@@ -40,7 +40,7 @@ struct WorkspaceConnectionSettings: View {
                            selected: target == .codex, enabled: detected.codex != nil) {
                         checking = true
                     }.accessibilityIdentifier("checkCodexLogin")
-                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "确认工作目录后执行带附件的任务",
+                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "拖到最近对话或新建对话，在 WorkBuddy 中发送任务和附件路径",
                            status: buddyStatus, selected: target == .workBuddy || target == .workBuddyApp) {
                         showingBuddy = true
                     }.accessibilityIdentifier("connectWorkBuddy")

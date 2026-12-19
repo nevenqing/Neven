@@ -172,7 +172,25 @@ final class CodexTaskHandoff: ObservableObject {
         action.droppedDestination = destination
         action.needsReconfirmation = fresh != expected.record || action.topic != expected.topic ||
             action.prior != expected.prior || action.existing != expected.existing
-        if action.target != .codex {
+        if action.target == .workBuddy, let destination {
+            guard destination.projectID == BuddyDesktop.marker, !action.needsReconfirmation,
+                  target == .workBuddy, jobs.isEmpty else { return false }
+            do {
+                let prompt = try action.prompt(including: [])
+                let id = fresh.id
+                inFlight.insert(id)
+                jobs[id] = Task {
+                    defer { jobs[id] = nil; inFlight.remove(id) }
+                    do {
+                        guard self.target == .workBuddy, action.connectionID == self.connectionID else { return }
+                        try await BuddyDesktop.deliver(prompt, to: destination)
+                        if let topic = action.topic, let thread = destination.threadID {
+                            defaults.set(thread, forKey: "buddy.last." + topic)
+                        }
+                    } catch { errorMessage = error.localizedDescription }
+                }
+            } catch { errorMessage = error.localizedDescription }
+        } else if action.target != .codex {
             guard destination == nil else { return false }
             request = action
         } else if let existing = action.revealReceipt {

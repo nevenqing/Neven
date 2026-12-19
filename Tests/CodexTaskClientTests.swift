@@ -121,6 +121,12 @@ private enum CodexTaskClientTests {
                 print(#"[{"type":"message"},{"type":"result","result":"已处理两个附件"}]"#)
                 return
             }
+            let rows = ["阅读", "花市采购", "设计", "开发", "日程"].map {
+                CodexDestination(threadID: UUID().uuidString, title: $0, directory: "最近使用", projectID: BuddyDesktop.marker)
+            }
+            let panel = BuddyDesktop.ranked(rows, topic: nil, category: "花市", title: "买薄荷")
+            try check(panel.count == 4 && panel.first?.threadID == rows[1].threadID &&
+                      Set(panel.compactMap(\.threadID)).count == 4, "rank WorkBuddy chats without duplicates")
             try links(folder)
             try await isolation(Fixture(folder))
             #if !NEVEN_STANDALONE

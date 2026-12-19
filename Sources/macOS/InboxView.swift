@@ -1816,7 +1816,7 @@ struct InboxView: View {
                 return .thread(row.key)
             }
             let panel = CodexThreadPanel.frame(at: aiAnchor, count: threadRows.count)
-            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer { return .codex }
+            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer { return drag.request?.target == .workBuddy ? .thread(BuddyDesktop.newChat) : .codex }
             return .none
         }
         if drag.offersAI, MacInsightLauncher.accepts(point, at: aiAnchor) { return .codex }
@@ -1849,11 +1849,16 @@ struct InboxView: View {
                 if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
                     drag.offersAI = true
                 }
-                if drag.offersAI, let request = drag.request, request.target == .codex, request.revealReceipt == nil, !aiAnchor.isEmpty {
+                if drag.offersAI, let request = drag.request, (request.target == .workBuddy || (request.target == .codex && request.revealReceipt == nil)), !aiAnchor.isEmpty {
                     let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
                     // Begin the local metadata query on approach, not on every
                     // classification drag. Keep the same ordering until mouse-up.
-                    if let client = codexTasks.client, drag.lookup == nil, near.contains(point) ||
+                    if request.target == .workBuddy, drag.lookup == nil {
+                        drag.lookup = Task.detached(priority: .userInitiated) {
+                            guard let items = BuddyDesktop.recent() else { return nil }
+                            return BuddyDesktop.ranked(items, topic: request.topic, category: request.categoryName, title: request.record.taskDisplayTitle)
+                        }
+                    } else if let client = codexTasks.client, drag.lookup == nil, near.contains(point) ||
                         (point.x > start.x + 30 && near.insetBy(dx: -155, dy: -160).contains(point)) {
                         drag.lookup = Task.detached(priority: .userInitiated) { [client,
                                 receipts = codexTasks.receipts, prior = request.prior] in

@@ -6,7 +6,11 @@ struct CodexDropLabel: Equatable {
     let detail: String
 
     init(_ request: CodexTaskRequest) {
-        if request.target != .codex {
+        if request.target == .workBuddy {
+            title = "交给 WorkBuddy"
+            release = "选择对话"
+            detail = "拖到对话或新建对话"
+        } else if request.target != .codex {
             title = request.target.action
             release = "松手预览"
             detail = request.target.opensDraft ? "确认后复制并打开" : "确认后开始执行"
@@ -233,7 +237,7 @@ struct CodexThreadPanel: View {
             VStack(alignment: .leading, spacing: 5) {
                 HStack(spacing: 6) {
                     AIEyeGlyph(size: 17)
-                    Text("交给 Codex").font(.system(size: 13, weight: .semibold))
+                    Text("交给 " + request.target.name).font(.system(size: 13, weight: .semibold))
                     Spacer(minLength: 0)
                     let count = request.record.attachment?.count ?? 0
                     if count > 0 {
@@ -266,13 +270,18 @@ struct CodexThreadPanel: View {
                 }
             }
             HStack(spacing: 7) {
-                NevenActionIcon.search.image(15)
-            Text(overMore ? "松手查找其他对话" : "更多对话…")
+                if request.target == .workBuddy {
+                    Image(systemName: "plus.circle")
+                    Text(selected == BuddyDesktop.newChat ? "松手新建并发送" : "新建对话")
+                } else {
+                    NevenActionIcon.search.image(15)
+                    Text(overMore ? "松手查找其他对话" : "更多对话…")
+                }
                 Spacer(minLength: 0)
                 Text("Esc 取消").font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
             }
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(overMore ? blue : SuishouTheme.workspaceSecondaryText)
+            .foregroundStyle((overMore || selected == BuddyDesktop.newChat) ? blue : SuishouTheme.workspaceSecondaryText)
             .padding(.horizontal, 16)
             .frame(height: Self.footer)
             .overlay(alignment: .top) { Divider().padding(.horizontal, 12) }
@@ -299,8 +308,8 @@ struct CodexThreadPanel: View {
 
     private func row(_ item: CodexDestination) -> some View {
         let active = selected == item
-        let bound = request.prior?.matches(item) == true
-        let folder = URL(fileURLWithPath: item.directory).lastPathComponent
+        let bound = item.directory == "推荐" || request.prior?.matches(item) == true
+        let folder = request.target == .workBuddy ? item.directory : URL(fileURLWithPath: item.directory).lastPathComponent
         let duplicate = choices.contains { $0 != item && $0.title == item.title &&
             URL(fileURLWithPath: $0.directory).lastPathComponent == folder }
         let subtitle = duplicate ? folder + " · " + (item.threadID ?? "").suffix(6) : folder
