@@ -34,12 +34,12 @@ struct WorkBuddyClient: Sendable {
         let number = String(UUID().uuidString.prefix(8))
         try "取货编号 \(number)".write(to: file, atomically: true, encoding: .utf8)
         let question = "只用 Read 读取下方指定的测试附件，仅返回文件里的取货编号。不能读取请说未读取。\n\n本机附件\n" + file.path
-        let response = try await execute(question, directory: job, probe: true)
+        let response = try await execute(question, directory: job, probe: true, attachmentFolder: root)
         guard response.uppercased().contains(number) else { throw Failure.unreadable }
     }
 
-    func execute(_ text: String, directory: URL, probe: Bool = false) async throws -> String {
-        let output = try await run(text, directory: directory, probe: probe)
+    func execute(_ text: String, directory: URL, probe: Bool = false, attachmentFolder: URL? = nil) async throws -> String {
+        let output = try await run(text, directory: directory, probe: probe, attachmentFolder: attachmentFolder)
         let result = try Self.envelope(output)
         guard let value = (result["result"] ?? result["response"]) as? String,
               !value.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { throw Failure.invalid }
@@ -73,16 +73,23 @@ struct WorkBuddyClient: Sendable {
     }
 
     static func envelope(_ data: Data) throws -> [String: Any] {
-        guard let object = try? JSONSerialization.jsonObject(with: data) as? [String: Any] else { throw Failure.invalid }
+        let value = try? JSONSerialization.jsonObject(with: data)
+        let object: [String: Any]
+        if let events = value as? [[String: Any]] {
+            guard let last = events.last, last["type"] as? String == "result" else { throw Failure.invalid }
+            object = last
+        } else if let single = value as? [String: Any] {
+            object = single
+        } else { throw Failure.invalid }
         if let denied = object["permission_denials"] as? [Any], !denied.isEmpty { throw Failure.denied }
         guard object["is_error"] as? Bool != true, object["error"] == nil || object["error"] is NSNull,
               object["type"] as? String != "error" else {
-            throw diagnostic(String(decoding: data.prefix(4096), as: UTF8.self))
+            throw diagnostic(String(describing: object))
         }
         return object
     }
 
-    private func run(_ input: String, directory: URL, probe: Bool) async throws -> Data {
+    private func run(_ input: String, directory: URL, probe: Bool, attachmentFolder: URL?) async throws -> Data {
         guard WorkspaceConfiguration.current.allowsPersonalConnections, let command = command() else { throw Failure.missing }
         try Task.checkCancellation()
         if command.tool == AIInstallations.buddyFolder().appendingPathComponent("codebuddy") {
@@ -110,6 +117,12 @@ struct WorkBuddyClient: Sendable {
         ]
         var args = ["--print", "--output-format", "json", "--strict-mcp-config", "--no-session-persistence",
                     "--setting-sources", "user", "--permission-mode", "default"]
+        if let attachmentFolder {
+            let path = attachmentFolder.resolvingSymlinksInPath().path
+            guard path.hasPrefix(fm.temporaryDirectory.resolvingSymlinksInPath().path + "/buddy-"),
+                  path.range(of: #"^/[A-Za-z0-9_/.-]+$"#, options: .regularExpression) != nil else { throw Failure.denied }
+            args += ["--add-dir", path, "--allowedTools", "Read(/\(path)/**)"]
+        }
         if probe {
             args += ["--tools", "Read", "--max-turns", "3", "--settings", #"{"disableAllHooks":true}"#]
         }

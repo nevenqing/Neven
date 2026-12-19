@@ -116,7 +116,9 @@ private enum CodexTaskClientTests {
                 let input = String(decoding: FileHandle.standardInput.readDataToEndOfFile(), as: UTF8.self)
                 guard input.contains("离线任务"), input.contains("记录.txt"), input.contains("示例附件.md"),
                       !CommandLine.arguments.contains("--dangerously-skip-permissions") else { exit(3) }
-                print(#"{"type":"result","result":"已处理两个附件"}"#)
+                guard CommandLine.arguments.contains("--allowedTools"), let idx = CommandLine.arguments.firstIndex(of: "--add-dir"),
+                      input.contains(CommandLine.arguments[idx+1] + "/") else { exit(4) }
+                print(#"[{"type":"message"},{"type":"result","result":"已处理两个附件"}]"#)
                 return
             }
             try links(folder)

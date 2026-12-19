@@ -11,6 +11,7 @@ struct WorkBuddyConnectView: View {
     @Environment(\.dismiss) private var dismiss
     @State private var step = Step.intro
     @State private var site = BuddyAuthorization.Site.china
+    @State private var recheck: Task<Void, Never>?
     @State private var job: Task<Void, Never>?
     @State private var installed = AIInstallations.scan()
 
@@ -41,6 +42,7 @@ struct WorkBuddyConnectView: View {
                     }
                 case .checkingTask:
                     Text("正在验证 WorkBuddy 能否读到测试附件…")
+                    Text("通常需要十几秒，验证成功后会自动切换。").foregroundStyle(.secondary)
                 case .installing:
                     Text("正在下载并验证腾讯签名…")
                     Text("首次连接需要一些时间。可随时取消，现有设置不变。").foregroundStyle(.secondary)
@@ -87,7 +89,7 @@ struct WorkBuddyConnectView: View {
                 case .login:
                     Button("在浏览器授权") { connect(login: true) }.buttonStyle(.borderedProminent)
                 case .waiting:
-                    Button("已完成，重新验证") { connect() }
+                    Button("已授权，立即验证") { connect() }.buttonStyle(.borderedProminent)
                 case .failed:
                     Button("重试") { connect() }.buttonStyle(.borderedProminent)
                 default: EmptyView()
@@ -95,7 +97,18 @@ struct WorkBuddyConnectView: View {
             }
         }
         .padding(24).frame(width: 420)
-        .onDisappear { job?.cancel() }
+        // Some CLI builds remain in the interactive prompt after OAuth.
+        // Returning to the app triggers the same real attachment check.
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            guard step == .waiting else { return }
+            recheck?.cancel()
+            recheck = Task {
+                try? await Task.sleep(for: .seconds(4))
+                guard !Task.isCancelled, step == .waiting, NSApp.isActive else { return }
+                connect()
+            }
+        }
+        .onDisappear { recheck?.cancel(); job?.cancel() }
     }
 
     private var isFailed: Bool {
@@ -104,6 +117,7 @@ struct WorkBuddyConnectView: View {
     }
 
     private func connect(login: Bool = false) {
+        recheck?.cancel()
         job?.cancel()
         job = Task {
             do {
@@ -114,7 +128,7 @@ struct WorkBuddyConnectView: View {
                     step = .starting
                     try await BuddyAuthorization.start(command: command, site: site) { event in
                         try Task.checkCancellation()
-                        if event == .browser { await MainActor.run { step = .waiting } }
+                        if event == .browser { await MainActor.run { if !Task.isCancelled { step = .waiting } } }
                     }
                 }
                 if let candidate = installed.buddyCommand {

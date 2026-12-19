@@ -40,7 +40,7 @@ struct CodexTaskRequest: Identifiable {
 
     // A drop is all-or-nothing, including when it went through "more conversations".
     // Explicit menu commands still allow the user to select individual files.
-    func prompt(including selection: Set<Int>) throws -> String {
+    func prompt(including selection: Set<Int>, staging: URL? = nil) throws -> String {
         if isDrop, record.feishuMedia?.items.contains(where: \.needsDownload) == true || record.attachment?.count == 0 {
             throw CodexTransferError.missingFile
         }
@@ -58,13 +58,18 @@ struct CodexTaskRequest: Identifiable {
                     guard urls.indices.contains(index), urls[index].isFileURL,
                           (try? urls[index].resourceValues(forKeys: [.isRegularFileKey]).isRegularFile) == true,
                           FileManager.default.isReadableFile(atPath: urls[index].path) else { throw CodexTransferError.missingFile }
-                    paths.append(urls[index].path)
+                    if let staging {
+                        let source = urls[index].resolvingSymlinksInPath()
+                        let copy = staging.appendingPathComponent(String(index) + "-" + source.lastPathComponent)
+                        try FileManager.default.copyItem(at: source, to: copy)
+                        paths.append(copy.path)
+                    } else { paths.append(urls[index].path) }
                 }
             case .image(let data):
                 guard let image = CGImageSourceCreateWithData(data as CFData, nil),
                       let type = CGImageSourceGetType(image),
                       let ext = UTType(type as String)?.preferredFilenameExtension else { throw CodexTransferError.missingFile }
-                let directory = FileManager.default.temporaryDirectory.appendingPathComponent("Neven-Codex", isDirectory: true)
+                let directory = staging ?? FileManager.default.temporaryDirectory.appendingPathComponent("Neven-Codex", isDirectory: true)
                 try FileManager.default.createDirectory(at: directory, withIntermediateDirectories: true, attributes: [.posixPermissions: 0o700])
                 let name = SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
                 let file = directory.appendingPathComponent(name).appendingPathExtension(ext)
@@ -248,8 +253,8 @@ final class CodexTaskHandoff: ObservableObject {
         do {
             var all = action
             all.isDrop = true
-            let prompt = try all.prompt(including: [])
             if action.target.opensDraft {
+                let prompt = try all.prompt(including: [])
                 let app = action.target == .workBuddyApp ? installations.workBuddy : installations.doubao
                 guard let app else { errorMessage = "找不到\(action.target.name)，请重新检查安装。"; return }
                 guard TaskClipboard.writeText(prompt, to: board) else { errorMessage = "无法复制任务。"; return }
@@ -270,7 +275,15 @@ final class CodexTaskHandoff: ObservableObject {
             jobs[id] = Task {
                 defer { jobs[id] = nil; inFlight.remove(id) }
                 do {
-                    let result = try await client.execute(prompt, directory: directory)
+                    let fm = FileManager.default
+                    let staging = all.record.attachment == nil ? nil : fm.temporaryDirectory.appendingPathComponent("buddy-files-" + UUID().uuidString)
+                    defer { if let staging { try? fm.removeItem(at: staging) } }
+                    if let staging {
+                        try fm.createDirectory(at: staging, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
+                    }
+                    let prompt = try all.prompt(including: [], staging: staging)
+                    try Task.checkCancellation()
+                    let result = try await client.execute(prompt, directory: directory, attachmentFolder: staging)
                     runs[id]?.result = result
                 } catch {
                     runs[id]?.failed = true
