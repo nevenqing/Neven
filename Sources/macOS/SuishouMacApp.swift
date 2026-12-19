@@ -119,6 +119,7 @@ struct SuishouMacApp: App {
                     quickCapture.registerShortcut(NativeShortcutAction.quick.saved)
                     clipboardShelf.start(shortcut: NativeShortcutAction.clipboard.saved)
                     selectionCapture.start()
+                    SnipController.shared.start()
                     if WorkspaceConfiguration.current.allowsPersonalConnections { feishuInbox.start() }
                     store.removeExpiredSnapshotsIfNeeded()
                     if let batch = classifications.latestIdeaSort, batch.pendingAudio == true {
@@ -147,6 +148,9 @@ struct SuishouMacApp: App {
         .windowStyle(.hiddenTitleBar)
         .commands {
             InboxFileCommands(quickCapture: quickCapture, store: store)
+            CommandGroup(after: .newItem) {
+                Button("截图与录屏…") { SnipController.shared.begin() }
+            }
 
         }
 

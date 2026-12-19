@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.167</string>
+	<string>0.3.168</string>
 	<key>CFBundleVersion</key>
-	<string>175</string>
+	<string>176</string>
 	<key>LSMinimumSystemVersion</key>
 	<string>14.0</string>
 	<key>NSHighResolutionCapable</key>
@@ -45,6 +45,10 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSMicrophoneUsageDescription</key>
+	<string>在你为录屏打开麦克风时，录制讲解声音。</string>
+	<key>NSAudioCaptureUsageDescription</key>
+	<string>在你为录屏打开系统声音时，录制电脑播放的声音。</string>
 	<key>NSSpeechRecognitionUsageDescription</key>
 	<string>允许此刻在本机把语音笔记转成文字。</string>
 </dict>

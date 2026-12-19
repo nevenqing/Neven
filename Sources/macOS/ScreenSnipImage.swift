@@ -1,0 +1,201 @@
+import AppKit
+import ScreenCaptureKit
+import Vision
+
+struct SnipError: LocalizedError {
+    let errorDescription: String?
+    init(_ message: String) { errorDescription = message }
+}
+
+extension CGRect {
+    /// Selection and ScreenCaptureKit coordinates are display-local, in points, top left first.
+    func snipPixels(in size: CGSize, image: CGImage) -> CGRect {
+        guard size.width > 0, size.height > 0 else { return .zero }
+        return applying(CGAffineTransform(scaleX: CGFloat(image.width) / size.width,
+                                         y: CGFloat(image.height) / size.height))
+            .integral.intersection(CGRect(x: 0, y: 0, width: image.width, height: image.height))
+    }
+
+    func snipClamped(to area: CGRect) -> CGRect {
+        let w = min(width, area.width), h = min(height, area.height)
+        return CGRect(x: max(area.minX, min(minX, area.maxX - w)),
+                      y: max(area.minY, min(minY, area.maxY - h)), width: w, height: h)
+    }
+}
+
+struct SnipSource {
+    let display: SCDisplay
+    let area: CGRect
+    let scale: CGFloat
+    let filter: SCContentFilter
+
+    init(display: SCDisplay, area: CGRect, scale: CGFloat, filter override: SCContentFilter? = nil) {
+        self.display = display
+        self.area = area
+        self.scale = scale
+        filter = override ?? SCContentFilter(display: display, excludingWindows: [])
+        if #available(macOS 14.2, *) { filter.includeMenuBar = true }
+    }
+
+    func configuration() -> SCStreamConfiguration {
+        let config = SCStreamConfiguration()
+        config.sourceRect = area
+        config.width = max(2, Int((area.width * scale).rounded()))
+        config.height = max(2, Int((area.height * scale).rounded()))
+        config.showsCursor = false
+        config.pixelFormat = kCVPixelFormatType_32BGRA
+        config.colorSpaceName = CGColorSpace.sRGB
+        return config
+    }
+
+    func image() async throws -> CGImage {
+        try await SCScreenshotManager.captureImage(contentFilter: filter, configuration: configuration())
+    }
+}
+
+enum SnipImage {
+    static func context(width: Int, height: Int) throws -> CGContext {
+        guard width > 0, height > 0, width * height <= 85_000_000,
+              let context = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                      bytesPerRow: 0, space: CGColorSpace(name: CGColorSpace.sRGB)!,
+                                      bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)
+        else { throw SnipError("图片尺寸过大，请缩小选区。") }
+        return context
+    }
+
+    static func png(_ image: CGImage) throws -> Data {
+        guard let data = NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])
+        else { throw SnipError("无法生成 PNG 图片。") }
+        return data
+    }
+
+    static func recognize(_ image: CGImage) throws -> String {
+        let request = VNRecognizeTextRequest()
+        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.recognitionLevel = .accurate
+        try VNImageRequestHandler(cgImage: image).perform([request])
+        let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
+        guard !lines.isEmpty else { throw SnipError("选区内没有识别到文字，可以重新框选。") }
+        return lines.joined(separator: "\n")
+    }
+}
+
+/// A small grayscale signature for each scanline. Keep the full vertical resolution for
+/// exact pixel offsets. Match several independent bands so fixed headers and footers
+/// do not contribute to the seam.
+private struct SnipRows {
+    let width = 64
+    let height: Int
+    let bytes: [UInt8]
+
+    init(_ image: CGImage) throws {
+        height = image.height
+        guard let c = CGContext(data: nil, width: width, height: height, bitsPerComponent: 8,
+                                bytesPerRow: width, space: CGColorSpaceCreateDeviceGray(), bitmapInfo: 0),
+              let data = c.data else { throw SnipError("无法分析滚动区域。") }
+        c.interpolationQuality = .medium
+        c.draw(image, in: CGRect(x: 0, y: 0, width: width, height: height))
+        bytes = Array(UnsafeBufferPointer(start: data.assumingMemoryBound(to: UInt8.self), count: width * height))
+    }
+
+    func diff(_ a: Int, _ next: Self, _ b: Int, step: Int = 3) -> Int {
+        var total = 0
+        for x in stride(from: 3, to: width - 3, by: step) {
+            total += abs(Int(bytes[a * width + x]) - Int(next.bytes[b * width + x]))
+        }
+        return total
+    }
+
+    func displacement(to next: Self) -> Int? {
+        guard height == next.height, height >= 64 else { return nil }
+        let n = height
+        let changed = (0..<n).filter { diff($0, next, $0) > 42 }
+        if changed.count < max(3, n / 120) { return 0 }
+        // Probe informative scanlines only. Blank backgrounds alone cannot prove a match.
+        let strideBy = max(1, changed.count / 72)
+        let probes = stride(from: 0, to: changed.count, by: strideBy).map { changed[$0] }
+        var candidates: [(offset: Int, quality: Int, score: Int)] = []
+        for shift in 1...Int(Double(n) * 0.78) {
+            var good = 0, count = 0, residual = 0
+            for row in probes where row + shift < n {
+                let delta = diff(row + shift, next, row)
+                count += 1
+                if delta < 40 { good += 1 }
+                residual += min(120, delta)
+            }
+            guard count >= max(4, probes.count / 6), good * 10 >= count * 7 else { continue }
+            let quality = 1600 * good / count - 6 * residual / count
+            candidates.append((shift, quality, quality + good))
+        }
+        guard let best = candidates.max(by: { $0.score < $1.score }) else { return nil }
+        // Repeated rows can match at two very different distances. Skipping an
+        // ambiguous frame is preferable to silently dropping a whole page of text.
+        if candidates.contains(where: { abs($0.offset - best.offset) > 5 && $0.quality >= best.quality - 8 }) {
+            return nil
+        }
+        let shift = best.offset
+        var exact = 0, tested = 0
+        for row in stride(from: 0, to: n - shift, by: max(1, n / 420)) {
+            tested += 1
+            if diff(row + shift, next, row, step: 1) < 140 { exact += 1 }
+        }
+        return exact * 10 >= tested * 8 ? shift : nil
+    }
+}
+
+final class SnipStitch {
+    enum Result: Equatable { case added(Int), stationary, noMatch, limit }
+    private var rows: SnipRows
+    private var strips: [CGImage] = []
+    private var last: CGImage
+    private(set) var height: Int
+    private(set) var frames = 1
+
+    init(first: CGImage) throws {
+        last = first
+        height = first.height
+        rows = try SnipRows(first)
+    }
+
+    func append(_ image: CGImage) throws -> Result {
+        guard image.width == last.width, image.height == last.height else { return .noMatch }
+        let next = try SnipRows(image)
+        guard let shift = rows.displacement(to: next) else { return .noMatch }
+        if shift == 0 { return .stationary }
+        guard height + shift <= 32_000, (height + shift) * image.width <= 72_000_000 else { return .limit }
+        // Split through the middle of the overlap, preserving the first header and last footer.
+        let cut = (image.height + shift) / 2
+        let previousCut = height - strips.reduce(0) { $0 + $1.height }
+        let from = image.height - previousCut
+        guard cut >= from,
+              let segment = last.cropping(to: CGRect(x: 0, y: from, width: last.width, height: cut - from))
+        else { return .noMatch }
+        // A CGImage crop retains its parent. Flatten the strip before letting the frame go.
+        let c = try SnipImage.context(width: segment.width, height: segment.height)
+        c.draw(segment, in: CGRect(x: 0, y: 0, width: segment.width, height: segment.height))
+        guard let flattened = c.makeImage() else { throw SnipError("无法拼接这一段。") }
+        strips.append(flattened)
+        last = image
+        rows = next
+        height += shift
+        frames += 1
+        return .added(shift)
+    }
+
+    func render(maxWidth: Int? = nil) throws -> CGImage {
+        let width = min(last.width, maxWidth ?? last.width)
+        let ratio = CGFloat(width) / CGFloat(last.width)
+        let h = max(1, Int((CGFloat(height) * ratio).rounded()))
+        let c = try SnipImage.context(width: width, height: h)
+        c.scaleBy(x: ratio, y: ratio)
+        c.draw(last, in: CGRect(x: 0, y: 0, width: last.width, height: last.height))
+        var top = height
+        for strip in strips {
+            top -= strip.height
+            c.draw(strip, in: CGRect(x: 0, y: top, width: strip.width, height: strip.height))
+        }
+        guard let image = c.makeImage() else { throw SnipError("无法生成长截图。") }
+        return image
+    }
+}
+

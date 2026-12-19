@@ -168,6 +168,13 @@ private struct MenuBarInboxView: View {
             Spacer()
             Menu {
                 Button("新建记录", action: showCapture)
+                Button(SnipController.shared.menuTitle) {
+                    close()
+                    Task { @MainActor in
+                        try? await Task.sleep(for: .milliseconds(180))
+                        SnipController.shared.begin()
+                    }
+                }
                 Button(clipboardShelf.shortcutAvailable ? "剪贴板历史  \(clipboardShelf.shortcutLabel)" : "剪贴板历史",
                        action: showClipboard)
                 Button("启用直接粘贴…", action: requestPasteAccess)

@@ -1,0 +1,178 @@
+import AppKit
+import AVFoundation
+import ImageIO
+import SwiftUI
+
+/// Synthetic fixtures only. Does not request screen or microphone access, register a
+/// hotkey, change the user's clipboard or write to their application data.
+@main
+struct ScreenSnipFlow {
+    static func expect(_ pass: Bool, _ message: String) throws {
+        if !pass { throw SnipError(message) }
+    }
+
+    static func page(width: Int, height: Int, seed: Int = 0, repeating: Bool = false) throws -> CGImage {
+        let c = try SnipImage.context(width: width, height: height)
+        for i in 0..<height {
+            for j in 0..<8 {
+                let salt = repeating ? 0 : (i / 13) * 97
+                let n = Double(((i+seed+1) * 179 + j * 63 + i * j * 91 + i * i * 7 + salt) % 251)/251
+                c.setFillColor(red: n, green: 1-n, blue: n, alpha: 1)
+                c.fill(CGRect(x: j*width/8, y: i, width: width/8, height: 1))
+            }
+        }
+        return c.makeImage()!
+    }
+
+    static func testStitch() throws {
+        let image = try page(width: 400, height: 1200)
+        func slice(_ y: Int) -> CGImage {
+            image.cropping(to: CGRect(x: 0, y: y, width: 400, height: 600))!
+        }
+        let s = try SnipStitch(first: slice(0))
+        try expect(try s.append(slice(0)) == .stationary, "重复帧")
+        for (y, step) in [(130,130),(310,180),(340,30),(600,260)] {
+            let result = try s.append(slice(y))
+            try expect(result == .added(step), "匹配 \(step) 失败 \(result)")
+        }
+        let result = try s.render()
+        try expect(result.height == 1200 && s.frames == 5, "拼接高度")
+        let before = try SnipImage.png(image), after = try SnipImage.png(result)
+        try expect(before == after, "拼接像素不一致")
+        func fixed(_ y: Int) throws -> CGImage {
+            let c = try SnipImage.context(width: 400, height: 600)
+            c.draw(slice(y), in: CGRect(x: 0, y: 0, width: 400, height: 600))
+            c.setFillColor(CGColor(gray: 1, alpha: 1))
+            for edge in [0,570] { c.fill(CGRect(x: 0, y: edge, width: 400, height: 30)) }
+            return c.makeImage()!
+        }
+        let fixedBars = try SnipStitch(first: fixed(0))
+        try expect(try fixedBars.append(fixed(135)) == .added(135), "固定栏干扰匹配")
+        try expect(try fixedBars.render().height == 735, "固定栏重复")
+        let repeating = try page(width: 400, height: 900, repeating: true)
+        let repeated = try SnipStitch(first: repeating.cropping(to: CGRect(x: 0, y: 0, width: 400, height: 600))!)
+        let ambiguous = repeating.cropping(to: CGRect(x: 0, y: 260, width: 400, height: 600))!
+        try expect(try repeated.append(ambiguous) == .noMatch && repeated.height == 600, "重复纹理不应丢失一段")
+        let other = try page(width: 400, height: 600, seed: 90)
+        try expect(try s.append(other) == .noMatch, "错误匹配")
+        try expect(try s.render(maxWidth: 100).height == 300, "拼接预览")
+        let clipped = CGRect(x: 20, y: 15, width: 50, height: 75).snipPixels(in: CGSize(width: 200,height: 600), image: image)
+        try expect(clipped == CGRect(x: 40, y: 30, width: 100, height: 150), "Retina 坐标")
+        print("PASS scroll, duplicate, mismatch, pixel equality, scale")
+    }
+
+    static func testClock() throws {
+        var clock = SnipTimebase()
+        func t(_ seconds: Int64) -> CMTime { CMTime(value: seconds, timescale: 1) }
+        clock.start(t(80))
+        clock.pause(t(83))
+        try expect(clock.position(t(90)) == t(3), "暂停期间计时错误")
+        clock.resume(t(92))
+        try expect(clock.position(t(96)) == t(7), "继续后计时错误")
+        clock.pause(t(97))
+        clock.resume(t(100))
+        try expect(clock.position(t(105)) == t(13), "多次暂停计时错误")
+        var options = SnipMovieOptions(gif: true, systemAudio: true, microphone: true)
+        try expect(!options.capturesSystem && !options.capturesMic, "GIF 不应采集音频")
+        options.gif = false
+        try expect(options.capturesSystem && options.capturesMic, "MP4 未恢复音频设置")
+        print("PASS pause, resume, MP4/GIF audio isolation")
+    }
+
+    static func testVideo(in folder: URL) async throws {
+        let file = folder.appendingPathComponent("test.mp4")
+        let writer = try AVAssetWriter(outputURL: file, fileType: .mp4)
+        let input = AVAssetWriterInput(mediaType: .video, outputSettings: [
+            AVVideoCodecKey: AVVideoCodecType.h264, AVVideoWidthKey: 320, AVVideoHeightKey: 240])
+        let adapter = AVAssetWriterInputPixelBufferAdaptor(assetWriterInput: input, sourcePixelBufferAttributes: [
+            kCVPixelBufferPixelFormatTypeKey as String: kCVPixelFormatType_32BGRA,
+            kCVPixelBufferWidthKey as String: 320, kCVPixelBufferHeightKey as String: 240])
+        writer.add(input)
+        try expect(writer.startWriting(), "创建测试片段失败")
+        writer.startSession(atSourceTime: .zero)
+        for i in 0..<60 {
+            while !input.isReadyForMoreMediaData {
+                try expect(writer.status == .writing, "测试编码失败")
+                try await Task.sleep(for: .milliseconds(5))
+            }
+            var pixel: CVPixelBuffer?
+            CVPixelBufferPoolCreatePixelBuffer(nil,adapter.pixelBufferPool!, &pixel)
+            let buffer = pixel!
+            CVPixelBufferLockBaseAddress(buffer, [])
+            memset(CVPixelBufferGetBaseAddress(buffer), Int32(i*3), CVPixelBufferGetDataSize(buffer))
+            CVPixelBufferUnlockBaseAddress(buffer, [])
+            try expect(adapter.append(buffer, withPresentationTime: CMTime(value: Int64(i), timescale: 30)), "写入帧失败")
+        }
+        input.markAsFinished()
+        await writer.finishWriting()
+        try expect(writer.status == .completed, "未完成测试片段")
+        let gif = folder.appendingPathComponent("test.gif"), mp4 = folder.appendingPathComponent("crop.mp4")
+        let range = CMTimeRange(start: CMTime(value: 1, timescale: 2), duration: CMTime(value: 1, timescale: 1))
+        try SnipExport.gif(file, range: range, to: gif)
+        let source = CGImageSourceCreateWithURL(gif as CFURL, nil)!
+        let props = CGImageSourceCopyProperties(source, nil) as? [String: Any]
+        let settings = props?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
+        try expect(CGImageSourceGetCount(source) == 15 && settings?[kCGImagePropertyGIFLoopCount as String] as? Int == 0, "GIF 帧数或循环错误")
+        try await SnipExport.movie(file, range: range, to: mp4)
+        let length = try await AVURLAsset(url: mp4).load(.duration).seconds
+        try expect(abs(length - 1) < 0.05, "视频裁剪长度错误 \(length)")
+        print("PASS H.264, GIF 15 frames loop, MP4 1-second trim")
+    }
+
+    @MainActor static func testCanvas(in folder: URL) throws {
+        _ = NSApplication.shared
+        let session = SnipSession {}
+        let image = try page(width: 400, height: 600)
+        let canvas = SnipCanvas(photo: image, size: CGSize(width: 200, height: 300), windows: [])
+        canvas.session = session
+        session.focus(canvas)
+        canvas.selection = CGRect(x: 20, y: 30, width: 80, height: 70)
+        let output = try canvas.output()
+        try expect(output.width == 160 && output.height == 140, "选区导出错误")
+        try expect(SnipMode.allCases.map(\.rawValue) == ["截图", "滚动截图", "录屏"], "顶部模式错误")
+        for mode in SnipMode.allCases {
+            session.change(mode)
+            try expect(canvas.selection?.minX == 20, "切换丢失选区")
+            let view = NSHostingView(rootView: SnipToolsBar(session: session))
+            let size = view.fittingSize
+            try expect(size.width > 100 && size.width < 600 && size.height > 30, "工具栏布局错误 \(size)")
+            print(mode.rawValue, size)
+        }
+        session.change(.still)
+        let window = SnipPanel(frame: canvas.bounds)
+        window.contentView = canvas
+        func mouse(_ type: NSEvent.EventType, _ x: CGFloat, _ y: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: canvas.convert(CGPoint(x: x, y: y), to: nil),
+                               modifierFlags: [], timestamp: 0, windowNumber: window.windowNumber,
+                               context: nil, eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        let original = try SnipImage.png(output)
+        for item in SnipTool.allCases where item != .text {
+            session.tool = item
+            canvas.mouseDown(with: mouse(.leftMouseDown, 35, 45))
+            canvas.mouseDragged(with: mouse(.leftMouseDragged, 79, 84))
+            canvas.mouseUp(with: mouse(.leftMouseUp, 79, 84))
+            try expect(try SnipImage.png(canvas.output()) != original, "标注未导出 " + item.rawValue)
+            canvas.undo()
+            try expect(try SnipImage.png(canvas.output()) == original, "撤销失败")
+        }
+        window.contentView = nil
+        session.cancel()
+        print("PASS selection, controls and mode switching")
+    }
+
+    @MainActor static func main() async throws {
+        let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
+        defer { try? FileManager.default.removeItem(at: folder) }
+        do {
+            try testStitch()
+            try testClock()
+            try testCanvas(in: folder)
+            try await testVideo(in: folder)
+        } catch {
+            print("FAILED", error.localizedDescription)
+            exit(1)
+        }
+    }
+}

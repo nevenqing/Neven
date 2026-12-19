@@ -7,6 +7,7 @@ struct NativeShortcut: Codable, Equatable {
     let modifiers: UInt32
     let displayKey: String
 
+    static let snipDefault = Self(keyCode: UInt32(kVK_ANSI_A), modifiers: UInt32(controlKey | optionKey), displayKey: "A")
     static let quickDefault = Self(keyCode: UInt32(kVK_ANSI_N), modifiers: UInt32(controlKey | optionKey), displayKey: "N")
     static let selectionDefault = Self(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey), displayKey: "S")
     static let clipboardDefault = Self(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), displayKey: "V")
@@ -43,7 +44,7 @@ struct NativeShortcut: Codable, Equatable {
 }
 
 enum NativeShortcutAction: String, CaseIterable, Identifiable {
-    case quick, clipboard, selection
+    case quick, clipboard, selection, snip
 
     var id: String { rawValue }
     var title: String {
@@ -51,6 +52,7 @@ enum NativeShortcutAction: String, CaseIterable, Identifiable {
         case .quick: "快速输入"
         case .clipboard: "剪贴板历史"
         case .selection: "划词存入笔记"
+        case .snip: "截图与录屏"
         }
     }
     var fallback: NativeShortcut {
@@ -58,6 +60,7 @@ enum NativeShortcutAction: String, CaseIterable, Identifiable {
         case .quick: .quickDefault
         case .clipboard: .clipboardDefault
         case .selection: .selectionDefault
+        case .snip: .snipDefault
         }
     }
     private var preferenceKey: String { "native.shortcut.\(rawValue)" }
@@ -76,6 +79,7 @@ struct NativeShortcutSettingsView: View {
     @ObservedObject var quick: QuickCaptureController
     @ObservedObject var clipboard: ClipboardShelfController
     @ObservedObject var selection: SelectionCapture
+    @ObservedObject private var snip = SnipController.shared
     @State private var recording: NativeShortcutAction?
     @State private var monitor: Any?
     @State private var message: String?
@@ -85,6 +89,7 @@ struct NativeShortcutSettingsView: View {
         case .quick: (quick.shortcutAvailable, quick.shortcutLabel)
         case .clipboard: (clipboard.shortcutAvailable, clipboard.shortcutLabel)
         case .selection: (selection.shortcutAvailable, selection.shortcutLabel)
+        case .snip: (snip.available, snip.binding.label)
         }
     }
 
@@ -131,6 +136,7 @@ struct NativeShortcutSettingsView: View {
             case 1: apply(NativeShortcutAction.quick.saved, to: action)
             case 2: apply(NativeShortcutAction.clipboard.saved, to: action)
             case 3: apply(NativeShortcutAction.selection.saved, to: action)
+            case 4: apply(NativeShortcutAction.snip.saved, to: action)
             default: return false
             }
             return true
@@ -161,6 +167,7 @@ struct NativeShortcutSettingsView: View {
         case .quick: quick.applyShortcut(candidate)
         case .clipboard: clipboard.applyShortcut(candidate)
         case .selection: selection.applyShortcut(candidate)
+        case .snip: snip.register(candidate)
         }
         if applied {
             action.persist(candidate)
