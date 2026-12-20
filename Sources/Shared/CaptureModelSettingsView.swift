@@ -39,10 +39,12 @@ struct CaptureModelSettingsView: View {
     }
 
     private func editor(_ service: CaptureModelProvider) -> some View {
-        CaptureModelEditor(provider: service) { editing = nil }
+        CaptureModelEditor(provider: service) {
+            saved = Self.savedConnections()
+            editing = nil
+        }
     }
 
-    #if os(iOS)
     @State private var confirmingLocal = false
 
     @State private var saved = CaptureModelSettingsView.savedConnections()
@@ -97,53 +99,77 @@ struct CaptureModelSettingsView: View {
         }
     }
 
-    private var phoneSettings: some View {
+    #if os(macOS)
+    private let deviceName = "Mac"
+    private let deviceSymbol = "desktopcomputer"
+    #else
+    private let deviceName = "iPhone"
+    private let deviceSymbol = "iphone"
+    #endif
+
+    private var serviceChoices: some View {
         let current = CaptureModelPreferences.config
         let available = CaptureModelProvider.allCases.filter { provider in !saved.contains { $0.provider == provider } }
         let legacy = current != nil && approval.isEmpty
-        return List {
-            Section {
-                Button {
-                    if current != nil { confirmingLocal = true }
-                } label: {
-                    option("本机智能", symbol: "iphone", selected: current == nil,
-                           detail: "在这台 iPhone 上分析，无需密钥")
+        return Section {
+            Button {
+                if current != nil { confirmingLocal = true }
+            } label: {
+                option("本机智能", symbol: deviceSymbol, selected: current == nil,
+                       detail: "在这台 \(deviceName) 上分析，无需密钥")
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("model-local")
+            .accessibilityAddTraits(current == nil ? .isSelected : [])
+            .confirmationDialog("切回本机智能？", isPresented: $confirmingLocal, titleVisibility: .visible) {
+                Button("切回本机智能") { CaptureModelPreferences.select(nil) }
+                Button("取消", role: .cancel) {}
+            } message: {
+                #if os(macOS)
+                Text("保留密钥，停止调用外部模型。切回后，自动处理新笔记需重新开启，自动日记使用外部模型需重新授权。")
+                #else
+                Text("停止调用外部模型，保留已存的密钥。再次启用时，自动生成标题和优化转写需要重新开启。")
+                #endif
+            }
+            ForEach(saved, id: \.provider) { config in
+                connectionRow(config, current: current == config)
+            }
+            if let first = available.first {
+                Button { editing = first } label: {
+                    if saved.isEmpty {
+                        option("连接 API", symbol: "cloud", selected: false,
+                               detail: "DeepSeek、通义千问、智谱 GLM 等", opensEditor: true)
+                    } else {
+                        Label("添加其他服务", systemImage: "plus").foregroundStyle(Color.accentColor)
+                    }
                 }
                 .buttonStyle(.plain)
-                .accessibilityIdentifier("model-local")
-                .accessibilityAddTraits(current == nil ? .isSelected : [])
-                .confirmationDialog("切回本机智能？", isPresented: $confirmingLocal, titleVisibility: .visible) {
-                    Button("切回本机智能") { CaptureModelPreferences.select(nil) }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("停止调用外部模型，保留已存的密钥。再次启用时，自动生成标题和优化转写需要重新开启。")
-                }
-                ForEach(saved, id: \.provider) { config in
-                    connectionRow(config, current: current == config)
-                }
-                if let first = available.first {
-                    Button { editing = first } label: {
-                        if saved.isEmpty {
-                            option("连接 API", symbol: "cloud", selected: false,
-                                   detail: "DeepSeek、通义千问、智谱 GLM 等", opensEditor: true)
-                        } else {
-                            Label("添加其他服务", systemImage: "plus").foregroundStyle(PhonePalette.accent)
-                        }
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("captureModelSettings")
-                }
-            } header: {
-                Text("这台 iPhone 使用的服务")
-            } footer: {
-                if legacy {
-                    Text("当前授权仅用于整理。点右侧 ⓘ 重新验证后，可启用问答和摘要。")
-                } else if current == nil && !selection.isEmpty {
-                    Text("上次的连接需要重新验证，当前使用本机智能。")
-                } else if current != nil && !lastIssue.isEmpty {
-                    Label(lastIssue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
-                }
+                .accessibilityIdentifier("captureModelSettings")
             }
+        } header: {
+            Text("这台 \(deviceName) 使用的服务")
+        } footer: {
+            #if os(macOS)
+            if current != nil && saved.count > 1 {
+                Text("切换服务后，自动日记需重新授权。")
+            }
+            #endif
+            if legacy {
+                Text("当前授权仅用于整理。点右侧 ⓘ 重新验证后，可启用问答和摘要。")
+            } else if current == nil && !selection.isEmpty {
+                Text("上次的连接需要重新验证，当前使用本机智能。")
+            } else if current != nil && !lastIssue.isEmpty {
+                Label(lastIssue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+            }
+        }
+    }
+
+    #if os(iOS)
+    private var phoneSettings: some View {
+        let current = CaptureModelPreferences.config
+        let legacy = current != nil && approval.isEmpty
+        return List {
+            serviceChoices
 
             if let current {
                 Section {
@@ -238,51 +264,35 @@ struct CaptureModelSettingsView: View {
         }.padding(.vertical, 4).accessibilityElement(children: .combine)
     }
     #else
-    private func description(_ service: CaptureModelConfig) -> String {
-        let host = service.provider == .compatible ? URL(string: service.baseURL)?.host : nil
-        return [host, service.model, approval.isEmpty ? "仅智能整理" : "已启用"]
-            .compactMap { $0 }.joined(separator: " · ")
+    private func option(_ name: String, symbol: String, selected: Bool, detail: String,
+                        opensEditor: Bool = false) -> some View {
+        HStack(spacing: 10) {
+            Image(systemName: symbol)
+                .font(.system(size: 15, weight: .medium))
+                .foregroundStyle(selected ? Color.accentColor : .secondary)
+                .frame(width: 30, height: 30)
+                .background((selected ? Color.accentColor : .secondary).opacity(0.11),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 3) {
+                Text(name).fontWeight(.medium)
+                Text(detail).font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
+            }
+            Spacer(minLength: 4)
+            if selected {
+                Label("使用中", systemImage: "checkmark.circle.fill")
+                    .labelStyle(.titleAndIcon).foregroundStyle(.tint).font(.callout).fixedSize()
+            } else if opensEditor {
+                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+            }
+        }.padding(.vertical, 3).contentShape(Rectangle())
     }
 
     private var settings: some View {
         let current = CaptureModelPreferences.config
         let legacy = current != nil && approval.isEmpty
         return Form {
-            Section {
-                Button {
-                    editing = CaptureModelProvider(rawValue: selection)
-                        ?? CaptureModelProvider.allCases.first { CaptureModelService.config(for: $0) != nil }
-                        ?? .deepSeek
-                } label: {
-                    HStack(spacing: 12) {
-                        Image(systemName: current == nil ? "cpu" : "sparkles")
-                            .font(.system(size: 17, weight: .medium))
-                            .foregroundStyle(.white)
-                            .frame(width: 32, height: 32)
-                            .background(current == nil ? Color.gray : .accentColor, in: RoundedRectangle(cornerRadius: 8))
-                            .accessibilityHidden(true)
-                        VStack(alignment: .leading, spacing: 3) {
-                            Text(current?.provider.name ?? "本机智能").fontWeight(.medium)
-                            Text(current.map(description) ?? "在这台设备上处理")
-                                .font(.caption).foregroundStyle(.secondary).lineLimit(2).truncationMode(.middle)
-                        }
-                        Spacer(minLength: 4)
-                        Text(current == nil ? "连接 API" : (legacy ? "更新授权" : "管理连接"))
-                            .foregroundStyle(.tint).fixedSize()
-                        Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
-                    }
-                    .padding(.vertical, 4)
-                    .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("captureModelSettings")
-            } footer: {
-                if legacy {
-                    Text("已保留原来的整理权限。验证并启用后，问答和摘要才会使用该服务。")
-                } else if !selection.isEmpty && current == nil {
-                    Text("连接信息不完整，已使用本机智能。请重新验证连接。")
-                }
-            }
+            serviceChoices
             if let current {
                 Section {
                     LabeledContent("工作区问答", value: legacy ? "本机检索" : "提问时使用")
@@ -311,12 +321,6 @@ struct CaptureModelSettingsView: View {
                     Text("生成标题会发送笔记前 3000 字。转写优化只发送 3000 字以内的转写文字，原始录音不会发给模型。")
                         .fixedSize(horizontal: false, vertical: true)
                 }
-                Section {
-                    Button("切回本机智能") { CaptureModelPreferences.select(nil) }
-                        .accessibilityIdentifier("model-local")
-                } footer: {
-                    Text("保留本机密钥，停止调用外部模型。")
-                }
             } else {
                 Section {
                     LabeledContent("分类建议", value: "本机分析")
@@ -332,6 +336,10 @@ struct CaptureModelSettingsView: View {
         }
         .formStyle(.grouped)
         .toggleStyle(.switch)
+        .disabled(switching != nil)
+        .alert("未切换服务", isPresented: Binding(get: { switchIssue != nil }, set: { if !$0 { switchIssue = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(switchIssue ?? "") }
     }
     #endif
 }
@@ -439,11 +447,11 @@ private struct CaptureModelEditor: View {
         }
     }
 
-    #if os(iOS)
     private var unchanged: Bool {
         key.isEmpty && draft.approvalID != nil && draft == CaptureModelPreferences.workspaceConfig
     }
 
+    #if os(iOS)
     private func step(_ number: Int, _ text: String) -> some View {
         HStack(spacing: 9) {
             Text("\(number)").font(.footnote.weight(.semibold))
@@ -574,27 +582,13 @@ private struct CaptureModelEditor: View {
 
     #if os(macOS)
     private var providerChoices: some View {
-        Section("服务商") {
-            ForEach(CaptureModelProvider.allCases) { provider in
-                let selected = draft.provider == provider
-                Button {
-                    chooseProvider(provider)
-                } label: {
-                    HStack {
-                        Text(provider.name)
-                        Spacer()
-                        if CaptureModelService.config(for: provider) != nil {
-                            Text("已保存").font(.caption).foregroundStyle(.secondary)
-                        }
-                        Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                            .foregroundStyle(selected ? Color.accentColor : .secondary)
-                            .font(.body)
-                    }.frame(minHeight: 20).contentShape(Rectangle())
+        Section("1   选择服务商") {
+            Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
+                ForEach(CaptureModelProvider.allCases) { provider in
+                    Text(provider.name).tag(provider)
                 }
-                .buttonStyle(.plain)
-                .accessibilityAddTraits(selected ? .isSelected : [])
-                .accessibilityIdentifier("model-\(provider.rawValue)")
             }
+            .accessibilityIdentifier("modelProvider")
         }
     }
 
@@ -632,7 +626,7 @@ private struct CaptureModelEditor: View {
             }
         } header: {
             HStack {
-                Text("API Key")
+                Text(reuse ? "2   已保存 API Key，留空即可" : "2   填写 API Key")
                 Spacer()
                 Button(showGuide ? "收起说明" : "如何获取？") { showGuide.toggle() }.buttonStyle(.borderless)
             }
@@ -665,21 +659,21 @@ private struct CaptureModelEditor: View {
             if let verified {
                 Label("连接成功 · \(URL(string: verified.config.baseURL)?.host ?? verified.config.provider.name)", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).font(.callout).lineLimit(2).truncationMode(.middle)
-                Text(activationNotice)
+                Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
                 Text("测试只发送固定指令，不发送个人记录。服务商可能收费。启用后，密钥仅保存在本机钥匙串。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
-            Button { perform() } label: {
+            Button { if verified != nil && unchanged { close() } else { perform() } } label: {
                 HStack {
                     if working { ProgressView().controlSize(.small) }
-                    Text(working ? (committing ? "正在保存…" : "正在测试…") : (verified == nil ? "测试连接" : "保存并启用 \(draft.provider.name)"))
+                    Text(working ? (committing ? "正在保存…" : "正在测试…") : (verified == nil ? "测试连接" : (unchanged ? "完成" : "保存并启用 \(draft.provider.name)")))
                 }
                 .frame(maxWidth: .infinity)
             }
             .disabled(!ready || working)
-            .accessibilityIdentifier(verified == nil ? "verifyCaptureModel" : "enableCaptureModel")
+            .accessibilityIdentifier(verified == nil ? "verifyCaptureModel" : (unchanged ? "finishCaptureModel" : "enableCaptureModel"))
             .buttonStyle(.borderedProminent)
             .controlSize(.large)
         }
