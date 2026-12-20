@@ -41,7 +41,65 @@ final class SnipController: ObservableObject {
 @MainActor
 final class SnipPanel: NSPanel {
     weak var controls: SnipSession?
+    private weak var hintSource: SnipHint.Anchor?
+    private var pendingHint: Task<Void, Never>?
+    private var bubble: SnipHint.Bubble?
+
+    func dismissHint(from source: SnipHint.Anchor? = nil) {
+        guard source == nil || source === hintSource else { return }
+        pendingHint?.cancel()
+        pendingHint = nil
+        hintSource = nil
+        bubble?.removeFromSuperview()
+        bubble = nil
+    }
+
+    func scheduleHint(from source: SnipHint.Anchor) {
+        dismissHint()
+        hintSource = source
+        pendingHint = Task { [weak self, weak source] in
+            do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            guard let self, let source, source === self.hintSource, source.window === self,
+                  !source.isHiddenOrHasHiddenAncestor, self.isVisible,
+                  source.bounds.contains(source.convert(self.mouseLocationOutsideOfEventStream, from: nil)) else { return }
+            self.showHint(from: source)
+        }
+    }
+
+    func showHint(from source: SnipHint.Anchor) {
+        guard let root = contentView else { return }
+        let target = root.convert(source.bounds, from: source)
+        let label = NSTextField(labelWithString: source.text)
+        label.font = .systemFont(ofSize: 12, weight: .medium)
+        label.textColor = .white
+        label.sizeToFit()
+        label.setFrameOrigin(CGPoint(x: 8, y: 5))
+        let size = CGSize(width: label.frame.width + 16, height: label.frame.height + 10)
+        let safe = root.bounds.insetBy(dx: 5, dy: 5)
+        let below = target.maxY + 18
+        let y = below + size.height <= safe.maxY ? below : target.minY - size.height - 18
+        let tip = SnipHint.Bubble(frame: CGRect(x: target.midX - size.width / 2, y: y,
+                                                width: size.width, height: size.height).integral.snipClamped(to: safe))
+        tip.wantsLayer = true
+        tip.layer?.backgroundColor = NSColor(white: 0.12, alpha: 0.95).cgColor
+        tip.layer?.cornerRadius = 7
+        tip.layer?.borderWidth = 0.5
+        tip.layer?.borderColor = NSColor.white.withAlphaComponent(0.22).cgColor
+        tip.addSubview(label)
+        root.addSubview(tip, positioned: .above, relativeTo: nil)
+        bubble = tip
+    }
+
+    override func orderOut(_ sender: Any?) {
+        dismissHint()
+        super.orderOut(sender)
+    }
+
     override func sendEvent(_ event: NSEvent) {
+        switch event.type {
+        case .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel: dismissHint()
+        default: break
+        }
         if event.type == .keyDown, let controls,
            event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
             if event.isARepeat { return }
@@ -100,6 +158,7 @@ final class SnipSession: ObservableObject {
     private var current: Surface? { surfaces.first { $0.canvas === canvas } }
     private var surfaces = [Surface]()
     private var toolbar: NSView?
+    private var toolsOrigin: CGPoint?
     private var runner: Task<Void, Never>?
     @Published private(set) var hud: SnipPanel?
     private var outline: SnipPanel?
@@ -202,6 +261,7 @@ final class SnipSession: ObservableObject {
 
     func focus(_ view: SnipCanvas) {
         guard canvas !== view else { return }
+        toolsOrigin = nil
         canvas?.reset()
         toolbar?.removeFromSuperview()
         toolbar = nil
@@ -220,8 +280,11 @@ final class SnipSession: ObservableObject {
         refocus()
     }
 
+    func rememberToolsPosition(_ origin: CGPoint) { toolsOrigin = origin }
+
     func positionTools(dragging: Bool = false) {
         guard let canvas, !canvas.isLong else { return }
+        if canvas.selection == nil { toolsOrigin = nil }
         guard !dragging, let rect = canvas.selection else {
             toolbar?.isHidden = true
             return
@@ -231,6 +294,10 @@ final class SnipSession: ObservableObject {
         bar.isHidden = false
         let size = bar.fittingSize
         let safe = canvas.bounds.insetBy(dx: 4, dy: 4)
+        if let toolsOrigin {
+            bar.frame = CGRect(origin: toolsOrigin, size: size).snipClamped(to: safe)
+            return
+        }
         var y = rect.maxY + 2
         if y + size.height > safe.maxY {
             y = rect.minY - size.height > 60 ? rect.minY-size.height : safe.maxY-size.height
@@ -338,9 +405,12 @@ final class SnipSession: ObservableObject {
             recognition = request
             runner = Task { [weak self] in
                 do {
-                    let text = try await Task.detached(priority: .userInitiated) {
+                    let worker = Task.detached(priority: .userInitiated) {
                         try SnipImage.recognize(image, using: request)
-                    }.value
+                    }
+                    let text = try await withTaskCancellationHandler {
+                        try await worker.value
+                    } onCancel: { worker.cancel() }
                     guard let self, !Task.isCancelled, !finished else { return }
                     recognition = nil
                     recognizing = false

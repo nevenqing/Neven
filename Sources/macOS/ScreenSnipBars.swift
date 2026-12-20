@@ -35,13 +35,17 @@ private struct SnipButton: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .help(title)
+        .snipHint(title)
         .accessibilityLabel(title)
         .onHover { hover = $0 }
     }
 }
 
 extension View {
+    func snipHint(_ text: String) -> some View {
+        background(SnipHint(text: text)).accessibilityHint(text)
+    }
+
     func snipPlate(radius: CGFloat = 13) -> some View {
         self.background {
             RoundedRectangle(cornerRadius: radius, style: .continuous)
@@ -58,12 +62,64 @@ extension View {
     }
 }
 
+// Regular system tips can sit behind the screen-saver-level selection panels.
+// Track each button without intercepting its clicks and draw in the same panel.
+struct SnipHint: NSViewRepresentable {
+    let text: String
+
+    final class Anchor: NSView {
+        var text = "" { didSet { if oldValue != text { refresh() } } }
+        private var area: NSTrackingArea?
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+        override func updateTrackingAreas() {
+            super.updateTrackingAreas()
+            if let area { removeTrackingArea(area) }
+            let tracking = NSTrackingArea(rect: .zero, options: [.activeAlways, .inVisibleRect, .mouseEnteredAndExited],
+                                          owner: self)
+            addTrackingArea(tracking)
+            area = tracking
+        }
+        func refresh() {
+            // Use AppKit for the small live HUD and the review window. A
+            // separate floating tooltip window could appear in a recording.
+            toolTip = usesOverlay ? nil : text
+        }
+        private var usesOverlay: Bool {
+            guard let panel = window as? SnipPanel else { return false }
+            return panel.controls == nil && panel.frame.height > 200
+        }
+        override func viewDidMoveToWindow() { super.viewDidMoveToWindow(); refresh() }
+        override func viewWillMove(toWindow window: NSWindow?) {
+            (self.window as? SnipPanel)?.dismissHint(from: self)
+            super.viewWillMove(toWindow: window)
+        }
+        override func mouseEntered(with event: NSEvent) {
+            guard usesOverlay, NSEvent.pressedMouseButtons == 0 else { return }
+            (window as? SnipPanel)?.scheduleHint(from: self)
+        }
+        override func mouseExited(with event: NSEvent) {
+            (window as? SnipPanel)?.dismissHint(from: self)
+        }
+    }
+
+    final class Bubble: NSView {
+        override func hitTest(_ point: NSPoint) -> NSView? { nil }
+    }
+
+    func makeNSView(context: Context) -> Anchor { Anchor() }
+    func updateNSView(_ nsView: Anchor, context: Context) { nsView.text = text }
+    func sizeThatFits(_ proposal: ProposedViewSize, nsView: Anchor, context: Context) -> CGSize? {
+        proposal.replacingUnspecifiedDimensions()
+    }
+}
+
 struct SnipModesBar: View {
     @ObservedObject var session: SnipSession
     @Namespace private var animation
     @State private var hover: SnipMode?
     var body: some View {
         HStack(spacing: 2) {
+            SnipGrip().frame(width: 20, height: 30).snipHint("拖动模式栏")
             ForEach(SnipMode.allCases, id: \.self) { mode in
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) { session.change(mode) }
@@ -84,7 +140,7 @@ struct SnipModesBar: View {
                 }
                 .buttonStyle(.plain)
                 .onHover { inside in hover = inside ? mode : (hover == mode ? nil : hover) }
-                .help(mode.rawValue + "  " + (mode == .still ? "1" : mode == .scroll ? "2" : "3"))
+                .snipHint(mode.rawValue + "  " + (mode == .still ? "1" : mode == .scroll ? "2" : "3"))
                 .accessibilityAddTraits(session.mode == mode ? .isSelected : [])
             }
         }
@@ -112,6 +168,7 @@ struct SnipFormat: View {
                         }
                         .contentShape(Rectangle())
                 }.buttonStyle(.plain)
+                    .snipHint(value ? "无声 GIF 动图" : "MP4 视频")
                     .accessibilityAddTraits(gif == value ? .isSelected : [])
             }
         }
@@ -123,6 +180,16 @@ struct SnipFormat: View {
 struct SnipToolsBar: View {
     @ObservedObject var session: SnipSession
     var body: some View {
+        HStack(spacing: 0) {
+            SnipGrip(onMove: session.rememberToolsPosition)
+                .frame(width: 20, height: 32).padding(.leading, 4)
+                .snipHint("拖动工具栏")
+            tools
+        }
+        .snipPlate()
+    }
+
+    private var tools: some View {
         Group {
             switch session.mode {
             case .still:
@@ -161,7 +228,9 @@ struct SnipToolsBar: View {
             case .scroll:
                 HStack(spacing: 12) {
                     Button("手动滚动") { session.startScroll(automatic: false) }
+                        .snipHint("在选区内向下滚动，回车完成")
                     Button("自动滚动") { session.startScroll(automatic: true) }.buttonStyle(.borderedProminent)
+                        .snipHint("自动向下滚动并拼接长图")
                     SnipButton(title: "取消", icon: "xmark", action: session.cancel)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
@@ -171,7 +240,7 @@ struct SnipToolsBar: View {
                         Label("开始录制", systemImage: "record.circle").font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 34)
                             .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
-                    }.buttonStyle(.plain)
+                    }.buttonStyle(.plain).snipHint("开始录制选区 ↩")
                     HStack {
                         Text("格式").foregroundStyle(.primary.opacity(0.76))
                         Spacer()
@@ -196,7 +265,6 @@ struct SnipToolsBar: View {
                 .padding(14)
             }
         }
-        .snipPlate()
     }
 
     private func toggle(_ title: String, icon: String, muted: String, value: Binding<Bool>) -> some View {
@@ -209,6 +277,7 @@ struct SnipToolsBar: View {
             .foregroundStyle(value.wrappedValue ? Color.blue : .primary.opacity(0.76))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityValue(value.wrappedValue ? "已打开" : "已关闭")
+            .snipHint((value.wrappedValue ? "关闭" : "开启") + title)
     }
 }
 
@@ -254,20 +323,53 @@ struct SnipRunningBar: View {
     }
 }
 
-private struct SnipGrip: NSViewRepresentable {
+struct SnipGrip: NSViewRepresentable {
+    var onMove: ((CGPoint) -> Void)? = nil
     final class Handle: NSImageView {
         override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
-        override func mouseDown(with event: NSEvent) { window?.performDrag(with: event) }
+        var onMove: ((CGPoint) -> Void)?
+        private weak var bar: NSView?
+        private var original = CGRect.zero
+        private var start = CGPoint.zero
+
+        override func mouseDown(with event: NSEvent) {
+            guard let panel = window as? SnipPanel, let root = panel.contentView else { return }
+            if panel.controls != nil { panel.performDrag(with: event); return }
+            // Only move the hosting view inside the screen-sized picker.
+            var host: NSView = self
+            while let parent = host.superview, parent !== root { host = parent }
+            guard host.superview === root else { return }
+            bar = host
+            start = root.convert(event.locationInWindow, from: nil)
+            original = host.frame
+            NSCursor.closedHand.set()
+        }
+
+        override func mouseDragged(with event: NSEvent) {
+            guard let bar, let root = bar.superview else { return }
+            let p = root.convert(event.locationInWindow, from: nil)
+            let frame = original.offsetBy(dx: p.x - start.x, dy: p.y - start.y)
+                .snipClamped(to: root.bounds.insetBy(dx: 4, dy: 4))
+            bar.setFrameOrigin(frame.origin)
+            onMove?(frame.origin)
+            NSCursor.closedHand.set()
+        }
+
+        override func mouseUp(with event: NSEvent) {
+            bar = nil
+            NSCursor.openHand.set()
+        }
         override func resetCursorRects() { addCursorRect(bounds, cursor: .openHand) }
     }
 
     func makeNSView(context: Context) -> Handle {
         let view = Handle()
         view.image = NSImage(systemSymbolName: "circle.grid.2x2.fill", accessibilityDescription: "拖动控制条")
-        view.contentTintColor = .tertiaryLabelColor
+        view.contentTintColor = .secondaryLabelColor
+        view.onMove = onMove
         return view
     }
-    func updateNSView(_ nsView: Handle, context: Context) {}
+    func updateNSView(_ nsView: Handle, context: Context) { nsView.onMove = onMove }
 }
 
 // These commands stay reachable after a click in another app or on another display.

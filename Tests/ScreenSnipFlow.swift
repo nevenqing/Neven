@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import ImageIO
 import SwiftUI
+import Vision
 
 /// Synthetic fixtures only. Does not request screen or microphone access, register a
 /// hotkey, change the user's clipboard or write to their application data.
@@ -179,6 +180,96 @@ struct ScreenSnipFlow {
         print("PASS selection, controls and mode switching")
     }
 
+    @MainActor static func testRecognition() throws {
+        typealias Part = SnipImage.Fragment
+        let parts = [
+            Part(text: "第三行", box: CGRect(x: 10, y: 100, width: 65, height: 18)),
+            Part(text: "2026", box: CGRect(x: 155, y: 48, width: 47, height: 20)),
+            Part(text: "NowDot", box: CGRect(x: 56, y: 9, width: 72, height: 21)),
+            Part(text: "测试", box: CGRect(x: 10, y: 12, width: 40, height: 18)),
+            Part(text: "年份", box: CGRect(x: 10, y: 50, width: 40, height: 18))
+        ]
+        try expect(SnipImage.readingOrder(parts) == "测试 NowDot\n年份\t2026\n第三行", "文字行序或列间距错误")
+        func fixture(height: Int, dark: Bool, lines: [(Int, String)]) throws -> CGImage {
+            let c = try SnipImage.context(width: 820, height: height)
+            c.setFillColor(CGColor(gray: dark ? 0.1 : 1, alpha: 1))
+            c.fill(CGRect(x: 0, y: 0, width: 820, height: height))
+            NSGraphicsContext.saveGraphicsState()
+            defer { NSGraphicsContext.restoreGraphicsState() }
+            NSGraphicsContext.current = NSGraphicsContext(cgContext: c, flipped: false)
+            for (y, line) in lines {
+                (line as NSString).draw(at: CGPoint(x: 28, y: height - y - 18),
+                    withAttributes: [.font: NSFont.systemFont(ofSize: height < 300 ? 16 : 29),
+                                     .foregroundColor: dark ? NSColor.white : NSColor.black])
+            }
+            return c.makeImage()!
+        }
+        let small = try fixture(height: 124, dark: false, lines: [(20,"截图识别 2026"),(70,"Hello World 9825")])
+        let smallText = try SnipImage.recognize(small, using: VNRecognizeTextRequest())
+        print("OCR small", smallText.debugDescription)
+        try expect(smallText.contains("截图") && smallText.contains("2026") && smallText.contains("9825"), "小字识别失败")
+        let long = try fixture(height: 3200, dark: true, lines: [(70,"开始记录 1267"),(1600,"中间位置 3496"),(3150,"最后一行 7654")])
+        let longText = try SnipImage.recognize(long, using: VNRecognizeTextRequest())
+        print("OCR long", longText.debugDescription)
+        let numbers = longText.components(separatedBy: .newlines).map { $0.filter { $0.isASCII && $0.isNumber } }
+        try expect(numbers == ["1267", "3496", "7654"], "长图分段丢行或重复")
+        print("PASS Vision, mixed text, reading order and long capture")
+    }
+
+    @MainActor static func testBars() throws {
+        let session = SnipSession {}
+        let size = CGSize(width: 1000, height: 640)
+        let panel = SnipPanel(frame: CGRect(origin: .zero, size: size))
+        let canvas = SnipCanvas(photo: try page(width: 1000, height: 640), size: size, windows: [])
+        panel.contentView = canvas
+        canvas.session = session
+        session.focus(canvas)
+        let selection = CGRect(x: 180, y: 60, width: 510, height: 200)
+        canvas.selection = selection
+        session.positionTools()
+        canvas.layoutSubtreeIfNeeded()
+        func descendants(_ v: NSView) -> [NSView] { [v] + v.subviews.flatMap(descendants) }
+        let all = descendants(canvas)
+        let hints = all.compactMap { $0 as? SnipHint.Anchor }
+        let labels = Set(hints.map(\.text))
+        try expect(labels.count == SnipTool.allCases.count + 7 && labels.contains("提取文字"), "图标提示不全")
+        for hint in hints {
+            try expect(hint.bounds.width >= 16 && hint.bounds.height >= 20, "提示区域过小")
+            panel.showHint(from: hint)
+            let tip = canvas.subviews.last as? SnipHint.Bubble
+            try expect(tip.map { canvas.bounds.contains($0.frame) } == true, "提示超出屏幕")
+            panel.dismissHint()
+        }
+        guard let grip = all.compactMap({ $0 as? SnipGrip.Handle }).first,
+              let bar = canvas.subviews.first else { throw SnipError("缺少拖动把手") }
+        let start = grip.convert(CGPoint(x: grip.bounds.midX, y: grip.bounds.midY), to: nil)
+        let before = bar.frame
+        func mouse(_ type: NSEvent.EventType, _ dx: CGFloat, _ dy: CGFloat) -> NSEvent {
+            NSEvent.mouseEvent(with: type, location: CGPoint(x: start.x + dx, y: start.y + dy),
+                modifierFlags: [], timestamp: 0, windowNumber: panel.windowNumber, context: nil,
+                eventNumber: 1, clickCount: 1, pressure: 1)!
+        }
+        try expect(canvas.hitTest(start) === grip, "工具栏把手无法命中")
+        grip.mouseDown(with: mouse(.leftMouseDown, 0, 0))
+        grip.mouseDragged(with: mouse(.leftMouseDragged, 42, -75))
+        grip.mouseUp(with: mouse(.leftMouseUp, 42, -75))
+        session.positionTools()
+        try expect(bar.frame == before.offsetBy(dx: 42, dy: 75) && canvas.selection == selection, "拖动工具栏改变了选区或位置回跳")
+        grip.mouseDown(with: mouse(.leftMouseDown, 42, -75))
+        grip.mouseDragged(with: mouse(.leftMouseDragged, 1400, -900))
+        grip.mouseUp(with: mouse(.leftMouseUp, 1400, -900))
+        try expect(canvas.bounds.contains(bar.frame), "拖动越界")
+        for hint in hints {
+            panel.showHint(from: hint)
+            let tip = canvas.subviews.last as? SnipHint.Bubble
+            try expect(tip.map { canvas.bounds.contains($0.frame) && $0.frame.maxY < bar.frame.minY } == true, "屏幕下缘提示未上移")
+            panel.dismissHint()
+        }
+        session.cancel()
+        panel.contentView = nil
+        print("PASS toolbar drag, selection, \(hints.count) hover hints")
+    }
+
     @MainActor static func main() async throws {
         let folder = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: false)
@@ -187,6 +278,8 @@ struct ScreenSnipFlow {
             try testStitch()
             try testClock()
             try testCanvas(in: folder)
+            try testBars()
+            try testRecognition()
             try await testVideo(in: folder)
         } catch {
             print("FAILED", error.localizedDescription)

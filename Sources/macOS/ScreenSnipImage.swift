@@ -69,13 +69,83 @@ enum SnipImage {
         return data
     }
 
+    struct Fragment {
+        let text: String
+        let box: CGRect  // Pixel coordinates in the original crop, top left first.
+    }
+
+    static func readingOrder(_ fragments: [Fragment]) -> String {
+        let sorted = fragments.sorted { $0.box.midY < $1.box.midY }
+        var rows = [[Fragment]]()
+        for fragment in sorted {
+            if let anchor = rows.last?.first?.box,
+               abs(anchor.midY - fragment.box.midY) <= max(anchor.height, fragment.box.height) * 0.45 {
+                rows[rows.count - 1].append(fragment)
+            } else {
+                rows.append([fragment])
+            }
+        }
+        return rows.map { row in
+            var line = ""
+            var previous: CGRect?
+            for item in row.sorted(by: { $0.box.minX < $1.box.minX }) {
+                if let previous {
+                    let gap = item.box.minX - previous.maxX
+                    let height = max(item.box.height, previous.height)
+                    if gap > height * 1.6 { line += "\t" }
+                    else if gap > height * 0.14 { line += " " }
+                }
+                line += item.text
+                previous = item.box
+            }
+            return line
+        }.joined(separator: "\n")
+    }
+
     static func recognize(_ image: CGImage, using request: VNRecognizeTextRequest) throws -> String {
-        request.recognitionLanguages = ["zh-Hans", "en-US"]
+        request.recognitionLanguages = ["zh-Hans", "en-US", "zh-Hant"]
         request.recognitionLevel = .accurate
-        try VNImageRequestHandler(cgImage: image).perform([request])
-        let lines = request.results?.compactMap { $0.topCandidates(1).first?.string } ?? []
-        guard !lines.isEmpty else { throw SnipError("选区内没有识别到文字，可以重新框选。") }
-        return lines.joined(separator: "\n")
+        request.minimumTextHeight = 0.003
+        // Give Vision extra context around each seam. Keep a narrow overlap
+        // because the box of the same word can shift between two passes.
+        let count = (image.height + 1799) / 1800
+        var fragments = [Fragment]()
+        for i in 0..<count {
+            try Task.checkCancellation()
+            try autoreleasepool {
+                let start = i * image.height / count, end = (i + 1) * image.height / count
+                let top = max(0, start - 96), bottom = min(image.height, end + 96)
+                let seam = fragments.reversed().prefix { $0.box.midY >= CGFloat(start - 80) }
+                let region = CGRect(x: 0, y: top, width: image.width, height: bottom - top)
+                guard let crop = image.cropping(to: region) else { throw SnipError("无法读取截图选区。") }
+                var input = crop
+                if max(crop.width, crop.height) <= 1100 {
+                    let c = try context(width: crop.width * 2, height: crop.height * 2)
+                    c.interpolationQuality = .high
+                    c.draw(crop, in: CGRect(x: 0, y: 0, width: c.width, height: c.height))
+                    input = c.makeImage() ?? crop
+                }
+                try VNImageRequestHandler(cgImage: input).perform([request])
+                var band = [Fragment]()
+                for item in request.results ?? [] {
+                    guard let text = item.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !text.isEmpty else { continue }
+                    let b = item.boundingBox
+                    let box = CGRect(x: b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
+                                     width: b.width * region.width, height: b.height * region.height)
+                    guard box.midY >= CGFloat(start - 24), box.midY < CGFloat(end + 24) else { continue }
+                    if box.midY < CGFloat(start + 48), seam.contains(where: { prior in
+                        let overlap = prior.box.intersection(box)
+                        return !overlap.isNull && overlap.height > min(prior.box.height, box.height) * 0.55
+                            && overlap.width > min(prior.box.width, box.width) * 0.55
+                    }) { continue }
+                    band.append(Fragment(text: text, box: box))
+                }
+                fragments.append(contentsOf: band.sorted { $0.box.midY < $1.box.midY })
+            }
+        }
+        guard !fragments.isEmpty else { throw SnipError("选区内没有识别到文字，可以重新框选。") }
+        return readingOrder(fragments)
     }
 }
 

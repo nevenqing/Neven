@@ -231,6 +231,20 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
 
     override func mouseMoved(with event: NSEvent) {
         let p = local(event)
+        // The canvas tracking area also receives movement above the hosted bars.
+        // Avoid painting the magnifier or setting a crosshair over their controls.
+        if subviews.contains(where: { !$0.isHidden && $0 !== editing && !($0 is SnipHint.Bubble) && $0.frame.contains(p) }) {
+            if cursorPoint != nil || hover != nil {
+                cursorPoint = nil
+                hover = nil
+                needsDisplay = true
+            }
+            if let container = superview {
+                let hit = hitTest(container.convert(event.locationInWindow, from: nil))
+                (hit is SnipGrip.Handle ? NSCursor.openHand : NSCursor.arrow).set()
+            } else { NSCursor.arrow.set() }
+            return
+        }
         if selection == nil {
             let next = windows.first { $0.contains(p) } ?? bounds
             if next != hover {

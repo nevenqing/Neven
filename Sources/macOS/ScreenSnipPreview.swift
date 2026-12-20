@@ -108,7 +108,7 @@ private final class SnipResultPanel: NSPanel, NSWindowDelegate {
 }
 
 struct SnipTextPanel: View {
-    let text: String
+    @State private var text: String
     let back: () -> Void
     let done: () -> Void
     @State private var selection: String = ""
@@ -123,41 +123,64 @@ struct SnipTextPanel: View {
 
     var body: some View {
         VStack(spacing: 12) {
-            TextArea(text: text, selected: $selection)
+            TextArea(text: $text, selected: $selection)
+                .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
+                .clipShape(RoundedRectangle(cornerRadius: 8))
+                .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.10)).allowsHitTesting(false))
             HStack {
                 Button("返回截图", action: back)
                 Spacer()
-                Text("\(text.count) 字").foregroundStyle(.secondary).font(.caption)
+                Text("可编辑 · \(text.count) 字").foregroundStyle(.secondary).font(.caption)
                 Button(selection.isEmpty ? "复制全文" : "复制选中内容") {
                     NSPasteboard.general.clearContents()
-                    NSPasteboard.general.setString(selection.isEmpty ? text : selection, forType: .string)
-                    done()
-                }.keyboardShortcut(.defaultAction)
+                    if NSPasteboard.general.setString(selection.isEmpty ? text : selection, forType: .string) { done() }
+                    else { SnipSession.alert("复制失败，请重试。") }
+                }.disabled(text.isEmpty).keyboardShortcut(.defaultAction)
             }
         }.padding(16)
     }
 
     private struct TextArea: NSViewRepresentable {
-        let text: String
+        @Binding var text: String
         @Binding var selected: String
 
         final class Coordinator: NSObject, NSTextViewDelegate {
+            let text: Binding<String>
             let selection: Binding<String>
-            init(_ value: Binding<String>) { selection = value }
+            init(_ text: Binding<String>, _ selection: Binding<String>) {
+                self.text = text
+                self.selection = selection
+            }
+            func textDidChange(_ notification: Notification) {
+                guard let view = notification.object as? NSTextView else { return }
+                text.wrappedValue = view.string
+                updateSelection(view)
+            }
             func textViewDidChangeSelection(_ notification: Notification) {
                 guard let view = notification.object as? NSTextView else { return }
+                updateSelection(view)
+            }
+            private func updateSelection(_ view: NSTextView) {
                 let range = view.selectedRange()
-                selection.wrappedValue = range.length == 0 ? "" : (view.string as NSString).substring(with: range)
+                let value = view.string as NSString
+                selection.wrappedValue = range.length > 0 && NSMaxRange(range) <= value.length
+                    ? value.substring(with: range) : ""
             }
         }
 
-        func makeCoordinator() -> Coordinator { Coordinator($selected) }
+        func makeCoordinator() -> Coordinator { Coordinator($text, $selected) }
         func makeNSView(context: Context) -> NSScrollView {
             let scroll = NSTextView.scrollableTextView()
             if let view = scroll.documentView as? NSTextView {
                 view.textContainerInset = NSSize(width: 12, height: 12)
-                view.isEditable = false
+                view.isEditable = true
                 view.isSelectable = true
+                view.isRichText = false
+                view.allowsUndo = true
+                view.isAutomaticSpellingCorrectionEnabled = false
+                view.isAutomaticQuoteSubstitutionEnabled = false
+                view.isAutomaticDashSubstitutionEnabled = false
+                view.isAutomaticTextReplacementEnabled = false
                 let rich = NSMutableAttributedString(string: text, attributes: [
                     .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
                 let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
@@ -166,6 +189,7 @@ struct SnipTextPanel: View {
                     rich.addAttribute(.link, value: url, range: result.range)
                 }
                 view.textStorage?.setAttributedString(rich)
+                view.setSelectedRange(NSRange(location: 0, length: 0))
                 view.delegate = context.coordinator
             }
             return scroll
