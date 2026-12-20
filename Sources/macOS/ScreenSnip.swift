@@ -85,6 +85,7 @@ final class SnipController: ObservableObject {
 @MainActor
 final class SnipPanel: NSPanel {
     weak var controls: SnipSession?
+    weak var textOverlay: NSPanel?
     private weak var hintSource: SnipHint.Anchor?
     private var pendingHint: Task<Void, Never>?
     private var bubble: SnipHint.Bubble?
@@ -140,6 +141,12 @@ final class SnipPanel: NSPanel {
     }
 
     override func sendEvent(_ event: NSEvent) {
+        if let textOverlay, textOverlay.isVisible {
+            if event.type == .leftMouseDown || event.type == .rightMouseDown {
+                textOverlay.performClose(nil)
+            }
+            return
+        }
         switch event.type {
         case .leftMouseDown, .rightMouseDown, .keyDown, .scrollWheel: dismissHint()
         default: break
@@ -516,6 +523,7 @@ final class SnipSession: ObservableObject {
                     guard let self, !Task.isCancelled, !finished else { return }
                     cancelRecognition()
                     previewPanel?.orderOut(nil)
+                    restoreTextTools()
                     previewPanel = nil
                     showError(error.localizedDescription)
                 }
@@ -524,12 +532,25 @@ final class SnipSession: ObservableObject {
     }
 
     private func presentText(_ document: SnipTextPanel.Document) {
-        hidePickers()
-        previewPanel = SnipTextPanel.show(document, back: { [weak self] in
+        guard let canvas, let window = canvas.window, let screen = window.screen ?? NSScreen.main else { return }
+        let area = (canvas.selection ?? canvas.bounds).intersection(canvas.visibleRect)
+        let anchor = window.convertToScreen(canvas.convert(area, to: nil))
+        toolbar?.isHidden = true
+        surfaces.forEach { $0.top.isHidden = true; $0.panel.dismissHint() }
+        previewPanel = SnipTextPanel.show(document, anchor: anchor, screen: screen, back: { [weak self] in
             self?.cancelRecognition()
+            self?.restoreTextTools()
             self?.previewPanel = nil
             self?.restorePickers()
         }, done: { [weak self] in self?.close() })
+        surfaces.forEach { $0.panel.textOverlay = previewPanel }
+        longWindow?.textOverlay = previewPanel
+    }
+
+    private func restoreTextTools() {
+        toolbar?.isHidden = false
+        surfaces.forEach { $0.top.isHidden = false; $0.panel.textOverlay = nil }
+        longWindow?.textOverlay = nil
     }
 
     static func alert(_ message: String) {

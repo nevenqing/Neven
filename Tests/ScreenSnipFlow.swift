@@ -324,6 +324,14 @@ struct ScreenSnipFlow {
     }
 
     @MainActor static func testBars() throws {
+        let safe = CGRect(x: -1440, y: 40, width: 1440, height: 810)
+        let panelSize = CGSize(width: 372, height: 397)
+        for x in [-1400, -600] {
+            let rect = CGRect(x: x, y: 50, width: 500, height: 470)
+            let frame = SnipTextPanel.placement(size: panelSize, anchor: rect, safe: safe)
+            try expect(safe.contains(frame) && !rect.intersects(frame), "文字面板遮挡选区或越界")
+        }
+        try expect(safe.contains(SnipTextPanel.placement(size: panelSize, anchor: safe, safe: safe)), "全屏选区面板越界")
         let session = SnipSession {}
         let size = CGSize(width: 1000, height: 640)
         let panel = SnipPanel(frame: CGRect(origin: .zero, size: size))

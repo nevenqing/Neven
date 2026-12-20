@@ -87,8 +87,8 @@ final class SnipPin: NSView {
 private final class SnipResultPanel: NSPanel, NSWindowDelegate {
     var dismiss: (() -> Void)?
     var canClose = true
-    init(title: String, size: CGSize) {
-        super.init(contentRect: CGRect(origin: .zero, size: size), styleMask: [.titled, .closable, .resizable],
+    init(title: String, size: CGSize, overlay: Bool = false) {
+        super.init(contentRect: CGRect(origin: .zero, size: size), styleMask: overlay ? [.titled, .closable, .resizable, .nonactivatingPanel] : [.titled, .closable, .resizable],
                    backing: .buffered, defer: false)
         self.title = title
         delegate = self
@@ -119,13 +119,29 @@ struct SnipTextPanel: View {
     let done: () -> Void
     @State private var selection: String = ""
 
-    @MainActor static func show(_ document: Document, back: @escaping () -> Void, done: @escaping () -> Void) -> NSPanel {
-        let panel = SnipResultPanel(title: "提取文字", size: CGSize(width: 530, height: 365))
+    @MainActor static func show(_ document: Document, anchor: CGRect, screen: NSScreen, back: @escaping () -> Void, done: @escaping () -> Void) -> NSPanel {
+        let panel = SnipResultPanel(title: "提取文字", size: CGSize(width: 372, height: 365), overlay: true)
+        panel.level = NSWindow.Level(rawValue: NSWindow.Level.screenSaver.rawValue + 1)
         panel.animationBehavior = .none
         panel.dismiss = back
         panel.contentView = NSHostingView(rootView: Self(document: document, back: { [weak panel] in panel?.close() }, done: done))
-        panel.present()
+        let safe = screen.visibleFrame.insetBy(dx: 8, dy: 8)
+        panel.setFrame(placement(size: panel.frame.size, anchor: anchor, safe: safe), display: false)
+        panel.makeKeyAndOrderFront(nil)
         return panel
+    }
+
+    static func placement(size: CGSize, anchor: CGRect, safe: CGRect) -> CGRect {
+        let w = size.width, h = size.height
+        let right = safe.maxX - anchor.maxX, left = anchor.minX - safe.minX
+        var x = anchor.maxX + 10, y = anchor.maxY - h
+        if right < w + 10 {
+            if left >= w + 10 { x = anchor.minX - w - 10 }
+            else if anchor.minY - safe.minY >= h + 10 { x = anchor.minX; y = anchor.minY - h - 10 }
+            else if safe.maxY - anchor.maxY >= h + 10 { x = anchor.minX; y = anchor.maxY + 10 }
+            else { x = right >= left ? safe.maxX - w : safe.minX }
+        }
+        return CGRect(x: x, y: y, width: w, height: h).snipClamped(to: safe)
     }
 
     var body: some View {
