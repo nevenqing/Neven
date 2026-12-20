@@ -32,7 +32,7 @@ struct CaptureModelSettingsView: View {
         phoneSettings
             .navigationTitle("AI 服务")
             .navigationBarTitleDisplayMode(.inline)
-            .sheet(item: $editing) { service in
+            .sheet(item: $editing, onDismiss: { saved = Self.savedConnections() }) { service in
                 NavigationStack { editor(service) }
             }
         #endif
@@ -45,9 +45,61 @@ struct CaptureModelSettingsView: View {
     #if os(iOS)
     @State private var confirmingLocal = false
 
+    @State private var saved = CaptureModelSettingsView.savedConnections()
+    @State private var switching: CaptureModelProvider?
+    @State private var switchIssue: String?
+
+    private static func savedConnections() -> [CaptureModelConfig] {
+        CaptureModelProvider.allCases.compactMap { CaptureModelService.config(for: $0) }
+    }
+
+    private func resume(_ config: CaptureModelConfig) {
+        guard switching == nil, config != CaptureModelPreferences.config else { return }
+        guard config.approvalID != nil else { editing = config.provider; return }
+        switching = config.provider
+        Task { @MainActor in
+            defer { switching = nil; saved = Self.savedConnections() }
+            do {
+                let renewed = try await CaptureModelService.resumeSaved(config)
+                CaptureModelPreferences.select(renewed)
+            } catch CaptureModelService.Failure.key {
+                switchIssue = "未找到可用的密钥。点服务右侧的 ⓘ 重新填写 API Key。"
+            } catch {
+                switchIssue = error.localizedDescription
+            }
+        }
+    }
+
+    private func connectionRow(_ config: CaptureModelConfig, current: Bool) -> some View {
+        let provider = config.provider
+        let host = provider == .compatible ? URL(string: config.baseURL)?.host : nil
+        let model = [host, config.model].compactMap { $0 }.joined(separator: " · ")
+        let hint = config.approvalID == nil ? "需更新授权" : "已保存 · 点按切换"
+        return HStack(spacing: 8) {
+            Button { resume(config) } label: {
+                option(provider.name, symbol: "cloud", selected: current,
+                       detail: current ? model : hint + " · " + model)
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("model-use-" + provider.rawValue)
+            .accessibilityAddTraits(current ? .isSelected : [])
+            if switching == provider {
+                ProgressView().frame(width: 44, height: 44)
+            } else {
+                Button { editing = provider } label: {
+                    Image(systemName: "info.circle").font(.title3)
+                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityLabel("管理" + provider.name + "连接")
+                .accessibilityIdentifier("model-manage-" + provider.rawValue)
+            }
+        }
+    }
+
     private var phoneSettings: some View {
         let current = CaptureModelPreferences.config
-        let saved = CaptureModelProvider.allCases.filter { CaptureModelService.config(for: $0) != nil }
+        let available = CaptureModelProvider.allCases.filter { provider in !saved.contains { $0.provider == provider } }
         let legacy = current != nil && approval.isEmpty
         return List {
             Section {
@@ -66,25 +118,26 @@ struct CaptureModelSettingsView: View {
                 } message: {
                     Text("停止调用外部模型，保留已存的密钥。再次启用时，自动生成标题和优化转写需要重新开启。")
                 }
-                Button {
-                    editing = current?.provider ?? CaptureModelProvider(rawValue: selection) ?? saved.first ?? .deepSeek
-                } label: {
-                    option(current?.provider.name ?? "连接 API", symbol: "cloud", selected: current != nil,
-                           detail: current.map { connection in
-                               let host = connection.provider == .compatible ? URL(string: connection.baseURL)?.host : nil
-                               return [host, connection.model].compactMap { $0 }.joined(separator: " · ")
-                           } ?? (saved.isEmpty ? "DeepSeek、通义千问、智谱 GLM 等" :
-                                    "已保存 " + saved.map(\.name).joined(separator: "、")),
-                           opensEditor: true)
+                ForEach(saved, id: \.provider) { config in
+                    connectionRow(config, current: current == config)
                 }
-                .buttonStyle(.plain)
-                .accessibilityIdentifier("captureModelSettings")
-                .accessibilityAddTraits(current != nil ? .isSelected : [])
+                if let first = available.first {
+                    Button { editing = first } label: {
+                        if saved.isEmpty {
+                            option("连接 API", symbol: "cloud", selected: false,
+                                   detail: "DeepSeek、通义千问、智谱 GLM 等", opensEditor: true)
+                        } else {
+                            Label("添加其他服务", systemImage: "plus").foregroundStyle(PhonePalette.accent)
+                        }
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("captureModelSettings")
+                }
             } header: {
                 Text("这台 iPhone 使用的服务")
             } footer: {
                 if legacy {
-                    Text("当前授权仅用于整理。点上方服务重新验证后，可启用问答和摘要。")
+                    Text("当前授权仅用于整理。点右侧 ⓘ 重新验证后，可启用问答和摘要。")
                 } else if current == nil && !selection.isEmpty {
                     Text("上次的连接需要重新验证，当前使用本机智能。")
                 } else if current != nil && !lastIssue.isEmpty {
@@ -131,6 +184,10 @@ struct CaptureModelSettingsView: View {
                 Text("录音不会发送给外部文本模型。这里的选择不影响 Mac 上的 AI 服务和自动日记。")
             }
         }
+        .disabled(switching != nil)
+        .alert("未切换服务", isPresented: Binding(get: { switchIssue != nil }, set: { if !$0 { switchIssue = nil } })) {
+            Button("好", role: .cancel) {}
+        } message: { Text(switchIssue ?? "") }
         .listStyle(.insetGrouped)
         .listSectionSpacing(18)
         .scrollContentBackground(.hidden)
@@ -447,7 +504,7 @@ private struct CaptureModelEditor: View {
                 }
             }.font(.callout)
         } header: {
-            step(2, "填写 API Key")
+            step(2, reuse ? "已保存 API Key，留空即可" : "填写 API Key")
         } footer: {
             Text("密钥仅保存在这台 iPhone 的钥匙串中。费用由服务商收取。")
         }

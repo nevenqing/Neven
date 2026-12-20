@@ -175,6 +175,10 @@ enum CaptureModelService {
         try await client.save(verification)
     }
 
+    static func resumeSaved(_ config: CaptureModelConfig) async throws -> CaptureModelConfig {
+        try await client.resumeSaved(config)
+    }
+
     static func remove(_ provider: CaptureModelProvider) async throws {
         try await client.remove(provider)
     }
@@ -328,11 +332,29 @@ enum CaptureModelService {
             let value = verification.config
             let provider = value.provider
             guard verifying[provider] == verification.id else { throw Failure.changed }
+            return try persist(verification.credential)
+        }
+
+        // Reuse the verified credential locally. Rotate the grant so a previous
+        // speech approval or late reply cannot carry over to the new session.
+        func resumeSaved(_ value: CaptureModelConfig) throws -> CaptureModelConfig {
+            try Task.checkCancellation()
+            guard value.approvalID != nil else { throw Failure.changed }
+            let stored = try saved(value.provider)
+            guard stored.config == value else { throw Failure.changed }
+            var renewed = value
+            renewed.approvalID = UUID()
+            return try persist(Credential(config: renewed, key: stored.key))
+        }
+
+        private func persist(_ credential: Credential) throws -> CaptureModelConfig {
+            let value = credential.config
+            let provider = value.provider
             let metadata = try JSONEncoder().encode(value)
             #if os(macOS)
             session.clear()
             #endif
-            try vault.write(provider, JSONEncoder().encode(verification.credential))
+            try vault.write(provider, JSONEncoder().encode(credential))
             verifying[provider] = nil
             defaults.set(metadata, forKey: provider.settingsKey)
             return value

@@ -49,8 +49,34 @@ private extension CaptureModelService.Client {
         return (data, response)
     }
 
+    private static func checkResume() async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memory = Memory()
+        let setup = Client(vault: memory.vault, suite: suite) { try fixture($0) }
+        let initial = try await setup.verifyAndSave(.init(provider: .deepSeek), apiKey: UUID().uuidString)
+        let offline = Client(vault: memory.vault, suite: suite) { _ in fatalError("Unexpected network request") }
+        CaptureModelPreferences.select(initial, in: defaults)
+        defaults.set(true, forKey: CaptureModelPreferences.speechKey)
+        CaptureModelPreferences.select(nil, in: defaults)
+        try await expect(.changed) { _ = try await offline.resumeSaved(.init(provider: .deepSeek)) }
+        let next = try await offline.resumeSaved(initial)
+        precondition(next.approvalID != initial.approvalID && next.model == initial.model)
+        CaptureModelPreferences.select(next, in: defaults)
+        precondition(CaptureModelPreferences.activeConfig(in: defaults) == next)
+        precondition(!defaults.bool(forKey: CaptureModelPreferences.speechKey))
+        try await expect(.changed) { _ = try await offline.resumeSaved(initial) }
+        CaptureModelPreferences.select(nil, in: defaults)
+        try memory.vault.write(.deepSeek, nil)
+        try await expect(.key) { _ = try await offline.resumeSaved(next) }
+        precondition(CaptureModelPreferences.activeConfig(in: defaults) == nil)
+        print("PASS offline saved connection, stale approval, missing key and automatic consent isolation")
+    }
+
     static func main() async throws {
         try await checkSession()
+        try await checkResume()
         let suite = "Neven.CaptureModelTests." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
         defer { defaults.removePersistentDomain(forName: suite) }
