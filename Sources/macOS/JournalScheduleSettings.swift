@@ -20,10 +20,8 @@ struct JournalAutomationSettings: View {
                     .datePickerStyle(.stepperField)
                     .environment(\.locale, Locale(identifier: "zh_CN"))
                     .accessibilityIdentifier("journalDailyStartTime")
-                    if schedule.sources == .local {
-                        LabeledContent("日记来源", value: "本机记录")
-                    } else {
-                        Picker("日记来源", selection: .init(
+                    if schedule.sources != .local {
+                        Picker("聊天来源", selection: .init(
                             get: { schedule.sources }, set: { schedule.setSources($0) }
                         )) {
                             Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
@@ -58,11 +56,12 @@ struct JournalAutomationSettings: View {
                                 .font(.caption).foregroundStyle(.secondary)
                         }
                     } else {
-                        NevenActionIcon.done.label(page.items.isEmpty ? "已核对，暂无可整理的记录" : "已生成 \(page.items.count) 条记录")
+                        NevenActionIcon.done.label(page.items.isEmpty ? "已核对，暂无可整理的记录" : "已生成 \(page.timelineItems.count) 条记录")
                             .foregroundStyle(.secondary)
                     }
                 }
             }
+            if schedule.enabled { DiaryActivitySettings() }
             if schedule.enabled, schedule.sources != .local {
                 JournalProcessingSettings()
                 JournalConnectionSettings()

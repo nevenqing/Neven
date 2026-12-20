@@ -183,7 +183,7 @@ struct CaptureSyncFlow {
         let mobile = CaptureFolderSync(store: a.store, preferences: first)
         var catalog = CaptureBrowseCatalog()
         let desktop = CaptureFolderSync(store: b.store, preferences: second, localBrowseCatalog: { catalog })
-        let extra = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: "2026-12-10", section: "工作", minute: nil, sentence: "确认发布时间。")
+        let extra = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: "2026-12-10", section: "生活", minute: 581, sentence: "在公园附近停留了约 20 分钟。", source: "地点停留")
         var received = 0
         desktop.acceptDiary = { item in
             precondition(extra == item)

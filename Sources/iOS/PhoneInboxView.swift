@@ -3884,6 +3884,11 @@ private struct PhoneDiaryFilters: View {
                 filterButton("全部来源", icon: "square.stack", active: source.isEmpty) { source = "" }
                 filterButton("微信", icon: "bubble.left.and.bubble.right", active: source == "微信") { source = "微信" }
                 filterButton("飞书", icon: "paperplane", active: source == "飞书") { source = "飞书" }
+                ForEach(DiaryActivity.allCases, id: \.rawValue) { activity in
+                    filterButton(activity.rawValue, icon: activity.symbol, active: source == activity.rawValue) {
+                        source = activity.rawValue
+                    }
+                }
                 filterButton(DiaryBrowser.manual, icon: "square.and.pencil", active: source == DiaryBrowser.manual) {
                     source = DiaryBrowser.manual
                 }

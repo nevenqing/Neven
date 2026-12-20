@@ -393,7 +393,7 @@ private struct JournalSourceIcon: View {
                 Image(nsImage: icon).resizable().scaledToFit()
             } else {
                 Image(systemName: source == .wechat ? "bubble.left.and.bubble.right.fill" :
-                    source == .feishu ? "paperplane.fill" : "link")
+                    source == .feishu ? "paperplane.fill" : (DiaryActivity(rawValue: source.rawValue)?.symbol ?? "link"))
                     .font(.system(size: 11, weight: .medium))
                     .foregroundStyle(source == .wechat ? Color.green : SuishouTheme.workspaceUpcoming)
             }

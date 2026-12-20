@@ -1,0 +1,182 @@
+import CoreLocation
+import SwiftUI
+import Combine
+
+/// System visit notifications only. Never start GPS tracking or sync coordinates.
+@MainActor
+final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
+    static let shared = PhoneDiaryVisits()
+    private let defaults = UserDefaults.standard
+    private let sinceKey = "diary.visits.since"
+    private let scopeKey = "diary.visits.syncScope"
+    private weak var sync: CaptureFolderSync?
+    private var observation: AnyCancellable?
+    private var manager: CLLocationManager?
+    @Published private(set) var enabled = false
+    @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
+    @Published private(set) var issue = ""
+
+    func attach(_ sync: CaptureFolderSync) {
+        self.sync = sync
+        observation = sync.$folderName.dropFirst().sink { [weak self] _ in
+            Task { @MainActor in self?.restore() }
+        }
+        restore()
+    }
+
+    private func restore() {
+        guard defaults.object(forKey: sinceKey) != nil else { return }
+        guard let scope = sync?.diaryScope, scope == defaults.string(forKey: scopeKey) else {
+            setEnabled(false)
+            return
+        }
+        enabled = true
+        configure()
+    }
+
+    private func configure() {
+        if manager == nil {
+            let service = CLLocationManager()
+            manager = service
+            service.delegate = self
+        }
+        if let manager { locationManagerDidChangeAuthorization(manager) }
+    }
+
+    func setEnabled(_ value: Bool) {
+        issue = ""
+        if value, let scope = sync?.diaryScope {
+            enabled = true
+            defaults.set(Date(), forKey: sinceKey)
+            defaults.set(scope, forKey: scopeKey)
+            configure()
+            requestPermission()
+        } else {
+            enabled = false
+            defaults.removeObject(forKey: sinceKey)
+            defaults.removeObject(forKey: scopeKey)
+            manager?.stopMonitoringVisits()
+            manager?.delegate = nil
+            manager = nil
+        }
+    }
+
+    func requestPermission() {
+        guard let manager, enabled else { return }
+        switch manager.authorizationStatus {
+        case .notDetermined: manager.requestWhenInUseAuthorization()
+        case .authorizedWhenInUse: manager.requestAlwaysAuthorization()
+        default: break
+        }
+    }
+
+    func locationManagerDidChangeAuthorization(_ manager: CLLocationManager) {
+        authorization = manager.authorizationStatus
+        guard enabled else { return }
+        if authorization == .authorizedAlways {
+            manager.startMonitoringVisits()
+            issue = ""
+        } else {
+            manager.stopMonitoringVisits()
+        }
+    }
+
+    var status: String {
+        if !enabled { return "未开启" }
+        if authorization != .authorizedAlways { return "待授权" }
+        return issue.isEmpty ? "已开启" : "需检查"
+    }
+
+    func locationManager(_ manager: CLLocationManager, didFailWithError error: Error) {
+        guard enabled else { return }
+        issue = "暂时无法获取地点，请检查定位权限和后台 App 刷新。"
+    }
+
+    func locationManager(_ manager: CLLocationManager, didVisit visit: CLVisit) {
+        guard enabled, authorization == .authorizedAlways, let sync, let scope = sync.diaryScope,
+              scope == defaults.string(forKey: scopeKey),
+              let since = defaults.object(forKey: sinceKey) as? Date,
+              visit.horizontalAccuracy >= 0, CLLocationCoordinate2DIsValid(visit.coordinate),
+              let fallback = CaptureBrowseCatalog.DiaryAddition.visit(arrival: visit.arrivalDate, departure: visit.departureDate,
+                                                                    place: "", since: since),
+              sync.browseCatalog?.diaryReceipts?.contains(fallback.id) != true,
+              !sync.pendingDiary.contains(where: { $0.id == fallback.id }) else { return }
+        let geocoder = CLGeocoder()
+        let token = UIApplication.shared.beginBackgroundTask(withName: "Diary visit") {
+            geocoder.cancelGeocode()
+        }
+        Task {
+            defer { if token != .invalid { UIApplication.shared.endBackgroundTask(token) } }
+            let point = CLLocation(latitude: visit.coordinate.latitude, longitude: visit.coordinate.longitude)
+            let place = try? await geocoder.reverseGeocodeLocation(point).first
+            guard enabled, self.manager?.authorizationStatus == .authorizedAlways, scope == sync.diaryScope,
+                  since == defaults.object(forKey: sinceKey) as? Date else { return }
+            // Skip street numbers and private addresses. Use a neighbourhood for uncertain fixes.
+            let names = [visit.horizontalAccuracy <= 100 ? place?.areasOfInterest?.first : nil,
+                         place?.subLocality, place?.locality, place?.administrativeArea]
+            let label = names.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            let entry = CaptureBrowseCatalog.DiaryAddition.visit(arrival: visit.arrivalDate, departure: visit.departureDate,
+                                                                place: label, since: since) ?? fallback
+            do {
+                try sync.appendDiary(entry)
+                issue = ""
+                await sync.flushPendingChanges()
+            } catch {
+                issue = "地点摘要未保存，请检查同步文件夹和可用空间。"
+            }
+        }
+    }
+}
+
+struct PhoneDiarySources: View {
+    @ObservedObject var sync: CaptureFolderSync
+    @ObservedObject private var visits = PhoneDiaryVisits.shared
+    @Environment(\.openURL) private var openURL
+
+    var body: some View {
+        Form {
+            Section {
+                Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
+                    Label("地点停留", systemImage: DiaryActivity.visit.symbol)
+                }.disabled(sync.folderName == nil && !visits.enabled)
+                if visits.enabled {
+                    if visits.authorization == .authorizedAlways {
+                        Label("已开启，离开后由系统提供停留记录", systemImage: "checkmark.circle.fill")
+                            .foregroundStyle(.green)
+                    } else {
+                        Text("需要「始终」允许定位，才能在后台收到停留记录。")
+                        if visits.authorization == .authorizedWhenInUse || visits.authorization == .notDetermined {
+                            Button("继续授权") { visits.requestPermission() }
+                        }
+                        Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
+                    }
+                    if !visits.issue.isEmpty { Text(visits.issue).foregroundStyle(.orange) }
+                    if let latest = recent {
+                        LabeledContent("最近一次", value: latest)
+                    }
+                } else if sync.folderName == nil {
+                    Text("请先在「同步」中连接 Mac 使用的文件夹。")
+                }
+            } footer: {
+                Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，仅同步时间、时长与地名。不会持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
+            }
+            Section("在 Mac 管理") {
+                Label("笔记、已完成任务、收藏和手表录音", systemImage: "book.closed")
+                Label("苹果日历", systemImage: "calendar")
+                Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
+                    .font(.footnote).foregroundStyle(.secondary)
+            }
+        }
+        .navigationTitle("日记来源").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private var recent: String? {
+        let source = DiaryActivity.visit.rawValue
+        var candidates = sync.pendingDiary.filter { $0.source == source }.map { ($0.day, $0.line) }
+        for (day, rows) in sync.browseCatalog?.diary ?? [:] {
+            candidates += rows.filter { $0.sources.contains(source) }.map { (day, $0) }
+        }
+        guard let latest = candidates.max(by: { ($0.0, $0.1.time ?? "") < ($1.0, $1.1.time ?? "") }) else { return nil }
+        return [latest.0, latest.1.time ?? "", latest.1.sentence].joined(separator: " ")
+    }
+}

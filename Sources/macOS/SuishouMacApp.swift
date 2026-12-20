@@ -14,6 +14,7 @@ struct SuishouMacApp: App {
     @NSApplicationDelegateAdaptor private var reopenHandler: InboxReopenHandler
     @StateObject private var store: CaptureStore
     @StateObject private var folderSync: CaptureFolderSync
+    private let lateDiaryChanges: AnyCancellable
     private let journalChanges: AnyCancellable
     @StateObject private var classifications: InboxClassificationStore
     @StateObject private var selectionCapture: SelectionCapture
@@ -35,13 +36,11 @@ struct SuishouMacApp: App {
         let history = store.localDirectory.appendingPathComponent("Clipboard/history.json")
         let shelf = ClipboardShelfController(store: ClipboardStore(storageURL: history), inbox: store)
         let classifications = InboxClassificationStore(directory: store.localDirectory)
-        if !WorkspaceConfiguration.current.localJournalSourcesEnabled {
-            JournalDocumentStore.shared.localRecords = { [weak store] in store?.readableRecords }
-            JournalDocumentStore.shared.localSection = { [weak classifications] record in
-                guard let classifications, let topic = classifications.topicID(for: record) else { return nil }
-                let title = classifications.title(in: record.category, selection: topic)
-                return JournalSection.allCases.first { title.hasSuffix($0.rawValue) }
-            }
+        JournalDocumentStore.shared.localRecords = { [weak store] in store?.readableRecords }
+        JournalDocumentStore.shared.localSection = { [weak classifications] record in
+            guard let classifications, let topic = classifications.topicID(for: record) else { return nil }
+            let title = classifications.title(in: record.category, selection: topic)
+            return JournalSection.allCases.first { title.hasSuffix($0.rawValue) }
         }
         classifications.separateImportedTaskHistory(records: store.records)
         store.recurringTaskTopic = { [weak classifications] task in classifications?.topicID(for: task) }
@@ -85,19 +84,22 @@ struct SuishouMacApp: App {
                                      supplemental: supplemental, sourceMethods: supplemental ? nil : FlowStatistics.journalMethods(item.evidence))
                     }
                 }
-                return lines(day.items, supplemental: false) + lines(day.pending, supplemental: true)
+                return lines(day.timelineItems, supplemental: false) + lines(day.pending, supplemental: true)
             }
             return catalog
         }, applyOrder: classifications.applySidebarOrders, applyMobileTopics: classifications.applyMobileTopics)
         diarySync.acceptSidebar = classifications.acceptSidebar
         diarySync.acceptDiary = { addition in
             JournalDocumentStore.shared.acceptMobileEntry(addition.id, day: addition.day, section: addition.section,
-                                                          minute: addition.minute, text: addition.sentence)
+                                                          minute: addition.minute, text: addition.sentence, source: addition.source)
         }
         _folderSync = StateObject(wrappedValue: diarySync)
         // Keep publishing generated days even when the user has closed the main window.
         journalChanges = JournalDocumentStore.shared.$days.dropFirst().sink { [weak diarySync] _ in
             diarySync?.schedule()
+        }
+        lateDiaryChanges = store.$records.map { _ in () }.debounce(for: .seconds(3), scheduler: RunLoop.main).sink {
+            Task { await WeChatJournalSchedule.shared.supplementDelayedCaptures() }
         }
         _selectionCapture = StateObject(wrappedValue: SelectionCapture(store: store))
         _quickCapture = StateObject(wrappedValue: capture)

@@ -113,6 +113,9 @@ final class WeChatJournalSchedule: ObservableObject {
     func start() {
         guard !started else { return }
         started = true
+        if defaults.string(forKey: DiarySettings.firstDay) == nil {
+            defaults.set(dateParser.string(from: day(before: now())), forKey: DiarySettings.firstDay)
+        }
         if enabled && sources.usesWeChat { store.documents?.importWeChat(store.entries) }
         // Old versions had no per-day status. Check outstanding dates on upgrade.
         if var state = progress, let documents = store.documents {
@@ -411,6 +414,39 @@ final class WeChatJournalSchedule: ObservableObject {
         }
     }
 
+    private func importActivities(_ date: Date, session: UUID, calendarPlans: Bool = true) async throws {
+        guard let documents = store.documents else { throw CocoaError(.fileReadUnknown) }
+        let selected = Set(defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
+        let activities = DiarySettings.enabled(defaults)
+        guard !activities.isEmpty else { return }
+        let plans = calendarPlans && activities.contains(.calendar)
+            ? await JournalCalendarReader.plans(day: date, selected: selected) : []
+        try await documents.importLocalTimeline(day: dateParser.string(from: date), enabled: activities, plans: plans) {
+            self.progress?.session == session && activities == DiarySettings.enabled(self.defaults)
+                && selected == Set(self.defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
+                && (plans.isEmpty || JournalCalendarReader.authorized)
+        }
+    }
+
+    // Does not re-run chat exports, spend model credits or advance the scheduled day.
+    func supplementYesterday() async throws -> Int {
+        guard let state = progress, let documents = store.documents else { throw CancellationError() }
+        let date = day(before: now())
+        let key = dateParser.string(from: date)
+        let before = documents.days[key]?.seenEvidence.count ?? 0
+        try await importActivities(date, session: state.session)
+        return (documents.days[key]?.seenEvidence.count ?? 0) - before
+    }
+
+    func supplementDelayedCaptures() async {
+        guard let state = progress else { return }
+        let date = day(before: now())
+        let key = dateParser.string(from: date)
+        guard date >= state.firstDay, dateParser.string(from: lastDueDay(at: now())) >= key,
+              store.documents?.days[key]?.generation != nil || processingDay else { return }
+        try? await importActivities(date, session: state.session, calendarPlans: false)
+    }
+
     private func runScheduledDay(_ next: Date, key: String, current: Date, state: Progress) async -> Bool {
         let pendingBeforeRead = state.pending[next]
         // Preserve a completed channel while its sibling is retrying. A dated
@@ -423,12 +459,12 @@ final class WeChatJournalSchedule: ObservableObject {
         let reuseFeishu = fresh(state.feishuChecked?[key]) && prior?.waitingForFeishu == false
         let reuseWeChat = fresh(state.wechatChecked?[key]) && prior?.waitingForWeChat == false
         var localReady = true
-        if selection == .local {
-            do {
-                guard let documents = store.documents else { throw CocoaError(.fileReadUnknown) }
-                try await documents.importLocalTimeline(day: key)
-            } catch { localReady = false }
+        if selection == .local || (store.documents?.localRecords != nil &&
+            key >= (defaults.string(forKey: DiarySettings.firstDay) ?? key)) {
+            do { try await importActivities(next, session: state.session) }
+            catch { localReady = false }
         }
+        guard !Task.isCancelled, progress?.session == state.session else { return false }
         async let feishu = selection.usesFeishu && !reuseFeishu ? refreshFeishu(key) : JournalSourceResult.ready
         var wechat = selection.usesWeChat && !reuseWeChat ? await store.generate(for: next, now: current) : .ready
         let latest = selection.usesWeChat && !reuseWeChat ? store.lastSourceDate : nil

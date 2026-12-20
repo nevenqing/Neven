@@ -557,7 +557,7 @@ final class JournalDocumentStore: ObservableObject {
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("写入失败，已保留草稿，可重试保存。") }
     }
 
-    func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String) -> Bool {
+    func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String, source: String? = nil) -> Bool {
         guard JournalInput.validDay(day), let category = JournalSection(rawValue: section),
               minute.map({ (0..<1440).contains($0) }) ?? true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !unreadableDays.contains(day) else { return false }
@@ -569,7 +569,17 @@ final class JournalDocumentStore: ObservableObject {
             if page.acceptedMobileEntries == nil { page.acceptedMobileEntries = [] }
             page.acceptedMobileEntries?.insert(id)
             if !page.items.contains(where: { $0.id == id }) {
-                page.items.append(JournalItem(id: id, section: category, text: text, minuteOfDay: minute))
+                var item = JournalItem(id: id, section: category, text: text, minuteOfDay: minute)
+                if source == DiaryActivity.visit.rawValue {
+                    item.evidence = [.init(source: .init(rawValue: DiaryActivity.visit.rawValue), title: "iPhone",
+                                           text: text, links: [], context: "iPhone · 大致位置",
+                                           eventMinute: minute, localOnly: true)]
+                    if page.manuallyEdited {
+                        page.pending.append(item)
+                        return
+                    }
+                }
+                page.items.append(item)
             }
         }
         return !unsavedDays.contains(day)

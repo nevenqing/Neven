@@ -19,9 +19,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.183</string>
+	<string>0.3.184</string>
 	<key>CFBundleVersion</key>
-	<string>191</string>
+	<string>192</string>
 	<key>CFBundleURLTypes</key>
 	<array><dict>
 		<key>CFBundleURLName</key><string>com.neven.suishouinbox.record</string>
@@ -50,6 +50,8 @@
 			</array>
 		</dict>
 	</array>
+	<key>NSCalendarsFullAccessUsageDescription</key>
+	<string>将你选择的日历中的日程标题与时间作为计划写入日记，不修改日历。</string>
 	<key>NSMicrophoneUsageDescription</key>
 	<string>在你为录屏打开麦克风时，录制讲解声音。</string>
 	<key>NSAudioCaptureUsageDescription</key>

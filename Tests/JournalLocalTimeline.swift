@@ -39,9 +39,9 @@ struct JournalLocalTimelineTest {
             precondition(first.items[1].text == "用手表记录「散步」" && first.items.last?.text.contains("交付文档") == true)
             precondition(first.items.last?.section == .work && first.items[1].section == .life)
             let sourceID = first.items[1].evidence[0].source.rawValue
-            precondition(sourceID == "随手记" && DiaryBrowser.sourceLabel(sourceID) == "Dot清单")
+            precondition(sourceID == "手表录音" && DiaryBrowser.sourceLabel("随手记") == "Dot清单")
             precondition(DiaryBrowser.sourceLabel("微信") == "微信")
-            precondition(DiaryBrowser.matches(["Dot清单"], day: day, sentence: first.items[1].text,
+            precondition(DiaryBrowser.matches(["手表录音"], day: day, sentence: first.items[1].text,
                                               time: nil, section: "生活", sources: [sourceID]))
             let json = String(decoding: try JSONEncoder().encode(first), as: UTF8.self)
             precondition(!json.contains("不复制正文") && !json.contains("private"))
@@ -59,6 +59,70 @@ struct JournalLocalTimelineTest {
             precondition(updated.items.count == 3 && updated.items[1].text == "用户改过")
             precondition(updated.pending.count == 1 && updated.pending[0].text.contains("迟到"))
         }
+        let suite = "DiaryActivities." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let combined = JournalDocumentStore(directory: dir.appendingPathComponent("mixed"))
+        var watchTask = record("交付文档", .task, hour: 7, origin: .watchVoice)
+        watchTask.originalTaskInput = "下午需要交付文档"
+        var local = [watchTask, note, saved, other, task]
+        combined.localRecords = { local }
+        var chatReads = 0
+        let chat = WeChatJournalStore(directory: dir.appendingPathComponent("chats"), documents: combined,
+                                     readArchive: false) { _ in
+            chatReads += 1
+            return .init(messages: [], latest: nil, coverage: "完整")
+        } writeEvents: { _ in preconditionFailure("不应把本机记录发给模型") }
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: chat,
+            now: { date.addingTimeInterval(36 * 3600) }, localJournalSourcesEnabled: true, refreshFeishu: { _ in true })
+        schedule.setEnabled(true)
+        schedule.setSources(.both)
+        schedule.setStartMinute(30)
+        _ = await schedule.processNextDay()
+        let mixed = combined.days[day]!
+        precondition(chatReads == 1 && mixed.items.count == 5 && mixed.generation != nil)
+        precondition(mixed.items[1].text.contains("下午需要交付文档"))
+        precondition(mixed.items.allSatisfy { $0.evidence.first?.localOnly == true })
+        precondition(Set(mixed.items.compactMap { $0.evidence.first?.source.rawValue }) == Set(DiarySettings.captures.map(\.rawValue)))
+        defaults.set(false, forKey: DiarySettings.key(.note))
+        local.append(record("关掉后不写入", .thought, hour: 14))
+        local.append(record("离线的录音", .thought, hour: 13, origin: .watchVoice))
+        await schedule.supplementDelayedCaptures()
+        let delta = try await schedule.supplementYesterday()
+        precondition(delta == 0 && chatReads == 1 && combined.days[day]?.items.count == 6)
+        let appointment = JournalCalendarPlan(title: "交付文档", start: date.addingTimeInterval(12 * 3600), allDay: false, work: true)
+        let plans = [appointment, appointment,
+                     .init(title: "郊游", start: date, allDay: true, work: false),
+                     .init(title: "次日", start: date.addingTimeInterval(86400), allDay: false, work: true)]
+        for _ in 0..<2 {
+            try await combined.importLocalTimeline(day: day, enabled: [.calendar], plans: plans)
+        }
+        let merged = combined.days[day]!
+        precondition(merged.items.count == 8 && merged.timelineItems.count == 7)
+        precondition(merged.timelineItems.contains { $0.text == "日历安排「郊游」" && $0.minuteOfDay == nil })
+        precondition(merged.timelineItems.contains { $0.text == "完成任务「交付文档」" && $0.evidence.count == 2 })
+        var repeatTitle = merged
+        repeatTitle.addCalendarPlans([.init(title: "交付文档", start: date.addingTimeInterval(16 * 3600),
+                                           allDay: false, work: true)], day: day)
+        let keys = repeatTitle.items.flatMap(\.evidence).filter { $0.title == "交付文档" }.map(\.key)
+        precondition(keys.count == 2 && Set(keys).count == 2)
+        let arrival = date.addingTimeInterval(23 * 3600)
+        func visit(_ end: Date, since: Date? = nil) -> CaptureBrowseCatalog.DiaryAddition? {
+            .visit(arrival: arrival, departure: end, place: "公园", since: since ?? date, now: date.addingTimeInterval(36 * 3600))
+        }
+        precondition(visit(.distantFuture) == nil && visit(arrival.addingTimeInterval(300)) == nil)
+        precondition(visit(arrival.addingTimeInterval(7200), since: arrival.addingTimeInterval(1)) == nil)
+        let stop = visit(arrival.addingTimeInterval(7200))!
+        precondition(stop.day == day && stop.minute == 1380 && stop.line.sources == ["地点停留"])
+        for _ in 0..<2 {
+            precondition(combined.acceptMobileEntry(stop.id, day: stop.day, section: stop.section,
+                                                     minute: stop.minute, text: stop.sentence, source: stop.source))
+        }
+        let reopened = JournalDocumentStore(directory: dir.appendingPathComponent("mixed"))
+        let page = reopened.days[day]!
+        precondition(page.timelineItems.count == 8 && page.acceptedMobileEntries == [stop.id])
+        precondition(page.items.last?.evidence.first?.localOnly == true)
+        print("通过：聊天与本机同跑、离线表端任务、按来源关闭、日历计划合并、跨日地点停留、重启不重复。")
         print("通过：无模型本地日记、同名条目、手表转写、真实完成时间、重跑不覆盖与手改保护。")
     }
 }

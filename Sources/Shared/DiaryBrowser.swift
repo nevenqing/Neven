@@ -1,3 +1,4 @@
+import CryptoKit
 import SwiftUI
 import NaturalLanguage
 #if canImport(FoundationModels)
@@ -265,5 +266,47 @@ struct DiaryMonthView: View {
         .accessibilityLabel(DiaryBrowser.title(key, now: now) + (hasEntry ? "，有日记" : "，无日记"))
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("diaryDay-" + key)
+    }
+}
+
+/// Source IDs are also the on-disk and cross-device identifiers.
+enum DiaryActivity: String, CaseIterable, Sendable {
+    case note = "笔记", task = "已完成任务", bookmark = "收藏", watch = "手表录音"
+    case calendar = "苹果日历", visit = "地点停留"
+
+    var symbol: String {
+        switch self {
+        case .note: "note.text"
+        case .task: "checkmark.circle"
+        case .bookmark: "bookmark"
+        case .watch: "applewatch"
+        case .calendar: "calendar"
+        case .visit: "mappin.and.ellipse"
+        }
+    }
+
+    static func minute(_ date: Date) -> Int {
+        let time = DiaryBrowser.calendar.dateComponents([.hour, .minute], from: date)
+        return (time.hour ?? 0) * 60 + (time.minute ?? 0)
+    }
+}
+
+extension CaptureBrowseCatalog.DiaryAddition {
+    static func visit(arrival: Date, departure: Date, place: String, since: Date,
+                      now: Date = .now) -> Self? {
+        let duration = departure.timeIntervalSince(arrival)
+        guard arrival >= since, departure <= now, duration >= 600, duration < 7 * 86400 else { return nil }
+        let day = DiaryBrowser.key(arrival)
+        let minute = DiaryActivity.minute(arrival)
+        // Arrival is immutable even if a later callback refines its place name.
+        let bytes = Array(SHA256.hash(data: Data("dot.visit.v1/\(day)/\(minute)".utf8)))
+        let id = UUID(uuid: (bytes[0], bytes[1], bytes[2], bytes[3], bytes[4], bytes[5], 0x80, bytes[7],
+                             0x80, bytes[9], bytes[10], bytes[11], bytes[12], bytes[13], bytes[14], bytes[15]))
+        let name = String(place.split(whereSeparator: { $0.isNewline }).joined().prefix(48))
+        let whereText = name.isEmpty ? "在一处地点" : "在\(name)附近"
+        let mins = Int(duration / 60)
+        let length = mins < 60 ? "\(mins) 分钟" : "\(mins / 60) 小时" + (mins % 60 == 0 ? "" : " \(mins % 60) 分钟")
+        return Self(id: id, day: day, section: "生活", minute: minute,
+                    sentence: "\(whereText)停留了约 \(length)。", source: DiaryActivity.visit.rawValue)
     }
 }

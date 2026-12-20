@@ -707,6 +707,8 @@ final class CaptureFolderSync: ObservableObject {
         SHA256.hash(data: bookmark).map { String(format: "%02x", $0) }.joined()
     }
 
+    var diaryScope: String? { preferences.data(forKey: bookmarkKey).map(queueScope) }
+
     private var diaryQueueURL: URL? {
         guard let bookmark = preferences.data(forKey: bookmarkKey) else { return nil }
         return store.localDirectory.appendingPathComponent("diary-inbox-" + queueScope(bookmark) + ".json")

@@ -20,6 +20,7 @@ struct SuishouPhoneApp: App {
         store.recurringTaskTopic = { [weak sync] in sync?.browseCatalog?.topicID(for: $0) }
         _store = StateObject(wrappedValue: store)
         _folderSync = StateObject(wrappedValue: sync)
+        PhoneDiaryVisits.shared.attach(sync)
         let watchVoice = PhoneWatchVoiceInbox(store: store, sync: sync)
         _watchVoice = StateObject(wrappedValue: watchVoice)
     }

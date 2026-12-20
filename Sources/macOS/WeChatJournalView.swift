@@ -118,7 +118,7 @@ struct WeChatJournalView: View {
     private var dateGroups: [HistoryWindow.DayGroup] {
         let terms = searchTerms
         let keys = documents.days.compactMap { day, page -> String? in
-            let hasLine = [page.items, page.pending, page.otherRecords ?? []].contains { records in
+            let hasLine = [page.timelineItems, page.pending, page.otherRecords ?? []].contains { records in
                 records.contains {
                     guard let entry = visibleEntry($0, day: day, terms: terms) else { return false }
                     return !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
@@ -139,7 +139,7 @@ struct WeChatJournalView: View {
                              sentence: entry.sentence, sources: entry.sources, supplemental: supplemental)
             }
         }
-        return lines(document.items, supplemental: false) + lines(document.pending, supplemental: true)
+        return lines(document.timelineItems, supplemental: false) + lines(document.pending, supplemental: true)
     }
 
     private func filteredTimeline(_ items: [JournalItem], day: String) -> [JournalVisibleEntry] {
@@ -418,7 +418,7 @@ struct WeChatJournalView: View {
                     filterRow("全部来源", value: "", icon: "square.stack", filter: $sourceFilter)
                     ForEach(sourceOptions, id: \.self) { source in
                         filterRow(DiaryBrowser.sourceLabel(source.rawValue), value: source.rawValue,
-                                  icon: source == .wechat ? "bubble.left.and.bubble.right" : source == .feishu ? "paperplane" : "book.closed", filter: $sourceFilter)
+                                  icon: source == .wechat ? "bubble.left.and.bubble.right" : source == .feishu ? "paperplane" : (DiaryActivity(rawValue: source.rawValue)?.symbol ?? "book.closed"), filter: $sourceFilter)
                     }
                     filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: "square.and.pencil", filter: $sourceFilter)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
@@ -625,7 +625,7 @@ struct WeChatJournalView: View {
 
     private func timelineDay(compact: Bool) -> some View {
         let day = dayKey
-        let items = filteredTimeline(page.items, day: day)
+        let items = filteredTimeline(page.timelineItems, day: day)
         let pending = filteredTimeline(page.pending, day: day)
         let others = filteredTimeline(page.otherRecords ?? [], day: day)
         // An outer lazy stack estimates the height of the expanded footer.
@@ -708,7 +708,13 @@ struct WeChatJournalView: View {
                 }
             }
         }, remove: {
-            documents.edit(day) { $0.items.removeAll { $0.id == item.id } }
+            let related = Set(item.evidence.map(\.key))
+            documents.edit(day) { page in
+                page.items.removeAll { row in
+                    row.id == item.id || (row.evidence.first?.source.rawValue == DiaryActivity.calendar.rawValue &&
+                        row.evidence.contains { related.contains($0.key) })
+                }
+            }
         }, makeTask: { taskDraft = .init(day: day, quotation: $0) })
     }
 
