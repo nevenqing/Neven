@@ -313,7 +313,7 @@ import XCTest
     verify("phoneDiarySearch")
   }
 
-  func testBackTapGuide() {
+  func testBackTapGuide() throws {
     start("notes")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
@@ -322,21 +322,31 @@ import XCTest
     verify("tripleInstallShortcut")
     let two = node("backTap-double"), three = node("backTap-triple")
     verify("backTap-double")
-    let original = two.value as? String
-    XCTAssertTrue(["收藏","任务"].contains(original ?? ""))
+    // Depending on the OS, a menu picker reports its selection as a
+    // separate value or as part of the combined accessibility label.
+    func selection(_ item: XCUIElement) -> String? {
+      ["收藏", "任务"].first { item.label.contains($0) || item.value as? String == $0 }
+    }
+    func choose(_ item: XCUIElement, _ target: String) throws {
+      item.tap()
+      // The covered drawer also contains buttons called 任务 and 收藏.
+      let options = app.buttons.matching(NSPredicate(format: "label == %@", target))
+      let visible = try XCTUnwrap(options.allElementsBoundByIndex.last(where: \.isHittable))
+      visible.tap()
+    }
+    let original = try XCTUnwrap(selection(two))
     let opposite = original == "收藏" ? "任务" : "收藏"
-    XCTAssertEqual(three.value as? String, opposite)
-    two.tap()
-    app.buttons[opposite].firstMatch.tap()
-    XCTAssertEqual(two.value as? String, opposite)
-    XCTAssertEqual(three.value as? String, original)
+    XCTAssertEqual(selection(three), opposite)
+    try choose(two, opposite)
+    XCTAssertEqual(selection(two), opposite)
+    XCTAssertEqual(selection(three), original)
     touch("backTapTry")
     verify("backTapResult")
     XCTAssertEqual(node("backTapResult").label, "轻点 iPhone 背面")
     touch("backTapBack")
-    three.tap()
-    app.buttons[opposite].firstMatch.tap()
-    XCTAssertEqual(two.value as? String, original)
+    try choose(three, opposite)
+    XCTAssertEqual(selection(two), original)
+    XCTAssertEqual(selection(three), opposite)
   }
 
   func testWatchGestureGuide() {
