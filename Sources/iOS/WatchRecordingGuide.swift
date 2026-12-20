@@ -26,7 +26,7 @@ struct WatchRecordingEntries: View {
                 Text("快捷录入")
                 Spacer()
                 Label(inbox.watchLink.rawValue, systemImage: "applewatch")
-                    .foregroundStyle(inbox.watchLink == .live ? Color.green : .secondary)
+                    .foregroundStyle(inbox.watchLink.ready ? Color.green : .secondary)
             }
         } footer: {
             switch inbox.watchLink {
@@ -214,7 +214,7 @@ private struct RecordingTrial: View {
         case .transcribing: return "正在转写"
         case .savedNote: return "已存入笔记"
         case .savedTask: return "已存入任务"
-        case .empty: return "没有识别到文字"
+        case .empty: return "没听到人声"
         case .denied: return "请允许麦克风"
         case .cancelled: return "录音已取消"
         case .retry: return "录音已保留"
@@ -233,8 +233,8 @@ private struct RecordingTrial: View {
             }
         case .recording: return method == .siri ? "说完后点手表的红色停止键。" : "说完后，保持手表亮屏，拇指和食指互点两下。"
         case .transferring, .transcribing: return "若暂时离线，手表会在重连后继续传送。"
-        case .savedTask, .savedNote: return "本次录音已转写并保存。手表收到回执后会自动清理录音。"
-        case .empty: return "未创建记录。看到计时后再说一句，停一秒再结束。"
+        case .savedTask, .savedNote: return "待分类"
+        case .empty: return "看到计时后再说一句试试。"
         case .denied: return "请在 Apple Watch 的隐私与安全性设置中允许 NowDot 使用麦克风。"
         case .failed: return "请检查手表的麦克风和可用空间，再试一次。"
         case .cancelled: return "这次没有创建记录。"
@@ -252,13 +252,29 @@ private struct RecordingTrial: View {
                 }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 14)
                     .listRowBackground(Color.clear)
             }
-            Section {
-                row("手表开始录音", 1)
-                row("结束录音", 2)
-                row("文字转写完成", 3)
-                row(stage == .savedTask ? "存入任务" : stage == .savedNote ? "存入笔记" : "保存到笔记或任务", 4)
-            } footer: {
-                Text("试录会像平时一样保存。可以说「今天的天气很好」。离开此页只结束检测，不会停止手表录音。")
+            if saved {
+                Section("本次转写") {
+                    if let transcript = inbox.trialTranscript {
+                        Text(verbatim: transcript)
+                            .lineSpacing(5)
+                            .padding(.vertical, 6)
+                            .textSelection(.enabled)
+                            .accessibilityIdentifier("watchTrialTranscript")
+                    } else {
+                        Text("这条记录已不在列表中").foregroundStyle(.secondary)
+                    }
+                }
+            } else if !ended || stage == .retry {
+                Section {
+                    row("手表开始录音", 1)
+                    row("结束录音", 2)
+                    row("文字转写完成", 3)
+                    row("保存到笔记或任务", 4)
+                } footer: {
+                    if !ended {
+                        Text("试录会像平时一样保存。可以说「今天的天气很好」。离开此页只结束检测，不会停止手表录音。")
+                    }
+                }
             }
             if ended || expired {
                 Button("再试一次") { restart() }

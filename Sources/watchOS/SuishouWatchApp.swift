@@ -78,7 +78,7 @@ private struct WatchVoiceView: View {
         case .savedTask: return ("已存入任务", "checkmark.circle.fill", .green, "待分类 · 轻点再录一条")
         case .microphoneDenied: return ("麦克风未开启", "mic.slash.fill", .orange, "请在设置中允许录音")
         case .failedToStart: return ("录音未启动", "exclamationmark.circle.fill", .orange, "轻点重试")
-        case .failedToSave: return ("录音未保存", "exclamationmark.circle.fill", .orange, "请重新录制")
+        case .noSpeech: return ("没听到人声", "mic.slash", .secondary, "轻点再录一次")
         case .cleanupPending: return ("录音待清理", "clock", .secondary, "稍后自动重试")
         }
     }

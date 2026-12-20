@@ -2,6 +2,8 @@ import Foundation
 
 @main @MainActor struct VoicePhoneTests {
     static func verifyEngines() async throws {
+        typealias Link = PhoneWatchVoiceInbox.Connection
+        precondition(Link.paired.ready && Link.live.ready && !Link.unpaired.ready && !Link.checking.ready)
         let normal = try await PhoneWatchVoiceInbox.recognize(primaryLimit: 1, fallbackLimit: 1,
             primary: { " 主识别 " }, fallback: { preconditionFailure("unexpected fallback") })
         precondition(normal == "主识别")
@@ -160,6 +162,8 @@ import Foundation
         try await complete(restarted)
         precondition(Set(wc.updates.last!.discarded ?? []) == [stale.id, unused.id])
         precondition(wc.updates.last!.pending.isEmpty && wc.updates.last!.needsAttention.isEmpty)
+        precondition(wc.updates.last?.noSpeech == [stale.id])
+        precondition(wc.messages.contains { WatchVoiceRecording.discardedID($0) == stale.id && $0["noSpeech"] as? Bool == true })
         let attempts = Fixture.attempts.count
         var packet = unused.metadata
         packet["audio"] = Data([2])
@@ -296,8 +300,18 @@ import Foundation
         restarted.resumePending()
         try await complete(restarted)
         precondition(restarted.recordingTest?.stage == .savedTask && store.hasProcessed(take.id))
+        precondition(restarted.trialTranscript == command, "Keep the spoken date and wording")
         try await tell(.ended)
         precondition(restarted.recordingTest?.stage == .savedTask)
+        restarted.beginRecordingTest()
+        precondition(restarted.trialTranscript == nil)
+        let noteTrial = WatchVoiceRecording()
+        let fullText = "今天阳光很好。\n窗台的薄荷发芽了。"
+        Fixture.transcripts[noteTrial.id] = fullText
+        try insert(noteTrial)
+        restarted.resumePending()
+        try await complete(restarted)
+        precondition(restarted.recordingTest?.stage == .savedNote && restarted.trialTranscript == fullText)
         restarted.beginRecordingTest()
         let blank = WatchVoiceRecording()
         Fixture.blank.insert(blank.id)
@@ -305,6 +319,7 @@ import Foundation
         restarted.resumePending()
         try await complete(restarted)
         precondition(restarted.recordingTest?.stage == .empty && !store.hasProcessed(blank.id))
+        precondition(restarted.trialTranscript == nil && wc.updates.last?.noSpeech?.contains(blank.id) == true)
         restarted.endRecordingTest()
         try await tell(.began)
         precondition(restarted.recordingTest == nil && wc.updates.last?.testUntil == nil)

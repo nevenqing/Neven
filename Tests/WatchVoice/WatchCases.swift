@@ -139,7 +139,22 @@ struct Cases {
         relaunch.deliverPending()
         precondition(ids.isEmpty && relaunch.status == .ready && !session.transferred.contains(historical.id))
         session.receivedApplicationContext = [:]
-        print("discard via message, user info and restart / paused protection / cleanup retry / no false save OK")
+        let silent = try await start()
+        recorder.stop()
+        try await deliver(silent.emptyReceipt, via: .message)
+        precondition(recorder.status == .noSpeech && ids.isEmpty)
+        try await deliver(WatchVoiceFeedback(saved: [], pending: [silent.id], needsAttention: [],
+                                             transcribing: silent.id).metadata)
+        precondition(recorder.status == .noSpeech)
+        let offline = try await start()
+        recorder.stop()
+        try await deliver(WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil,
+                                             noSpeech: [offline.id]).metadata)
+        precondition(ids == [offline.id], "A hint alone cannot authorize removal")
+        try await deliver(WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil,
+                                             discarded: [offline.id], noSpeech: [offline.id]).metadata)
+        precondition(recorder.status == .noSpeech && ids.isEmpty)
+        print("discard via message, user info and restart / empty take distinguished / no false save OK")
     }
 
     static func verifyPauseResume() async throws {
@@ -500,7 +515,7 @@ struct Cases {
         let empty = try await start()
         try Data().write(to: spool.audio(for: empty.id))
         recorder.stop()
-        precondition(recorder.status == .failedToSave && !session.transferred.contains(empty.id))
+        precondition(recorder.status == .noSpeech && !session.transferred.contains(empty.id))
         precondition(!FileManager.default.fileExists(atPath: spool.audio(for: empty.id).path))
         print("read protection, decoder failure, bounded retry, fresh take isolation and empty clip OK")
     }

@@ -8,7 +8,7 @@ import WatchKit
 enum WatchVoiceStatus: Equatable {
     case ready, waiting, received, transcribing, awaitingResult, needsAttention, saved, savedTask, discarded
     case awaitingRead
-    case microphoneDenied, failedToStart, failedToSave, cleanupPending
+    case microphoneDenied, failedToStart, noSpeech, cleanupPending
 }
 
 @MainActor
@@ -169,8 +169,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         // read does not prove the recording is empty.
         if (try? spool.audio(for: entry.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0 {
             try? spool.remove(entry.id)
-            signal(.failed, entry)
-            status = .failedToSave
+            signal(.empty, entry)
+            status = .noSpeech
             return
         }
         signal(.ended, entry)
@@ -383,7 +383,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             let isTask = userInfo["isTask"] as? Bool == true
             Task { @MainActor [weak self] in self?.receiveReceipt(id, result: isTask ? .savedTask : .saved) }
         } else if let id = WatchVoiceRecording.discardedID(userInfo) {
-            Task { @MainActor [weak self] in self?.receiveReceipt(id, result: .discarded) }
+            let empty = userInfo["noSpeech"] as? Bool == true
+            Task { @MainActor [weak self] in self?.receiveReceipt(id, result: empty ? .noSpeech : .discarded) }
         } else if let feedback = WatchVoiceFeedback(metadata: userInfo) {
             Task { @MainActor [weak self] in self?.receive(feedback) }
         }
@@ -402,10 +403,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             if receiveReceipt(id, result: result) { reconciledIDs.insert(id) }
         }
         for id in discarded where !reconciledIDs.contains(id) {
-            if receiveReceipt(id, result: .discarded) { reconciledIDs.insert(id) }
+            let empty = feedback.noSpeech?.contains(id) == true
+            if receiveReceipt(id, result: empty ? .noSpeech : .discarded) { reconciledIDs.insert(id) }
         }
         guard let id = latestStoppedID, recording == nil, !isStarting,
-              status != .saved, status != .savedTask, status != .discarded, status != .cleanupPending else { return }
+              status != .saved, status != .savedTask, status != .discarded, status != .noSpeech, status != .cleanupPending else { return }
         if feedback.transcribing == id {
             progressTimeout?.cancel()
             guard Date().timeIntervalSince(feedback.updatedAt) < 90 else {

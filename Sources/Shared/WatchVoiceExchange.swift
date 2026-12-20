@@ -36,6 +36,12 @@ struct WatchVoiceRecording: Codable, Identifiable, Sendable {
         ["kind": "suishou.voice.discarded.v1", "id": id.uuidString]
     }
 
+    var emptyReceipt: [String: Any] {
+        var info = discardReceipt
+        info["noSpeech"] = true
+        return info
+    }
+
     static func discardedID(_ info: [String: Any]) -> UUID? {
         guard info["kind"] as? String == "suishou.voice.discarded.v1",
               let rawID = info["id"] as? String else { return nil }
@@ -128,6 +134,8 @@ struct WatchVoiceFeedback: Codable, Sendable {
     // Older phones only created notes. Never treat this optional hint as a receipt.
     let savedTasks: Set<UUID>?
     let discarded: [UUID]?
+    // This optional hint only describes a discarded take. It never authorizes removal.
+    let noSpeech: Set<UUID>?
     let pending: [UUID]
     let needsAttention: [UUID]
     let transcribing: UUID?
@@ -135,10 +143,12 @@ struct WatchVoiceFeedback: Codable, Sendable {
     let testUntil: Date?
 
     init(saved: [UUID], savedTasks: Set<UUID> = [], pending: [UUID], needsAttention: [UUID],
-         transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = [], testUntil: Date? = nil) {
+         transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = [], noSpeech: Set<UUID> = [],
+         testUntil: Date? = nil) {
         self.saved = Array(saved.prefix(256))
         self.savedTasks = savedTasks.isEmpty ? nil : savedTasks.intersection(self.saved)
         self.discarded = discarded.isEmpty ? nil : Array(discarded.prefix(256))
+        self.noSpeech = noSpeech.isEmpty ? nil : noSpeech.intersection(self.discarded ?? [])
         self.pending = Array(pending.prefix(128))
         self.needsAttention = Array(needsAttention.prefix(128))
         self.transcribing = transcribing
@@ -161,7 +171,7 @@ struct WatchVoiceFeedback: Codable, Sendable {
 // Best-effort progress for a short, explicitly started setup test. Never
 // submit a second copy of audio or change the normal delivery protocol.
 struct WatchVoiceSignal: Codable, Sendable {
-    enum Phase: String, Codable, Sendable { case began, ended, cancelled, denied, failed }
+    enum Phase: String, Codable, Sendable { case began, ended, cancelled, denied, failed, empty }
     let recording: WatchVoiceRecording
     let phase: Phase
     var metadata: [String: Any] {

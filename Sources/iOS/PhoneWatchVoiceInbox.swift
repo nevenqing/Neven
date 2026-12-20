@@ -28,6 +28,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     enum Connection: String {
         case checking = "正在检查连接", unsupported = "不支持配对", unpaired = "尚未配对"
         case missing = "手表端未安装", paired = "已配对", live = "已连接"
+        var ready: Bool { self == .paired || self == .live }
     }
     @Published private(set) var watchLink: Connection = .checking
 
@@ -67,6 +68,15 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         }
     }
     @Published private(set) var recordingTest: RecordingTest?
+
+    // Look up only this trial's committed text. Do not persist a second copy
+    // or show an unrelated recording that happened to finish more recently.
+    var trialTranscript: String? {
+        guard let test = recordingTest, let id = test.recordingID,
+              test.stage == .savedNote || test.stage == .savedTask,
+              let item = store.records.first(where: { $0.id == id && $0.origin == .watchVoice }) else { return nil }
+        return item.originalTranscript ?? item.originalTaskInput ?? item.quickMemoText ?? item.text
+    }
 
     func beginRecordingTest() {
         checkLink()
@@ -113,6 +123,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         }
         discardedIDs = (UserDefaults.standard.stringArray(forKey: discardedKey) ?? []).compactMap(UUID.init(uuidString:))
         discarded = Set(discardedIDs)
+        noSpeech = Set((UserDefaults.standard.stringArray(forKey: noSpeechKey) ?? [])
+            .compactMap(UUID.init(uuidString:))).intersection(discarded)
         if let ids = UserDefaults.standard.stringArray(forKey: receiptsKey) {
             receiptIDs = ids.compactMap(UUID.init(uuidString:))
         } else {
@@ -140,15 +152,23 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     // A late file or a second WCSession channel must not restore a deleted
     // recording. Like saved receipts, keep only a bounded list of opaque IDs.
     private let discardedKey = "watchVoice.discarded.v1"
+    private let noSpeechKey = "watchVoice.noSpeech.v1"
+    private var noSpeech = Set<UUID>()
     private var discardedIDs: [UUID] = []
     private var discarded = Set<UUID>()
     private func isFinished(_ id: UUID) -> Bool { store.hasProcessed(id) || discarded.contains(id) }
 
-    private func rememberDiscard(_ id: UUID) {
+    private func rememberDiscard(_ id: UUID, empty: Bool = false) {
         guard !isFinished(id) else { return }
         discardedIDs.insert(id, at: 0)
         discarded.insert(id)
-        if discardedIDs.count > 2048 { discarded.remove(discardedIDs.removeLast()) }
+        if empty { noSpeech.insert(id) }
+        if discardedIDs.count > 2048 {
+            let expired = discardedIDs.removeLast()
+            discarded.remove(expired)
+            noSpeech.remove(expired)
+        }
+        UserDefaults.standard.set(noSpeech.map(\.uuidString), forKey: noSpeechKey)
         UserDefaults.standard.set(discardedIDs.map(\.uuidString), forKey: discardedKey)
     }
 
@@ -354,7 +374,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 } catch TranscriptionError.empty {
                     try Task.checkCancellation()
                     observe(recording, .empty)
-                    rememberDiscard(id)
+                    rememberDiscard(id, empty: true)
                     finish(recording)
                     return
                 }
@@ -407,7 +427,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             saveReceiptIDs()
         }
         guard connection.activationState == .activated else { return }
-        let receipt = saved ? recording.receipt(isTask: savedAsTask(recording.id)) : recording.discardReceipt
+        let receipt = saved ? recording.receipt(isTask: savedAsTask(recording.id))
+                            : (noSpeech.contains(recording.id) ? recording.emptyReceipt : recording.discardReceipt)
         if !connection.outstandingUserInfoTransfers.contains(where: {
             (WatchVoiceRecording.savedID($0.userInfo) ?? WatchVoiceRecording.discardedID($0.userInfo)) == recording.id
         }) { connection.transferUserInfo(receipt) }
@@ -436,7 +457,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             tasks = Set(store.records.lazy.filter { $0.kind == .task && ids.contains($0.id) }.map(\.id))
         }
         let feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
-                                          needsAttention: attention, transcribing: activeID, discarded: removed, testUntil: recordingTest?.until)
+                                          needsAttention: attention, transcribing: activeID, discarded: removed,
+                                          noSpeech: noSpeech, testUntil: recordingTest?.until)
         let payload = feedback.metadata
         guard !payload.isEmpty else { return }
         do {
@@ -672,6 +694,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 case .cancelled: .cancelled
                 case .denied: .denied
                 case .failed: .failed
+                case .empty: .empty
                 }
                 self?.observe(signal.recording, stage)
             }
