@@ -203,6 +203,8 @@ final class SnipSession: ObservableObject {
     private var toolbar: NSView?
     private var toolsOrigin: CGPoint?
     private var runner: Task<Void, Never>?
+    private(set) var selectionRead: Task<String, Error>?
+    private var partialText: SnipTextPanel.Document?
     @Published private(set) var hud: SnipPanel?
     private var outline: SnipPanel?
     private var previewPanel: NSPanel?
@@ -304,6 +306,7 @@ final class SnipSession: ObservableObject {
 
     func focus(_ view: SnipCanvas) {
         guard canvas !== view else { return }
+        invalidateSelectionText()
         toolsOrigin = nil
         canvas?.reset()
         toolbar?.removeFromSuperview()
@@ -313,6 +316,7 @@ final class SnipSession: ObservableObject {
 
     func change(_ value: SnipMode) {
         guard !busy else { return }
+        if value != mode { invalidateSelectionText() }
         canvas?.commitText()
         mode = value
         tool = nil
@@ -321,6 +325,7 @@ final class SnipSession: ObservableObject {
         canvas?.needsDisplay = true
         positionTools()
         refocus()
+        prepareSelectionText()
     }
 
     func rememberToolsPosition(_ origin: CGPoint) { toolsOrigin = origin }
@@ -429,43 +434,94 @@ final class SnipSession: ObservableObject {
         } catch { showError(error.localizedDescription) }
     }
 
+    func invalidateSelectionText() {
+        selectionRead?.cancel()
+        selectionRead = nil
+    }
+
+    func prepareSelectionText() {
+        let system = ProcessInfo.processInfo
+        guard !finished, !busy, mode == .still, selectionRead == nil,
+              !system.isLowPowerModeEnabled, system.thermalState == .nominal || system.thermalState == .fair,
+              let crop = canvas?.recognitionCrop() else { return }
+        // A quick copy, tab change or repeated arrow press should cost no OCR.
+        selectionRead = Task(priority: .utility) { [weak self] in
+            try await Task.sleep(for: .milliseconds(45))
+            do {
+                return try await SnipTextReader.shared.recognize(crop)
+            } catch {
+                // Background failures must be silent and must not poison the
+                // next explicit attempt or replace a more recent selection.
+                if !Task.isCancelled { self?.selectionRead = nil }
+                throw error
+            }
+        }
+    }
+
     func cancelRecognition() {
         guard recognizing else { return }
         // Dismiss immediately. Let the active Vision call finish before the
         // reader accepts new work, even when the user retries right away.
         runner?.cancel()
         runner = nil
+        invalidateSelectionText()
+        partialText = nil
         recognizing = false
         busy = false
     }
 
     func ocr() {
-        guard let canvas, !busy else { return }
+        guard let canvas, !busy, mode == .still, !finished else { return }
         do {
-            let image = try canvas.output()
+            canvas.commitText()
+            let cached = selectionRead
+            let image = cached == nil ? try canvas.output() : nil
             busy = true
             recognizing = true
             runner = Task(priority: .userInitiated) { [weak self] in
                 do {
-                    let text = try await SnipTextReader.shared.recognize(image)
+                    try Task.checkCancellation()
+                    let text: String
+                    if let cached {
+                        text = try await cached.value
+                    } else if let image {
+                        let preview = SnipTextPanel.Document()
+                        self?.partialText = preview
+                        text = try await SnipTextReader.shared.recognize(image) { [weak self, weak preview] first in
+                            Task { @MainActor in
+                                guard let self, let preview, self.partialText === preview, self.recognizing else { return }
+                                preview.text = first
+                                self.presentText(preview)
+                            }
+                        }
+                    } else { return }
                     guard let self, !Task.isCancelled, !finished else { return }
                     runner = nil
                     recognizing = false
                     busy = false
-                    hidePickers()
-                    previewPanel = SnipTextPanel.show(text, back: { [weak self] in
-                        self?.previewPanel = nil
-                        self?.restorePickers()
-                    }, done: { [weak self] in self?.close() })
+                    let document = partialText ?? SnipTextPanel.Document()
+                    partialText = nil
+                    document.text = text
+                    document.complete = true
+                    if previewPanel == nil { presentText(document) }
                 } catch {
                     guard let self, !Task.isCancelled, !finished else { return }
-                    runner = nil
-                    recognizing = false
-                    busy = false
+                    cancelRecognition()
+                    previewPanel?.orderOut(nil)
+                    previewPanel = nil
                     showError(error.localizedDescription)
                 }
             }
         } catch { showError(error.localizedDescription) }
+    }
+
+    private func presentText(_ document: SnipTextPanel.Document) {
+        hidePickers()
+        previewPanel = SnipTextPanel.show(document, back: { [weak self] in
+            self?.cancelRecognition()
+            self?.previewPanel = nil
+            self?.restorePickers()
+        }, done: { [weak self] in self?.close() })
     }
 
     static func alert(_ message: String) {
@@ -511,6 +567,7 @@ final class SnipSession: ObservableObject {
     private func close() {
         guard !finished else { return }
         finished = true
+        invalidateSelectionText()
         cancelRecognition()
         runner?.cancel()
         runner = nil

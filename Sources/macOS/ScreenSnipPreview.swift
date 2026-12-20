@@ -108,34 +108,43 @@ private final class SnipResultPanel: NSPanel, NSWindowDelegate {
 }
 
 struct SnipTextPanel: View {
-    @State private var text: String
+    final class Document: ObservableObject {
+        @Published var text = ""
+        @Published var complete = false
+    }
+
+    @ObservedObject var document: Document
+    private var text: String { document.text }
     let back: () -> Void
     let done: () -> Void
     @State private var selection: String = ""
 
-    @MainActor static func show(_ text: String, back: @escaping () -> Void, done: @escaping () -> Void) -> NSPanel {
+    @MainActor static func show(_ document: Document, back: @escaping () -> Void, done: @escaping () -> Void) -> NSPanel {
         let panel = SnipResultPanel(title: "提取文字", size: CGSize(width: 530, height: 365))
+        panel.animationBehavior = .none
         panel.dismiss = back
-        panel.contentView = NSHostingView(rootView: Self(text: text, back: { [weak panel] in panel?.close() }, done: done))
+        panel.contentView = NSHostingView(rootView: Self(document: document, back: { [weak panel] in panel?.close() }, done: done))
         panel.present()
         return panel
     }
 
     var body: some View {
         VStack(spacing: 12) {
-            TextArea(text: $text, selected: $selection)
+            TextArea(text: $document.text, selected: $selection, editable: document.complete)
+                .id(document.complete)
                 .background(Color(nsColor: .textBackgroundColor), in: RoundedRectangle(cornerRadius: 8))
                 .clipShape(RoundedRectangle(cornerRadius: 8))
                 .overlay(RoundedRectangle(cornerRadius: 8).strokeBorder(.primary.opacity(0.10)).allowsHitTesting(false))
             HStack {
                 Button("返回截图", action: back)
                 Spacer()
-                Text("可编辑 · \(text.count) 字").foregroundStyle(.secondary).font(.caption)
+                Text(document.complete ? "可编辑 · \(text.count) 字" : "正在提取后续文字…")
+                    .foregroundStyle(.secondary).font(.caption)
                 Button(selection.isEmpty ? "复制全文" : "复制选中内容") {
                     NSPasteboard.general.clearContents()
                     if NSPasteboard.general.setString(selection.isEmpty ? text : selection, forType: .string) { done() }
                     else { SnipSession.alert("复制失败，请重试。") }
-                }.disabled(text.isEmpty).keyboardShortcut(.defaultAction)
+                }.disabled(text.isEmpty || !document.complete).keyboardShortcut(.defaultAction)
             }
         }.padding(16)
     }
@@ -143,6 +152,8 @@ struct SnipTextPanel: View {
     private struct TextArea: NSViewRepresentable {
         @Binding var text: String
         @Binding var selected: String
+        let editable: Bool
+        private static let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
 
         final class Coordinator: NSObject, NSTextViewDelegate {
             let text: Binding<String>
@@ -173,8 +184,8 @@ struct SnipTextPanel: View {
             let scroll = NSTextView.scrollableTextView()
             if let view = scroll.documentView as? NSTextView {
                 view.textContainerInset = NSSize(width: 12, height: 12)
-                view.isEditable = true
-                view.isSelectable = true
+                view.isEditable = editable
+                view.isSelectable = editable
                 view.isRichText = false
                 view.allowsUndo = true
                 view.isAutomaticSpellingCorrectionEnabled = false
@@ -183,8 +194,7 @@ struct SnipTextPanel: View {
                 view.isAutomaticTextReplacementEnabled = false
                 let rich = NSMutableAttributedString(string: text, attributes: [
                     .font: NSFont.systemFont(ofSize: 15), .foregroundColor: NSColor.labelColor])
-                let links = try? NSDataDetector(types: NSTextCheckingResult.CheckingType.link.rawValue)
-                links?.enumerateMatches(in: text, range: NSRange(location: 0, length: rich.length)) { result, _, _ in
+                Self.links?.enumerateMatches(in: text, range: NSRange(location: 0, length: rich.length)) { result, _, _ in
                     guard let result, let url = result.url, ["http","https"].contains(url.scheme?.lowercased() ?? "") else { return }
                     rich.addAttribute(.link, value: url, range: result.range)
                 }

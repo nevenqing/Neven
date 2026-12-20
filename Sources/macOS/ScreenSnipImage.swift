@@ -104,11 +104,13 @@ enum SnipImage {
         }.joined(separator: "\n")
     }
 
-    static func recognize(_ image: CGImage, read: (CGImage) throws -> [SnipTextReader.Line]) throws -> String {
+    static func recognize(_ image: CGImage, firstPage: (@Sendable (String) -> Void)? = nil,
+                          read: (CGImage) throws -> [SnipTextReader.Line]) throws -> String {
         // Give Vision extra context around each seam. Keep a narrow overlap
         // because the box of the same word can shift between two passes.
         let count = (image.height + 1799) / 1800
         var fragments = [Fragment]()
+        var preview = firstPage
         for i in 0..<count {
             try Task.checkCancellation()
             try autoreleasepool {
@@ -117,14 +119,31 @@ enum SnipImage {
                 let seam = fragments.reversed().prefix { $0.box.midY >= CGFloat(start - 80) }
                 let region = CGRect(x: 0, y: top, width: image.width, height: bottom - top)
                 guard let crop = image.cropping(to: region) else { throw SnipError("无法读取截图选区。") }
-                var input = crop
-                if max(crop.width, crop.height) <= 1100 {
+                // Short snippets benefit from magnification. For normal Retina
+                // captures avoid quadrupling the pixel count on the common path.
+                func magnified() throws -> CGImage {
                     let c = try context(width: crop.width * 2, height: crop.height * 2)
                     c.interpolationQuality = .high
                     c.draw(crop, in: CGRect(x: 0, y: 0, width: c.width, height: c.height))
-                    input = c.makeImage() ?? crop
+                    return c.makeImage() ?? crop
                 }
-                let observations = try read(input)
+                let side = max(crop.width, crop.height)
+                let tiny = side <= 480 || (side <= 1100 && crop.height <= 160)
+                var observations = try read(tiny ? magnified() : crop)
+                let uncertain = observations.contains { $0.confidence <= 0.5 }
+                if !tiny && ((observations.isEmpty && side <= 1100) ||
+                             (uncertain && crop.width * crop.height <= 1_600_000)) {
+                    try Task.checkCancellation()
+                    // Don't discard usable text if the second pass fails or
+                    // misses lines, especially near the bottom of a dark page.
+                    func quality(_ lines: [SnipTextReader.Line]) -> Float {
+                        lines.reduce(0) { $0 + $1.confidence } / Float(max(1, lines.count))
+                    }
+                    if let retry = try? read(magnified()), retry.count >= observations.count,
+                       quality(retry) > quality(observations) {
+                        observations = retry
+                    }
+                }
                 try Task.checkCancellation()
                 var band = [Fragment]()
                 for item in observations {
@@ -140,6 +159,10 @@ enum SnipImage {
                     band.append(Fragment(text: item.text, box: box))
                 }
                 fragments.append(contentsOf: band.sorted { $0.box.midY < $1.box.midY })
+                if let publish = preview, i + 1 < count, !fragments.isEmpty {
+                    publish(readingOrder(fragments))
+                    preview = nil
+                }
             }
         }
         guard !fragments.isEmpty else { throw SnipError("选区内没有识别到文字，可以重新框选。") }
@@ -153,6 +176,7 @@ actor SnipTextReader {
     struct Line: Codable {
         let text: String
         let boundingBox: CGRect  // Normalized Vision coordinates within a single band.
+        var confidence: Float = 1
     }
 
     static let shared = SnipTextReader(recoveryTool: Bundle.main.bundleURL
@@ -161,6 +185,8 @@ actor SnipTextReader {
     private let perform: Perform
     private let recoveryTool: URL?
     private var lastRead: ContinuousClock.Instant?
+    private var compatibilityUntil: ContinuousClock.Instant?
+    private var isolationUntil: ContinuousClock.Instant?
     private var preparationInFlight = false
     private var slowStart = false
 
@@ -171,9 +197,9 @@ actor SnipTextReader {
         self.perform = perform
     }
 
-    func recognize(_ image: CGImage) throws -> String {
+    func recognize(_ image: CGImage, firstPage: (@Sendable (String) -> Void)? = nil) throws -> String {
         let start = ContinuousClock.now
-        let text = try SnipImage.recognize(image) { try readBand($0) }
+        let text = try SnipImage.recognize(image, firstPage: firstPage, read: readBand)
         lastRead = .now
         if start.duration(to: .now) >= .seconds(2) { slowStart = true }
         return text
@@ -226,17 +252,29 @@ actor SnipTextReader {
     }
 
     func readBand(_ input: CGImage) throws -> [Line] {
-        for compatible in [false, true] {
+        try Task.checkCancellation()
+        // A failed Vision runtime can keep failing for the life of the process.
+        // Reuse a successful fallback briefly, then probe the default again.
+        let now = ContinuousClock.now
+        if let recoveryTool, let until = isolationUntil, now < until {
+            if let lines = try? Self.isolatedRead(input, tool: recoveryTool) { return lines }
+            isolationUntil = nil
+        }
+        let preferCompatibility = compatibilityUntil.map { now < $0 } ?? false
+        for compatible in [preferCompatibility, !preferCompatibility] {
             try Task.checkCancellation()
             do {
                 let request = try Self.makeRequest(compatible: compatible)
                 let bitmap = compatible ? try Self.redraw(input) : input
                 try Task.checkCancellation()
                 try perform(bitmap, request)
+                if !compatible { compatibilityUntil = nil }
+                else if !preferCompatibility { compatibilityUntil = ContinuousClock.now.advanced(by: .seconds(120)) }
                 return (request.results ?? []).compactMap { item in
-                    guard let text = item.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !text.isEmpty else { return nil }
-                    return Line(text: text, boundingBox: item.boundingBox)
+                    guard let candidate = item.topCandidates(1).first else { return nil }
+                    let text = candidate.string.trimmingCharacters(in: .whitespacesAndNewlines)
+                    guard !text.isEmpty else { return nil }
+                    return Line(text: text, boundingBox: item.boundingBox, confidence: candidate.confidence)
                 }
             } catch {
                 try Task.checkCancellation()
@@ -245,6 +283,7 @@ actor SnipTextReader {
         // Both revisions can share a failed runtime. A single-use child only
         // reads this band. Earlier bands are kept, including their geometry.
         if let recoveryTool, let lines = try? Self.isolatedRead(input, tool: recoveryTool) {
+            isolationUntil = ContinuousClock.now.advanced(by: .seconds(120))
             return lines
         }
         try Task.checkCancellation()
@@ -282,21 +321,21 @@ actor SnipTextReader {
 
     private static func makeRequest(compatible: Bool) throws -> VNRecognizeTextRequest {
         let request = VNRecognizeTextRequest()
-        if compatible {
-            // Revision 1 only recognizes English. Prefer a previous revision
-            // with Chinese support when this system provides one.
-            if let earlier = VNRecognizeTextRequest.supportedRevisions.last(where: {
-                $0 >= 2 && $0 < request.revision
-            }) {
-                request.revision = earlier
-            } else {
-                request.usesLanguageCorrection = false
-            }
+        // The default model can spend seconds compiling and then repeatedly
+        // fail with CRImageReaderError. Revision 2 supports our Chinese/English
+        // screenshots and avoids that startup path on affected Macs.
+        let stable = VNRecognizeTextRequestRevision2
+        let alternate = VNRecognizeTextRequest.supportedRevisions.contains(stable) && request.revision != stable
+        if !compatible && alternate {
+            request.revision = stable
+        } else if compatible && !alternate {
+            request.usesLanguageCorrection = false
         }
         request.recognitionLevel = .accurate
         request.recognitionLanguages = ["zh-Hans", "en-US", "zh-Hant"]
         request.minimumTextHeight = 0.003
-        // Prefer the CPU where available. Some system models still use E5.
+        // Let Vision schedule the normal path. Only pin the recovery pass.
+        guard compatible else { return request }
         for (stage, devices) in try request.supportedComputeStageDevices {
             for case .cpu(let cpu) in devices {
                 request.setComputeDevice(.cpu(cpu), for: stage)

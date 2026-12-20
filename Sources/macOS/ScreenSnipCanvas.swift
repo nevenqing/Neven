@@ -115,7 +115,9 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
     weak var session: SnipSession?
     let photo: CGImage
     let windows: [CGRect]
-    var selection: CGRect?
+    var selection: CGRect? {
+        didSet { if oldValue != selection { session?.invalidateSelectionText() } }
+    }
     var isLong = false
     private var hover: CGRect?
     private var point: CGPoint?
@@ -123,7 +125,9 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
     private var resizing: Int?
     private var selected: Int?
     private var moving: SnipMark?
-    private var marks = [SnipMark]()
+    private var marks = [SnipMark]() {
+        didSet { session?.invalidateSelectionText() }
+    }
     private var drawing: SnipMark?
     private var history = [[SnipMark]]()
     private var editing: NSTextField?
@@ -193,6 +197,7 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
     func controlTextDidEndEditing(_ obj: Notification) { commitText() }
 
     private func startText(at location: CGPoint, index: Int? = nil) {
+        session?.invalidateSelectionText()
         let field = NSTextField(string: index.map { marks[$0].text } ?? "")
         field.frame = CGRect(origin: location, size: CGSize(width: min(420, max(90, (selection ?? bounds).maxX-location.x)), height: 28))
         field.font = NSFont.systemFont(ofSize: 18, weight: .semibold)
@@ -348,6 +353,7 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         resizing = nil
         needsDisplay = true
         session?.positionTools()
+        session?.prepareSelectionText()
     }
 
     override func scrollWheel(with event: NSEvent) {
@@ -375,7 +381,12 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         let key = event.charactersIgnoringModifiers?.lowercased()
         if command {
             switch key {
-            case "a": session.focus(self); selection = bounds; needsDisplay = true; session.positionTools()
+            case "a":
+                session.focus(self)
+                selection = bounds
+                needsDisplay = true
+                session.positionTools()
+                session.prepareSelectionText()
             case "c": session.copy()
             case "s": session.save()
             case "z": undo()
@@ -401,6 +412,7 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
             selection = rect.offsetBy(dx: delta.0, dy: delta.1).snipClamped(to: bounds)
             needsDisplay = true
             session.positionTools()
+            session.prepareSelectionText()
         default: super.keyDown(with: event)
         }
     }
@@ -421,6 +433,16 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         for (i, mark) in marks.enumerated() where i != editingIndex { mark.draw(photo: photo, in: bounds) }
         drawing?.draw(photo: photo, in: bounds)
         NSGraphicsContext.restoreGraphicsState()
+    }
+
+    // Only speculate on an unmodified, bounded crop of the frozen frame.
+    // Never commit a text field, flatten marks, or read the live screen here.
+    func recognitionCrop() -> CGImage? {
+        guard let selection, !isLong, marks.isEmpty, drawing == nil, editing == nil, point == nil else { return nil }
+        let pixels = selection.snipPixels(in: bounds.size, image: photo)
+        guard pixels.width >= 32, pixels.height >= 12, pixels.height <= 1800,
+              pixels.width * pixels.height <= 4_000_000 else { return nil }
+        return photo.cropping(to: pixels)
     }
 
     func output() throws -> CGImage {
