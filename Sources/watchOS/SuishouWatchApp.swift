@@ -144,6 +144,20 @@ private struct WatchVoiceView: View {
     }
 }
 
+// Only offer the primary gesture while the stop control is on screen.
+// Keeping it off the idle screen also avoids an accidental second take.
+private struct RecordingStopGesture: ViewModifier {
+    let enabled: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(watchOS 11.0, *) {
+            content.handGestureShortcut(.primaryAction, isEnabled: enabled)
+        } else {
+            content
+        }
+    }
+}
+
 private struct RecordingPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
     @Environment(\.isLuminanceReduced) private var dimmed
@@ -254,6 +268,7 @@ private struct RecordingPanel: View {
                     Button { recorder.stop() } label: {
                         control("stop.fill", color: WatchPalette.recording, width: width)
                     }
+                    .modifier(RecordingStopGesture(enabled: !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
                     .accessibilityIdentifier("voiceToggle")
                 }

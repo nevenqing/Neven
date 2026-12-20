@@ -568,6 +568,30 @@ struct Cases {
         print("send failure / permission denied / failed resume retain recoverable audio OK")
     }
 
+    static func verifySetup() async throws {
+        func signals() -> [WatchVoiceSignal] { session.messages.compactMap { WatchVoiceSignal.decode($0) } }
+        precondition(signals().isEmpty, "normal recording should not send test signals")
+        let active = try await start()
+        let check = WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil,
+                                       testUntil: Date().addingTimeInterval(60))
+        try await deliver(check.metadata)
+        recorder.deliverPending()
+        precondition(signals().map(\.phase) == [.began])
+        recorder.stop()
+        precondition(signals().map(\.phase) == [.began, .ended])
+        precondition(signals().allSatisfy { $0.recording.id == active.id })
+        try await ack(active)
+        let next = try await start()
+        precondition(recorder.discard())
+        precondition(signals().last?.phase == .cancelled && signals().last?.recording.id == next.id)
+        let expired = WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil,
+                                         testUntil: Date.distantPast)
+        try await deliver(expired.metadata)
+        _ = try await start()
+        precondition(recorder.discard() && signals().count == 4)
+        print("watch setup signals on late connection, stop, cancellation and expiry OK")
+    }
+
     static func main() async throws {
         try FileManager.default.createDirectory(at: Fixture.root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: Fixture.root) }
@@ -594,5 +618,6 @@ struct Cases {
         try await verifyReadRecovery()
         try await verifyTaskReceipts()
         try await verifyDiscardReceipts()
+        try await verifySetup()
     }
 }

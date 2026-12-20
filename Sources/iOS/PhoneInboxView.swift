@@ -3059,8 +3059,12 @@ struct PhoneWatchVoiceList: View {
 
     var body: some View {
         List {
+            WatchRecordingEntries(inbox: inbox)
             if inbox.pendingItems.isEmpty {
-                NevenActionIcon.waveform.label(inbox.status)
+                Section("录音同步") {
+                    NevenActionIcon.waveform.label(inbox.status)
+                        .foregroundStyle(.secondary)
+                }
             } else {
                 Section {
                     ForEach(inbox.pendingItems) { item in
@@ -3097,10 +3101,9 @@ struct PhoneWatchVoiceList: View {
                     }
                 }
             }
-            Section("表盘入口") {
-                Text("长按表盘，点「编辑」，在复杂功能里选择「NowDot 录音」。第一次开录时允许使用麦克风。")
-            }
         }
+        .onAppear { inbox.checkLink() }
+        .onChange(of: scenePhase) { _, phase in if phase == .active { inbox.checkLink() } }
         .navigationTitle("手表录音")
         .navigationBarTitleDisplayMode(.inline)
         .tint(PhonePalette.accent)

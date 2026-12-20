@@ -43,6 +43,21 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                                                name: AVAudioSession.interruptionNotification, object: nil)
     }
 
+    private var reportedStart: UUID?
+
+    private func signal(_ phase: WatchVoiceSignal.Phase, _ entry: WatchVoiceRecording) {
+        guard connection.activationState == .activated, connection.isReachable else { return }
+        let cached = WatchVoiceFeedback(metadata: connection.receivedApplicationContext)
+        let feedback = (cached?.updatedAt ?? .distantPast) > (lastFeedback?.updatedAt ?? .distantPast) ? cached : lastFeedback
+        guard let until = feedback?.testUntil, until > Date() else { return }
+        if phase == .began {
+            guard reportedStart != entry.id else { return }
+            reportedStart = entry.id
+        }
+        connection.sendMessage(WatchVoiceSignal(recording: entry, phase: phase).metadata,
+                               replyHandler: nil, errorHandler: { _ in })
+    }
+
     func begin() {
         guard recorder == nil, !isStarting else { return }
         isStarting = true
@@ -52,6 +67,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         Task {
             defer { isStarting = false }
             guard await AVAudioApplication.requestRecordPermission() else {
+                signal(.denied, WatchVoiceRecording())
                 status = .microphoneDenied
                 return
             }
@@ -72,9 +88,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 recording = entry
                 startedAt = entry.startedAt
                 WKInterfaceDevice.current().play(.start)
+                signal(.began, entry)
             } catch {
                 try? session.setActive(false)
                 try? spool.remove(entry.id)
+                signal(.failed, entry)
                 status = .failedToStart
             }
         }
@@ -139,6 +157,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         }
         finishSession()
         latestStoppedID = nil
+        signal(.cancelled, entry)
         status = .discarded
         return true
     }
@@ -150,9 +169,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         // read does not prove the recording is empty.
         if (try? spool.audio(for: entry.id).resourceValues(forKeys: [.fileSizeKey]).fileSize) == 0 {
             try? spool.remove(entry.id)
+            signal(.failed, entry)
             status = .failedToSave
             return
         }
+        signal(.ended, entry)
         latestStoppedID = entry.id
         preferredWakeID = entry.id
         status = .awaitingRead
@@ -227,6 +248,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
            let feedback = WatchVoiceFeedback(metadata: connection.receivedApplicationContext) {
             receive(feedback)
         }
+        // On a cold launch the microphone can be ready before WCSession.
+        if let recording, reportedStart != recording.id { signal(.began, recording) }
         let all = spool.pending().filter { $0.id != recording?.id }
         // A local recording discovered again must be eligible for a fresh receipt.
         reconciledIDs.subtract(all.lazy.map(\.id))
@@ -369,6 +392,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ feedback: WatchVoiceFeedback) {
         if let lastFeedback, feedback.updatedAt <= lastFeedback.updatedAt { return }
         lastFeedback = feedback
+        if feedback.testUntil != nil, let recording { signal(.began, recording) }
         // Progress updates repeat historical receipts. Remember only
         // confirmed absences in this snapshot. Active takes and errors retry.
         let discarded = feedback.discarded ?? []

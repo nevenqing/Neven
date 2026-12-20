@@ -25,6 +25,67 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
     @Published private(set) var lastOutcome: Outcome?
 
+    enum Connection: String {
+        case checking = "正在检查连接", unsupported = "不支持配对", unpaired = "尚未配对"
+        case missing = "手表端未安装", paired = "已配对", live = "已连接"
+    }
+    @Published private(set) var watchLink: Connection = .checking
+
+    func checkLink() {
+        #if os(iOS)
+        if !WCSession.isSupported() { watchLink = .unsupported }
+        else if connection.activationState != .activated { watchLink = .checking }
+        else if !connection.isPaired { watchLink = .unpaired }
+        else if !connection.isWatchAppInstalled { watchLink = .missing }
+        else { watchLink = connection.isReachable ? .live : .paired }
+        #endif
+    }
+
+    struct RecordingTest: Equatable {
+        enum Stage: Equatable {
+            case waiting, recording, transferring, transcribing, savedTask, savedNote
+            case empty, cancelled, denied, failed, retry
+        }
+        let start: Date
+        var until: Date { start.addingTimeInterval(180) }
+        var recordingID: UUID?
+        var stage: Stage = .waiting
+
+        mutating func observe(_ entry: WatchVoiceRecording, _ next: Stage) {
+            guard entry.startedAt >= start, entry.startedAt <= until,
+                  entry.startedAt <= Date().addingTimeInterval(2),
+                  recordingID == nil || recordingID == entry.id else { return }
+            switch stage {
+            case .waiting: break
+            case .recording: guard next != .recording else { return }
+            case .transferring, .retry: guard next != .recording && next != .transferring else { return }
+            case .transcribing: guard [.savedNote, .savedTask, .empty, .retry].contains(next) else { return }
+            default: return
+            }
+            recordingID = entry.id
+            stage = next
+        }
+    }
+    @Published private(set) var recordingTest: RecordingTest?
+
+    func beginRecordingTest() {
+        checkLink()
+        recordingTest = RecordingTest(start: Date())
+        publishFeedback(force: true)
+    }
+
+    func endRecordingTest() {
+        guard recordingTest != nil else { return }
+        recordingTest = nil
+        publishFeedback(force: true)
+    }
+
+    private func observe(_ entry: WatchVoiceRecording, _ stage: RecordingTest.Stage) {
+        guard var test = recordingTest else { return }
+        test.observe(entry, stage)
+        if test != recordingTest { recordingTest = test }
+    }
+
     private let store: CaptureStore
     private let sync: CaptureFolderSync
     nonisolated private let spool = WatchVoiceSpool.local
@@ -148,6 +209,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         guard activeID != id, let recording = pendingItems.first(where: { $0.id == id }),
               !isFinished(id) else { return false }
         rememberDiscard(id)
+        observe(recording, .cancelled)
         finish(recording)
         refreshItems()
         publishFeedback()
@@ -273,6 +335,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             try Task.checkCancellation()
             if !isFinished(id) {
                 activeID = id
+                observe(recording, .transcribing)
                 status = "正在转写手表录音"
                 publishFeedback()
                 report("transcribing")
@@ -290,6 +353,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                     text = try await Self.transcribe(spool.audio(for: id))
                 } catch TranscriptionError.empty {
                     try Task.checkCancellation()
+                    observe(recording, .empty)
                     rememberDiscard(id)
                     finish(recording)
                     return
@@ -309,10 +373,15 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                                     origin: .watchVoice) != nil else { throw TranscriptionError.save }
                 }
             }
+            if store.hasProcessed(id) {
+                observe(recording, savedAsTask(id) ? .savedTask : .savedNote)
+            }
             finish(recording)
         } catch is CancellationError where Task.isCancelled {
+            observe(recording, .retry)
             report("interrupted")
         } catch {
+            observe(recording, .retry)
             let reason = (error as? TranscriptionError)?.rawValue ?? "retry"
             retries[id] = Retry(reason: reason, after: Date().addingTimeInterval(60))
             report("retry-" + reason)
@@ -367,7 +436,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             tasks = Set(store.records.lazy.filter { $0.kind == .task && ids.contains($0.id) }.map(\.id))
         }
         let feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
-                                          needsAttention: attention, transcribing: activeID, discarded: removed)
+                                          needsAttention: attention, transcribing: activeID, discarded: removed, testUntil: recordingTest?.until)
         let payload = feedback.metadata
         guard !payload.isEmpty else { return }
         do {
@@ -380,6 +449,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     private func reconcileWatch() {
+        checkLink()
         guard connection.activationState == .activated else { return }
         queriedIDs = WatchVoiceQuery(metadata: connection.receivedApplicationContext)?.ids ?? []
         refreshItems()
@@ -562,8 +632,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        if session.isReachable {
-            Task { @MainActor [weak self] in
+        Task { @MainActor [weak self] in
+            self?.checkLink()
+            if session.isReachable {
                 self?.reconcileWatch()
                 self?.resumeDueRecordings()
             }
@@ -593,6 +664,19 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if let signal = WatchVoiceSignal.decode(message) {
+            Task { @MainActor [weak self] in
+                let stage: RecordingTest.Stage = switch signal.phase {
+                case .began: .recording
+                case .ended: .transferring
+                case .cancelled: .cancelled
+                case .denied: .denied
+                case .failed: .failed
+                }
+                self?.observe(signal.recording, stage)
+            }
+            return
+        }
         guard let entry = WatchVoiceRecording(metadata: message) else { return }
         let audio = message["audio"] as? Data
         Task { @MainActor [weak self] in

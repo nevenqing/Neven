@@ -313,6 +313,39 @@ import XCTest
     verify("phoneDiarySearch")
   }
 
+  func testWatchGestureGuide() {
+    start("notes")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneWatchVoice")
+    func shot(_ name: String) {
+      let picture = XCTAttachment(screenshot: app.screenshot())
+      picture.name = name
+      picture.lifetime = .keepAlways
+      add(picture)
+    }
+    verify("watchMethod-fingers")
+    shot("watch-guide")
+    for (method, title) in [("fingers","双指互点录音"), ("face","表盘一键录音"), ("siri","Siri 录音")] {
+      touch("watchMethod-" + method)
+      verify("watchTry")
+      if method == "fingers" {
+        verify("watchInstallShortcut")
+        shot("watch-setup")
+      }
+      touch("watchTry")
+      verify("watchTestResult")
+      XCTAssertEqual(node("watchTestResult").label, "等待手表开始录音")
+      if method == "fingers" { shot("watch-trial") }
+      touch("watchTrialBack")
+      verify("watchTry")
+      let bar = app.navigationBars[title]
+      XCTAssertTrue(bar.waitForExistence(timeout: 5))
+      bar.buttons.firstMatch.tap()
+      verify("watchMethod-fingers")
+    }
+  }
+
   func testWatchVoiceDelete() {
     start("watchVoiceDelete")
     touch("phoneBrowseCategories")

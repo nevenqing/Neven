@@ -132,9 +132,10 @@ struct WatchVoiceFeedback: Codable, Sendable {
     let needsAttention: [UUID]
     let transcribing: UUID?
     let updatedAt: Date
+    let testUntil: Date?
 
     init(saved: [UUID], savedTasks: Set<UUID> = [], pending: [UUID], needsAttention: [UUID],
-         transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = []) {
+         transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = [], testUntil: Date? = nil) {
         self.saved = Array(saved.prefix(256))
         self.savedTasks = savedTasks.isEmpty ? nil : savedTasks.intersection(self.saved)
         self.discarded = discarded.isEmpty ? nil : Array(discarded.prefix(256))
@@ -142,6 +143,7 @@ struct WatchVoiceFeedback: Codable, Sendable {
         self.needsAttention = Array(needsAttention.prefix(128))
         self.transcribing = transcribing
         self.updatedAt = updatedAt
+        self.testUntil = testUntil
     }
 
     var metadata: [String: Any] {
@@ -153,5 +155,21 @@ struct WatchVoiceFeedback: Codable, Sendable {
         guard let data = metadata[Self.key] as? Data,
               let decoded = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
         self = decoded
+    }
+}
+
+// Best-effort progress for a short, explicitly started setup test. Never
+// submit a second copy of audio or change the normal delivery protocol.
+struct WatchVoiceSignal: Codable, Sendable {
+    enum Phase: String, Codable, Sendable { case began, ended, cancelled, denied, failed }
+    let recording: WatchVoiceRecording
+    let phase: Phase
+    var metadata: [String: Any] {
+        guard let data = try? JSONEncoder().encode(self) else { return [:] }
+        return ["suishou.voice.signal.v1": data]
+    }
+    static func decode(_ metadata: [String: Any]) -> Self? {
+        guard let data = metadata["suishou.voice.signal.v1"] as? Data, data.count < 1024 else { return nil }
+        return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
