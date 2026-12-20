@@ -150,9 +150,12 @@ struct CaptureModelSettingsView: View {
                 HStack(spacing: 6) {
                     Text(name).font(.body.weight(.medium))
                     if selected {
-                        Label("使用中", systemImage: "checkmark.circle.fill")
-                            .font(.caption.weight(.medium)).foregroundStyle(PhonePalette.accent)
-                            .fixedSize()
+                        HStack(spacing: 3) {
+                            Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                            Text("使用中")
+                        }
+                        .font(.caption.weight(.medium)).foregroundStyle(PhonePalette.accent)
+                        .fixedSize(horizontal: false, vertical: true).layoutPriority(1)
                     }
                 }
                 Text(detail).font(.footnote).foregroundStyle(.secondary)
@@ -165,6 +168,7 @@ struct CaptureModelSettingsView: View {
             }
         }
         .padding(.vertical, 5).contentShape(Rectangle())
+        .alignmentGuide(.listRowSeparatorLeading) { _ in 48 }
     }
 
     private func feature(_ name: String, _ symbol: String, _ detail: String) -> some View {
@@ -319,7 +323,7 @@ private struct CaptureModelEditor: View {
                 Form {
                     phoneProvider
                     phoneKey
-                    phoneVerification.id("result")
+                    phoneVerification
                     removal
                 }
                 .formStyle(.grouped)
@@ -330,8 +334,12 @@ private struct CaptureModelEditor: View {
                 .scrollDismissesKeyboard(.interactively)
                 .autocorrectionDisabled()
                 .disabled(working)
-                .onChange(of: verified != nil || failure != nil) { _, hasResult in
-                    if hasResult { proxy.scrollTo("result", anchor: .bottom) }
+                .task(id: verified != nil || failure != nil) {
+                    guard verified != nil || failure != nil else { return }
+                    // The keyboard and result rows can change height in the same update.
+                    await Task.yield()
+                    guard !Task.isCancelled else { return }
+                    proxy.scrollTo("result", anchor: .center)
                 }
             }
             phoneActions
@@ -449,14 +457,16 @@ private struct CaptureModelEditor: View {
         Section {
             if let failure {
                 Label(failure, systemImage: "exclamationmark.circle")
-                    .foregroundStyle(.red).accessibilityIdentifier("modelTestFailure")
+                    .foregroundStyle(.red).accessibilityIdentifier("modelTestFailure").id("result")
             } else if let verified {
                 Label("连接成功", systemImage: "checkmark.circle.fill")
                     .foregroundStyle(.green).accessibilityIdentifier("modelTestSuccess")
-                LabeledContent("已验证", value: [URL(string: verified.config.baseURL)?.host, verified.config.model]
-                    .compactMap { $0 }.joined(separator: " · "))
-                Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
-                    .foregroundStyle(.secondary)
+                VStack(alignment: .leading, spacing: 6) {
+                    Text(verbatim: [URL(string: verified.config.baseURL)?.host, verified.config.model]
+                        .compactMap { $0 }.joined(separator: " · "))
+                    Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
+                        .foregroundStyle(.secondary)
+                }.fixedSize(horizontal: false, vertical: true).id("result")
             } else {
                 Label("只发送一条测试指令，不发送个人记录。", systemImage: "checkmark.shield")
                     .foregroundStyle(.secondary)
@@ -623,11 +633,10 @@ private struct CaptureModelEditor: View {
 
     private var activationNotice: String {
         #if os(macOS)
-        let scope = "工作区问答和整理会发送相关记录、分类与对话文字。"
+        return "工作区问答和整理会发送相关记录、分类与对话文字。知识梳理、今日优先级与阶段回顾会发送摘要片段。日记需在 Mac 单独授权。"
         #else
-        let scope = "问答与整理会发送问题、相关记录、分类名和对话片段。"
+        return "启用后，问答、整理和回顾会按需发送问题、对话片段、相关记录及分类名。"
         #endif
-        return scope + "知识梳理、今日优先级与阶段回顾会发送摘要片段。日记需在 Mac 单独授权。"
     }
 
     private func resetVerification() {
