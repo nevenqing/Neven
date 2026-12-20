@@ -14,6 +14,20 @@ import Foundation
                 return "迟到的旧结果"
             }, fallback: { "新结果" })
         precondition(late == "新结果")
+        typealias Failure = PhoneWatchVoiceInbox.TranscriptionError
+        for pair: (Failure, Failure) in [(.unavailable, .empty), (.empty, .unavailable), (.timeout, .empty),
+                                        (.empty, .timeout), (.empty, .empty)] {
+            do {
+                _ = try await PhoneWatchVoiceInbox.recognize(primaryLimit: 1, fallbackLimit: 1,
+                    primary: { throw pair.0 }, fallback: { throw pair.1 })
+                preconditionFailure("both recognizers failed")
+            } catch let error as Failure {
+                precondition((error == .empty) == (pair.0 == .empty && pair.1 == .empty))
+            }
+        }
+        let digits = try await PhoneWatchVoiceInbox.recognize(primaryLimit: 1, fallbackLimit: 1,
+            primary: { "……" }, fallback: { "007" })
+        precondition(digits == "007")
         let cancelled = Task {
             try await PhoneWatchVoiceInbox.recognize(primaryLimit: 1, fallbackLimit: 1,
                 primary: { try await Task.sleep(for: .seconds(5)); return "错误" },
@@ -56,7 +70,7 @@ import Foundation
         try await complete(inbox)
         precondition(wc.updates.last?.saved == [old])
         precondition(wc.updates.last?.needsAttention.count == 7 && wc.updates.last?.pending.count == 7)
-        precondition(inbox.pendingItems.count == 7 && inbox.issueLabel(for: entries[2].id) == "未识别到文字")
+        precondition(inbox.pendingItems.count == 7 && inbox.issueLabel(for: entries[2].id) == "转写超时")
         precondition(inbox.pendingItems.first?.id == entries[6].id)
         precondition(Fixture.fallbacks.count == 7 && inbox.lastOutcome?.saved == false && sync.requests == 0)
         print("PASS legacy saved receipt recovered, 7 unknown clips retained by ID")
@@ -82,7 +96,7 @@ import Foundation
         second.retry(entries[3].id)
         try await complete(second)
         precondition(Fixture.attempts.count == 9 && second.pendingCount == 6 && store.records.count == 3)
-        precondition(second.pendingItems.allSatisfy { second.issueLabel(for: $0.id) == "未识别到文字" })
+        precondition(second.pendingItems.allSatisfy { second.issueLabel(for: $0.id) == "转写超时" })
         let recovered = UUID()
         let missing = UUID()
         store.add("旧编号回执", id: recovered, kindOverride: .thought, quickMemoText: "旧编号回执")
@@ -100,30 +114,99 @@ import Foundation
         precondition(second.pendingCount == 0 && store.records.count == 10 && Fixture.attempts.count == 15)
         print("PASS duplicate delivery, batch retry, no pending audio after text saved")
 
+        // Old versions stopped trying after the second empty. Recheck both
+        // engines rather than deleting possibly recoverable clips on upgrade.
         let stale = WatchVoiceRecording(startedAt: .distantPast)
+        let recoveredVoice = WatchVoiceRecording()
         try insert(stale)
-        Fixture.failing.insert(stale.id)
+        try insert(recoveredVoice)
+        Fixture.blank.insert(stale.id)
         struct Prior: Encodable {
             let reason = "empty"
-            let after = Date.distantPast
-            let emptyAttempts: Int?
+            let after = Date.distantFuture
+            let emptyAttempts = 2
         }
         let key = "watchVoice.retries.v1"
-        Fixture.prefs.set(try JSONEncoder().encode([stale.id: Prior(emptyAttempts: 1)]), forKey: key)
+        Fixture.prefs.set(try JSONEncoder().encode([stale.id: Prior(), recoveredVoice.id: Prior()]), forKey: key)
         let third = PhoneWatchVoiceInbox(store: store, sync: sync)
         third.resumePending()
         try await complete(third)
-        precondition(third.pendingCount == 1 && third.lastOutcome == nil && Fixture.attempts.count == 16)
+        precondition(third.pendingCount == 0 && Fixture.attempts.count == 17)
+        precondition(store.hasProcessed(recoveredVoice.id) && !store.hasProcessed(stale.id))
+        precondition(spool.pending().isEmpty && third.status == "暂无待处理的录音")
+        precondition(wc.updates.last?.discarded?.contains(stale.id) == true)
+        precondition(!wc.updates.contains { $0.saved.contains(stale.id) })
+        precondition(wc.messages.contains { WatchVoiceRecording.discardedID($0) == stale.id })
+        precondition(wc.outstandingUserInfoTransfers.contains { WatchVoiceRecording.discardedID($0.userInfo) == stale.id })
+        print("PASS legacy blank retries rechecked, real text recovered and verified empty discarded")
+
+        let unused = WatchVoiceRecording()
+        try insert(unused)
+        Fixture.failing.insert(unused.id)
+        wc.activationState = .inactive
+        third.resumePending()
+        try await complete(third)
+        let syncCount = sync.requests
+        let recordCount = store.records.count
+        precondition(third.pendingCount == 1 && third.issueLabel(for: unused.id) == "转写超时")
+        precondition(!third.discard(UUID()) && third.discard(unused.id) && !third.discard(unused.id))
+        precondition(third.pendingCount == 0 && spool.pending().isEmpty)
+        precondition(store.records.count == recordCount && sync.requests == syncCount)
+        Fixture.failing.removeAll()
+        Fixture.blank.removeAll()
+        wc.activationState = .activated
         let restarted = PhoneWatchVoiceInbox(store: store, sync: sync)
+        restarted.session(wc, didReceiveApplicationContext: WatchVoiceQuery(ids: [stale.id, unused.id]).metadata)
+        try await complete(restarted)
+        precondition(Set(wc.updates.last!.discarded ?? []) == [stale.id, unused.id])
+        precondition(wc.updates.last!.pending.isEmpty && wc.updates.last!.needsAttention.isEmpty)
+        let attempts = Fixture.attempts.count
+        var packet = unused.metadata
+        packet["audio"] = Data([2])
+        restarted.session(wc, didReceiveMessage: packet)
+        let lateFile = WCSessionFile()
+        lateFile.fileURL = Fixture.base.appendingPathComponent("duplicate.m4a")
+        try Data([1]).write(to: lateFile.fileURL)
+        lateFile.metadata = stale.metadata
+        restarted.session(wc, didReceive: lateFile)
+        try await complete(restarted)
+        precondition(restarted.lastOutcome == nil && restarted.pendingCount == 0 && spool.pending().isEmpty)
+        precondition(Fixture.attempts.count == attempts && sync.requests == syncCount && store.records.count == recordCount)
+        precondition(wc.messages.contains { WatchVoiceRecording.discardedID($0) == unused.id })
+        precondition(!wc.updates.contains { $0.saved.contains(unused.id) })
+        print("PASS offline manual delete, replay after restart and duplicate channels do not restore a recording")
+
+        let active = WatchVoiceRecording()
+        let queued = WatchVoiceRecording(startedAt: active.startedAt.addingTimeInterval(-1))
+        try insert(active)
+        try insert(queued)
+        Fixture.whileRecognizing = { id in
+            precondition(id == active.id && !restarted.discard(id))
+            precondition(restarted.discard(queued.id))
+        }
         restarted.resumePending()
         try await complete(restarted)
-        precondition(restarted.pendingCount == 1 && restarted.lastOutcome == nil && Fixture.attempts.count == 16)
-        Fixture.failing.remove(stale.id)
-        restarted.retry(stale.id)
-        try await complete(restarted)
-        precondition(restarted.pendingCount == 0 && restarted.lastOutcome?.saved == true && store.hasProcessed(stale.id))
-        precondition(Fixture.attempts.count == 17 && spool.pending().isEmpty)
-        print("PASS repeated empty clips retained without spurious alerts, recovery by explicit retry")
+        Fixture.whileRecognizing = nil
+        precondition(store.hasProcessed(active.id) && !store.hasProcessed(queued.id) && spool.pending().isEmpty)
+        precondition(Fixture.attempts.count == attempts + 1 && !Fixture.attempts.contains(queued.id))
+        print("PASS in-progress take protected, deleting another queued take prevents processing")
+
+        for empty in [false, true] {
+            let blocked = WatchVoiceRecording()
+            try insert(blocked)
+            if empty { Fixture.blank.insert(blocked.id) }
+            Fixture.refuseDelete = blocked.id
+            restarted.resumePending()
+            try await complete(restarted)
+            precondition(restarted.pendingCount == 0 && spool.pending().map(\.id) == [blocked.id])
+            precondition(store.hasProcessed(blocked.id) != empty && wc.updates.last!.pending.isEmpty)
+            let before = Fixture.attempts.count
+            Fixture.refuseDelete = nil
+            restarted.retryPending()
+            try await complete(restarted)
+            precondition(spool.pending().isEmpty && Fixture.attempts.count == before)
+        }
+        print("PASS cleanup retries stay out of the UI and never re-transcribe a saved or discarded item")
 
         let calendar = Calendar(identifier: .gregorian)
         let recorded = calendar.date(from: DateComponents(year: 2024, month: 12, day: 31, hour: 23, minute: 55))!

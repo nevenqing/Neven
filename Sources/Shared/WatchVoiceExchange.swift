@@ -29,9 +29,21 @@ struct WatchVoiceRecording: Codable, Identifiable, Sendable {
               let rawID = info["id"] as? String else { return nil }
         return UUID(uuidString: rawID)
     }
+
+    // A confirmed empty take or an explicit deletion is terminal, but it
+    // must never be interpreted as a newly saved note by an older watch.
+    var discardReceipt: [String: Any] {
+        ["kind": "suishou.voice.discarded.v1", "id": id.uuidString]
+    }
+
+    static func discardedID(_ info: [String: Any]) -> UUID? {
+        guard info["kind"] as? String == "suishou.voice.discarded.v1",
+              let rawID = info["id"] as? String else { return nil }
+        return UUID(uuidString: rawID)
+    }
 }
 
-/// Each recording stays in its own directory until the transcript is safely stored.
+/// Each recording stays in its own directory until saved or explicitly discarded.
 struct WatchVoiceSpool: Sendable {
     let root: URL
 
@@ -115,15 +127,17 @@ struct WatchVoiceFeedback: Codable, Sendable {
     let saved: [UUID]
     // Older phones only created notes. Never treat this optional hint as a receipt.
     let savedTasks: Set<UUID>?
+    let discarded: [UUID]?
     let pending: [UUID]
     let needsAttention: [UUID]
     let transcribing: UUID?
     let updatedAt: Date
 
     init(saved: [UUID], savedTasks: Set<UUID> = [], pending: [UUID], needsAttention: [UUID],
-         transcribing: UUID?, updatedAt: Date = Date()) {
+         transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = []) {
         self.saved = Array(saved.prefix(256))
         self.savedTasks = savedTasks.isEmpty ? nil : savedTasks.intersection(self.saved)
+        self.discarded = discarded.isEmpty ? nil : Array(discarded.prefix(256))
         self.pending = Array(pending.prefix(128))
         self.needsAttention = Array(needsAttention.prefix(128))
         self.transcribing = transcribing

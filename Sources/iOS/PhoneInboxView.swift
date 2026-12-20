@@ -3051,6 +3051,7 @@ enum PhoneFeedback {
 struct PhoneWatchVoiceList: View {
     @ObservedObject var inbox: PhoneWatchVoiceInbox
     @StateObject private var preview = PhoneVoicePreview()
+    @State private var deletion: WatchVoiceRecording?
     @Environment(\.scenePhase) private var scenePhase
     @Environment(\.dynamicTypeSize) private var typeSize
 
@@ -3064,6 +3065,10 @@ struct PhoneWatchVoiceList: View {
                 Section {
                     ForEach(inbox.pendingItems) { item in
                         recording(item)
+                            .swipeActions(edge: .trailing, allowsFullSwipe: false) {
+                                deleteButton(item).tint(.red)
+                            }
+                            .contextMenu { deleteButton(item) }
                     }
                 } header: {
                     HStack(spacing: 12) {
@@ -3079,7 +3084,7 @@ struct PhoneWatchVoiceList: View {
                     }
                     .font(.subheadline)
                 } footer: {
-                    Text("明确的待办存为任务，其他内容存为笔记。文字保存后自动移除录音。")
+                    Text("文字保存后或确认未识别到文字时，自动移除录音。左滑可删除待处理的录音。")
                 }
             }
             if UIApplication.shared.backgroundRefreshStatus != .available {
@@ -3099,9 +3104,24 @@ struct PhoneWatchVoiceList: View {
         .navigationTitle("手表录音")
         .navigationBarTitleDisplayMode(.inline)
         .tint(PhonePalette.accent)
+        .alert("删除这段手表录音？", isPresented: Binding(
+            get: { deletion != nil }, set: { if !$0 { deletion = nil } }
+        ), presenting: deletion) { item in
+            Button("删除录音", role: .destructive) {
+                preview.stop()
+                inbox.discard(item.id)
+            }
+            Button("取消", role: .cancel) {}
+        } message: { _ in
+            Text("录音将从 iPhone 和 Apple Watch 移除，无法恢复。已保存的笔记和任务不受影响。")
+        }
         .onReceive(inbox.$isProcessing) { value in if value { preview.stop() } }
         .onChange(of: inbox.pendingItems.map(\.id)) { _, ids in
             if let id = preview.playingID, !ids.contains(id) { preview.stop() }
+            if let id = deletion?.id, !ids.contains(id) { deletion = nil }
+        }
+        .onChange(of: inbox.activeID) { _, id in
+            if let id, deletion?.id == id { deletion = nil }
         }
         .onChange(of: scenePhase) { _, phase in if phase != .active { preview.stop() } }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { _ in
@@ -3114,6 +3134,14 @@ struct PhoneWatchVoiceList: View {
             }
         }
         .onDisappear { preview.stop() }
+    }
+
+    private func deleteButton(_ item: WatchVoiceRecording) -> some View {
+        Button {
+            preview.stop()
+            deletion = item
+        } label: { Label("删除", systemImage: "trash") }
+        .disabled(inbox.activeID == item.id)
     }
 
     @ViewBuilder

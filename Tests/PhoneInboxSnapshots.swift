@@ -344,7 +344,25 @@ struct PhoneInboxSnapshots: App {
         }
         self.store = store
         sync = CaptureFolderSync(store: store)
+        if scene == "watchVoiceDelete" {
+            // Only exercise the fixture's private spool. No microphone or paired watch.
+            precondition(Bundle.main.bundleIdentifier == "org.suishouji.fixture.Walkthrough")
+            let spool = WatchVoiceSpool.local
+            let key = "fixture.watchRecording"
+            if let old = prefs.string(forKey: key).flatMap(UUID.init(uuidString:)) {
+                try? spool.remove(old)
+            }
+            let entry = WatchVoiceRecording()
+            prefs.set(entry.id.uuidString, forKey: key)
+            try! Data([1, 2]).write(to: spool.makeRecording(entry))
+            struct DeferredRetry: Encodable {
+                let reason = "timeout"
+                let after = Date.distantFuture
+            }
+            prefs.set(try! JSONEncoder().encode([entry.id: DeferredRetry()]), forKey: "watchVoice.retries.v1")
+        }
         watch = PhoneWatchVoiceInbox(store: store, sync: sync)
+        if scene == "watchVoiceDelete" { watch.loadFixtureRecordings() }
     }
 
     var body: some Scene {

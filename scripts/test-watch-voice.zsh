@@ -39,12 +39,14 @@ policy=s[s.index('    private static func recognize('):s.index('    @available(i
 s=s[:s.index('    private static func transcribe')] + '''    private static func transcribe(_ url:URL) async throws -> String {
       let id=UUID(uuidString:url.deletingLastPathComponent().lastPathComponent)!
       Fixture.attempts.append(id)
+      Fixture.whileRecognizing?(id)
       return try await recognize(primaryLimit: 0.1, fallbackLimit: 0.1, primary: {
-          if Fixture.failing.contains(id){throw TranscriptionError.empty}
+          if Fixture.failing.contains(id){throw TranscriptionError.timeout}
+          if Fixture.blank.contains(id){return "   "}
           return Fixture.transcripts[id] ?? "新速记"
       }, fallback: {
           Fixture.fallbacks.append(id)
-          if Fixture.failing.contains(id){return "  "}
+          if Fixture.failing.contains(id) || Fixture.blank.contains(id){return "。？！"}
           return "备用听写"
       })
     }
@@ -52,7 +54,7 @@ s=s[:s.index('    private static func transcribe')] + '''    private static func
 s=s.replace('UserDefaults.standard','Fixture.prefs').replace('URL.cachesDirectory','Fixture.base').replace('ProcessInfo.processInfo.isLowPowerModeEnabled','false')
 s=s.replace('CaptureFolderSync','FixtureSync')
 Path('Inbox.swift').write_text(s)
-Path('Shared.swift').write_text((root/'Shared/WatchVoiceExchange.swift').read_text().replace('URL.applicationSupportDirectory','Fixture.base'))
+Path('Shared.swift').write_text(p.replace('URL.applicationSupportDirectory','Fixture.base'))
 PY
 tests="$project/Tests/WatchVoice"
 compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$project/build/ModuleCache" -parse-as-library -j 2)

@@ -37,11 +37,18 @@ struct Cases {
             saved: sample, pending: sample, needsAttention: sample, transcribing: sample[0])
         let decoded = WatchVoiceFeedback(metadata: progress.metadata)!
         precondition(decoded.saved == Array(sample.prefix(256)))
+        precondition(decoded.discarded == nil)
+        let removed = WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil, discarded: sample)
+        precondition(WatchVoiceFeedback(metadata: removed.metadata)?.discarded == Array(sample.prefix(256)))
         precondition(decoded.pending == parsed.ids && decoded.needsAttention == parsed.ids)
         precondition(decoded.transcribing == sample[0])
         precondition(WatchVoiceFeedback(metadata: ["suishou.voice.feedback.v1": Data([0x7f])]) == nil)
         let original = WatchVoiceRecording()
         precondition(WatchVoiceRecording.savedID(original.receipt(isTask: true)) == original.id)
+        precondition(WatchVoiceRecording.discardedID(original.discardReceipt) == original.id)
+        precondition(WatchVoiceRecording.savedID(original.discardReceipt) == nil)
+        precondition(WatchVoiceRecording.discardedID(original.receipt(isTask: false)) == nil)
+        precondition(WatchVoiceRecording.discardedID(["kind": "suishou.voice.discarded.v1", "id": "bad"]) == nil)
         precondition(WatchVoiceRecording.savedID(progress.metadata) == nil)
         print("bounded queries and progress / corrupt payload / v1 receipt compatibility OK")
     }
@@ -80,6 +87,59 @@ struct Cases {
         precondition(ids.isEmpty && recorder.status == .saved)
         session.receivedApplicationContext = [:]
         print("task receipts by message and context, retry, old note-only phone OK")
+    }
+
+    static func verifyDiscardReceipts() async throws {
+        let past = try await start()
+        recorder.stop()
+        let active = try await start()
+        recorder.pause()
+        try await deliver(active.discardReceipt, via: .message)
+        try await deliver(past.discardReceipt, via: .userInfo)
+        precondition(recorder.isPaused && ids == [active.id] && !session.transferred.contains(active.id))
+        recorder.stop()
+        let uploads = (session.outstandingFileTransfers + session.outstandingUserInfoTransfers).filter {
+            WatchVoiceRecording(metadata: $0.userInfo)?.id == active.id
+        }
+        precondition(uploads.count == 2)
+        let inFlight = WatchVoiceFeedback(saved: [], pending: [active.id], needsAttention: [], transcribing: active.id)
+        try await deliver(inFlight.metadata)
+        precondition(recorder.status == .transcribing)
+        Fixture.inaccessible = active.id
+        try await deliver(active.discardReceipt, via: .message)
+        precondition(uploads.allSatisfy(\.cancelled) && ids == [active.id] && recorder.status == .cleanupPending)
+        Fixture.inaccessible = nil
+        Fixture.refuseDelete = active.id
+        let messages = session.messages.count
+        recorder.deliverPending()
+        precondition(recorder.status == .cleanupPending && ids == [active.id])
+        Fixture.refuseDelete = nil
+        recorder.deliverPending()
+        precondition(recorder.status == .discarded && ids.isEmpty && messages == session.messages.count)
+        try await noQueueWork {
+            try await deliver(active.discardReceipt, via: .userInfo)
+            try await ack(active)
+            let stale = WatchVoiceFeedback(saved: [], pending: [active.id], needsAttention: [active.id], transcribing: nil)
+            try await deliver(stale.metadata)
+        }
+        precondition(recorder.status == .discarded && ids.isEmpty)
+        let newest = try await start()
+        recorder.stop()
+        try await deliver(active.discardReceipt, via: .userInfo)
+        precondition(recorder.status == .waiting && ids == [newest.id])
+        let cleared = WatchVoiceFeedback(saved: [], pending: [], needsAttention: [], transcribing: nil,
+                                         discarded: [newest.id, active.id])
+        try await deliver(cleared.metadata)
+        precondition(recorder.status == .discarded && ids.isEmpty)
+        let historical = WatchVoiceRecording()
+        try Data([1]).write(to: spool.makeRecording(historical))
+        session.receivedApplicationContext = WatchVoiceFeedback(
+            saved: [], pending: [], needsAttention: [], transcribing: nil, discarded: [historical.id]).metadata
+        let relaunch = WatchVoiceRecorder()
+        relaunch.deliverPending()
+        precondition(ids.isEmpty && relaunch.status == .ready && !session.transferred.contains(historical.id))
+        session.receivedApplicationContext = [:]
+        print("discard via message, user info and restart / paused protection / cleanup retry / no false save OK")
     }
 
     static func verifyPauseResume() async throws {
@@ -533,5 +593,6 @@ struct Cases {
         try await verifyReconciliation()
         try await verifyReadRecovery()
         try await verifyTaskReceipts()
+        try await verifyDiscardReceipts()
     }
 }

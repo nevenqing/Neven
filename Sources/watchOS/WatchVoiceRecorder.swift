@@ -26,12 +26,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var recorder: AVAudioRecorder?
     private var pausedDuration: TimeInterval = 0
     private var latestStoppedID: UUID?
-    private var latestSavedAsTask = false
     private var recentTransfers: [UUID: Date] = [:]
     private var lastWake: [UUID: Date] = [:]
     private var lastFeedback: WatchVoiceFeedback?
     private var reconciledIDs = Set<UUID>()
-    private var cleanupIDs = Set<UUID>()
+    // Keep the terminal result with any failed deletion. Retrying that
+    // deletion must not turn a discarded take into a successful note.
+    private var cleanup: [UUID: WatchVoiceStatus] = [:]
     private var progressTimeout: Task<Void, Never>?
 
     override init() {
@@ -153,7 +154,6 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             return
         }
         latestStoppedID = entry.id
-        latestSavedAsTask = false
         preferredWakeID = entry.id
         status = .awaitingRead
         deliverPending()
@@ -201,7 +201,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     func retryAfterReconnect() async {
         scheduledRetry = false
         deliverPending()
-        // Every stop and saved receipt refreshes the queue on this actor. Only
+        // Every stop and terminal receipt refreshes the queue on this actor. Only
         // poll reachability here, without reopening every manifest twice a second.
         for _ in 0..<8 {
             if !hasPendingTransfers { break }
@@ -220,7 +220,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     func deliverPending() {
         defer { report("queue") }
-        for id in Array(cleanupIDs) { receiveSaved(id) }
+        for (id, result) in cleanup { receiveReceipt(id, result: result) }
         // A stored receipt can outlive either process. Reconcile before sending
         // bytes, without allowing a previous take to change the visible result.
         if connection.activationState == .activated,
@@ -236,7 +236,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             if previous != query.ids { try? connection.updateApplicationContext(query.metadata) }
         }
         guard !all.isEmpty else { hasPendingTransfers = false; return }
-        // Keep the watch copy until the text is confirmed. If iPhone already
+        // Keep the watch copy until a terminal receipt. If iPhone already
         // holds the audio, avoid waking it and resending the same failed clips.
         var received = Set(lastFeedback?.pending ?? [])
         if let feedback = lastFeedback {
@@ -253,13 +253,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             queued.insert(id)
         }
         let pending = all.filter {
-            !received.contains($0.id) && !cleanupIDs.contains($0.id) && (queued.contains($0.id) || isPlayable($0.id))
+            !received.contains($0.id) && cleanup[$0.id] == nil && (queued.contains($0.id) || isPlayable($0.id))
         }
         if status == .awaitingRead, let id = latestStoppedID, pending.contains(where: { $0.id == id }) {
             status = .waiting
         }
         hasPendingTransfers = !pending.isEmpty
-        if !pending.isEmpty || !cleanupIDs.isEmpty { scheduleRetry() }
+        if !pending.isEmpty { scheduleRetry() }
         guard connection.activationState == .activated, !pending.isEmpty else { return }
         // Keep the durable file queue even if the interactive wake fails.
         var wakePacket: (id: UUID, payload: [String: Any])?
@@ -358,7 +358,9 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     nonisolated func session(_ session: WCSession, didReceiveUserInfo userInfo: [String: Any]) {
         if let id = WatchVoiceRecording.savedID(userInfo) {
             let isTask = userInfo["isTask"] as? Bool == true
-            Task { @MainActor [weak self] in self?.receiveSaved(id, isTask: isTask) }
+            Task { @MainActor [weak self] in self?.receiveReceipt(id, result: isTask ? .savedTask : .saved) }
+        } else if let id = WatchVoiceRecording.discardedID(userInfo) {
+            Task { @MainActor [weak self] in self?.receiveReceipt(id, result: .discarded) }
         } else if let feedback = WatchVoiceFeedback(metadata: userInfo) {
             Task { @MainActor [weak self] in self?.receive(feedback) }
         }
@@ -367,14 +369,19 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ feedback: WatchVoiceFeedback) {
         if let lastFeedback, feedback.updatedAt <= lastFeedback.updatedAt { return }
         lastFeedback = feedback
-        // Progress updates repeat up to 256 historical receipts. Remember only
+        // Progress updates repeat historical receipts. Remember only
         // confirmed absences in this snapshot. Active takes and errors retry.
-        reconciledIDs.formIntersection(feedback.saved)
+        let discarded = feedback.discarded ?? []
+        reconciledIDs.formIntersection(feedback.saved + discarded)
         for id in feedback.saved where !reconciledIDs.contains(id) {
-            if receiveSaved(id, isTask: feedback.savedTasks?.contains(id) == true) { reconciledIDs.insert(id) }
+            let result: WatchVoiceStatus = feedback.savedTasks?.contains(id) == true ? .savedTask : .saved
+            if receiveReceipt(id, result: result) { reconciledIDs.insert(id) }
+        }
+        for id in discarded where !reconciledIDs.contains(id) {
+            if receiveReceipt(id, result: .discarded) { reconciledIDs.insert(id) }
         }
         guard let id = latestStoppedID, recording == nil, !isStarting,
-              status != .saved, status != .savedTask, status != .cleanupPending else { return }
+              status != .saved, status != .savedTask, status != .discarded, status != .cleanupPending else { return }
         if feedback.transcribing == id {
             progressTimeout?.cancel()
             guard Date().timeIntervalSince(feedback.updatedAt) < 90 else {
@@ -398,32 +405,31 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     @discardableResult
-    private func receiveSaved(_ id: UUID, isTask: Bool = false) -> Bool {
+    private func receiveReceipt(_ id: UUID, result: WatchVoiceStatus) -> Bool {
         guard recording?.id != id else { return false }
         // fileExists also reports false while protected files are inaccessible.
-        guard access(spool.audio(for: id).path, F_OK) == 0 else {
-            return errno == ENOENT && !cleanupIDs.contains(id)
-        }
+        let accessible = access(spool.audio(for: id).path, F_OK) == 0
+        let absent = !accessible && errno == ENOENT
+        if absent && cleanup[id] == nil { return true }
         for transfer in connection.outstandingUserInfoTransfers
         where WatchVoiceRecording(metadata: transfer.userInfo)?.id == id { transfer.cancel() }
         for transfer in connection.outstandingFileTransfers
         where WatchVoiceRecording(metadata: transfer.file.metadata)?.id == id { transfer.cancel() }
         let current = latestStoppedID == id && recording == nil && !isStarting
-        if current {
-            progressTimeout?.cancel()
-            // A cleanup retry may run without a new receipt.
-            if isTask { latestSavedAsTask = true }
-        }
+        if current { progressTimeout?.cancel() }
+        let outcome = cleanup[id] ?? result
         do {
+            guard accessible || absent else { throw CocoaError(.fileReadNoPermission) }
             try spool.remove(id)
-            cleanupIDs.remove(id)
+            cleanup[id] = nil
             recentTransfers.removeValue(forKey: id)
             lastWake.removeValue(forKey: id)
             if preferredWakeID == id { preferredWakeID = nil }
-            if current { status = latestSavedAsTask ? .savedTask : .saved }
+            if current { status = outcome }
             return true
         } catch {
-            cleanupIDs.insert(id)
+            cleanup[id] = outcome
+            scheduleRetry()
             if current { status = .cleanupPending }
             return false
         }

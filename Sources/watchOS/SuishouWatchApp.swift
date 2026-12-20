@@ -73,13 +73,13 @@ private struct WatchVoiceView: View {
         case .transcribing: return ("转写中", "waveform", WatchPalette.glow, "iPhone 正在处理")
         case .awaitingResult: return ("iPhone 已接收", "clock", WatchPalette.glow, "等待结果，可在手机查看")
         case .needsAttention: return ("录音已保留", "exclamationmark.circle", .orange, "在手机「手表录音」重试")
-        case .discarded: return ("已放弃本次录音", "xmark.circle", .secondary, "轻点再录一条")
+        case .discarded: return ("录音已移除", "xmark.circle", .secondary, "轻点再录一条")
         case .saved: return ("已存入笔记", "note.text", .green, "待分类 · 轻点再录一条")
         case .savedTask: return ("已存入任务", "checkmark.circle.fill", .green, "待分类 · 轻点再录一条")
         case .microphoneDenied: return ("麦克风未开启", "mic.slash.fill", .orange, "请在设置中允许录音")
         case .failedToStart: return ("录音未启动", "exclamationmark.circle.fill", .orange, "轻点重试")
         case .failedToSave: return ("录音未保存", "exclamationmark.circle.fill", .orange, "请重新录制")
-        case .cleanupPending: return ("已转写", "checkmark.circle.fill", .green, "录音待清理")
+        case .cleanupPending: return ("录音待清理", "clock", .secondary, "稍后自动重试")
         }
     }
 

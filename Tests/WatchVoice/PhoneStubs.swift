@@ -4,6 +4,10 @@ import Foundation
 enum Fixture {
     static let base = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
     static let prefs = UserDefaults(suiteName: "test.suishou.voice." + base.lastPathComponent)!
+    static var queueScans = 0
+    static var refuseDelete: UUID?
+    static var blank = Set<UUID>()
+    static var whileRecognizing: (@MainActor (UUID) -> Void)?
     static var attempts: [UUID] = []
     static var fallbacks: [UUID] = []
     static var failing = Set<UUID>()

@@ -2,7 +2,7 @@ import AVFoundation
 import SwiftUI
 import UIKit
 
-/// Each draft keeps its ID across interruptions. Only the store commit permits automatic removal.
+/// Keep the draft ID across interruptions until a successful save or a confirmed empty recording.
 struct PhoneVoiceDraft {
     let url: URL
     let id: UUID
@@ -30,6 +30,14 @@ struct PhoneVoiceDraft {
     func removeContext() {
         try? FileManager.default.removeItem(at: contextURL)
         try? FileManager.default.removeItem(at: reviewURL)
+    }
+
+    var hasReview: Bool { FileManager.default.fileExists(atPath: reviewURL.path) }
+
+    // A review can contain user edits even if the audio itself is empty.
+    func discardUnrecognized() throws {
+        guard !hasReview else { throw CocoaError(.fileWriteNoPermission) }
+        try discard()
     }
 
     func discard() throws {
@@ -160,7 +168,7 @@ private final class PhoneAudioSink: @unchecked Sendable {
         return true
     }
 
-    private struct FileStamp: Codable, Equatable {
+    private struct FileStamp: Equatable {
         let number: UInt64
         let size: UInt64
         let modified: Date
@@ -176,37 +184,21 @@ private final class PhoneAudioSink: @unchecked Sendable {
         }
     }
 
-    // Never move or remove an unsaved recording. The disposable index contains no audio.
-    static func firstRecoverable(_ drafts: [PhoneVoiceDraft],
-                                 index: URL = URL.cachesDirectory.appendingPathComponent("phone-voice-zero-v1.plist"),
-                                 probe: (URL) -> Bool = silent) -> PhoneVoiceDraft? {
-        guard !drafts.isEmpty else { return nil }
-        let cached = (try? PropertyListDecoder().decode([String: FileStamp].self, from: Data(contentsOf: index))) ?? [:]
-        let names = Set(drafts.map { $0.url.lastPathComponent })
-        var confirmed = cached.filter { names.contains($0.key) }
-        defer {
-            if confirmed != cached, let data = try? PropertyListEncoder().encode(confirmed) {
-                try? data.write(to: index, options: .atomic)
-            }
-        }
-        return drafts.first { draft in
-            let name = draft.url.lastPathComponent
-            let stamp = FileStamp(draft.url)
-            if let stamp, confirmed[name] == stamp { return false }
-            confirmed[name] = nil
-            guard probe(draft.url) else { return true }
-            if let stamp {
-                guard stamp == FileStamp(draft.url) else { return true }
-                confirmed[name] = stamp
-            }
-            return false
+    // Recheck legacy silent drafts before removing them. Failed probes, edits and
+    // files that changed during the probe must remain recoverable.
+    static func firstRecoverable(_ drafts: [PhoneVoiceDraft], probe: (URL) -> Bool = silent) -> PhoneVoiceDraft? {
+        drafts.first { draft in
+            guard !draft.hasReview, let stamp = FileStamp(draft.url),
+                  probe(draft.url), stamp == FileStamp(draft.url) else { return true }
+            do { try draft.discardUnrecognized(); return false }
+            catch { return true }
         }
     }
 }
 
 @MainActor
 final class PhoneRecorder: ObservableObject {
-    enum Phase: Equatable { case preparing, recording, paused, saving, review, draft, blocked, error }
+    enum Phase: Equatable { case preparing, recording, paused, saving, review, draft, empty, blocked, error }
     @Published private(set) var phase: Phase = .preparing
     @Published private(set) var message = ""
     @Published private(set) var draft: PhoneVoiceDraft?
@@ -232,7 +224,7 @@ final class PhoneRecorder: ObservableObject {
             // An unfinished task review belongs to task capture. It must
             // not intercept the next note, bookmark or shortcut recording.
             let candidates = try PhoneVoiceDraft.pending(in: store).filter {
-                $0.target.category == target.category || !FileManager.default.fileExists(atPath: $0.reviewURL.path)
+                $0.target.category == target.category || !$0.hasReview
             }
             let pending = await Task.detached {
                 PhoneAudioSink.firstRecoverable(candidates)
@@ -358,7 +350,7 @@ final class PhoneRecorder: ObservableObject {
                         let status = "retry=\(retry) muted=\(muted) route=\(route) seconds=\(last) writeFailed=\(sample.failed) stalled=\(stalled)"
                         try? status.write(to: URL.cachesDirectory.appendingPathComponent("phone-input-status.txt"), atomically: true, encoding: .utf8)
                         deactivate()
-                        if sample.hasSignal {
+                        if writer.read().hasSignal {
                             phase = .draft
                             message = "录音中断，已保留录到的部分"
                         } else if muted {
@@ -450,6 +442,10 @@ final class PhoneRecorder: ObservableObject {
         engine?.stop()
         engine?.inputNode.removeTap(onBus: 0)
         sink?.finish()
+        // A microphone retry can close an all-zero file before save() is called.
+        if phase != .saving, let final = sink?.read(), !final.hasSignal, !final.failed {
+            try? draft?.discardUnrecognized()
+        }
         engine = nil
         sink = nil
         try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
@@ -470,6 +466,9 @@ final class PhoneRecorder: ObservableObject {
         work = Task {
             defer { progress.cancel(); endBackground(); work = nil }
             do {
+                let silent = await Task.detached { PhoneAudioSink.silent(draft.url) }.value
+                try Task.checkCancellation()
+                if silent { throw PhoneWatchVoiceInbox.TranscriptionError.empty }
                 let record: Capture
                 if keepAudio {
                     let folder = store.localDirectory.appendingPathComponent("Attachments", isDirectory: true)
@@ -478,18 +477,9 @@ final class PhoneRecorder: ObservableObject {
                     }.value
                     record = try draft.commit("语音速记", to: store, audio: selection)
                 } else {
-                    if await Task.detached(operation: { PhoneAudioSink.silent(draft.url) }).value {
-                        progress.finish("没有录到声音，请重新录音", failed: true)
-                        message = "没有录到声音，请重新录音"
-                        phase = .error
-                        return
-                    }
                     let text = try await PhoneWatchVoiceInbox.transcribePhoneRecording(draft.url)
                     try Task.checkCancellation()
                     if draft.target.category == .task {
-                        guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else {
-                            throw CocoaError(.fileReadCorruptFile)
-                        }
                         let ai = UserDefaults.standard.object(forKey: VoiceTaskModel.modeKey) as? Bool ?? true
                         let plan = VoiceTaskPlan(recordingID: draft.id, text: text, ai: ai)
                         // Background stops must never publish unconfirmed tasks.
@@ -503,6 +493,18 @@ final class PhoneRecorder: ObservableObject {
                 }
                 progress.finish("已存入" + record.category.label)
                 didSave(record)
+            } catch PhoneWatchVoiceInbox.TranscriptionError.empty where !Task.isCancelled {
+                do {
+                    try draft.discardUnrecognized()
+                    self.draft = nil
+                    message = "未识别到文字，本次未保存"
+                    phase = .empty
+                    progress.cancel()
+                } catch {
+                    message = "录音暂时无法清理，已保留草稿"
+                    phase = .draft
+                    progress.finish(message, failed: true)
+                }
             } catch {
                 progress.finish("录音已保留，打开重试", failed: true)
                 phase = .draft
@@ -634,6 +636,12 @@ struct PhoneVoiceCapture: View {
                     .font(.footnote).foregroundStyle(.secondary)
             case .saving:
                 ProgressView("正在转写录音…")
+            case .empty:
+                Text(mic.message).font(.callout).foregroundStyle(.secondary)
+                    .task {
+                        do { try await Task.sleep(for: .milliseconds(1400)) } catch { return }
+                        if mic.phase == .empty { dismiss() }
+                    }
             case .blocked:
                 Text("需要允许访问麦克风才能录音").font(.callout)
                 Button("打开设置") {

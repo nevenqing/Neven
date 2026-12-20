@@ -313,6 +313,32 @@ import XCTest
     verify("phoneDiarySearch")
   }
 
+  func testWatchVoiceDelete() {
+    start("watchVoiceDelete")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneWatchVoice")
+    XCTAssertTrue(app.navigationBars["手表录音"].waitForExistence(timeout: 4))
+    let pending = app.descendants(matching: .any).matching(
+      NSPredicate(format: "label CONTAINS %@", "转写超时")).firstMatch
+    XCTAssertTrue(pending.waitForExistence(timeout: 4), app.debugDescription)
+    let corner = app.coordinate(withNormalizedOffset: .zero)
+    corner.withOffset(CGVector(dx: app.frame.midX, dy: pending.frame.midY)).press(
+      forDuration: 0.05, thenDragTo: corner.withOffset(CGVector(dx: 38, dy: pending.frame.midY)))
+    touch("删除")
+    let confirm = app.alerts.buttons["删除录音"].firstMatch
+    XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+    app.alerts.buttons["取消"].tap()
+    XCTAssertTrue(confirm.waitForNonExistence(timeout: 4))
+    XCTAssertTrue(pending.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    pending.press(forDuration: 0.9)
+    touch("删除")
+    XCTAssertTrue(confirm.waitForExistence(timeout: 4))
+    confirm.tap()
+    verify("暂无待处理的录音")
+    XCTAssertFalse(pending.exists)
+  }
+
   func testProfileNickname() {
     start("notes")
     touch("phoneBrowseCategories")
