@@ -137,7 +137,7 @@ final class ClipboardDropButton: NSButton {
             icon.widthAnchor.constraint(equalToConstant: side),
             icon.heightAnchor.constraint(equalToConstant: side)
         ])
-        setAccessibilityLabel(category?.label ?? "存入 NowDot")
+        setAccessibilityLabel(category?.label ?? "存入 Dot清单")
         setAccessibilityIdentifier(category.map { "clipboardInboxDrop-" + $0.rawValue } ?? "clipboardInboxDrop")
         registerForDraggedTypes([ClipboardInboxDrop.entryType])
         if category == nil {

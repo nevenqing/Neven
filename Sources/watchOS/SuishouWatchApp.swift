@@ -15,7 +15,7 @@ struct SuishouWatchApp: App {
     init() {
         // The complication uses a static timeline. Refresh installed faces on a rename.
         let key = "watch.lastComplicationDisplayName"
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "NowDot"
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Dot清单"
         if UserDefaults.standard.string(forKey: key) != name {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
             UserDefaults.standard.set(name, forKey: key)
@@ -66,7 +66,7 @@ private struct WatchVoiceView: View {
     private var feedback: (title: String, icon: String, color: Color, hint: String) {
         if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
         switch recorder.status {
-        case .ready: return ("NowDot", "waveform", WatchPalette.glow, "轻点开始录音")
+        case .ready: return ("Dot清单", "waveform", WatchPalette.glow, "轻点开始录音")
         case .awaitingRead: return ("录音暂不可读", "clock", .orange, "已保留，稍后自动重试")
         case .waiting: return ("已录好", "checkmark.circle", WatchPalette.glow, "等待 iPhone 接收")
         case .received: return ("iPhone 已接收", "iphone", WatchPalette.glow, "等待转写")

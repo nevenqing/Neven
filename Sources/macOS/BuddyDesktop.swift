@@ -117,7 +117,7 @@ enum BuddyDesktop {
         let running = try await NSWorkspace.shared.open([url], withApplicationAt:app, configuration:config)
         guard running.bundleIdentifier == "com.tencent.workbuddy.mac" else { throw Issue("请先安装 WorkBuddy 桌面版。") }
         guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary) else {
-            throw Issue("已打开 WorkBuddy，尚未发送。请在系统设置 → 隐私与安全性 → 辅助功能中允许 NowDot，再重新拖动。")
+            throw Issue("已打开 WorkBuddy，尚未发送。请在系统设置 → 隐私与安全性 → 辅助功能中允许 Dot清单，再重新拖动。")
         }
         let pid = running.processIdentifier
         let root = AXUIElementCreateApplication(pid)

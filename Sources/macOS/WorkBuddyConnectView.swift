@@ -28,10 +28,10 @@ struct WorkBuddyConnectView: View {
             Group {
                 switch step {
                 case .intro:
-                    Text(installed.buddyCommand == nil ? "NowDot 会为当前用户安装腾讯官方连接工具。" :
+                    Text(installed.buddyCommand == nil ? "Dot清单 会为当前用户安装腾讯官方连接工具。" :
                          "先检查已有授权。如果能直接使用，就不需要重新登录。")
                     if installed.interactiveBuddy == nil {
-                        Text("需要时下载约 100 MB 的腾讯 CodeBuddy 工具，校验签名后仅供 NowDot 使用，无需手动配置。")
+                        Text("需要时下载约 100 MB 的腾讯 CodeBuddy 工具，校验签名后仅供 Dot清单 使用，无需手动配置。")
                             .foregroundStyle(.secondary)
                     }
                     Text("验证时会发送临时测试附件，可能消耗少量额度。验证通过后改用 WorkBuddy 执行任务。")
@@ -52,7 +52,7 @@ struct WorkBuddyConnectView: View {
                         Text("中国站").tag(BuddyAuthorization.Site.china)
                         Text("国际站").tag(BuddyAuthorization.Site.international)
                     }.pickerStyle(.segmented)
-                    Text("仅允许腾讯工具在临时空文件夹中启动登录。授权由腾讯保存，NowDot 不读取密码。")
+                    Text("仅允许腾讯工具在临时空文件夹中启动登录。授权由腾讯保存，Dot清单 不读取密码。")
                         .foregroundStyle(.secondary)
                 case .starting:
                     Text("正在启动腾讯登录…")

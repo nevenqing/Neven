@@ -53,7 +53,7 @@ private struct ClipboardSavedMark: View {
 struct ClipboardHistorySettings: View {
     @ObservedObject var store: ClipboardStore
     @State private var confirmErase = false
-    static let disclosure = "开启后，NowDot 会在本机保存新复制的文字、链接、图片和文件路径。关闭后保留已有历史。"
+    static let disclosure = "开启后，Dot清单 会在本机保存新复制的文字、链接、图片和文件路径。关闭后保留已有历史。"
 
     var body: some View {
         Section {
@@ -64,7 +64,7 @@ struct ClipboardHistorySettings: View {
                         Button("永久清空", role: .destructive) { Task { await store.eraseLocalHistory() } }
                         Button("取消", role: .cancel) {}
                     } message: {
-                        Text("包括最近删除的未分组记录。保留分组中的记录、原文件和已另存到 NowDot 的内容。此操作无法撤销。")
+                        Text("包括最近删除的未分组记录。保留分组中的记录、原文件和已另存到 Dot清单 的内容。此操作无法撤销。")
                     }
             }
             if let message = store.errorMessage {
@@ -237,7 +237,7 @@ struct ClipboardShelfView: View {
                         .foregroundStyle(ShelfColor.action)
                         .accessibilityLabel("查看记录")
                         .accessibilityIdentifier("clipboardRevealRecord")
-                        .help("在 NowDot 中查看")
+                        .help("在 Dot清单 中查看")
                     }
                     let actionWidth = canReveal ? (compact ? 27 : 80) + gap : 0
                     searchField
@@ -571,11 +571,11 @@ struct ClipboardShelfView: View {
                 }
                 .accessibilityHidden(true)
             }
-            .help("点击粘贴，按空格预览，拖到 NowDot 归类")
+            .help("点击粘贴，按空格预览，拖到 Dot清单 归类")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([entry.kind.label, entry.title == entry.kind.label ? nil : String(entry.title.prefix(90)), entry.displaySourceName]
                 .compactMap { $0 }.joined(separator: "，"))
-            .accessibilityValue([entry.isInInbox ? "已存入 NowDot" : nil, entry.kind == .image || entry.kind == .file ? entry.detail : nil]
+            .accessibilityValue([entry.isInInbox ? "已存入 Dot清单" : nil, entry.kind == .image || entry.kind == .file ? entry.detail : nil]
                 .compactMap { $0 }.joined(separator: "，"))
             .accessibilityAddTraits(selected ? [.isButton, .isSelected] : .isButton)
             .accessibilityAction {
@@ -583,7 +583,7 @@ struct ClipboardShelfView: View {
                 onUse(entry.id)
             }
             .accessibilityAction(named: Text("只复制")) { onCopy(entry.id) }
-            .accessibilityAction(named: Text("存入 NowDot")) { saveToInbox(entry.id) }
+            .accessibilityAction(named: Text("存入 Dot清单")) { saveToInbox(entry.id) }
             .accessibilityActions {
                 Button("预览") { onPreview(entry.id, query) }
             }
@@ -605,7 +605,7 @@ struct ClipboardShelfView: View {
 
         actions.append(RecordMenuAction("只复制", symbol: "doc.on.doc") { onCopy(entryID) })
         if !customGroups.isEmpty { actions.append(RecordMenuAction("分组", icon: .stack, children: customGroups)) }
-        actions.append(RecordMenuAction("存入 NowDot", image: SuishouBrand.mark) { saveToInbox(entryID) })
+        actions.append(RecordMenuAction("存入 Dot清单", image: SuishouBrand.mark) { saveToInbox(entryID) })
         return actions
     }
 
@@ -806,7 +806,7 @@ private struct ShelfCard: View {
             if entry.isInInbox {
                 ClipboardSavedMark()
                     .padding(.trailing, size(5))
-                    .help("已存入 NowDot")
+                    .help("已存入 Dot清单")
             }
             headerIcon
                 .frame(width: 28, height: 28)

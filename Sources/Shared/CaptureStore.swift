@@ -273,7 +273,7 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
         case .phoneScreenshot: return "iPhone 手机截图"
         case .macClipboard: return "Mac 剪贴板 剪切板"
         case .phoneClipboard: return "iPhone 剪贴板 剪切板"
-        case .macQuick, .macMemo: return "Mac NowDot"
+        case .macQuick, .macMemo: return "Mac Dot清单"
         case .macDrop: return "Mac 拖入"
         case .macSelection: return "Mac 选中文字"
         case .journalTask: return "日记"

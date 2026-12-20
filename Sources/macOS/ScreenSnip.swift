@@ -221,8 +221,8 @@ final class SnipSession: ObservableObject {
     func begin() async {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             let alert = NSAlert()
-            alert.messageText = "请允许 NowDot 截取屏幕"
-            alert.informativeText = "在「隐私与安全性 → 录屏与系统录音」中打开「NowDot」或「Neven」。如果已经打开，请退出并重新打开 NowDot，再试一次。"
+            alert.messageText = "请允许 Dot清单 截取屏幕"
+            alert.informativeText = "在「隐私与安全性 → 录屏与系统录音」中打开「Dot清单」或「Neven」。如果已经打开，请退出并重新打开 Dot清单，再试一次。"
             alert.addButton(withTitle: "打开系统设置")
             alert.addButton(withTitle: "取消")
             if alert.runModal() == .alertFirstButtonReturn,
@@ -734,7 +734,7 @@ final class SnipSession: ObservableObject {
                     hidePickers()
                     let access = await AVCaptureDevice.requestAccess(for: .audio)
                     try Task.checkCancellation()
-                    guard access else { throw SnipError("未获得麦克风权限。请关闭麦克风，或在系统设置中允许 NowDot 使用麦克风。") }
+                    guard access else { throw SnipError("未获得麦克风权限。请关闭麦克风，或在系统设置中允许 Dot清单 使用麦克风。") }
                 }
                 let source = try await liveSource(surface, rect: rect)
                 let folder = FileManager.default.temporaryDirectory.appendingPathComponent("Neven-record-" + UUID().uuidString)

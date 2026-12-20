@@ -610,7 +610,7 @@ struct PhoneInboxView: View {
             self.feedback = nil
             reveal = nil
         }
-        .alert("NowDot", isPresented: Binding(
+        .alert("Dot清单", isPresented: Binding(
             get: { store.errorMessage != nil },
             set: { if !$0 { store.clearError() } }
         )) {
@@ -3095,9 +3095,9 @@ struct PhoneWatchVoiceList: View {
                 Section("后台接收受限") {
                     Text(ProcessInfo.processInfo.isLowPowerModeEnabled
                          ? "低电量模式可能推迟手表录音转写。"
-                         : "请在「设置 → 通用 → 后台 App 刷新」中允许 NowDot 后台接收录音。")
+                         : "请在「设置 → 通用 → 后台 App 刷新」中允许 Dot清单 后台接收录音。")
                     if let settings = URL(string: UIApplication.openSettingsURLString) {
-                        Link("打开 NowDot 设置", destination: settings)
+                        Link("打开 Dot清单 设置", destination: settings)
                     }
                 }
             }
@@ -3857,7 +3857,7 @@ private struct PhoneInsightButton: View {
     var body: some View {
         Button(action: action) { AIEyeGlyph(size: 22) }
             .tint(PhonePalette.accent)
-            .accessibilityLabel("打开 NowDot AI 对话")
+            .accessibilityLabel("打开 Dot清单 AI 对话")
             .accessibilityIdentifier("phoneContextInsight")
     }
 }
