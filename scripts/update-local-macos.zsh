@@ -23,7 +23,7 @@ done
 codesign --verify --deep --strict "$built_app"
 source "$script_dir/mac-signing.zsh"
 neven_verify_mac_upgrade "$installed_app" "$built_app" "$bundle_id"
-for component in journal-daily-open journal-sqlcipher; do
+for component in journal-daily-open journal-sqlcipher snip-ocr; do
     neven_verify_mac_upgrade "$installed_app/Contents/Helpers/$component" \
         "$built_app/Contents/Helpers/$component" "$bundle_id.$component"
 done

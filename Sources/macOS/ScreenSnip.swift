@@ -2,7 +2,6 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 import SwiftUI
-import Vision
 
 @MainActor
 final class SnipController: ObservableObject {
@@ -146,7 +145,6 @@ final class SnipSession: ObservableObject {
     @Published var options = SnipMovieOptions()
     @Published var busy = false
     @Published private(set) var recognizing = false
-    private var recognition: VNRecognizeTextRequest?
     @Published var progress = ""
     @Published var preview: CGImage?
     @Published var scrollHeight = 0
@@ -388,9 +386,10 @@ final class SnipSession: ObservableObject {
 
     func cancelRecognition() {
         guard recognizing else { return }
+        // Dismiss immediately. Let the active Vision call finish before the
+        // reader accepts new work, even when the user retries right away.
         runner?.cancel()
-        recognition?.cancel()
-        recognition = nil
+        runner = nil
         recognizing = false
         busy = false
     }
@@ -401,18 +400,11 @@ final class SnipSession: ObservableObject {
             let image = try canvas.output()
             busy = true
             recognizing = true
-            let request = VNRecognizeTextRequest()
-            recognition = request
-            runner = Task { [weak self] in
+            runner = Task(priority: .userInitiated) { [weak self] in
                 do {
-                    let worker = Task.detached(priority: .userInitiated) {
-                        try SnipImage.recognize(image, using: request)
-                    }
-                    let text = try await withTaskCancellationHandler {
-                        try await worker.value
-                    } onCancel: { worker.cancel() }
+                    let text = try await SnipTextReader.shared.recognize(image)
                     guard let self, !Task.isCancelled, !finished else { return }
-                    recognition = nil
+                    runner = nil
                     recognizing = false
                     busy = false
                     hidePickers()
@@ -422,7 +414,7 @@ final class SnipSession: ObservableObject {
                     }, done: { [weak self] in self?.close() })
                 } catch {
                     guard let self, !Task.isCancelled, !finished else { return }
-                    recognition = nil
+                    runner = nil
                     recognizing = false
                     busy = false
                     showError(error.localizedDescription)

@@ -1,4 +1,5 @@
 import AppKit
+import CoreML
 import ScreenCaptureKit
 import Vision
 
@@ -102,10 +103,7 @@ enum SnipImage {
         }.joined(separator: "\n")
     }
 
-    static func recognize(_ image: CGImage, using request: VNRecognizeTextRequest) throws -> String {
-        request.recognitionLanguages = ["zh-Hans", "en-US", "zh-Hant"]
-        request.recognitionLevel = .accurate
-        request.minimumTextHeight = 0.003
+    static func recognize(_ image: CGImage, read: (CGImage) throws -> [SnipTextReader.Line]) throws -> String {
         // Give Vision extra context around each seam. Keep a narrow overlap
         // because the box of the same word can shift between two passes.
         let count = (image.height + 1799) / 1800
@@ -125,11 +123,10 @@ enum SnipImage {
                     c.draw(crop, in: CGRect(x: 0, y: 0, width: c.width, height: c.height))
                     input = c.makeImage() ?? crop
                 }
-                try VNImageRequestHandler(cgImage: input).perform([request])
+                let observations = try read(input)
+                try Task.checkCancellation()
                 var band = [Fragment]()
-                for item in request.results ?? [] {
-                    guard let text = item.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
-                          !text.isEmpty else { continue }
+                for item in observations {
                     let b = item.boundingBox
                     let box = CGRect(x: b.minX * region.width, y: region.minY + (1 - b.maxY) * region.height,
                                      width: b.width * region.width, height: b.height * region.height)
@@ -139,13 +136,131 @@ enum SnipImage {
                         return !overlap.isNull && overlap.height > min(prior.box.height, box.height) * 0.55
                             && overlap.width > min(prior.box.width, box.width) * 0.55
                     }) { continue }
-                    band.append(Fragment(text: text, box: box))
+                    band.append(Fragment(text: item.text, box: box))
                 }
                 fragments.append(contentsOf: band.sorted { $0.box.midY < $1.box.midY })
             }
         }
         guard !fragments.isEmpty else { throw SnipError("选区内没有识别到文字，可以重新框选。") }
         return readingOrder(fragments)
+    }
+}
+
+// A cancelled picker can be reopened while Vision is still loading a model.
+// Keep this actor method synchronous so two initializations never overlap.
+actor SnipTextReader {
+    struct Line: Codable {
+        let text: String
+        let boundingBox: CGRect  // Normalized Vision coordinates within a single band.
+    }
+
+    static let shared = SnipTextReader(recoveryTool: Bundle.main.bundleURL
+        .appendingPathComponent("Contents/Helpers/snip-ocr"))
+    typealias Perform = (CGImage, VNRecognizeTextRequest) throws -> Void
+    private let perform: Perform
+    private let recoveryTool: URL?
+
+    init(recoveryTool: URL? = nil, perform: @escaping Perform = { image, request in
+        try VNImageRequestHandler(cgImage: image).perform([request])
+    }) {
+        self.recoveryTool = recoveryTool
+        self.perform = perform
+    }
+
+    func recognize(_ image: CGImage) throws -> String {
+        try SnipImage.recognize(image) { try readBand($0) }
+    }
+
+    func readBand(_ input: CGImage) throws -> [Line] {
+        for compatible in [false, true] {
+            try Task.checkCancellation()
+            do {
+                let request = try Self.makeRequest(compatible: compatible)
+                let bitmap = compatible ? try Self.redraw(input) : input
+                try Task.checkCancellation()
+                try perform(bitmap, request)
+                return (request.results ?? []).compactMap { item in
+                    guard let text = item.topCandidates(1).first?.string.trimmingCharacters(in: .whitespacesAndNewlines),
+                          !text.isEmpty else { return nil }
+                    return Line(text: text, boundingBox: item.boundingBox)
+                }
+            } catch {
+                try Task.checkCancellation()
+            }
+        }
+        // Both revisions can share a failed runtime. A single-use child only
+        // reads this band. Earlier bands are kept, including their geometry.
+        if let recoveryTool, let lines = try? Self.isolatedRead(input, tool: recoveryTool) {
+            return lines
+        }
+        try Task.checkCancellation()
+        throw SnipError("暂时无法识别文字。已保留选区和标注，请调整选区或稍后重试。")
+    }
+
+    // No screenshot files, clipboard changes, command-line data or network.
+    private static func isolatedRead(_ image: CGImage, tool: URL) throws -> [Line] {
+        let data = try SnipImage.png(image)
+        try Task.checkCancellation()
+        let process = Process()
+        let input = Pipe(), output = Pipe()
+        process.executableURL = tool
+        process.standardInput = input
+        process.standardOutput = output
+        process.standardError = FileHandle.nullDevice
+        let writer = input.fileHandleForWriting
+        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw SnipError("无法连接文字识别服务。") }
+        try process.run()
+        let timeout = DispatchWorkItem {
+            if process.isRunning { process.terminate() }
+        }
+        DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timeout)
+        defer {
+            timeout.cancel()
+            if process.isRunning { process.terminate() }
+        }
+        try writer.write(contentsOf: data)
+        try writer.close()
+        let bytes = try output.fileHandleForReading.readToEnd()
+        process.waitUntilExit()
+        guard process.terminationStatus == 0, let bytes else { throw SnipError("未能提取文字。") }
+        return try JSONDecoder().decode([Line].self, from: bytes)
+    }
+
+    private static func makeRequest(compatible: Bool) throws -> VNRecognizeTextRequest {
+        let request = VNRecognizeTextRequest()
+        if compatible {
+            // Revision 1 only recognizes English. Prefer a previous revision
+            // with Chinese support when this system provides one.
+            if let earlier = VNRecognizeTextRequest.supportedRevisions.last(where: {
+                $0 >= 2 && $0 < request.revision
+            }) {
+                request.revision = earlier
+            } else {
+                request.usesLanguageCorrection = false
+            }
+        }
+        request.recognitionLevel = .accurate
+        request.recognitionLanguages = ["zh-Hans", "en-US", "zh-Hant"]
+        request.minimumTextHeight = 0.003
+        // Prefer the CPU where available. Some system models still use E5.
+        for (stage, devices) in try request.supportedComputeStageDevices {
+            for case .cpu(let cpu) in devices {
+                request.setComputeDevice(.cpu(cpu), for: stage)
+                break
+            }
+        }
+        return request
+    }
+
+    private static func redraw(_ image: CGImage) throws -> CGImage {
+        // Detach from the display buffer and preserve normalized coordinates.
+        let scale = min(1, 2048 / CGFloat(max(image.width, image.height)))
+        let bitmap = try SnipImage.context(width: max(1, Int(CGFloat(image.width) * scale)),
+                                           height: max(1, Int(CGFloat(image.height) * scale)))
+        bitmap.interpolationQuality = .high
+        bitmap.draw(image, in: CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+        guard let result = bitmap.makeImage() else { throw SnipError("无法读取截图选区。") }
+        return result
     }
 }
 

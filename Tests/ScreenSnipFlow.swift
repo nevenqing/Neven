@@ -180,7 +180,7 @@ struct ScreenSnipFlow {
         print("PASS selection, controls and mode switching")
     }
 
-    @MainActor static func testRecognition() throws {
+    @MainActor static func testRecognition() async throws {
         typealias Part = SnipImage.Fragment
         let parts = [
             Part(text: "第三行", box: CGRect(x: 10, y: 100, width: 65, height: 18)),
@@ -205,15 +205,55 @@ struct ScreenSnipFlow {
             return c.makeImage()!
         }
         let small = try fixture(height: 124, dark: false, lines: [(20,"截图识别 2026"),(70,"Hello World 9825")])
-        let smallText = try SnipImage.recognize(small, using: VNRecognizeTextRequest())
+        let tool = URL(fileURLWithPath: CommandLine.arguments[1])
+        let reader = SnipTextReader(recoveryTool: tool)
+        let smallText = try await reader.recognize(small)
         print("OCR small", smallText.debugDescription)
         try expect(smallText.contains("截图") && smallText.contains("2026") && smallText.contains("9825"), "小字识别失败")
         let long = try fixture(height: 3200, dark: true, lines: [(70,"开始记录 1267"),(1600,"中间位置 3496"),(3150,"最后一行 7654")])
-        let longText = try SnipImage.recognize(long, using: VNRecognizeTextRequest())
+        let longText = try await reader.recognize(long)
         print("OCR long", longText.debugDescription)
         let numbers = longText.components(separatedBy: .newlines).map { $0.filter { $0.isASCII && $0.isNumber } }
         try expect(numbers == ["1267", "3496", "7654"], "长图分段丢行或重复")
         print("PASS Vision, mixed text, reading order and long capture")
+
+        let failedModel = NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+        let fallback = SnipTextReader(recoveryTool: tool) { bitmap, request in
+            if request.revision == VNRecognizeTextRequest.defaultRevision && request.usesLanguageCorrection {
+                throw failedModel
+            }
+            try VNImageRequestHandler(cgImage: bitmap).perform([request])
+        }
+        let retried = try await fallback.recognize(long)
+        try expect(retried.filter { $0.isASCII && $0.isNumber } == "126734967654", "备用识别重复或缺行")
+        let failedRuntime = SnipTextReader(recoveryTool: tool) { _, _ in throw failedModel }
+        let recovered = try await failedRuntime.recognize(small)
+        try expect(recovered.contains("截图") && recovered.contains("9825"), "独立进程未恢复文字识别")
+        let isolated = try await failedRuntime.recognize(long)
+        try expect(isolated.filter { $0.isASCII && $0.isNumber } == "126734967654", "独立进程未保留长图行序")
+        do {
+            _ = try await SnipTextReader { _, _ in throw failedModel }.recognize(small)
+            try expect(false, "引擎持续失败时不应返回成功")
+        } catch let error as SnipError {
+            try expect(error.localizedDescription.contains("已保留选区"), "引擎错误未转换为可操作提示")
+        }
+        let cancelled = Task {
+            withUnsafeCurrentTask { $0?.cancel() }
+            return try await failedRuntime.recognize(small)
+        }
+        do {
+            _ = try await cancelled.value
+            try expect(false, "取消识别后仍有迟到结果")
+        } catch is CancellationError {}
+        let retry = try await reader.recognize(small)
+        try expect(retry.contains("9825"), "取消后无法重新识别")
+        do {
+            _ = try await SnipTextReader(recoveryTool: tool) { _, _ in }.recognize(small)
+            try expect(false, "空识别不应触发备用识别")
+        } catch let error as SnipError {
+            try expect(error.localizedDescription.contains("没有识别到文字"), "空识别与系统故障未区分")
+        }
+        print("PASS model retry, isolated recovery, cancellation and empty text")
     }
 
     @MainActor static func testBars() throws {
@@ -279,7 +319,7 @@ struct ScreenSnipFlow {
             try testClock()
             try testCanvas(in: folder)
             try testBars()
-            try testRecognition()
+            try await testRecognition()
             try await testVideo(in: folder)
         } catch {
             print("FAILED", error.localizedDescription)

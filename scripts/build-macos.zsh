@@ -77,6 +77,12 @@ xcrun --sdk macosx swiftc \
     "$project_dir"/Sources/macOS/*.swift \
     -o "$app/Contents/MacOS/SuishouInbox"
 
+mkdir -p "$app/Contents/Helpers"
+xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
+    -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
+    "$project_dir/Sources/macOS/ScreenSnipImage.swift" "$project_dir/Sources/ScreenSnipOCR/main.swift" \
+    -o "$app/Contents/Helpers/snip-ocr"
+
 if [[ "$profile" == personal ]]; then
     zsh "$project_dir/scripts/build-journal-sqlcipher.zsh" "$app" "$output_dir"
     xcrun --sdk macosx swiftc -parse-as-library -O -target "$(uname -m)-apple-macosx14.0" \
@@ -87,11 +93,12 @@ if [[ "$profile" == personal ]]; then
         -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
         "$project_dir/Sources/macOS/NowDotProtocol.swift" "$project_dir/Sources/NowDotMCP/main.swift" \
         -o "$app/Contents/Helpers/nowdot-mcp"
-    for helper in journal-daily-open journal-sqlcipher nowdot-mcp; do
+    for helper in journal-daily-open journal-sqlcipher nowdot-mcp snip-ocr; do
         neven_sign_mac_code "$app/Contents/Helpers/$helper" "com.neven.suishouinbox.$helper"
     done
     neven_sign_mac_code "$app" "com.neven.suishouinbox"
 else
+    codesign --force --sign - "$app/Contents/Helpers/snip-ocr"
     codesign --force --sign - "$app"
 fi
 codesign --verify --strict "$app"
