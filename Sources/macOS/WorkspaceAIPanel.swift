@@ -3,15 +3,11 @@ import SwiftUI
 struct ChatEyes: View {
     @ObservedObject var chat: WorkspaceAIChat
     let size: CGFloat
-    var receipt: CodexTaskReceipt? = nil
     var idleOffset: CGSize = .zero
 
     var body: some View {
-        let review = receipt?.phase == .review ? receipt?.clientID : nil
-        let events = [chat.successID, review].compactMap { $0 }
-        AIEyes(size: size, thinking: chat.progress != nil || receipt?.phase == .working,
-               completion: events.isEmpty ? nil : events.joined(separator: "/"), idleOffset: idleOffset)
-            .id(receipt?.clientID)
+        AIEyes(size: size, thinking: chat.progress != nil,
+               completion: chat.successID, idleOffset: idleOffset)
             .id(ObjectIdentifier(chat))
     }
 }

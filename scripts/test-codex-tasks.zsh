@@ -13,7 +13,7 @@ chmod 700 "$work/offline-cli"
 flags=()
 if [[ "${1:-}" == --standalone ]]; then flags=(-D NEVEN_STANDALONE); fi
 # Exercise the actual handoff without the SwiftUI presentation or AI generation providers.
-sed '/^struct CodexTaskStatusLine:/,$d' Sources/macOS/CodexTaskHandoff.swift > "$work/CodexTaskHandoff.swift"
+sed '/^extension View {/,$d' Sources/macOS/CodexTaskHandoff.swift > "$work/CodexTaskHandoff.swift"
 xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 2 \
     -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$work/ModuleCache" \
     Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenActionIcon}.swift \

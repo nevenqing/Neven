@@ -44,24 +44,8 @@ struct CodexDestinationSheet: View {
         return [first] + recent.filter { $0.threadID != id }
     }
 
-    private var action: String {
-        if request.isDrop { return "加入草稿" }
-        if !direct { return "打开草稿" }
-        if failedBeforeDelivery { return "重新发送" }
-        return request.existing == nil ? "发送到队列" : "再次发送"
-    }
-
-    private var failedBeforeDelivery: Bool {
-        guard let receipt = request.existing else { return false }
-        return receipt.phase == .failed && receipt.submissionID == nil && receipt.turnID == nil
-    }
-
-    private var queueHint: String {
-        if request.isDrop { return "先加入草稿，编辑后再发送。" }
-        if request.existing?.phase == .uncertain { return "尚未收到回执，请先到 Codex 核对，避免重复提交。" }
-        if request.existing != nil && !failedBeforeDelivery { return "已有提交记录，再次发送会新增一条消息。" }
-        return "任务内容将按所选对话的权限排队执行。"
-    }
+    private var action: String { "加入草稿" }
+    private var draftHint: String { "仅填入草稿，在 Codex 中编辑并发送。" }
 
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
@@ -93,7 +77,7 @@ struct CodexDestinationSheet: View {
             }
             Divider()
             HStack(spacing: 8) {
-                if !request.isDrop, request.topic != nil {
+                if request.record.category == .task, request.topic != nil {
                     let category = "「\(request.categoryName)」"
                     let destination = direct ? selected : project
                     if let prior = request.prior, destination.map(prior.matches) ?? true {
@@ -189,7 +173,7 @@ struct CodexDestinationSheet: View {
                     }
                 }
             }
-            Text(queueHint)
+            Text(draftHint)
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
     }
@@ -222,7 +206,7 @@ struct CodexDestinationSheet: View {
                 .frame(maxWidth: 254)
                 .help(project.directory)
             }
-            Text("仅填入任务内容，在 Codex 中确认后再发送。")
+            Text("仅填入草稿内容，在 Codex 中确认后再发送。")
                 .font(.callout).foregroundStyle(.secondary)
         }
     }

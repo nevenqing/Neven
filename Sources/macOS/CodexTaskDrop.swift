@@ -13,7 +13,7 @@ struct CodexDropLabel: Equatable {
         } else if request.target != .codex {
             title = request.target.action
             release = "松手编辑"
-            detail = request.target.opensDraft ? "编辑后复制并打开" : "确认后开始执行"
+            detail = "加入草稿"
         } else {
             title = "交给 Codex"
             release = "选择对话"
@@ -29,7 +29,6 @@ struct MacInsightLauncher: View {
     var drop: CodexDropLabel? = nil
     var targeted = false
     var chat: WorkspaceAIChat? = nil
-    var receipt: CodexTaskReceipt? = nil
     var followsPointer = true
     @State private var gaze: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -82,11 +81,9 @@ struct MacInsightLauncher: View {
                     if expanded {
                         AIEyeGlyph(size: 23, reversed: active)
                     } else if let chat {
-                        ChatEyes(chat: chat, size: 23, receipt: receipt, idleOffset: gaze)
+                        ChatEyes(chat: chat, size: 23, idleOffset: gaze)
                     } else {
-                        AIEyes(size: 23, thinking: receipt?.phase == .working,
-                               completion: receipt?.phase == .review ? receipt?.clientID : nil, idleOffset: gaze)
-                            .id(receipt?.clientID)
+                        AIEyes(size: 23, thinking: false, completion: nil, idleOffset: gaze)
                     }
                 }
                     .scaleEffect(active && !reduceMotion ? 1.13 : 1)
@@ -163,34 +160,18 @@ struct RecordDragPreview: View {
     }
 }
 
-// Only rank conversations returned for the current account, never an old
-// receipt's cached title or a destination that is no longer writable.
 enum CodexDropHistory {
     static let limit = 4
-    static func ranked(_ choices: [CodexDestination], prior: CodexDestination?,
-                       receipts: [UUID: CodexTaskReceipt], now: Date = Date()) -> [CodexDestination] {
-        var counts: [String: Int] = [:]
-        let cutoff = now.addingTimeInterval(-30 * 86400)
-        for receipt in receipts.values where receipt.created >= cutoff {
-            guard let id = receipt.destination.threadID,
-                  [.queued, .working, .review].contains(receipt.phase) else { continue }
-            counts[id, default: 0] += 1
-        }
+    static func ranked(_ choices: [CodexDestination], prior: CodexDestination?) -> [CodexDestination] {
         var seen = Set<String>()
         let current = choices.filter { choice in
             guard let id = choice.threadID, choice.threadURL != nil else { return false }
             return seen.insert(id).inserted
         }
-        // Reserve a slot for the topic binding and one for a frequent
-        // conversation. Fill the rest in Codex's most-recently-updated order.
         var list: [CodexDestination] = []
         if let prior, let pinned = current.first(where: prior.matches) { list.append(pinned) }
         let remaining = current.filter { !list.contains($0) }
-        if let frequent = remaining.max(by: { counts[$0.threadID ?? "", default: 0] < counts[$1.threadID ?? "", default: 0] }),
-           counts[frequent.threadID ?? "", default: 0] >= 2 {
-            list.append(frequent)
-        }
-        return Array((list + remaining.filter { !list.contains($0) }).prefix(limit))
+        return Array((list + remaining).prefix(limit))
     }
 }
 
@@ -369,8 +350,8 @@ struct AgentDraftPanel: View {
 
     private func composer(_ item: CodexTaskHandoff.Draft) -> some View {
         let codex = item.action.target == .codex
-        let send = codex && item.destination?.threadID != nil
-        let action = send ? "发送" : codex ? "在 Codex 中继续" : "复制并打开"
+        let newCodex = codex && item.destination?.threadID == nil
+        let action = newCodex ? "在 Codex 中继续" : "复制并打开"
         let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
         return VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 8) {
@@ -425,7 +406,7 @@ struct AgentDraftPanel: View {
                     ProgressView().controlSize(.small)
                     Text("正在定位输入框…")
                 } else {
-                    Text(codex ? "已引用 \(item.ids.count) 条 · 可直接拖到这里" : "到目标输入框按 ⌘V，确认后发送")
+                    Text(newCodex ? "可继续拖入记录" : "到目标输入框按 ⌘V 后编辑")
                 }
                 Spacer()
                 Button(action) { handoff.finishDraft() }

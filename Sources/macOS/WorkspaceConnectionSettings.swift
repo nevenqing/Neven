@@ -36,7 +36,7 @@ struct WorkspaceConnectionSettings: View {
                     option("仅手动处理", subtitle: "仍可右键复制任务文字", selected: !delivery) {
                         select(nil)
                     }
-                    option("Codex", subtitle: "拖入对话编辑草稿，确认后发送", status: codexStatus,
+                    option("Codex", subtitle: "拖入草稿，在 Codex 中编辑和发送", status: codexStatus,
                            selected: target == .codex, enabled: detected.codex != nil) {
                         checking = true
                     }.accessibilityIdentifier("checkCodexLogin")

@@ -61,47 +61,15 @@ private struct Fixture {
 
 /// Exercises task handoff without a CLI, model or signed-in account.
 private struct OfflineExecutor: WorkspaceTaskExecutor {
-    struct Gate: Sendable {
-        let alreadySent: Bool
-        let entered = DispatchSemaphore(value: 0)
-        let resume = DispatchSemaphore(value: 0)
-
-        func waitForSubmission() async -> Bool {
-            await withCheckedContinuation { continuation in
-                DispatchQueue.global().async {
-                    continuation.resume(returning: entered.wait(timeout: .now() + 3) == .success)
-                }
-            }
-        }
-    }
-
     let destination: CodexDestination
-    let files: [URL]
-    var gate: Gate?
 
     func choices(search: String) -> [CodexDestination] { [destination] }
 
     func submit(_ original: CodexTaskReceipt, prompt: String) throws -> CodexTaskReceipt {
-        guard original.destination == destination,
-              files.allSatisfy({ prompt.contains($0.path) }) else { throw CodexTransferError.rejected }
-        if let gate {
-            gate.entered.signal()
-            guard gate.resume.wait(timeout: .now() + 5) == .success else { throw CodexTransferError.uncertain }
-            if !gate.alreadySent { try Task.checkCancellation() }
-        }
-        var queued = original
-        queued.phase = .queued
-        queued.needsOpen = gate != nil
-        queued.submissionID = "offline"
-        return queued
+        fatalError("draft must never submit")
     }
-
     func check(_ receipts: [UUID: CodexTaskReceipt]) -> [UUID: CodexTaskReceipt] {
-        receipts.mapValues {
-            var updated = $0
-            updated.phase = .working
-            return updated
-        }
+        fatalError("draft must never poll")
     }
 }
 
@@ -192,7 +160,7 @@ private enum CodexTaskClientTests {
             CodexTaskHandoff(defaults: defaults, client: executor) { _ in opens += 1; return true }
         }
 
-        let adapter = OfflineExecutor(destination: f.destination, files: files)
+        let adapter = OfflineExecutor(destination: f.destination)
         let enabled = handoff(adapter)
         #if NEVEN_STANDALONE
         enabled.setEnabled(true)
@@ -211,7 +179,7 @@ private enum CodexTaskClientTests {
               let action = enabled.preview(task, classifications: topics),
               enabled.drop(action, into: target, store: store, classifications: topics)
         else { throw Failure("Enabled execution should allow a drop") }
-        try check(enabled.draft?.files == files.map(\.path) && enabled.receipts.isEmpty && opens == 0, "drop is draft only")
+        try check(enabled.draft?.files == files.map(\.path) && opens == 0, "drop is draft only")
         enabled.draft?.text += " 补充要求"
         let note = store.add("笔记原文", kindOverride: .thought)!
         let link = URL(string: "https://example.org/draft")!
@@ -222,106 +190,19 @@ private enum CodexTaskClientTests {
         }
         guard let mixed = enabled.draft else { throw Failure("draft missing") }
         try check(mixed.ids.count == 3 && mixed.prompt.contains("补充要求") && mixed.prompt.contains("笔记原文")
-            && mixed.prompt.contains(link.absoluteString) && mixed.files.count == 2 && enabled.receipts.isEmpty, "append keeps edits")
+            && mixed.prompt.contains(link.absoluteString) && mixed.files.count == 2, "append keeps edits")
         let other = CodexDestination(threadID: UUID().uuidString, title: "其他对话", directory: target.directory)
         try check(enabled.drop(action, into: other, store: store, classifications: topics), "another thread")
         try check(enabled.draft?.ids.count == 1 && enabled.otherDrafts.first?.id == mixed.id, "separate drafts")
         enabled.discardDraft()
-        enabled.finishDraft()
-        for _ in 0..<100 where enabled.receipts[task.id]?.phase == .sending {
-            try await Task.sleep(for: .milliseconds(20))
-        }
-        guard let receipt = enabled.receipts[task.id], receipt.phase == .queued,
-              receipt.submissionID == "offline", let saved = defaults.data(forKey: receiptsKey)
-        else { throw Failure("Executor never received the task and all its attachments") }
-
-        let disabled = handoff(CodexTaskClient.configured(enabled: false))
-        try check(!disabled.isEnabled && disabled.receipts.isEmpty, "no cached task polling while disconnected")
-        try check(disabled.preview(task, classifications: topics) == nil, "disabled handoff should hide the drag target")
-        try check(!disabled.drop(action, into: target, store: store, classifications: topics), "reject stale drop")
-        disabled.send(task, classifications: topics, configure: true)
-        disabled.reveal(receipt)
-        disabled.forget(action)
-        await disabled.refresh()
-        try check(opens == 0 && disabled.request == nil && disabled.errorMessage == nil, "disabled task side effects")
-        try check(defaults.data(forKey: routesKey) == routes && defaults.data(forKey: receiptsKey) == saved,
-                  "disabled execution must preserve personal history")
-
-        let restored = handoff(adapter)
-        try check(restored.preview(task, classifications: topics)?.prior == target, "recover prior topic binding")
-        try check(restored.receipts[task.id] == receipt, "recover queue receipt after re-enabling")
-        await restored.refresh()
-        try check(restored.receipts[task.id]?.phase == .working, "poll restored receipt through the injected executor")
-        restored.send(task, classifications: topics)
-        try check(opens == 1 && restored.receipts[task.id]?.phase == .working, "open existing delivery, never resubmit")
-        print("PASS independent task executor, all attachments, disabled isolation and receipt recovery")
-
-        for sent in [false, true] {
-            let gate = OfflineExecutor.Gate(alreadySent: sent)
-            let live = handoff(OfflineExecutor(destination: target, files: files, gate: gate))
-            let item = store.add("切换连接", kindOverride: .task, attachment: .files(files))!
-            let drop = live.preview(item, classifications: topics)!
-            try check(live.drop(drop, into: target, store: store, classifications: topics), "start drop")
-            live.finishDraft()
-            try check(await gate.waitForSubmission(), "executor must reach gate before switching off")
-            live.setEnabled(false)
-            gate.resume.signal()
-            for _ in 0..<100 {
-                let data = defaults.data(forKey: receiptsKey)!
-                let stored = try JSONDecoder().decode([UUID: CodexTaskReceipt].self, from: data)
-                if stored[item.id]?.phase != .sending { break }
-                try await Task.sleep(for: .milliseconds(20))
-            }
-            try check(live.receipts.isEmpty && live.errorMessage == nil && opens == 1, "late response must stay silent")
-            live.setEnabled(true)
-            try check(live.receipts[item.id]?.phase == (sent ? .queued : nil), "keep delivered receipt only")
-            try check(!live.drop(drop, into: target, store: store, classifications: topics), "reject pre-disconnect drag")
-            try check(handoff(adapter).receipts[item.id] == live.receipts[item.id], "restore exact receipt after restart")
-            if sent {
-                live.send(item, classifications: topics)
-                try check(opens == 2, "reconnected task opens existing thread instead of resending")
-            }
-        }
-        print("PASS disconnect during validation or after delivery, preserve delayed acknowledgement without reopening")
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
-        let tool = AIInstallations.Command(tool: Bundle.main.executableURL!)
-        let installations = AIInstallations(workBuddy: f.root, buddyCommand: tool, doubao: f.root)
-        let originalHistory = defaults.data(forKey: receiptsKey)
-        for mode in [AITaskTarget.doubaoWork, .workBuddyApp, .workBuddy] {
-            defaults.set(mode.rawValue, forKey: AITaskTarget.key)
-            restored.select(mode)
-            try check(restored.client == nil && restored.receipts.isEmpty, "hide all Codex destinations")
-            try check(!restored.drop(action, into: target, store: store, classifications: topics), "reject cross-service drop")
-            let fresh = restored.preview(task, classifications: topics)!
-            try check(fresh.prior == nil && fresh.existing == nil, "isolated history")
-            try check(!restored.drop(fresh, into: target, store: store, classifications: topics), "no thread in non-Codex route")
-            try check(restored.drop(fresh, store: store, classifications: topics), "new drop preview")
-            try check(restored.request == nil && restored.draft != nil && restored.runs.isEmpty, "no automatic execution")
-            restored.send(task, classifications: topics)
-            let stale = restored.request!
-            let before = opens
-            restored.select(nil)
-            restored.confirmExternal(stale, store: store, folder: nil, installations: installations, board: board)
-            try check(opens == before && restored.runs.isEmpty, "reject expired popup")
-            restored.select(mode)
-            restored.send(task, classifications: topics)
-            restored.confirmExternal(restored.request!, store: store, folder: f.root, installations: installations,
-                                     board: board, client: WorkBuddyClient(command: { tool }))
-            if mode.opensDraft {
-                try check(opens == before + 1 && files.allSatisfy { board.string(forType: .string)?.contains($0.path) == true },
-                          "copy attachment paths and launch exactly once")
-                try check(restored.runs.isEmpty, "draft does not create execution receipt")
-            } else {
-                for _ in 0..<100 where restored.runs[task.id]?.result == nil { try await Task.sleep(for: .milliseconds(25)) }
-                try check(restored.runs[task.id]?.result == "已处理两个附件", "CLI result")
-            }
-        }
-        defaults.removeObject(forKey: AITaskTarget.key)
-        restored.select(.codex)
-        try check(restored.preview(task, classifications: topics)?.prior == target, "restore Codex binding")
-        try check(defaults.data(forKey: receiptsKey) == originalHistory, "preserve Codex receipts")
-        print("PASS WorkBuddy execution, desktop drafts, attachments, stale routes, Codex restoration")
+        enabled.finishDraft(board: board)
+        try check(opens == 1 && board.string(forType: .string) == mixed.prompt && enabled.minimized, "copy and open only")
+        try check(defaults.data(forKey: receiptsKey) == nil && !mixed.prompt.contains("report_result"), "no execution state")
+        enabled.setEnabled(false)
+        try check(enabled.draft == nil && enabled.client == nil, "disconnect clears drafts")
+        print("PASS mixed drafts, isolated clipboard, no execution or polling")
         #endif
     }
 

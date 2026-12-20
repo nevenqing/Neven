@@ -754,9 +754,7 @@ struct InboxView: View {
             aiChats.values.forEach { $0.cancel() }
             showingAI = false
         }
-        .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset) { id in
-            listIndex.record(id)?.canHandOffTask == true
-        }
+        .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset)
         .disabled(showingContextFlow)
         .accessibilityHidden(showingContextFlow)
         .overlay {
@@ -1205,11 +1203,6 @@ struct InboxView: View {
                         dragSurface(record, title: preview.title, group: 0)
                     }
                 }
-                // Global search from the notes module also includes tasks.
-                if record.canHandOffTask {
-                    CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
-                        .padding(.leading, 12)
-                }
             }
             .background { WorkspaceRowHighlight(selected: selected, hovered: hovered) }
         }
@@ -1462,10 +1455,6 @@ struct InboxView: View {
             .accessibilityValue(current?.name ?? "")
             .help(action)
             Spacer(minLength: 8)
-            if record.canHandOffTask {
-                CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
-                    .padding(.top, 6)
-            }
         }
         .font(.system(size: 12))
         .padding(.horizontal, 18).frame(height: 40)
@@ -1841,9 +1830,9 @@ struct InboxView: View {
                     } else if let client = codexTasks.client, drag.lookup == nil, near.contains(point) ||
                         (point.x > start.x + 30 && near.insetBy(dx: -155, dy: -160).contains(point)) {
                         drag.lookup = Task.detached(priority: .userInitiated) { [client,
-                                receipts = codexTasks.receipts, prior = request.prior] in
+                                prior = request.prior] in
                             guard !Task.isCancelled, let choices = try? client.choices(search: "") else { return nil }
-                            return CodexDropHistory.ranked(choices, prior: prior, receipts: receipts)
+                            return CodexDropHistory.ranked(choices, prior: prior)
                         }
                     }
                     let region = CodexThreadPanel.frame(at: aiAnchor, count: CodexDropHistory.limit)
@@ -2020,7 +2009,6 @@ struct InboxView: View {
     private func aiControl(size: CGSize) -> some View {
         let offer = recordDrag?.offersAI == true ? recordDrag?.request.map(CodexDropLabel.init) : nil
         let showChat = showingAI && offer == nil && codexTasks.request == nil
-        let receipt = selectedCategory == .task && !showChat ? selectedID.flatMap { codexTasks.receipts[$0] } : nil
         return ZStack(alignment: .bottomTrailing) {
             if showingAI, let chat = aiChats[aiScope] {
                 let activeScope = aiScope
@@ -2080,7 +2068,7 @@ struct InboxView: View {
             }
             MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 Dot清单 AI 对话",
                                action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
-                               chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
+                               chat: showChat ? nil : aiChats[defaultAIScope],
                                followsPointer: !showChat && recordDrag == nil)
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
@@ -2719,10 +2707,6 @@ struct InboxView: View {
             InboxHoverRow { hovered in
                 VStack(alignment: .leading, spacing: 0) {
                     captureRow(record, group: group, hovered: hovered)
-                    if record.canHandOffTask {
-                        CodexTaskStatusLine(handoff: codexTasks, record: record, retry: { handOffAction(record)?(true) })
-                            .padding(.leading, RecordListInset.glyph + RecordListInset.glyphSpacing)
-                    }
                 }
                 .padding(.horizontal, RecordListInset.insideRow)
                 .frame(maxWidth: .infinity, alignment: .leading)
