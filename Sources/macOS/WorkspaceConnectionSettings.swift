@@ -36,11 +36,11 @@ struct WorkspaceConnectionSettings: View {
                     option("仅手动处理", subtitle: "仍可右键复制任务文字", selected: !delivery) {
                         select(nil)
                     }
-                    option("Codex", subtitle: "拖到已有对话，发送任务和附件并跟踪进度", status: codexStatus,
+                    option("Codex", subtitle: "拖入对话编辑草稿，确认后发送", status: codexStatus,
                            selected: target == .codex, enabled: detected.codex != nil) {
                         checking = true
                     }.accessibilityIdentifier("checkCodexLogin")
-                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "拖到最近对话或新建对话，在 WorkBuddy 中发送任务和附件路径",
+                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "拖到最近对话或新建对话，编辑后再发送",
                            status: buddyStatus, selected: target == .workBuddy || target == .workBuddyApp) {
                         showingBuddy = true
                     }.accessibilityIdentifier("connectWorkBuddy")
@@ -65,7 +65,7 @@ struct WorkspaceConnectionSettings: View {
                         if target?.opensDraft == true {
                             Text("复制任务和附件路径后打开应用，手动粘贴发送。此操作会替换剪贴板。")
                         } else if target != nil {
-                            Text("拖动任务到右下角的 AI 按钮，选择对话发送任务和附件。")
+                            Text("拖动笔记、任务或收藏到右下角 AI，选择对话后可继续添加和编辑。")
                         }
                     }.fixedSize(horizontal: false, vertical: true)
                 }

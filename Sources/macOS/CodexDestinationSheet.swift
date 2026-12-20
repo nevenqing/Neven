@@ -45,6 +45,7 @@ struct CodexDestinationSheet: View {
     }
 
     private var action: String {
+        if request.isDrop { return "加入草稿" }
         if !direct { return "打开草稿" }
         if failedBeforeDelivery { return "重新发送" }
         return request.existing == nil ? "发送到队列" : "再次发送"
@@ -56,6 +57,7 @@ struct CodexDestinationSheet: View {
     }
 
     private var queueHint: String {
+        if request.isDrop { return "先加入草稿，编辑后再发送。" }
         if request.existing?.phase == .uncertain { return "尚未收到回执，请先到 Codex 核对，避免重复提交。" }
         if request.existing != nil && !failedBeforeDelivery { return "已有提交记录，再次发送会新增一条消息。" }
         return "任务内容将按所选对话的权限排队执行。"
@@ -91,7 +93,7 @@ struct CodexDestinationSheet: View {
             }
             Divider()
             HStack(spacing: 8) {
-                if request.topic != nil {
+                if !request.isDrop, request.topic != nil {
                     let category = "「\(request.categoryName)」"
                     let destination = direct ? selected : project
                     if let prior = request.prior, destination.map(prior.matches) ?? true {
@@ -229,7 +231,7 @@ struct CodexDestinationSheet: View {
         let names = request.attachmentNames
         return HStack(spacing: 5) {
             NevenActionIcon.attachment.image(14)
-            Text("随任务附带 \(names.count) 个附件").fixedSize()
+            Text("附带 \(names.count) 个附件").fixedSize()
             Spacer(minLength: 6)
             Text(names.joined(separator: "、")).lineLimit(1).truncationMode(.middle)
         }

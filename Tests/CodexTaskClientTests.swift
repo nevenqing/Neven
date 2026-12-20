@@ -211,6 +211,23 @@ private enum CodexTaskClientTests {
               let action = enabled.preview(task, classifications: topics),
               enabled.drop(action, into: target, store: store, classifications: topics)
         else { throw Failure("Enabled execution should allow a drop") }
+        try check(enabled.draft?.files == files.map(\.path) && enabled.receipts.isEmpty && opens == 0, "drop is draft only")
+        enabled.draft?.text += " 补充要求"
+        let note = store.add("笔记原文", kindOverride: .thought)!
+        let link = URL(string: "https://example.org/draft")!
+        let bookmark = store.add("收藏说明", link: link, kindOverride: .article)!
+        for record in [note, bookmark, task] {
+            let next = enabled.preview(record, classifications: topics)!
+            try check(enabled.drop(next, into: target, store: store, classifications: topics), "mixed drag")
+        }
+        guard let mixed = enabled.draft else { throw Failure("draft missing") }
+        try check(mixed.ids.count == 3 && mixed.prompt.contains("补充要求") && mixed.prompt.contains("笔记原文")
+            && mixed.prompt.contains(link.absoluteString) && mixed.files.count == 2 && enabled.receipts.isEmpty, "append keeps edits")
+        let other = CodexDestination(threadID: UUID().uuidString, title: "其他对话", directory: target.directory)
+        try check(enabled.drop(action, into: other, store: store, classifications: topics), "another thread")
+        try check(enabled.draft?.ids.count == 1 && enabled.otherDrafts.first?.id == mixed.id, "separate drafts")
+        enabled.discardDraft()
+        enabled.finishDraft()
         for _ in 0..<100 where enabled.receipts[task.id]?.phase == .sending {
             try await Task.sleep(for: .milliseconds(20))
         }
@@ -245,6 +262,7 @@ private enum CodexTaskClientTests {
             let item = store.add("切换连接", kindOverride: .task, attachment: .files(files))!
             let drop = live.preview(item, classifications: topics)!
             try check(live.drop(drop, into: target, store: store, classifications: topics), "start drop")
+            live.finishDraft()
             try check(await gate.waitForSubmission(), "executor must reach gate before switching off")
             live.setEnabled(false)
             gate.resume.signal()
@@ -279,6 +297,8 @@ private enum CodexTaskClientTests {
             try check(fresh.prior == nil && fresh.existing == nil, "isolated history")
             try check(!restored.drop(fresh, into: target, store: store, classifications: topics), "no thread in non-Codex route")
             try check(restored.drop(fresh, store: store, classifications: topics), "new drop preview")
+            try check(restored.request == nil && restored.draft != nil && restored.runs.isEmpty, "no automatic execution")
+            restored.send(task, classifications: topics)
             let stale = restored.request!
             let before = opens
             restored.select(nil)

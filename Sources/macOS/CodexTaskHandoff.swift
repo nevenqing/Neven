@@ -15,6 +15,7 @@ struct CodexTaskRequest: Identifiable {
     var target: AITaskTarget = .codex
     var needsReconfirmation = false
     var isDrop = false
+    var extra: [Capture] = []
     var droppedDestination: CodexDestination?
 
     /// Only a command can use a saved binding without choosing a conversation.
@@ -40,14 +41,21 @@ struct CodexTaskRequest: Identifiable {
 
     // A drop is all-or-nothing, including when it went through "more conversations".
     // Explicit menu commands still allow the user to select individual files.
-    func prompt(including selection: Set<Int>, staging: URL? = nil) throws -> String {
+    func prompt(including selection: Set<Int>, staging: URL? = nil, collect: (([String]) -> Void)? = nil) throws -> String {
         if isDrop, record.feishuMedia?.items.contains(where: \.needsDownload) == true || record.attachment?.count == 0 {
             throw CodexTransferError.missingFile
         }
         let indexes = isDrop ? Set(0..<(record.attachment?.count ?? 0)) : selection
-        var lines = [record.taskDisplayTitle]
-        if let body = record.taskMarkdown?.trimmingCharacters(in: .whitespacesAndNewlines), !body.isEmpty {
-            lines.append(body)
+        var lines: [String]
+        switch record.category {
+        case .idea, .memo: lines = [record.unifiedNoteText]
+        case .collection:
+            lines = [record.text]
+            for part in [record.collectionNote, record.noteMarkdown].compactMap({ $0 }) where !part.isEmpty && !lines.contains(part) {
+                lines.append(part)
+            }
+        case .task:
+            lines = [TaskClipboard.text(for: record) ?? record.taskDisplayTitle]
         }
         if let link = record.link?.absoluteString, !lines.contains(where: { $0.contains(link) }) { lines.append(link) }
         if !indexes.isEmpty {
@@ -77,7 +85,7 @@ struct CodexTaskRequest: Identifiable {
                 paths.append(file.path)
             case nil: throw CodexTransferError.missingFile
             }
-            lines.append((isDrop ? "本机附件\n" : "所选本机附件\n") + paths.joined(separator: "\n"))
+            if let collect { collect(paths) } else { lines.append((isDrop ? "本机附件\n" : "所选本机附件\n") + paths.joined(separator: "\n")) }
         }
         return lines.joined(separator: "\n\n")
     }
@@ -121,6 +129,8 @@ final class CodexTaskHandoff: ObservableObject {
     func select(_ selection: AITaskTarget?) {
         let next = WorkspaceConfiguration.current.allowsPersonalConnections ? selection : nil
         guard next != target else { return }
+        draft = nil
+        parked.removeAll()
         target = next
         let connect = next == .codex
         connectionID = UUID()
@@ -142,16 +152,16 @@ final class CodexTaskHandoff: ObservableObject {
     }
 
     private func topic(of record: Capture, in classifications: InboxClassificationStore) -> String? {
-        classifications.selectedTopic(in: .task, selection: classifications.topicID(for: record))
+        classifications.selectedTopic(in: record.category, selection: classifications.topicID(for: record))
     }
 
     func preview(_ record: Capture, classifications: InboxClassificationStore) -> CodexTaskRequest? {
-        guard let target, record.category == .task, !record.completed, record.archivedTaskStatus == nil,
+        guard let target, record.category != .task || (!record.completed && record.archivedTaskStatus == nil),
               request == nil, !inFlight.contains(record.id) else { return nil }
         let topic = topic(of: record, in: classifications)
-        let name = topic.map { classifications.title(in: .task, selection: $0) } ?? "未分类"
+        let name = topic.map { classifications.title(in: record.category, selection: $0) } ?? "未分类"
         return CodexTaskRequest(connectionID: connectionID, record: record, topic: topic, categoryName: name,
-                                prior: target == .codex ? topic.flatMap { destinations[$0] } : nil,
+                                prior: target == .codex && record.category == .task ? topic.flatMap { destinations[$0] } : nil,
                                 existing: receipts[record.id], target: target)
     }
 
@@ -160,60 +170,158 @@ final class CodexTaskHandoff: ObservableObject {
         if configure || action.target != .codex { request = action } else { route(action) }
     }
 
-    /// A drop may arrive after an editor flush, a sync or another submission.
-    /// Never silently deliver different content or send to a different thread.
+    struct Draft: Identifiable {
+        let id = UUID()
+        let action: CodexTaskRequest
+        let destination: CodexDestination?
+        var ids: Set<UUID> = []
+        var text = ""
+        var files: [String] = []
+        var prompt: String {
+            let body = text.trimmingCharacters(in: .whitespacesAndNewlines)
+            return files.isEmpty ? body : body + "\n\n本机附件\n" + files.joined(separator: "\n")
+        }
+        var title: String { destination?.title ?? action.target.name }
+    }
+
+    @Published var draft: Draft?
+    @Published var minimized = false
+    @Published private(set) var inserting = false
+    private var parked: [Draft] = []
+
+    /// Drops can edit a draft only. A thread lookup never grants permission to submit.
     @discardableResult
     func drop(_ expected: CodexTaskRequest, into destination: CodexDestination? = nil,
-              store: CaptureStore, classifications: InboxClassificationStore) -> Bool {
-        guard expected.connectionID == connectionID,
+              store: CaptureStore, classifications: InboxClassificationStore,
+              additional: Set<UUID> = []) -> Bool {
+        guard expected.connectionID == connectionID, expected.target == target, !inserting,
               let fresh = store.records.first(where: { $0.id == expected.record.id }),
               var action = preview(fresh, classifications: classifications) else { return false }
         action.isDrop = true
         action.droppedDestination = destination
-        action.needsReconfirmation = fresh != expected.record || action.topic != expected.topic ||
-            action.prior != expected.prior || action.existing != expected.existing
-        if action.target == .workBuddy, let destination {
-            guard destination.projectID == BuddyDesktop.marker, !action.needsReconfirmation,
-                  target == .workBuddy, jobs.isEmpty else { return false }
-            do {
-                let prompt = try NowDotAccess.handoff(action.prompt(including: []), task:fresh.id, client:.buddy, defaults:defaults)
-                let id = fresh.id
-                inFlight.insert(id)
-                jobs[id] = Task {
-                    defer { jobs[id] = nil; inFlight.remove(id) }
-                    do {
-                        guard self.target == .workBuddy, action.connectionID == self.connectionID else { return }
-                        try await BuddyDesktop.deliver(prompt, to: destination)
-                        if let topic = action.topic, let thread = destination.threadID {
-                            defaults.set(thread, forKey: "buddy.last." + topic)
-                        }
-                    } catch { errorMessage = error.localizedDescription }
-                }
-            } catch { errorMessage = error.localizedDescription }
-        } else if action.target != .codex {
-            guard destination == nil else { return false }
-            request = action
-        } else if let existing = action.revealReceipt {
-            reveal(existing)
-        } else if let destination, !action.needsReconfirmation {
-            // The user picked this particular thread for this task only. Submit
-            // revalidates its identity and project before touching the queue.
-            guard destination.threadURL != nil, destination.directory.hasPrefix("/") else {
-                errorMessage = CodexTransferError.invalidDestination.localizedDescription
-                return true
-            }
-            submit(action, destination: destination, files: [], remember: false)
-        } else {
-            request = action
-        }
+        action.extra = store.records.filter { additional.contains($0.id) && $0.id != fresh.id && $0.category == .idea }
+        guard additional.subtracting([fresh.id]).count == action.extra.count else { return false }
+        if action.target == .codex {
+            guard let destination else { request = action; return true }
+            guard destination.projectID != BuddyDesktop.marker,
+                  destination.threadID == nil || (destination.threadURL != nil && destination.directory.hasPrefix("/")) else { return false }
+        } else if action.target == .workBuddy {
+            guard destination == nil || destination?.projectID == BuddyDesktop.marker else { return false }
+        } else if destination != nil { return false }
+        stage(action, destination: destination)
         return true
+    }
+
+    private func stage(_ action: CodexTaskRequest, destination: CodexDestination?) {
+        guard action.connectionID == connectionID, !inserting else { return }
+        func same(_ item: Draft) -> Bool {
+            guard item.action.target == action.target else { return false }
+            if let dest = item.destination, let destination {
+                return dest.threadID == nil ? dest.matches(destination) : dest.threadID == destination.threadID
+            }
+            return item.destination == destination
+        }
+        var next = draft.flatMap { same($0) ? $0 : nil } ?? parked.first(where: same)
+            ?? Draft(action: action, destination: destination)
+        let initial = next.ids.isEmpty
+        do {
+            for record in [action.record] + action.extra where next.ids.insert(record.id).inserted {
+                var part = CodexTaskRequest(connectionID: connectionID, record: record, topic: nil,
+                    categoryName: "", prior: nil, existing: nil, target: action.target)
+                part.isDrop = true
+                var files: [String] = []
+                let content = try part.prompt(including: [], collect: { files = $0 })
+                next.text += (next.text.isEmpty ? "" : "\n\n") + content
+                for file in files where !next.files.contains(file) { next.files.append(file) }
+            }
+        } catch { errorMessage = error.localizedDescription; return }
+        if let old = draft, !same(old) { parked.append(old) }
+        parked.removeAll(where: same)
+        draft = next
+        minimized = false
+        // Never probe a real desktop app from an injected/offline executor.
+        guard initial, let destination, defaults === UserDefaults.standard,
+              action.target == .workBuddy || (action.target == .codex && destination.threadID != nil),
+              AXIsProcessTrusted() else { return }
+        inserting = true
+        let snapshot = next
+        Task {
+            defer { inserting = false }
+            do {
+                try await BuddyDesktop.prefill(snapshot.prompt, to: destination) {
+                    self.connectionID == action.connectionID && self.draft?.id == snapshot.id
+                }
+                guard self.draft?.id == snapshot.id else { return }
+                discardDraft()
+            } catch {
+                guard self.draft?.id == snapshot.id else { return }
+                minimized = false
+                let front = NSWorkspace.shared.frontmostApplication?.bundleIdentifier
+                if front == (action.target == .codex ? "com.openai.codex" : "com.tencent.workbuddy.mac") {
+                    NSApp.activate(ignoringOtherApps: true)
+                }
+            }
+        }
+    }
+
+    var otherDrafts: [Draft] { parked }
+    func restoreDraft(_ item: Draft) {
+        guard !inserting, let index = parked.firstIndex(where: { $0.id == item.id }) else { return }
+        let restored = parked.remove(at: index)
+        if let draft { parked.append(draft) }
+        draft = restored
+        minimized = false
+    }
+
+    func discardDraft() {
+        draft = parked.popLast()
+        minimized = draft != nil
+    }
+
+    func finishDraft() {
+        guard let item = draft, !inserting, item.action.connectionID == connectionID,
+              target == item.action.target, AITaskTarget.selected(in: defaults) == target,
+              !item.prompt.isEmpty else { return }
+        guard item.files.allSatisfy({ FileManager.default.isReadableFile(atPath: $0) }) else {
+            errorMessage = CodexTransferError.missingFile.localizedDescription
+            return
+        }
+        if item.action.target == .codex, let destination = item.destination {
+            if destination.threadID != nil {
+                guard !inFlight.contains(item.action.record.id) else { return }
+                submit(item.action, destination: destination, files: [], remember: false, edited: item)
+                discardDraft()
+                return
+            }
+            do {
+                guard openURL(try destination.draftURL(item.prompt)) else { throw CodexTransferError.cannotOpen }
+                discardDraft()
+            } catch { errorMessage = error.localizedDescription }
+            return
+        }
+        let apps = AIInstallations.scan()
+        var url = item.action.target == .doubaoWork ? apps.doubao : apps.workBuddy
+        if item.action.target == .workBuddy, let destination = item.destination {
+            if let thread = destination.threadID {
+                guard BuddyDesktop.recent()?.contains(where: { $0.threadID == thread && $0.title == destination.title }) == true else {
+                    errorMessage = "对话已变化，草稿已保留。"
+                    return
+                }
+                url = URL(string: "workbuddy://chat/" + thread)
+            } else { url = URL(string: "workbuddy://home") }
+        }
+        guard let url, TaskClipboard.writeText(item.prompt, to: .general), openURL(url) else {
+            errorMessage = "无法复制并打开应用，草稿已保留。"
+            return
+        }
+        minimized = true
     }
 
     private func route(_ action: CodexTaskRequest) {
         if let existing = action.revealReceipt {
             reveal(existing)
         } else if let prior = action.directDestination {
-            submit(action, destination: prior, files: [], remember: true)
+            stage(action, destination: prior)
         } else {
             request = action
         }
@@ -228,6 +336,14 @@ final class CodexTaskHandoff: ObservableObject {
               current.topic == action.topic, current.prior == action.prior,
               current.existing == action.existing else {
             errorMessage = "这条任务刚有变化，请核对后重新选择。"
+            return
+        }
+        if action.isDrop {
+            guard action.extra.allSatisfy({ store.records.contains($0) }) else {
+                errorMessage = "引用内容已更新，请重新拖动。"
+                return
+            }
+            stage(action, destination: destination)
             return
         }
         submit(action, destination: destination, files: files, remember: remember)
@@ -325,7 +441,7 @@ final class CodexTaskHandoff: ObservableObject {
         defaults.set(try? JSONEncoder().encode(history), forKey: receiptsKey)
     }
 
-    private func submit(_ action: CodexTaskRequest, destination: CodexDestination, files: Set<Int>, remember: Bool) {
+    private func submit(_ action: CodexTaskRequest, destination: CodexDestination, files: Set<Int>, remember: Bool, edited: Draft? = nil) {
         let id = action.record.id
         guard let client, action.connectionID == connectionID, inFlight.insert(id).inserted else { return }
         let receipt = CodexTaskReceipt(destination: destination)
@@ -341,9 +457,9 @@ final class CodexTaskHandoff: ObservableObject {
             do {
                 guard action.connectionID == connectionID else { throw CancellationError() }
                 let body = try await Task.detached(priority: .userInitiated) {
-                    try action.prompt(including: files)
+                    try edited?.prompt ?? action.prompt(including: files)
                 }.value
-                let prompt = NowDotAccess.handoff(body, task:id, client:.codex, defaults:defaults)
+                let prompt = action.record.category == .task && (edited?.ids.count ?? 1) == 1 ? NowDotAccess.handoff(body, task:id, client:.codex, defaults:defaults) : body
                 guard action.connectionID == connectionID else { throw CancellationError() }
                 if destination.threadID == nil {
                     guard openURL(try destination.draftURL(prompt)) else { throw CodexTransferError.cannotOpen }
@@ -384,6 +500,10 @@ final class CodexTaskHandoff: ObservableObject {
                 }
                 saveReceipts()
                 guard action.connectionID == connectionID else { return }
+                if let edited {
+                    if draft == nil { draft = edited; minimized = false }
+                    else { parked.append(edited) }
+                }
                 errorMessage = (error as? CodexTransferError)?.localizedDescription ?? "未能交给 Codex，请检查附件与本机应用。"
             }
         }

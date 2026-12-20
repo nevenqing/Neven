@@ -316,6 +316,7 @@ struct InboxView: View {
     @State private var recordListRevision = 0
     @State private var recordDrag: RecordDrag?
     @State private var aiAnchor = CGRect.zero
+    @State private var draftFrame = CGRect.zero
     @State private var threadRows: [CodexDestination: CGRect] = [:]
     @State private var recordDropAreas: [String: InboxRecordDropArea] = [:]
     @State private var recordReorderAreas: [UUID: InboxRecordReorderArea] = [:]
@@ -384,7 +385,7 @@ struct InboxView: View {
     }
 
     private enum DragTarget: Equatable {
-        case none, codex, thread(CodexDestination), topic(String), insertion(InboxRecordInsertion)
+        case none, codex, currentDraft, thread(CodexDestination), topic(String), insertion(InboxRecordInsertion)
     }
 
     private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
@@ -539,7 +540,7 @@ struct InboxView: View {
         GeometryReader { geometry in
             workspace(width: geometry.size.width)
                 .overlay(alignment: .bottomTrailing) {
-                    if !showingJournal && (usesListInsight || canOpenChat || recordDrag?.offersAI == true) {
+                    if !showingJournal && (usesListInsight || canOpenChat || recordDrag?.offersAI == true || codexTasks.draft != nil) {
                         aiControl(size: geometry.size)
                     }
                 }
@@ -1200,7 +1201,7 @@ struct InboxView: View {
                 }
                 .buttonStyle(.plain)
                 .overlay {
-                    if record.category == .idea || record.canHandOffTask {
+                    if record.category != .task || record.canHandOffTask {
                         dragSurface(record, title: preview.title, group: 0)
                     }
                 }
@@ -1791,9 +1792,13 @@ struct InboxView: View {
                 return .thread(row.key)
             }
             let panel = CodexThreadPanel.frame(at: aiAnchor, count: threadRows.count)
-            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer { return drag.request?.target == .workBuddy ? .thread(BuddyDesktop.newChat) : .codex }
+            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer {
+                if drag.request?.target == .workBuddy { return .thread(BuddyDesktop.newChat) }
+                return point.x < panel.midX ? .thread(CodexDestination(threadID: nil, title: "新建对话", directory: "")) : .codex
+            }
             return .none
         }
+        if drag.offersAI, codexTasks.draft != nil, !draftFrame.isEmpty, draftFrame.contains(point) { return .currentDraft }
         if drag.offersAI, MacInsightLauncher.accepts(point, at: aiAnchor) { return .codex }
         if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
             return .topic(topic)
@@ -1810,7 +1815,7 @@ struct InboxView: View {
             InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
                                    activate: { activateRecord(record, modifiers: $0) }, drag: { start, point, first in
                 if first {
-                    let request = record.canHandOffTask ? codexTasks.preview(record, classifications: classifications) : nil
+                    let request = codexTasks.preview(record, classifications: classifications)
                     let selection = record.category == .idea ? activeNoteSelection : []
                     let batch = selection.count > 1 && selection.contains(record.id) ? selection : []
                     recordDrag = RecordDrag(id: record.id, category: record.category,
@@ -1824,7 +1829,7 @@ struct InboxView: View {
                 if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
                     drag.offersAI = true
                 }
-                if drag.offersAI, let request = drag.request, (request.target == .workBuddy || (request.target == .codex && request.revealReceipt == nil)), !aiAnchor.isEmpty {
+                if drag.offersAI, let request = drag.request, (request.target == .workBuddy || request.target == .codex), !aiAnchor.isEmpty {
                     let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
                     // Begin the local metadata query on approach, not on every
                     // classification drag. Keep the same ordering until mouse-up.
@@ -1864,14 +1869,17 @@ struct InboxView: View {
         guard let point else { return }
         let final = target(for: drag, at: point)
         switch final {
-        case .codex, .thread:
+        case .codex, .thread, .currentDraft:
             guard drag.target == final, let request = drag.request else { return }
             let destination: CodexDestination?
-            if case .thread(let item) = final { destination = item } else { destination = nil }
+            if case .thread(let item) = final { destination = item }
+            else if final == .currentDraft { destination = codexTasks.draft?.destination }
+            else { destination = nil }
             detailSession.flushRecord(id) { saved in
                 guard saved else { return }
-                if !codexTasks.drop(request, into: destination, store: store, classifications: classifications) {
-                    workspaceWarning = "任务状态已变化，请重新拖动。"
+                showingAI = false
+                if !codexTasks.drop(request, into: destination, store: store, classifications: classifications, additional: drag.selectedNotes) {
+                    workspaceWarning = "内容或目标已变化，请稍后重新拖动。"
                 }
             }
         case .topic(let topic):
@@ -2056,7 +2064,21 @@ struct InboxView: View {
                 .allowsHitTesting(showChat)
                 .accessibilityHidden(!showChat)
             }
-            MacInsightLauncher(hint: selectedCategory == .task && codexTasks.isEnabled ? "打开 Dot清单 AI 对话，拖入任务" + (codexTasks.target?.action ?? "") : "打开 Dot清单 AI 对话",
+            if codexTasks.draft != nil && !showChat && recordDrag?.choosingThread != true && codexTasks.request == nil {
+                AgentDraftPanel(handoff: codexTasks)
+                    .overlay {
+                        if recordDrag?.target == .currentDraft {
+                            RoundedRectangle(cornerRadius: 18).fill(Color.accentColor.opacity(0.09))
+                                .strokeBorder(Color.accentColor, lineWidth: 2)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { draftFrame = $0 }
+                    .onDisappear { draftFrame = .zero }
+                    .padding(.bottom, aiBottomInset + 48)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+            }
+            MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 Dot清单 AI 对话",
                                action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope], receipt: receipt,
                                followsPointer: !showChat && recordDrag == nil)

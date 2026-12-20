@@ -69,12 +69,11 @@ enum BuddyDesktop {
     }
     private struct Controls {
         let editor: AXUIElement
-        let send: AXUIElement?
-        var text: String { normalized(read(editor,kAXValueAttribute) ?? "") }
+
     }
     private static func controls(_ app: AXUIElement, destination: CodexDestination) -> Controls? {
         guard let win: AXUIElement = read(app,kAXFocusedWindowAttribute) else { return nil }
-        var stack = [win], editors = [AXUIElement](), send: AXUIElement?
+        var stack = [win], editors = [AXUIElement]()
         var home = false, conversation = false, header = false
         var remaining = 2500
         while let node = stack.popLast(), remaining > 0 {
@@ -84,7 +83,7 @@ enum BuddyDesktop {
             if role == "AXHeading", name(node).contains("WorkBuddy") { home = true }
             if role == "AXButton" {
                 let label = name(node)
-                if label == "发送" { send = node }
+
                 if label == "对话内搜索" {
                     conversation = true
                     if let parent: AXUIElement = read(node,kAXParentAttribute),
@@ -101,59 +100,74 @@ enum BuddyDesktop {
             if let children: [AXUIElement] = read(node,kAXChildrenAttribute) { stack.append(contentsOf:children.reversed()) }
         }
         guard editors.count == 1, destination.threadID == nil ? home && !conversation : header else { return nil }
-        return Controls(editor:editors[0],send:send)
+        return Controls(editor:editors[0])
     }
 
-    @MainActor static func deliver(_ prompt: String, to destination: CodexDestination) async throws {
-        guard destination.projectID == marker, let app = AIInstallations.scan().workBuddy else { throw Issue("未找到 WorkBuddy。") }
+    // The only write is insertion at the end of a verified editor. Never
+    // replace a selection, press Return, click Send, or paste into another app.
+    @MainActor static func prefill(_ prompt: String, to destination: CodexDestination,
+                                   valid: () -> Bool) async throws {
+        let buddy = destination.projectID == marker
         let url: URL
-        if let id = destination.threadID {
-            guard recent()?.contains(where: { $0.threadID == id && $0.title == destination.title }) == true,
-                  let link = URL(string:"workbuddy://chat/" + id) else { throw Issue("对话已变化，请重新拖动。") }
+        let app: URL
+        let unavailable = Issue("无法确认目标输入框，草稿已保留。")
+        if buddy {
+            guard let installed = AIInstallations.scan().workBuddy else { throw unavailable }
+            app = installed
+            if let id = destination.threadID {
+                guard recent()?.contains(where: { $0.threadID == id && $0.title == destination.title }) == true,
+                      let link = URL(string: "workbuddy://chat/" + id) else { throw unavailable }
+                url = link
+            } else { url = URL(string: "workbuddy://home")! }
+        } else {
+            guard let link = destination.threadURL,
+                  let installed = NSWorkspace.shared.urlForApplication(withBundleIdentifier: "com.openai.codex") else { throw unavailable }
             url = link
-        } else { url = URL(string:"workbuddy://home")! }
-        let config = NSWorkspace.OpenConfiguration()
-        config.activates = true
-        let running = try await NSWorkspace.shared.open([url], withApplicationAt:app, configuration:config)
-        guard running.bundleIdentifier == "com.tencent.workbuddy.mac" else { throw Issue("请先安装 WorkBuddy 桌面版。") }
-        guard AXIsProcessTrustedWithOptions(["AXTrustedCheckOptionPrompt":true] as CFDictionary) else {
-            throw Issue("已打开 WorkBuddy，尚未发送。请在系统设置 → 隐私与安全性 → 辅助功能中允许 Dot清单，再重新拖动。")
+            app = installed
         }
-        let pid = running.processIdentifier
-        let root = AXUIElementCreateApplication(pid)
-        AXUIElementSetMessagingTimeout(root,0.3)
+        guard valid(), AXIsProcessTrusted() else { throw unavailable }
+        let running = try await NSWorkspace.shared.open([url], withApplicationAt: app, configuration: .init())
+        guard running.bundleIdentifier == (buddy ? "com.tencent.workbuddy.mac" : "com.openai.codex") else { throw unavailable }
+        let root = AXUIElementCreateApplication(running.processIdentifier)
+        AXUIElementSetMessagingTimeout(root, 0.25)
         AXUIElementSetAttributeValue(root,"AXManualAccessibility" as CFString,kCFBooleanTrue)
-        for attempt in 0..<18 {
-            try await Task.sleep(for:.milliseconds(attempt == 0 ? 500 : 260))
-            guard running.isActive, let page = controls(root,destination:destination) else { continue }
-            guard page.text.isEmpty else { throw Issue("目标对话已有草稿，已保留原文，未发送。") }
-            guard page.send != nil, running.isActive else { continue }
-            AXUIElementSetAttributeValue(page.editor,kAXFocusedAttribute as CFString,kCFBooleanTrue)
-            try await Task.sleep(for:.milliseconds(120))
-            guard running.isActive, page.text.isEmpty, read(page.editor,kAXFocusedAttribute) == true else { continue }
-            // Chromium contenteditable fields can acknowledge AXSelectedText without an input event.
-            AXUIElementSetAttributeValue(page.editor,kAXSelectedTextAttribute as CFString,prompt as CFString)
-            try await Task.sleep(for:.milliseconds(250))
-            if page.text.isEmpty, running.isActive, read(page.editor,kAXFocusedAttribute) == true {
-                let board = NSPasteboard.general
-                guard TaskClipboard.writeText(prompt, to:board) else { throw Issue("未能复制任务。") }
-                for down in [true,false] {
-                    let event = CGEvent(keyboardEventSource:nil,virtualKey:9,keyDown:down)
-                    event?.flags = .maskCommand
-                    event?.postToPid(pid)
-                }
-                try await Task.sleep(for:.milliseconds(450))
+        func editor() -> AXUIElement? {
+            if buddy { return controls(root, destination: destination)?.editor }
+            guard let win: AXUIElement = read(root, kAXFocusedWindowAttribute),
+                  let field: AXUIElement = read(root, kAXFocusedUIElementAttribute),
+                  read(field, kAXRoleAttribute) as String? == "AXTextArea",
+                  let id = destination.threadID else { return nil }
+            // The conversation title alone is not unique in Codex.
+            var current = field
+            for _ in 0..<24 {
+                let doc: String? = read(current, kAXDocumentAttribute)
+                if let doc, URL(string: doc)?.lastPathComponent == id { return field }
+                guard !CFEqual(current, win), let parent: AXUIElement = read(current, kAXParentAttribute) else { break }
+                current = parent
             }
-            guard running.isActive, let filled = controls(root,destination:destination),
-                  CFEqual(page.editor,filled.editor), filled.text == normalized(prompt),
-                  let send = filled.send, read(send,kAXEnabledAttribute) == true else {
-                throw Issue("未确认输入内容，请在 WorkBuddy 检查后发送。")
-            }
-            guard running.isActive, AXUIElementPerformAction(send,kAXPressAction as CFString) == .success else {
-                throw Issue("发送状态未知，请在 WorkBuddy 核对。")
-            }
+            return nil
+        }
+        for attempt in 0..<7 {
+            try await Task.sleep(for: .milliseconds(attempt == 0 ? 430 : 180))
+            guard valid(), running.isActive else { throw unavailable }
+            guard let field = editor(), let before: String = read(field,kAXValueAttribute) else { continue }
+            AXUIElementSetAttributeValue(field,kAXFocusedAttribute as CFString,kCFBooleanTrue)
+            try await Task.sleep(for: .milliseconds(80))
+            guard valid(), running.isActive, let checked = editor(), CFEqual(checked,field),
+                  read(field,kAXFocusedAttribute) == true, read(field,kAXValueAttribute) == before else { throw unavailable }
+            var range = CFRange(location: before.utf16.count, length: 0)
+            guard let caret = AXValueCreate(.cfRange, &range),
+                  AXUIElementSetAttributeValue(field,kAXSelectedTextRangeAttribute as CFString,caret) == .success,
+                  let actual: AXValue = read(field,kAXSelectedTextRangeAttribute),
+                  AXValueGetValue(actual,.cfRange,&range), range.length == 0, range.location == before.utf16.count,
+                  read(field,kAXValueAttribute) == before, valid(), running.isActive else { throw unavailable }
+            let addition = (normalized(before).isEmpty ? "" : "\n\n") + prompt
+            guard AXUIElementSetAttributeValue(field,kAXSelectedTextAttribute as CFString,addition as CFString) == .success else { throw unavailable }
+            try await Task.sleep(for:.milliseconds(240))
+            guard let after: String = read(field,kAXValueAttribute),
+                  normalized(after) == normalized(before + addition) else { throw unavailable }
             return
         }
-        throw Issue("已打开 WorkBuddy，无法确认目标输入框，未发送。")
+        throw unavailable
     }
 }

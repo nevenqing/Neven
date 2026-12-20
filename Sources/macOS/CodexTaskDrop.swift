@@ -12,12 +12,8 @@ struct CodexDropLabel: Equatable {
             detail = "拖到对话或新建对话"
         } else if request.target != .codex {
             title = request.target.action
-            release = "松手预览"
-            detail = request.target.opensDraft ? "确认后复制并打开" : "确认后开始执行"
-        } else if let receipt = request.revealReceipt {
-            title = "查看 Codex 对话"
-            release = "松手查看对话"
-            detail = receipt.destination.title
+            release = "松手编辑"
+            detail = request.target.opensDraft ? "编辑后复制并打开" : "确认后开始执行"
         } else {
             title = "交给 Codex"
             release = "选择对话"
@@ -272,13 +268,13 @@ struct CodexThreadPanel: View {
             HStack(spacing: 7) {
                 if request.target == .workBuddy {
                     Image(systemName: "plus.circle")
-                    Text(selected == BuddyDesktop.newChat ? "松手新建并发送" : "新建对话")
+                    Text(selected == BuddyDesktop.newChat ? "松手写入新对话" : "新建对话")
                 } else {
-                    NevenActionIcon.search.image(15)
-                    Text(overMore ? "松手查找其他对话" : "更多对话…")
+                    Label(selected?.threadID == nil && selected != nil ? "加入新草稿" : "新建对话", systemImage: "plus.circle")
+                        .frame(maxWidth: .infinity).foregroundStyle(selected != nil && selected?.threadID == nil ? blue : SuishouTheme.workspaceSecondaryText)
+                    Divider().frame(height: 14)
+                    Label("更多对话", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
                 }
-                Spacer(minLength: 0)
-                Text("Esc 取消").font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
             }
             .font(.system(size: 12, weight: .medium))
             .foregroundStyle((overMore || selected == BuddyDesktop.newChat) ? blue : SuishouTheme.workspaceSecondaryText)
@@ -327,7 +323,7 @@ struct CodexThreadPanel: View {
             .lineLimit(1)
             Spacer(minLength: 0)
             if active {
-                Text("松手发送").font(.system(size: 11, weight: .semibold))
+                Text("加入草稿").font(.system(size: 11, weight: .semibold))
                     .foregroundStyle(blue).fixedSize()
             } else if bound {
                 NevenActionIcon.pin.image(14).foregroundStyle(blue)
@@ -348,5 +344,100 @@ struct CodexThreadPanel: View {
         }
         .animation(reduceMotion ? nil : .easeOut(duration: 0.11), value: active)
         .sensoryFeedback(.alignment, trigger: active) { _, entered in entered && !reduceMotion }
+    }
+}
+
+/// Non-modal so that another record can be dragged in without losing edits.
+struct AgentDraftPanel: View {
+    @ObservedObject var handoff: CodexTaskHandoff
+    @FocusState private var focused: Bool
+    @State private var discard = false
+
+    var body: some View {
+        if let item = handoff.draft {
+            if handoff.minimized {
+                Button { handoff.minimized = false } label: {
+                    Label("草稿 · " + item.title, systemImage: "square.and.pencil")
+                        .lineLimit(1).frame(maxWidth: 220).padding(10)
+                        .background(.regularMaterial, in: Capsule())
+                }.buttonStyle(.plain).shadow(color: .black.opacity(0.12), radius: 8, y: 4)
+            } else {
+                composer(item).id(item.id)
+            }
+        }
+    }
+
+    private func composer(_ item: CodexTaskHandoff.Draft) -> some View {
+        let codex = item.action.target == .codex
+        let send = codex && item.destination?.threadID != nil
+        let action = send ? "发送" : codex ? "在 Codex 中继续" : "复制并打开"
+        let shape = RoundedRectangle(cornerRadius: 18, style: .continuous)
+        return VStack(alignment: .leading, spacing: 10) {
+            HStack(spacing: 8) {
+                AIEyeGlyph(size: 18)
+                Text(item.action.target.name).fontWeight(.semibold)
+                Text(item.title).lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
+                    .help(item.title)
+                Spacer(minLength: 4)
+                Menu {
+                    ForEach(handoff.otherDrafts) { other in
+                        Button(other.title) { handoff.restoreDraft(other) }
+                    }
+                    Button("丢弃草稿", role: .destructive) { discard = true }
+                } label: { Image(systemName: "ellipsis") }
+                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                .confirmationDialog("丢弃这份草稿？原记录不受影响。", isPresented: $discard) {
+                    Button("丢弃草稿", role: .destructive) { handoff.discardDraft() }
+                    Button("取消", role: .cancel) {}
+                }
+                Button { handoff.minimized = true } label: {
+                    Image(systemName: "chevron.down").frame(width: 20, height: 20)
+                }.buttonStyle(.plain).help("收起草稿")
+            }
+            Divider()
+            TextEditor(text: Binding(get: { handoff.draft?.text ?? "" }, set: { value in
+                guard handoff.draft?.id == item.id else { return }
+                handoff.draft?.text = value
+            }))
+            .scrollContentBackground(.hidden).font(.system(size: 14))
+            .frame(height: 136).focused($focused)
+            .accessibilityLabel("编辑引用内容和要求")
+            .onAppear { focused = true }
+            if !item.files.isEmpty {
+                ScrollView(.horizontal, showsIndicators: false) {
+                    HStack {
+                        ForEach(item.files, id: \.self) { path in
+                            HStack(spacing: 5) {
+                                Image(systemName: "paperclip")
+                                Text(URL(fileURLWithPath: path).lastPathComponent)
+                                    .lineLimit(1).truncationMode(.middle).frame(maxWidth: 156)
+                                Button { handoff.draft?.files.removeAll { $0 == path } } label: {
+                                    Image(systemName: "xmark.circle.fill")
+                                }.buttonStyle(.plain).help("从草稿移除")
+                            }.font(.caption).padding(.horizontal, 9).padding(.vertical, 6)
+                                .background(.quaternary, in: Capsule()).help("本机路径 · " + path)
+                        }
+                    }
+                }
+            }
+            HStack {
+                if handoff.inserting {
+                    ProgressView().controlSize(.small)
+                    Text("正在定位输入框…")
+                } else {
+                    Text(codex ? "已引用 \(item.ids.count) 条 · 可直接拖到这里" : "到目标输入框按 ⌘V，确认后发送")
+                }
+                Spacer()
+                Button(action) { handoff.finishDraft() }
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(item.prompt.isEmpty)
+                    .accessibilityIdentifier("agentDraftConfirm")
+            }.font(.callout).foregroundStyle(.secondary)
+        }
+        .padding(14).frame(width: 384)
+        .background(.regularMaterial, in: shape)
+        .overlay(shape.stroke(.primary.opacity(0.1), lineWidth: 0.6))
+        .shadow(color: .black.opacity(0.14), radius: 17, y: 6)
+        .disabled(handoff.inserting)
     }
 }
