@@ -69,8 +69,7 @@ enum SnipImage {
         return data
     }
 
-    static func recognize(_ image: CGImage) throws -> String {
-        let request = VNRecognizeTextRequest()
+    static func recognize(_ image: CGImage, using request: VNRecognizeTextRequest) throws -> String {
         request.recognitionLanguages = ["zh-Hans", "en-US"]
         request.recognitionLevel = .accurate
         try VNImageRequestHandler(cgImage: image).perform([request])

@@ -172,7 +172,7 @@ struct SuishouMacApp: App {
         .commands {
             InboxFileCommands(quickCapture: quickCapture, store: store)
             CommandGroup(after: .newItem) {
-                Button("截图与录屏…") { SnipController.shared.begin() }
+                SnipFileCommands()
             }
 
         }

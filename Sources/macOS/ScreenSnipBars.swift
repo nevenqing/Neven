@@ -43,7 +43,14 @@ private struct SnipButton: View {
 
 extension View {
     func snipPlate(radius: CGFloat = 13) -> some View {
-        self.background(.regularMaterial, in: RoundedRectangle(cornerRadius: radius, style: .continuous))
+        self.background {
+            RoundedRectangle(cornerRadius: radius, style: .continuous)
+                .fill(.regularMaterial)
+                .overlay {
+                    RoundedRectangle(cornerRadius: radius, style: .continuous)
+                        .fill(Color(nsColor: .windowBackgroundColor).opacity(0.82))
+                }
+        }
             .overlay { RoundedRectangle(cornerRadius: radius).strokeBorder(Color.primary.opacity(0.1)).allowsHitTesting(false) }
             .shadow(color: Color.black.opacity(0.16), radius: 6, y: 2)
             .padding(9)
@@ -54,6 +61,7 @@ extension View {
 struct SnipModesBar: View {
     @ObservedObject var session: SnipSession
     @Namespace private var animation
+    @State private var hover: SnipMode?
     var body: some View {
         HStack(spacing: 2) {
             ForEach(SnipMode.allCases, id: \.self) { mode in
@@ -63,16 +71,20 @@ struct SnipModesBar: View {
                     Label(mode.rawValue, systemImage: mode.symbol)
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 13).frame(height: 30)
-                        .foregroundStyle(session.mode == mode ? Color.primary : Color.secondary)
+                        .foregroundStyle(session.mode == mode ? Color.white : Color.primary.opacity(0.90))
                         .background {
                             if session.mode == mode {
-                                RoundedRectangle(cornerRadius: 8).fill(.background).shadow(color: .black.opacity(0.13), radius: 1)
+                                RoundedRectangle(cornerRadius: 8).fill(Color.blue).shadow(color: .black.opacity(0.12), radius: 1)
                                     .matchedGeometryEffect(id: "mode", in: animation)
+                            } else if hover == mode {
+                                RoundedRectangle(cornerRadius: 8).fill(.primary.opacity(0.08))
                             }
                         }
                         .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
+                .onHover { inside in hover = inside ? mode : (hover == mode ? nil : hover) }
+                .help(mode.rawValue + "  " + (mode == .still ? "1" : mode == .scroll ? "2" : "3"))
                 .accessibilityAddTraits(session.mode == mode ? .isSelected : [])
             }
         }
@@ -123,11 +135,7 @@ struct SnipToolsBar: View {
                         }
                     }
                     Divider().frame(height: 18)
-                    if session.busy {
-                        ProgressView().controlSize(.small).frame(width: 31, height: 31)
-                    } else {
-                        SnipButton(title: "提取文字", icon: "text.viewfinder", action: session.ocr)
-                    }
+                    SnipButton(title: "提取文字", icon: "text.viewfinder", action: session.ocr)
                     SnipButton(title: "贴到屏幕", icon: "pin", action: session.pin)
                     Divider().frame(height: 18)
                     SnipButton(title: "撤销 ⌘Z", icon: "arrow.uturn.backward") { session.canvas?.undo() }
@@ -136,6 +144,20 @@ struct SnipToolsBar: View {
                     SnipButton(title: "完成并复制 ↩", icon: "checkmark", tint: .blue, action: session.copy)
                 }
                 .padding(5)
+                .opacity(session.recognizing ? 0 : 1)
+                .allowsHitTesting(!session.recognizing)
+                .accessibilityHidden(session.recognizing)
+                .overlay {
+                    if session.recognizing {
+                        HStack(spacing: 10) {
+                            ProgressView().controlSize(.small)
+                            Text("正在提取文字…").font(.system(size: 13))
+                            Spacer()
+                            Button("取消识别", action: session.cancelRecognition)
+                                .controlSize(.small)
+                        }.padding(.horizontal, 12)
+                    }
+                }
             case .scroll:
                 HStack(spacing: 12) {
                     Button("手动滚动") { session.startScroll(automatic: false) }
@@ -151,7 +173,7 @@ struct SnipToolsBar: View {
                             .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
                     }.buttonStyle(.plain)
                     HStack {
-                        Text("格式").foregroundStyle(.secondary)
+                        Text("格式").foregroundStyle(.primary.opacity(0.76))
                         Spacer()
                         SnipFormat(gif: $session.options.gif).frame(width: 154)
                     }
@@ -184,7 +206,7 @@ struct SnipToolsBar: View {
                 Text(title).font(.system(size: 11))
             }
             .frame(width: 65, height: 42)
-            .foregroundStyle(value.wrappedValue ? Color.blue : .secondary)
+            .foregroundStyle(value.wrappedValue ? Color.blue : .primary.opacity(0.76))
             .contentShape(Rectangle())
         }.buttonStyle(.plain).accessibilityValue(value.wrappedValue ? "已打开" : "已关闭")
     }
@@ -204,22 +226,29 @@ struct SnipRunningBar: View {
                     Text(session.scrollHeight == 0 ? "准备中…" : "已截取 \(session.scrollHeight) px")
                         .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
                 }.frame(width: 155, alignment: .leading)
-                SnipButton(title: "完成拼接并编辑", icon: "checkmark", tint: .blue, action: session.finishScroll)
-                    .disabled(session.scrollHeight == 0)
+                Button("完成", action: session.finishScroll)
+                    .buttonStyle(.borderedProminent).controlSize(.small)
+                    .help("完成拼接并编辑 ↩")
+                    .disabled(session.scrollHeight == 0 || session.stopping)
             } else {
+                Text(session.options.gif ? "GIF" : "MP4")
+                    .font(.system(size: 10, weight: .bold))
+                    .padding(.horizontal, 5).padding(.vertical, 3)
+                    .background(.primary.opacity(0.07), in: RoundedRectangle(cornerRadius: 5))
                 Circle().fill(session.paused ? Color.orange : Color.red).frame(width: 8, height: 8)
                 TimelineView(.periodic(from: .now, by: 0.5)) { context in
                     let time = max(0, Int((session.pausedAt ?? context.date).timeIntervalSince(session.started) - session.pauseDuration))
-                    Text(session.busy ? "准备中" : String(format: "%02d:%02d", time/60, time%60))
+                    Text(session.busy ? (session.stopping ? "处理中" : "准备中") : String(format: "%02d:%02d", time/60, time%60))
                         .font(.system(size: 14, weight: .medium).monospacedDigit()).frame(minWidth: 54)
                 }
                 SnipButton(title: session.paused ? "继续" : "暂停", icon: session.paused ? "play.fill" : "pause.fill",
                            action: session.pause).disabled(session.busy)
-                SnipButton(title: "停止录制", icon: "stop.fill", tint: .red) { session.stopRecording(discard: false) }
+                SnipButton(title: "停止录制 ↩", icon: "stop.fill", tint: .red) { session.stopRecording(discard: false) }
                     .disabled(session.busy)
             }
             Divider().frame(height: 18)
             SnipButton(title: "放弃本次采集", icon: "xmark", action: session.cancel)
+                .disabled(session.stopping || (session.mode == .record && session.busy))
         }
         .padding(.horizontal, 8).padding(.vertical, 6).snipPlate()
     }
@@ -239,4 +268,27 @@ private struct SnipGrip: NSViewRepresentable {
         return view
     }
     func updateNSView(_ nsView: Handle, context: Context) {}
+}
+
+// These commands stay reachable after a click in another app or on another display.
+struct SnipFileCommands: View {
+    @ObservedObject private var controller = SnipController.shared
+    var body: some View {
+        Button("截图与录屏…") { controller.begin() }
+        if let session = controller.session { SnipLiveCommands(session: session) }
+    }
+}
+
+private struct SnipLiveCommands: View {
+    @ObservedObject var session: SnipSession
+    var body: some View {
+        if session.hud != nil {
+            if session.mode == .record {
+                Button(session.paused ? "继续录制" : "暂停录制", action: session.pause).disabled(session.busy)
+            }
+            Button(session.mode == .record ? "停止录制" : "完成滚动截图", action: session.finishLive)
+                .disabled(session.stopping || (session.mode == .record ? session.busy : session.scrollHeight == 0))
+            Button("取消采集", action: session.cancel).disabled(session.stopping)
+        }
+    }
 }

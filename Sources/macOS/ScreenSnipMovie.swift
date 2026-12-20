@@ -40,6 +40,8 @@ final class SnipRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
     private var stream: SCStream?
     private var clock = SnipTimebase()
     private var latest = CMTime.invalid
+    private var heldFrame: CMSampleBuffer?
+    private var sessionStarted = false
     private var ending = false
     private var failed = false
     private let interrupted: @MainActor (String) -> Void
@@ -118,7 +120,8 @@ final class SnipRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             guard sample.imageBuffer != nil,
                   let tags = CMSampleBufferGetSampleAttachmentsArray(sample, createIfNecessary: false) as? [[SCStreamFrameInfo: Any]],
                   let value = tags.first?[.status] as? Int, value == SCFrameStatus.complete.rawValue else { return }
-            if !latest.isValid {
+            if !sessionStarted {
+                sessionStarted = true
                 clock.start(pts)
                 writer.startSession(atSourceTime: .zero)
             }
@@ -140,7 +143,10 @@ final class SnipRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             }
             let retimed = try CMSampleBuffer(copying: sample, withNewTiming: timing)
             guard input.append(retimed) else { report(writer.error?.localizedDescription ?? "录制已中断。"); return }
-            if type == .screen { latest = adjusted }
+            if type == .screen {
+                latest = adjusted
+                heldFrame = retimed
+            }
         } catch { report(error.localizedDescription) }
     }
 
@@ -157,7 +163,18 @@ final class SnipRecorder: NSObject, SCStreamOutput, SCStreamDelegate {
             writer.cancelWriting()
             throw error ?? SnipError("没有录到有效画面，请稍候再停止。")
         }
-        writer.endSession(atSourceTime: max(latest + CMTime(value: 1, timescale: 30), end))
+        // ScreenCaptureKit omits idle frames. Give the last still its real
+        // duration so a stationary recording remains seekable right to the end.
+        let frameDuration = CMTime(value: 1, timescale: 30)
+        if let heldFrame, video.isReadyForMoreMediaData, end - latest > frameDuration + frameDuration {
+            let timing = CMSampleTimingInfo(duration: frameDuration, presentationTimeStamp: end - frameDuration,
+                                           decodeTimeStamp: .invalid)
+            if let tail = try? CMSampleBuffer(copying: heldFrame, withNewTiming: [timing]) {
+                _ = video.append(tail)
+            }
+        }
+        heldFrame = nil
+        writer.endSession(atSourceTime: max(latest + frameDuration, end))
         video.markAsFinished()
         audio.values.forEach { $0.markAsFinished() }
         await writer.finishWriting()
@@ -194,7 +211,8 @@ enum SnipExport {
         }
     }
 
-    static func gif(_ source: URL, range: CMTimeRange, to target: URL) throws {
+    static func gif(_ source: URL, range: CMTimeRange, to target: URL,
+                    progress: (Double) -> Void = { _ in }) throws {
         let seconds = range.duration.seconds
         guard seconds.isFinite, seconds > 0 else { throw SnipError("请重新选择时间范围。") }
         let rate = min(15.0, max(1, 900 / seconds))
@@ -210,6 +228,7 @@ enum SnipExport {
         else { throw SnipError("无法创建 GIF。") }
         CGImageDestinationSetProperties(dest, [kCGImagePropertyGIFDictionary: [kCGImagePropertyGIFLoopCount: 0]] as CFDictionary)
         for i in 0..<count {
+            if i.isMultiple(of: max(1, count / 60)) { progress(Double(i) / Double(count)) }
             try Task.checkCancellation()
             try autoreleasepool {
                 let t = range.start + CMTime(seconds: Double(i) / rate, preferredTimescale: 600)
@@ -220,5 +239,6 @@ enum SnipExport {
             }
         }
         guard CGImageDestinationFinalize(dest) else { throw SnipError("GIF 编码失败。") }
+        progress(1)
     }
 }

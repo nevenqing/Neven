@@ -2,6 +2,7 @@ import AppKit
 import AVFoundation
 import ScreenCaptureKit
 import SwiftUI
+import Vision
 
 @MainActor
 final class SnipController: ObservableObject {
@@ -9,7 +10,7 @@ final class SnipController: ObservableObject {
     @Published private(set) var available = false
     @Published private(set) var binding = NativeShortcut.snipDefault
     private var shortcut: GlobalShortcut?
-    private var session: SnipSession?
+    @Published private(set) var session: SnipSession?
     var menuTitle: String { available ? "截图与录屏  \(binding.label)" : "截图与录屏…" }
 
     func start() {
@@ -39,6 +40,21 @@ final class SnipController: ObservableObject {
 
 @MainActor
 final class SnipPanel: NSPanel {
+    weak var controls: SnipSession?
+    override func sendEvent(_ event: NSEvent) {
+        if event.type == .keyDown, let controls,
+           event.modifierFlags.intersection([.command, .option, .control]).isEmpty {
+            if event.isARepeat { return }
+            switch event.keyCode {
+            case 36, 76: controls.finishLive(); return
+            case 49 where controls.mode == .record: controls.pause(); return
+            case 53: controls.cancel(); return
+            default: break
+            }
+        }
+        super.sendEvent(event)
+    }
+
     override var canBecomeKey: Bool { !ignoresMouseEvents }
     override var canBecomeMain: Bool { false }
     init(frame: CGRect, interactive: Bool = true) {
@@ -71,6 +87,8 @@ final class SnipSession: ObservableObject {
     @Published var tool: SnipTool?
     @Published var options = SnipMovieOptions()
     @Published var busy = false
+    @Published private(set) var recognizing = false
+    private var recognition: VNRecognizeTextRequest?
     @Published var progress = ""
     @Published var preview: CGImage?
     @Published var scrollHeight = 0
@@ -83,15 +101,16 @@ final class SnipSession: ObservableObject {
     private var surfaces = [Surface]()
     private var toolbar: NSView?
     private var runner: Task<Void, Never>?
-    private var hud: SnipPanel?
+    @Published private(set) var hud: SnipPanel?
     private var outline: SnipPanel?
     private var previewPanel: NSPanel?
     private var stitch: SnipStitch?
+    private var scrollingSource: SnipSource?
     private var recorder: SnipRecorder?
     private var folder: URL?
     private var monitor: Any?
     private var finished = false
-    private var stopping = false
+    @Published private(set) var stopping = false
     private var longWindow: SnipPanel?
     private let onEnd: () -> Void
 
@@ -101,7 +120,7 @@ final class SnipSession: ObservableObject {
         guard CGPreflightScreenCaptureAccess() || CGRequestScreenCaptureAccess() else {
             let alert = NSAlert()
             alert.messageText = "请允许 NowDot 截取屏幕"
-            alert.informativeText = "在「隐私与安全性 → 屏幕与系统录音」中打开 NowDot。若系统提示，请退出并重新打开应用。"
+            alert.informativeText = "在「隐私与安全性 → 录屏与系统录音」中打开「NowDot」或「Neven」。如果已经打开，请退出并重新打开 NowDot，再试一次。"
             alert.addButton(withTitle: "打开系统设置")
             alert.addButton(withTitle: "取消")
             if alert.runModal() == .alertFirstButtonReturn,
@@ -177,7 +196,7 @@ final class SnipSession: ObservableObject {
 
     func bringForward() {
         if let previewPanel { previewPanel.makeKeyAndOrderFront(nil) }
-        else if let hud { hud.orderFrontRegardless() }
+        else if let hud { hud.makeKeyAndOrderFront(nil) }
         else if !busy { refocus() }
     }
 
@@ -222,6 +241,12 @@ final class SnipSession: ObservableObject {
         }
     }
 
+    func finishLive() {
+        guard !stopping, hud != nil else { return }
+        if mode == .scroll { finishScroll() }
+        else if !busy { stopRecording(discard: false) }
+    }
+
     func confirm() {
         switch mode {
         case .still: copy()
@@ -231,12 +256,16 @@ final class SnipSession: ObservableObject {
     }
 
     func copy() {
-        guard let canvas, mode == .still, canvas.selection != nil else { return }
+        guard !busy, let canvas, mode == .still, canvas.selection != nil else { return }
         do {
-            let data = try SnipImage.png(canvas.output())
+            let image = try canvas.output()
+            hidePickers()
+            // Put the image on the pasteboard immediately. Let AppKit supply the
+            // requested representation only when a paste target asks for it.
             let board = NSPasteboard.general
             board.clearContents()
-            guard board.setData(data, forType: .png) else { throw SnipError("无法复制到剪贴板。") }
+            guard board.writeObjects([NSImage(cgImage: image, size: NSSize(width: image.width, height: image.height))])
+            else { throw SnipError("无法复制到剪贴板。") }
             close()
         } catch { showError(error.localizedDescription) }
     }
@@ -252,17 +281,24 @@ final class SnipSession: ObservableObject {
     }
 
     func save() {
-        guard let canvas, mode == .still, canvas.selection != nil else { return }
+        guard !busy, let canvas, mode == .still, canvas.selection != nil else { return }
         do {
-            let data = try SnipImage.png(canvas.output())
+            let image = try canvas.output()
             hidePickers()
             let save = NSSavePanel()
             save.allowedContentTypes = [.png]
             save.nameFieldStringValue = Self.filename("截图") + ".png"
             NSApp.activate(ignoringOtherApps: true)
             guard save.runModal() == .OK, let url = save.url else { restorePickers(); return }
-            try data.write(to: url, options: .atomic)
-            close()
+            busy = true
+            runner = Task {
+                do {
+                    try await Task.detached(priority: .userInitiated) {
+                        try SnipImage.png(image).write(to: url, options: .atomic)
+                    }.value
+                    close()
+                } catch { busy = false; showError(error.localizedDescription) }
+            }
         } catch { showError(error.localizedDescription) }
     }
 
@@ -283,15 +319,31 @@ final class SnipSession: ObservableObject {
         } catch { showError(error.localizedDescription) }
     }
 
+    func cancelRecognition() {
+        guard recognizing else { return }
+        runner?.cancel()
+        recognition?.cancel()
+        recognition = nil
+        recognizing = false
+        busy = false
+    }
+
     func ocr() {
         guard let canvas, !busy else { return }
         do {
             let image = try canvas.output()
             busy = true
+            recognizing = true
+            let request = VNRecognizeTextRequest()
+            recognition = request
             runner = Task { [weak self] in
                 do {
-                    let text = try await Task.detached(priority: .userInitiated) { try SnipImage.recognize(image) }.value
-                    guard let self, !finished else { return }
+                    let text = try await Task.detached(priority: .userInitiated) {
+                        try SnipImage.recognize(image, using: request)
+                    }.value
+                    guard let self, !Task.isCancelled, !finished else { return }
+                    recognition = nil
+                    recognizing = false
                     busy = false
                     hidePickers()
                     previewPanel = SnipTextPanel.show(text, back: { [weak self] in
@@ -299,7 +351,9 @@ final class SnipSession: ObservableObject {
                         self?.restorePickers()
                     }, done: { [weak self] in self?.close() })
                 } catch {
-                    guard let self, !finished else { return }
+                    guard let self, !Task.isCancelled, !finished else { return }
+                    recognition = nil
+                    recognizing = false
                     busy = false
                     showError(error.localizedDescription)
                 }
@@ -323,8 +377,11 @@ final class SnipSession: ObservableObject {
     }
 
     func cancel() {
+        guard !stopping else { return }
         if recorder != nil {
-            guard !stopping else { return }
+            guard !busy else { return }
+            let resume = !paused
+            if resume { pause() }
             let alert = NSAlert()
             alert.messageText = "放弃这次录屏？"
             alert.informativeText = "放弃后不会保留录制内容。"
@@ -332,6 +389,7 @@ final class SnipSession: ObservableObject {
             alert.addButton(withTitle: "放弃录制")
             alert.window.level = .screenSaver
             if alert.runModal() == .alertSecondButtonReturn { stopRecording(discard: true) }
+            else if resume { pause() }
         } else { close() }
     }
 
@@ -346,6 +404,7 @@ final class SnipSession: ObservableObject {
     private func close() {
         guard !finished else { return }
         finished = true
+        cancelRecognition()
         runner?.cancel()
         runner = nil
         if let monitor { NotificationCenter.default.removeObserver(monitor) }
@@ -366,6 +425,16 @@ final class SnipSession: ObservableObject {
         onEnd()
     }
 
+    static func controlFrame(size: CGSize, selection: CGRect, in screen: CGRect) -> CGRect {
+        let candidates = [
+            CGPoint(x: selection.maxX - size.width, y: selection.minY - size.height),
+            CGPoint(x: selection.maxX - size.width, y: selection.maxY),
+            CGPoint(x: selection.maxX, y: selection.maxY - size.height),
+            CGPoint(x: selection.minX - size.width, y: selection.maxY - size.height)
+        ].map { CGRect(origin: $0, size: size).snipClamped(to: screen) }
+        return candidates.first(where: { $0.intersection(selection).isEmpty }) ?? candidates[0]
+    }
+
     private func liveSource(_ surface: Surface, rect: CGRect) async throws -> SnipSource {
         let area = surface.screen.frame
         let selection = CGRect(x: area.minX + rect.minX, y: area.maxY - rect.maxY,
@@ -379,17 +448,17 @@ final class SnipSession: ObservableObject {
         border.orderFrontRegardless()
         outline = border
 
-        let size = mode == .record ? CGSize(width: 246, height: 68) : CGSize(width: 362, height: 110)
-        let y = selection.minY-size.height >= surface.screen.visibleFrame.minY
-            ? selection.minY-size.height : selection.maxY
-        let frame = CGRect(x: selection.maxX-size.width, y: y, width: size.width, height: size.height)
-            .snipClamped(to: surface.screen.visibleFrame)
+        let size = mode == .record ? CGSize(width: 288, height: 68) : CGSize(width: 374, height: 110)
+        let frame = Self.controlFrame(size: size, selection: selection, in: surface.screen.visibleFrame)
         let bar = SnipPanel(frame: frame)
         bar.isMovableByWindowBackground = true
         bar.contentView = NSHostingView(rootView: SnipRunningBar(session: self).frame(width: size.width, height: size.height))
-        bar.orderFrontRegardless()
+        bar.title = mode == .scroll ? "滚动截图控制条" : "录屏控制条"
+        bar.controls = self
         hud = bar
-        try await Task.sleep(for: .milliseconds(80))
+        bar.makeKeyAndOrderFront(nil)
+        // The filter below excludes the HUD and border. No fixed-delay screen reads.
+        await Task.yield()
         let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: false)
         try Task.checkCancellation()
         let ids = [bar, border].map { CGWindowID($0.windowNumber) }
@@ -428,12 +497,15 @@ final class SnipSession: ObservableObject {
                 let first = try await source.image()
                 try Task.checkCancellation()
                 let collector = try SnipStitch(first: first)
+                scrollingSource = source
                 stitch = collector
                 preview = try collector.render(maxWidth: 100)
                 scrollHeight = collector.height
                 progress = automatic ? "正在向下滚动" : "在选区里向下滚动"
                 var misses = 0, still = 0, auto = automatic
                 let location = CGPoint(x: surface.display.frame.origin.x + rect.midX, y: surface.display.frame.origin.y + rect.midY)
+                let clock = ContinuousClock()
+                var nextSample = clock.now
                 while !Task.isCancelled {
                     if auto {
                         let delta = Int32(min(155, rect.height * 0.23))
@@ -442,7 +514,14 @@ final class SnipSession: ObservableObject {
                         event?.location = location
                         event?.post(tap: .cghidEventTap)
                     }
-                    try await Task.sleep(for: .milliseconds(auto ? 360 : 135))
+                    if auto {
+                        try await Task.sleep(for: .milliseconds(280))
+                    } else {
+                        // Make capture and matching part of the frame budget. Back off
+                        // only while the underlying scroll view is idle.
+                        try await clock.sleep(until: nextSample)
+                        nextSample = clock.now.advanced(by: .milliseconds(still > 9 ? 180 : 90))
+                    }
                     let image = try await source.image()
                     try Task.checkCancellation()
                     let result = try await Task.detached(priority: .userInitiated) { try collector.append(image) }.value
@@ -453,19 +532,19 @@ final class SnipSession: ObservableObject {
                         still = 0
                         preview = try collector.render(maxWidth: 100)
                         scrollHeight = collector.height
-                        progress = auto ? "正在向下滚动" : "继续滚动或点 ✓ 完成"
+                        progress = auto ? "正在向下滚动" : "继续滚动或点完成"
                     case .stationary:
                         still += 1
                         if auto && still >= 4 {
                             auto = false
-                            progress = "滚动已停止，点 ✓ 完成"
+                            progress = "已停止滚动"
                         }
                     case .noMatch:
                         misses += 1
                         auto = false
                         if misses >= 2 { progress = "未接上，向上回滚一点或完成" }
                     case .limit:
-                        progress = "已达长图上限，点 ✓ 完成"
+                        progress = "已达长图上限"
                         return
                     }
                 }
@@ -482,13 +561,21 @@ final class SnipSession: ObservableObject {
         stopping = true
         let previous = runner
         previous?.cancel()
-        clearHUD()
+        progress = "正在生成长图…"
         runner = Task { [self] in
             // Wait for any in-flight match before reading the assembled strips.
             await previous?.value
             guard !finished else { return }
             do {
-                let image = try stitch.render()
+                // A click immediately after scrolling can otherwise lose the last segment.
+                let tail = try? await scrollingSource?.image()
+                scrollingSource = nil
+                let image = try await Task.detached(priority: .userInitiated) {
+                    if let tail { _ = try? stitch.append(tail) }
+                    return try stitch.render()
+                }.value
+                guard !finished else { return }
+                clearHUD()
                 self.stitch = nil
                 self.preview = nil
                 busy = false
@@ -582,9 +669,9 @@ final class SnipSession: ObservableObject {
         runner = Task { [self] in
             await previous?.value
             guard recorder != nil else { stopping = false; return }
-            clearHUD()
             do {
                 try await writer.finish(discard: discard)
+                clearHUD()
                 recorder = nil
                 if discard { close(); return }
                 let movie = AVURLAsset(url: writer.url)

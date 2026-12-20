@@ -108,7 +108,9 @@ struct ScreenSnipFlow {
         try expect(writer.status == .completed, "未完成测试片段")
         let gif = folder.appendingPathComponent("test.gif"), mp4 = folder.appendingPathComponent("crop.mp4")
         let range = CMTimeRange(start: CMTime(value: 1, timescale: 2), duration: CMTime(value: 1, timescale: 1))
-        try SnipExport.gif(file, range: range, to: gif)
+        var steps = [Double]()
+        try SnipExport.gif(file, range: range, to: gif) { steps.append($0) }
+        try expect(steps.first == 0 && steps.last == 1 && steps == steps.sorted(), "GIF 导出进度应单调递增")
         let source = CGImageSourceCreateWithURL(gif as CFURL, nil)!
         let props = CGImageSourceCopyProperties(source, nil) as? [String: Any]
         let settings = props?[kCGImagePropertyGIFDictionary as String] as? [String: Any]
@@ -121,6 +123,14 @@ struct ScreenSnipFlow {
 
     @MainActor static func testCanvas(in folder: URL) throws {
         _ = NSApplication.shared
+        let screen = CGRect(x: -1440, y: -90, width: 1440, height: 880)
+        let size = CGSize(width: 374, height: 110)
+        for frame in [CGRect(x: -1300, y: 200, width: 590, height: 300),
+                      CGRect(x: -1100, y: -80, width: 250, height: 840),
+                      CGRect(x: -380, y: -80, width: 350, height: 840)] {
+            let hud = SnipSession.controlFrame(size: size, selection: frame, in: screen)
+            try expect(screen.contains(hud) && hud.intersection(frame).isEmpty, "多屏控制条遮挡选区")
+        }
         let session = SnipSession {}
         let image = try page(width: 400, height: 600)
         let canvas = SnipCanvas(photo: image, size: CGSize(width: 200, height: 300), windows: [])
@@ -155,6 +165,14 @@ struct ScreenSnipFlow {
             try expect(try SnipImage.png(canvas.output()) != original, "标注未导出 " + item.rawValue)
             canvas.undo()
             try expect(try SnipImage.png(canvas.output()) == original, "撤销失败")
+        }
+        for (key, mode) in [(UInt16(20),SnipMode.record), (UInt16(19),.scroll), (UInt16(18),.still)] {
+            let keyEvent = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                                            timestamp: 0, windowNumber: window.windowNumber, context: nil,
+                                            characters: "", charactersIgnoringModifiers: "", isARepeat: false,
+                                            keyCode: key)!
+            canvas.keyDown(with: keyEvent)
+            try expect(session.mode == mode && canvas.selection?.width == 80, "快捷切换模式丢失选区")
         }
         window.contentView = nil
         session.cancel()

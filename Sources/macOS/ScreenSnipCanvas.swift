@@ -232,9 +232,16 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
     override func mouseMoved(with event: NSEvent) {
         let p = local(event)
         if selection == nil {
-            hover = windows.first { $0.contains(p) } ?? bounds
+            let next = windows.first { $0.contains(p) } ?? bounds
+            if next != hover {
+                hover = next
+                needsDisplay = true
+            } else {
+                // Repaint the moving loupe, not a full Retina screen for each mouse move.
+                if let previous = cursorPoint { setNeedsDisplay(loupeRect(previous).insetBy(dx: -2, dy: -2)) }
+                setNeedsDisplay(loupeRect(p).insetBy(dx: -2, dy: -2))
+            }
             cursorPoint = p
-            needsDisplay = true
         }
         if let i = handle(at: p) {
             (i == 1 || i == 5 ? NSCursor.resizeUpDown : i == 3 || i == 7 ? .resizeLeftRight : .crosshair).set()
@@ -250,7 +257,7 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
     }
 
     override func mouseDown(with event: NSEvent) {
-        guard let session else { return }
+        guard let session, !session.busy else { return }
         commitText()
         window?.makeFirstResponder(self)
         let p = local(event)
@@ -329,7 +336,15 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         session?.positionTools()
     }
 
+    override func scrollWheel(with event: NSEvent) {
+        if !isLong, let session, session.mode == .scroll, !session.busy, selection?.contains(local(event)) == true,
+           abs(event.scrollingDeltaY) > 0 {
+            session.startScroll(automatic: false)
+        } else { super.scrollWheel(with: event) }
+    }
+
     override func rightMouseDown(with event: NSEvent) {
+        if session?.recognizing == true { session?.cancelRecognition(); return }
         commitText()
         if session?.tool != nil { session?.tool = nil }
         else if selection != nil && !isLong { reset(); session?.positionTools() }
@@ -338,6 +353,10 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
 
     override func keyDown(with event: NSEvent) {
         guard let session else { return }
+        if session.recognizing {
+            if event.keyCode == 53 { session.cancelRecognition() }
+            return
+        }
         let command = event.modifierFlags.contains(.command)
         let key = event.charactersIgnoringModifiers?.lowercased()
         if command {
@@ -351,8 +370,13 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
             return
         }
         switch event.keyCode {
-        case 53: session.cancel()
+        case 53:
+            if editing != nil { editing?.stringValue = ""; commitText() }
+            else if session.tool != nil { session.tool = nil; selected = nil; needsDisplay = true }
+            else { session.cancel() }
         case 36, 76: session.confirm()
+        case 18, 19, 20:
+            if !isLong { session.change(event.keyCode == 18 ? .still : event.keyCode == 19 ? .scroll : .record) }
         case 51, 117:
             if let selected { snapshot(); marks.remove(at: selected); self.selected = nil; needsDisplay = true }
             else { undo() }
@@ -403,6 +427,11 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         return image
     }
 
+    private func loupeRect(_ p: CGPoint) -> CGRect {
+        CGRect(x: p.x + (p.x+133 < bounds.width ? 18 : -126),
+               y: p.y + (p.y+112 < bounds.height ? 18 : -103), width: 108, height: 84)
+    }
+
     override func draw(_ dirtyRect: NSRect) {
         photo.snipDraw(bounds)
         let rect = selection ?? hover
@@ -442,8 +471,7 @@ final class SnipCanvas: NSView, NSTextFieldDelegate {
         label.draw(at: CGPoint(x: tag.minX+7, y: tag.minY+3), withAttributes: attributes)
         if let p = cursorPoint, selection == nil || (point != nil && oldRect == nil) {
             let focus = CGRect(x: p.x-9, y: p.y-7, width: 18, height: 14).snipClamped(to: bounds)
-            let loupe = CGRect(x: p.x + (p.x+133 < bounds.width ? 18 : -126),
-                               y: p.y + (p.y+112 < bounds.height ? 18 : -103), width: 108, height: 84)
+            let loupe = loupeRect(p)
             photo.cropping(to: focus.snipPixels(in: bounds.size, image: photo))?.snipDraw(loupe, interpolation: .none)
             NSColor.white.setStroke()
             NSBezierPath(rect: loupe).stroke()

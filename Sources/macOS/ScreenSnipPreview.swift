@@ -184,6 +184,7 @@ struct SnipReview: View {
     @State var start: Double = 0
     @State var end: Double
     @State private var working = false
+    @State private var fraction = 0.0
     @State private var error = ""
     @State private var loop: Any?
 
@@ -235,7 +236,10 @@ struct SnipReview: View {
                 SnipFormat(gif: $gif).frame(width: 124)
                 Text(String(format: "%.1f 秒", end-start)).font(.caption).foregroundStyle(.secondary)
                 Spacer()
-                if working { ProgressView().controlSize(.small) }
+                if working {
+                    if gif { ProgressView(value: fraction).frame(width: 72).controlSize(.small) }
+                    else { ProgressView().controlSize(.small) }
+                }
                 Button("保存…") { export(copy: false) }
                 Button("复制") { export(copy: true) }.keyboardShortcut(.defaultAction)
             }
@@ -290,6 +294,7 @@ struct SnipReview: View {
             guard panel.runModal() == .OK, let result = panel.url else { return }
             destination = result
         }
+        fraction = 0
         working = true
         lock(true)
         error = ""
@@ -299,7 +304,11 @@ struct SnipReview: View {
             defer { working = false; lock(false) }
             do {
                 try await Task.detached(priority: .userInitiated) {
-                    if isGIF { try SnipExport.gif(input, range: interval, to: output) }
+                    if isGIF {
+                        try SnipExport.gif(input, range: interval, to: output) { value in
+                            Task { @MainActor in fraction = value }
+                        }
+                    }
                     else { try await SnipExport.movie(input, range: interval, to: output) }
                 }.value
                 if let destination {
