@@ -5,11 +5,37 @@ struct BackTapCapture {
     static func main() throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        checkGestures()
         try checkRoutes()
         checkClipboard(in: root)
         try checkScreenshot(in: root.appendingPathComponent("a"), deleting: .collection)
         try checkScreenshot(in: root.appendingPathComponent("b"), deleting: .task)
         print("Back Tap passed: source selection, deduplication, both destinations, shared attachments and sync")
+    }
+
+    static func checkGestures() {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        for swapped in [false, true, false] {
+            if swapped || defaults.object(forKey: BackTapGesture.swapKey) != nil {
+                defaults.set(swapped, forKey: BackTapGesture.swapKey)
+            }
+            let value = defaults.bool(forKey: BackTapGesture.swapKey)
+            precondition(BackTapGesture.double.destination(swapped: value) == (swapped ? .task : .collection))
+            precondition(BackTapGesture.triple.destination(swapped: value) == (swapped ? .collection : .task))
+        }
+        let trial = BackTapTrial.shared
+        precondition(!trial.observe(.double))
+        trial.begin()
+        precondition(trial.observe(nil) && trial.legacy && trial.received.isEmpty)
+        precondition(trial.observe(.triple) && !trial.legacy && trial.last == .triple)
+        precondition(trial.observe(.triple) && trial.received.count == 1)
+        precondition(trial.observe(.double) && trial.received.count == 2)
+        trial.begin()
+        precondition(trial.received.isEmpty && trial.last == nil)
+        trial.end()
+        precondition(!trial.observe(.double) && !trial.observe(nil))
     }
 
     static func checkRoutes() throws {

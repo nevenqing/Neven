@@ -1,3 +1,4 @@
+import Combine
 import Foundation
 import CryptoKit
 import ImageIO
@@ -146,5 +147,48 @@ struct PhoneCaptureMaterial {
         // A screenshot timestamp or a copied filename isn't a deadline.
         return store.add(text, link: url, capturedAt: date, kindOverride: kind, attachment: attachment,
                          inferDueDate: attachment == nil && url == nil, formattedBody: parts, origin: origin)
+    }
+}
+
+enum BackTapGesture: String, CaseIterable {
+    case double, triple
+
+    static let swapKey = "phone.backTap.swapDestinations"
+    var title: String { self == .double ? "轻点两下" : "轻点三下" }
+
+    func destination(swapped: Bool) -> PhoneCaptureDestination {
+        (self == .double) != swapped ? .collection : .task
+    }
+
+    func label(swapped: Bool) -> String {
+        destination(swapped: swapped) == .collection ? "收藏" : "任务"
+    }
+}
+
+// The foreground trial listens only while its screen is visible. A shortcut run
+// must still reach the matching intent; simply returning from Settings proves nothing.
+@MainActor
+final class BackTapTrial: ObservableObject {
+    static let shared = BackTapTrial()
+    @Published private(set) var received: Set<BackTapGesture> = []
+    @Published private(set) var last: BackTapGesture?
+    @Published private(set) var legacy = false
+    private(set) var active = false
+
+    func begin() {
+        received.removeAll()
+        last = nil
+        legacy = false
+        active = true
+    }
+
+    func end() { active = false }
+
+    func observe(_ gesture: BackTapGesture?) -> Bool {
+        guard active else { return false }
+        last = gesture
+        legacy = gesture == nil
+        if let gesture { received.insert(gesture) }
+        return true
     }
 }

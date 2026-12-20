@@ -99,15 +99,14 @@ private struct WatchRecordingGuide: View {
                 }
             case .fingers:
                 Section {
-                    step(1, "准备「双指录音」", "已有指令可以直接检查。新用户打开下方模板，选择「快捷指令」并确认添加。若没有这个选项，存储到「文件」后点开模板。")
-                    ShortcutTemplateButton()
-                    Link("打开「快捷指令」", destination: URL(string: "shortcuts://")!)
-                    step(2, "先在手表上点一次", "在 iPhone 编辑这条指令，打开「详细信息 → 在 Apple Watch 上显示」。等手表同步后，在手表的「快捷指令」里点它，确认能开始录音，再点停止。")
+                    step(1, "添加双指录音", "在系统页面确认添加。已有可用的「双指录音」可以跳过。")
+                    GestureShortcut.watch.addButton
+                    step(2, "在手表上试一下", "等指令同步到手表，在「快捷指令」中点「NowDot 双指录音」。允许麦克风，看到计时后点停止。")
                 } footer: {
-                    Text("模板仅调用手表的「开始或结束录音」，需要 watchOS 26 或更高版本。首次运行请在手表允许麦克风。")
+                    Text("需要 watchOS 26 或更高版本。手表上找不到时，在 iPhone 的指令详情中打开「在 Apple Watch 上显示」。")
                 }
                 Section {
-                    step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。选择「互点两下 → 快捷指令 → 双指录音」。")
+                    step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」中选择刚添加的「NowDot 双指录音」。")
                     step(4, "检查启用手势", "在「手势」里找到「启用手势」。如有「无」可选，可选它直接使用。若保留默认设置，抬腕后先握拳两次激活。")
                 } header: {
                     Text("在 Apple Watch 上设置")
@@ -125,9 +124,10 @@ private struct WatchRecordingGuide: View {
             Section {
                 DisclosureGroup("操作没反应？") {
                     Text(method == .fingers
-                         ? "先在手表直接点「双指录音」。能录音就检查手势绑定和启用手势，再到手势的「进一步了解」练习。找不到指令时，先检查 iPhone「快捷指令」的 Apple Watch 分组，等待同步。"
+                         ? "先在手表直接点录音指令。能录音就检查手势绑定和启用手势，再到手势的「进一步了解」练习。找不到指令时，先检查 iPhone「快捷指令」的 Apple Watch 分组，等待同步。"
                          : "确认手表戴紧并已解锁，抬腕亮屏后再试。检查麦克风权限。系统互点不可用时，检查低电量模式、睡眠专注模式和辅助触控，或点红色停止键。")
                         .font(.callout).foregroundStyle(.secondary)
+                    if method == .fingers { ShortcutHelp(templates: [.watch]) }
                     Link("查看 Apple 手势说明", destination: URL(string: method == .fingers
                         ? "https://support.apple.com/zh-cn/111111" : "https://support.apple.com/zh-cn/108413")!)
                 }
@@ -312,42 +312,5 @@ private struct RecordingTrial: View {
         return Label(label, systemImage: n <= count ? "checkmark.circle.fill" : "circle")
             .foregroundStyle(n <= count ? .primary : .secondary)
             .accessibilityValue(n <= count ? "已完成" : "未完成")
-    }
-}
-
-// The Apple-signed, shareable template contains only the one watch App Intent.
-// The system owns import confirmation and the user’s existing shortcut.
-private struct ShortcutTemplateButton: UIViewRepresentable {
-    func makeCoordinator() -> Coordinator { Coordinator() }
-    func makeUIView(context: Context) -> UIButton {
-        var style = UIButton.Configuration.tinted()
-        style.title = "添加双指录音"
-        style.image = UIImage(systemName: "plus.circle")
-        style.imagePadding = 7
-        style.cornerStyle = .capsule
-        let button = UIButton(configuration: style)
-        button.accessibilityIdentifier = "watchInstallShortcut"
-        button.addTarget(context.coordinator, action: #selector(Coordinator.show(_:)), for: .touchUpInside)
-        return button
-    }
-    func updateUIView(_ button: UIButton, context: Context) {}
-
-    @MainActor final class Coordinator: NSObject {
-        private var preview: UIDocumentInteractionController?
-        private struct Template: Decodable { let name: String; let signedShortcut: Data }
-        @objc func show(_ sender: UIButton) {
-            guard let path = Bundle.main.url(forResource: "WatchGesture", withExtension: "plist"),
-                  let template = try? PropertyListDecoder().decode(Template.self, from: Data(contentsOf: path)),
-                  template.name == "双指录音" else { return }
-            let file = FileManager.default.temporaryDirectory.appendingPathComponent(template.name + ".shortcut")
-            do {
-                try template.signedShortcut.write(to: file, options: .atomic)
-                let sheet = UIDocumentInteractionController(url: file)
-                preview = sheet
-                if !sheet.presentOpenInMenu(from: sender.bounds, in: sender, animated: true) {
-                    sheet.presentOptionsMenu(from: sender.bounds, in: sender, animated: true)
-                }
-            } catch { return }
-        }
     }
 }

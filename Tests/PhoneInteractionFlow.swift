@@ -313,6 +313,32 @@ import XCTest
     verify("phoneDiarySearch")
   }
 
+  func testBackTapGuide() {
+    start("notes")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneBackTap")
+    verify("doubleInstallShortcut")
+    verify("tripleInstallShortcut")
+    let two = node("backTap-double"), three = node("backTap-triple")
+    verify("backTap-double")
+    let original = two.value as? String
+    XCTAssertTrue(["收藏","任务"].contains(original ?? ""))
+    let opposite = original == "收藏" ? "任务" : "收藏"
+    XCTAssertEqual(three.value as? String, opposite)
+    two.tap()
+    app.buttons[opposite].firstMatch.tap()
+    XCTAssertEqual(two.value as? String, opposite)
+    XCTAssertEqual(three.value as? String, original)
+    touch("backTapTry")
+    verify("backTapResult")
+    XCTAssertEqual(node("backTapResult").label, "轻点 iPhone 背面")
+    touch("backTapBack")
+    three.tap()
+    app.buttons[opposite].firstMatch.tap()
+    XCTAssertEqual(two.value as? String, original)
+  }
+
   func testWatchGestureGuide() {
     start("notes")
     touch("phoneBrowseCategories")

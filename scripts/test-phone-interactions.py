@@ -41,8 +41,8 @@ server = ThreadingHTTPServer(("127.0.0.1", 0), ReaderFixture)
 threading.Thread(target=server.serve_forever, daemon=True).start()
 tests = Path("Tests/PhoneInteractionFlow.swift").read_text().replace("__LOCAL_URL__", f"http://127.0.0.1:{server.server_port}")
 
-shutil.copyfile("iOS/WatchGesture.plist", base / "WatchGesture.plist")
-fixture_inputs = [Path("PhoneInboxView.swift"), Path("PhoneWatchVoiceInbox.swift"), Path("WatchGesture.plist")]
+shutil.copyfile("iOS/GestureShortcuts.plist", base / "GestureShortcuts.plist")
+fixture_inputs = [Path("PhoneInboxView.swift"), Path("PhoneWatchVoiceInbox.swift"), Path("GestureShortcuts.plist")]
 fixture_inputs += [Path(path).relative_to(base) for path in sources.read_text().splitlines()]
 fixture_inputs += [Path("InboxSnapshots.app/MarkdownDocument.js"), Path("InboxSnapshots.app/markdown-it.min.js")]
 

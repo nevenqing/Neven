@@ -92,7 +92,8 @@
 		F10000000000000000000001 /* PhoneIsland.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000001 /* PhoneIsland.swift */; };
 		F10000000000000000000002 /* PhoneTodayActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* PhoneTodayActivity.swift */; };
 		F100000000000000000000D9 /* WatchRecordingGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000D9; };
-		F100000000000000000000DA /* WatchGesture.plist in Resources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000DA; };
+		F100000000000000000000FC /* BackTapGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000FC; };
+		F100000000000000000000DA /* GestureShortcuts.plist in Resources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000DA; };
 		F100000000000000000000B7 /* PhoneProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000B7 /* PhoneProfile.swift */; };
 		F10000000000000000000003 /* TodayAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* TodayAttributes.swift */; };
 		F10000000000000000000004 /* TodayAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* TodayAttributes.swift */; };
@@ -178,7 +179,8 @@
 		F20000000000000000000001 /* PhoneIsland.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneIsland.swift; sourceTree = "<group>"; };
 		F20000000000000000000002 /* PhoneTodayActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTodayActivity.swift; sourceTree = "<group>"; };
 		F200000000000000000000D9 /* WatchRecordingGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecordingGuide.swift; sourceTree = "<group>"; };
-		F200000000000000000000DA /* WatchGesture.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = WatchGesture.plist; sourceTree = SOURCE_ROOT; };
+		F200000000000000000000FC /* BackTapGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackTapGuide.swift; sourceTree = "<group>"; };
+		F200000000000000000000DA /* GestureShortcuts.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = GestureShortcuts.plist; sourceTree = SOURCE_ROOT; };
 		F200000000000000000000B7 /* PhoneProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneProfile.swift; sourceTree = "<group>"; };
 		F20000000000000000000003 /* TodayAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayAttributes.swift; sourceTree = "<group>"; };
 		F20000000000000000000004 /* TodayWidget.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayWidget.swift; sourceTree = "<group>"; };
@@ -321,7 +323,8 @@
 				F20000000000000000000001 /* PhoneIsland.swift */,
 				F20000000000000000000002 /* PhoneTodayActivity.swift */,
 				F200000000000000000000D9 /* WatchRecordingGuide.swift */,
-				F200000000000000000000DA /* WatchGesture.plist */,
+				F200000000000000000000FC /* BackTapGuide.swift */,
+				F200000000000000000000DA /* GestureShortcuts.plist */,
 				F200000000000000000000B7 /* PhoneProfile.swift */,
 				A20000000000000000000003 /* PhoneRecordEditor.swift */,
 				A20000000000000000000018 /* PhoneMediaPreview.swift */,
@@ -566,7 +569,7 @@
 				E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */,
 				A10000000000000000000045 /* LICENSE in Resources */,
 				A10000000000000000000044 /* markdown-it.min.js in Resources */,
-				F100000000000000000000DA /* WatchGesture.plist in Resources */,
+				F100000000000000000000DA /* GestureShortcuts.plist in Resources */,
 				A10000000000000000000043 /* MarkdownDocument.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -610,6 +613,7 @@
 				F10000000000000000000001 /* PhoneIsland.swift in Sources */,
 				F10000000000000000000002 /* PhoneTodayActivity.swift in Sources */,
 				F100000000000000000000D9 /* WatchRecordingGuide.swift in Sources */,
+				F100000000000000000000FC /* BackTapGuide.swift in Sources */,
 				F100000000000000000000B7 /* PhoneProfile.swift in Sources */,
 				F10000000000000000000003 /* TodayAttributes.swift in Sources */,
 				A10000000000000000000003 /* PhoneRecordEditor.swift in Sources */,
