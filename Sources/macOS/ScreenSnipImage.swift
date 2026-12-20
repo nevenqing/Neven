@@ -1,5 +1,6 @@
 import AppKit
 import CoreML
+import CoreText
 import ScreenCaptureKit
 import Vision
 
@@ -159,6 +160,9 @@ actor SnipTextReader {
     typealias Perform = (CGImage, VNRecognizeTextRequest) throws -> Void
     private let perform: Perform
     private let recoveryTool: URL?
+    private var lastRead: ContinuousClock.Instant?
+    private var preparationInFlight = false
+    private var slowStart = false
 
     init(recoveryTool: URL? = nil, perform: @escaping Perform = { image, request in
         try VNImageRequestHandler(cgImage: image).perform([request])
@@ -168,7 +172,57 @@ actor SnipTextReader {
     }
 
     func recognize(_ image: CGImage) throws -> String {
-        try SnipImage.recognize(image) { try readBand($0) }
+        let start = ContinuousClock.now
+        let text = try SnipImage.recognize(image) { try readBand($0) }
+        lastRead = .now
+        if start.duration(to: .now) >= .seconds(2) { slowStart = true }
+        return text
+    }
+
+    // Exercise text detection and both language models without reading the
+    // screen, asking for capture access or keeping any user text alive.
+    private static func sample() throws -> CGImage {
+        let bitmap = try SnipImage.context(width: 464, height: 78)
+        bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
+        bitmap.fill(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
+        let font = CTFontCreateWithName("PingFangSC-Regular" as CFString, 32, nil)
+        let line = CTLineCreateWithAttributedString(NSAttributedString(
+            string: "截图识别 NowDot 2096", attributes: [.font: font]))
+        bitmap.textPosition = CGPoint(x: 24, y: 28)
+        CTLineDraw(line, bitmap)
+        guard let image = bitmap.makeImage() else { throw SnipError("无法准备文字识别。") }
+        return image
+    }
+
+    // Use the exact same serialized path as a screenshot. Loading Vision in
+    // parallel processes can stall both. Give foreground work priority between
+    // passes and stop probing as soon as a real request has taken over.
+    func prepare() async -> Bool {
+        guard !preparationInFlight, !Task.isCancelled, let sample = try? Self.sample() else { return false }
+        if let lastRead, lastRead.duration(to: .now) < .seconds(25) { return slowStart }
+        preparationInFlight = true
+        defer { preparationInFlight = false }
+        let started = ContinuousClock.now
+        let previousRead = lastRead
+        // A successful first pass can still leave E5 unavailable for the
+        // second one. Check the recovery path only when this actually happens.
+        for pass in 0..<3 {
+            if pass > 0 { try? await Task.sleep(for: .milliseconds(120)) }
+            guard !Task.isCancelled, lastRead == previousRead else { break }
+            let t = ContinuousClock.now
+            guard let text = try? SnipImage.recognize(sample, read: readBand), !text.isEmpty else { return false }
+            if pass > 0, t.duration(to: .now) < .seconds(1) { break }
+        }
+        if started.duration(to: .now) >= .seconds(2) { slowStart = true }
+        return slowStart
+    }
+
+    @discardableResult
+    func refreshIfIdle() throws -> Bool {
+        try Task.checkCancellation()
+        if let lastRead, lastRead.duration(to: .now) < .seconds(25) { return false }
+        _ = try SnipImage.recognize(Self.sample(), read: readBand)
+        return true
     }
 
     func readBand(_ input: CGImage) throws -> [Line] {

@@ -237,10 +237,17 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     let launchMotion = InboxLaunchMotion()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
+        if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { SnipController.shared.prepareRecognition() }
+        let workspace = NSWorkspace.shared.notificationCenter
+        workspace.addObserver(self, selector: #selector(suspendOCR), name: NSWorkspace.screensDidSleepNotification, object: nil)
+        workspace.addObserver(self, selector: #selector(resumeOCR), name: NSWorkspace.screensDidWakeNotification, object: nil)
         WeChatJournalSchedule.shared.start()
         NSWorkspace.shared.notificationCenter.addObserver(self, selector: #selector(resumeJournal),
                                                           name: NSWorkspace.didWakeNotification, object: nil)
     }
+
+    @objc private func suspendOCR() { SnipController.shared.suspendRecognitionPreparation() }
+    @objc private func resumeOCR() { SnipController.shared.prepareRecognition() }
 
     private var checkedJournalAccess = false
 

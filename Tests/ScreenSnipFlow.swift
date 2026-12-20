@@ -207,7 +207,12 @@ struct ScreenSnipFlow {
         let small = try fixture(height: 124, dark: false, lines: [(20,"截图识别 2026"),(70,"Hello World 9825")])
         let tool = URL(fileURLWithPath: CommandLine.arguments[1])
         let reader = SnipTextReader(recoveryTool: tool)
+        let warmStart = ContinuousClock.now
+        let cold = await reader.prepare()
+        let prepared = ContinuousClock.now
         let smallText = try await reader.recognize(small)
+        print("OCR prepare", warmStart.duration(to: prepared), "maintenance", cold,
+              "first user crop", prepared.duration(to: .now))
         print("OCR small", smallText.debugDescription)
         try expect(smallText.contains("截图") && smallText.contains("2026") && smallText.contains("9825"), "小字识别失败")
         let long = try fixture(height: 3200, dark: true, lines: [(70,"开始记录 1267"),(1600,"中间位置 3496"),(3150,"最后一行 7654")])
@@ -218,6 +223,13 @@ struct ScreenSnipFlow {
         print("PASS Vision, mixed text, reading order and long capture")
 
         let failedModel = NSError(domain: "TextRecognition.CRImageReaderError", code: 1)
+        // A background failure must not disable later requests. A real read
+        // also replaces the next keep-warm check without retaining the crop.
+        let alreadyWarm = try await reader.refreshIfIdle()
+        try expect(!alreadyWarm, "刚识别完成不应重复刷新")
+        let transient = SnipTextReader { _, _ in throw failedModel }
+        let keepChecking = await transient.prepare()
+        try expect(!keepChecking, "预热失败后不应循环重试")
         let fallback = SnipTextReader(recoveryTool: tool) { bitmap, request in
             if request.revision == VNRecognizeTextRequest.defaultRevision && request.usesLanguageCorrection {
                 throw failedModel
@@ -225,11 +237,13 @@ struct ScreenSnipFlow {
             try VNImageRequestHandler(cgImage: bitmap).perform([request])
         }
         let retried = try await fallback.recognize(long)
+        print("OCR compatibility", retried.debugDescription)
         try expect(retried.filter { $0.isASCII && $0.isNumber } == "126734967654", "备用识别重复或缺行")
         let failedRuntime = SnipTextReader(recoveryTool: tool) { _, _ in throw failedModel }
         let recovered = try await failedRuntime.recognize(small)
         try expect(recovered.contains("截图") && recovered.contains("9825"), "独立进程未恢复文字识别")
         let isolated = try await failedRuntime.recognize(long)
+        print("OCR isolated", isolated.debugDescription)
         try expect(isolated.filter { $0.isASCII && $0.isNumber } == "126734967654", "独立进程未保留长图行序")
         do {
             _ = try await SnipTextReader { _, _ in throw failedModel }.recognize(small)

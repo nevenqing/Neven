@@ -1,5 +1,6 @@
 import AppKit
 import AVFoundation
+import OSLog
 import ScreenCaptureKit
 import SwiftUI
 
@@ -9,11 +10,55 @@ final class SnipController: ObservableObject {
     @Published private(set) var available = false
     @Published private(set) var binding = NativeShortcut.snipDefault
     private var shortcut: GlobalShortcut?
+    private var preparation: Task<Void, Never>?
+    private var maintenance: Task<Void, Never>?
     @Published private(set) var session: SnipSession?
     var menuTitle: String { available ? "截图与录屏  \(binding.label)" : "截图与录屏…" }
 
     func start() {
         if shortcut == nil { _ = register(NativeShortcutAction.snip.saved) }
+    }
+
+    func prepareRecognition() {
+        guard preparation == nil, maintenance == nil else { return }
+        preparation = Task(priority: .utility) { [weak self] in
+            // Let the first window render. If the shortcut was used right at
+            // launch, the actual crop gets the first turn instead of a probe.
+            do {
+                repeat { try await Task.sleep(for: .milliseconds(750)) }
+                while self?.session != nil
+            } catch { return }
+            let start = ContinuousClock.now
+            let needsRefresh = await SnipTextReader.shared.prepare()
+            guard !Task.isCancelled, let self else { return }
+            preparation = nil
+            let elapsed = start.duration(to: .now).components
+            let ms = elapsed.seconds * 1000 + elapsed.attoseconds / 1_000_000_000_000_000
+            Logger(subsystem: "com.neven.suishouinbox", category: "SnipOCR")
+                .notice("OCR preparation finished in \(ms, privacy: .public) ms")
+            guard needsRefresh else { return }
+            maintenance = Task(priority: .utility) { [weak self] in
+                while self != nil, !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(25), tolerance: .seconds(2)) }
+                    catch { return }
+                    let system = ProcessInfo.processInfo
+                    guard self?.session == nil, !system.isLowPowerModeEnabled,
+                          system.thermalState == .nominal || system.thermalState == .fair else { continue }
+                    // Do not repeatedly cold-start a failed or evicted model.
+                    let began = ContinuousClock.now
+                    do { try await SnipTextReader.shared.refreshIfIdle() }
+                    catch { return }
+                    if began.duration(to: .now) >= .seconds(2) { return }
+                }
+            }
+        }
+    }
+
+    func suspendRecognitionPreparation() {
+        preparation?.cancel()
+        preparation = nil
+        maintenance?.cancel()
+        maintenance = nil
     }
 
     func register(_ value: NativeShortcut) -> Bool {
