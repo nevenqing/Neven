@@ -29,7 +29,7 @@ struct CaptureModelSettingsView: View {
         #if os(macOS)
         if let editing { editor(editing) } else { settings }
         #else
-        settings
+        phoneSettings
             .navigationTitle("AI 服务")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editing) { service in
@@ -42,6 +42,141 @@ struct CaptureModelSettingsView: View {
         CaptureModelEditor(provider: service) { editing = nil }
     }
 
+    #if os(iOS)
+    @State private var confirmingLocal = false
+
+    private var phoneSettings: some View {
+        let current = CaptureModelPreferences.config
+        let saved = CaptureModelProvider.allCases.filter { CaptureModelService.config(for: $0) != nil }
+        let legacy = current != nil && approval.isEmpty
+        return List {
+            Section {
+                Button {
+                    if current != nil { confirmingLocal = true }
+                } label: {
+                    option("本机智能", symbol: "iphone", selected: current == nil,
+                           detail: "在这台 iPhone 上分析，无需密钥")
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("model-local")
+                .accessibilityAddTraits(current == nil ? .isSelected : [])
+                .confirmationDialog("切回本机智能？", isPresented: $confirmingLocal, titleVisibility: .visible) {
+                    Button("切回本机智能") { CaptureModelPreferences.select(nil) }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("停止调用外部模型，保留已存的密钥。再次启用时，自动生成标题和优化转写需要重新开启。")
+                }
+                Button {
+                    editing = current?.provider ?? CaptureModelProvider(rawValue: selection) ?? saved.first ?? .deepSeek
+                } label: {
+                    option(current?.provider.name ?? "连接 API", symbol: "cloud", selected: current != nil,
+                           detail: current.map { connection in
+                               let host = connection.provider == .compatible ? URL(string: connection.baseURL)?.host : nil
+                               return [host, connection.model].compactMap { $0 }.joined(separator: " · ")
+                           } ?? (saved.isEmpty ? "DeepSeek、通义千问、智谱 GLM 等" :
+                                    "已保存 " + saved.map(\.name).joined(separator: "、")),
+                           opensEditor: true)
+                }
+                .buttonStyle(.plain)
+                .accessibilityIdentifier("captureModelSettings")
+                .accessibilityAddTraits(current != nil ? .isSelected : [])
+            } header: {
+                Text("这台 iPhone 使用的服务")
+            } footer: {
+                if legacy {
+                    Text("当前授权仅用于整理。点上方服务重新验证后，可启用问答和摘要。")
+                } else if current == nil && !selection.isEmpty {
+                    Text("上次的连接需要重新验证，当前使用本机智能。")
+                } else if current != nil && !lastIssue.isEmpty {
+                    Label(lastIssue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                }
+            }
+
+            if let current {
+                Section {
+                    if !legacy {
+                        feature("对话与回顾", "bubble.left.and.bubble.right", "点列表上方的星光，提问、梳理笔记或安排任务优先级。")
+                    }
+                    Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
+                    Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
+                } header: {
+                    Text("\(current.provider.name) · 按需使用")
+                } footer: {
+                    Text(classify || extract
+                         ? "整理时每条最多发送 800 字。\(classify ? "推荐分类还会发送分类名。" : "")建议经你确认才会应用。"
+                         : "分类与任务建议仅在本机处理。")
+                }
+                Section {
+                    Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
+                    Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
+                } header: {
+                    Text("自动处理新笔记")
+                } footer: {
+                    Text("开启后，生成标题会发送笔记前 3000 字。优化转写只发送 3000 字以内的转写文字。")
+                }
+            } else {
+                Section("本机智能能做什么") {
+                    feature("查找与问答", "magnifyingglass", "点列表上方的星光，查找相关记录、统计任务数量。")
+                    feature("整理待分类内容", "folder", "根据已有分类推荐去向，确认后再移动。")
+                    feature("梳理与回顾", "text.alignleft", "梳理笔记、查看任务优先级和阶段回顾。")
+                }
+                Section("连接 API 后") {
+                    feature("深入问答与整理", "sparkles", "让模型结合相关记录回答问题、推荐分类、提取任务。")
+                    feature("自动处理新笔记", "wand.and.stars", "可分别开启标题生成和转写文字优化。")
+                }
+            }
+            Section {
+                LabeledContent("语音转文字", value: "Apple 语音识别")
+            } footer: {
+                Text("录音不会发送给外部文本模型。这里的选择不影响 Mac 上的 AI 服务和自动日记。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(18)
+        .scrollContentBackground(.hidden)
+        .background(PhonePalette.canvas)
+        .tint(PhonePalette.accent)
+    }
+
+    private func option(_ name: String, symbol: String, selected: Bool, detail: String,
+                        opensEditor: Bool = false) -> some View {
+        HStack(spacing: 12) {
+            Image(systemName: symbol).font(.title3)
+                .frame(width: 36, height: 36)
+                .foregroundStyle(selected ? PhonePalette.accent : PhonePalette.icon)
+                .background(selected ? PhonePalette.selection : PhonePalette.canvas, in: RoundedRectangle(cornerRadius: 10))
+                .accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 6) {
+                    Text(name).font(.body.weight(.medium))
+                    if selected {
+                        Label("使用中", systemImage: "checkmark.circle.fill")
+                            .font(.caption.weight(.medium)).foregroundStyle(PhonePalette.accent)
+                            .fixedSize()
+                    }
+                }
+                Text(detail).font(.footnote).foregroundStyle(.secondary)
+                    .lineLimit(2).truncationMode(.middle)
+            }
+            Spacer(minLength: 0)
+            if opensEditor {
+                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                    .accessibilityHidden(true)
+            }
+        }
+        .padding(.vertical, 5).contentShape(Rectangle())
+    }
+
+    private func feature(_ name: String, _ symbol: String, _ detail: String) -> some View {
+        HStack(alignment: .firstTextBaseline, spacing: 12) {
+            Image(systemName: symbol).frame(width: 22).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(name)
+                Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+        }.padding(.vertical, 4).accessibilityElement(children: .combine)
+    }
+    #else
     private func description(_ service: CaptureModelConfig) -> String {
         let host = service.provider == .compatible ? URL(string: service.baseURL)?.host : nil
         return [host, service.model, approval.isEmpty ? "仅智能整理" : "已启用"]
@@ -89,9 +224,7 @@ struct CaptureModelSettingsView: View {
             }
             if let current {
                 Section {
-                    #if os(macOS)
                     LabeledContent("工作区问答", value: legacy ? "本机检索" : "提问时使用")
-                    #endif
                     LabeledContent("知识梳理、优先级与回顾", value: legacy ? "本机分析" : "点击时使用")
                     Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
                     Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
@@ -126,11 +259,7 @@ struct CaptureModelSettingsView: View {
             } else {
                 Section {
                     LabeledContent("分类建议", value: "本机分析")
-                    #if os(macOS)
                     LabeledContent("工作区问答", value: "本机检索")
-                    #else
-                    LabeledContent("知识梳理、优先级与回顾", value: "本机分析")
-                    #endif
                     LabeledContent("语音转文字", value: "Apple 语音识别")
                 } header: {
                     Text("可用功能")
@@ -143,6 +272,7 @@ struct CaptureModelSettingsView: View {
         .formStyle(.grouped)
         .toggleStyle(.switch)
     }
+    #endif
 }
 
 private struct CaptureModelEditor: View {
@@ -184,31 +314,43 @@ private struct CaptureModelEditor: View {
             }
             .padding(.horizontal, 20).padding(.top, 8)
             #endif
+            #if os(iOS)
+            ScrollViewReader { proxy in
+                Form {
+                    phoneProvider
+                    phoneKey
+                    phoneVerification.id("result")
+                    removal
+                }
+                .formStyle(.grouped)
+                .listSectionSpacing(20)
+                .scrollContentBackground(.hidden)
+                .background(PhonePalette.canvas)
+                .textInputAutocapitalization(.never)
+                .scrollDismissesKeyboard(.interactively)
+                .autocorrectionDisabled()
+                .disabled(working)
+                .onChange(of: verified != nil || failure != nil) { _, hasResult in
+                    if hasResult { proxy.scrollTo("result", anchor: .bottom) }
+                }
+            }
+            phoneActions
+            #else
             Form {
                 providerChoices
                 credentials
-                if let original {
-                    Section {
-                        Button("删除\(original.provider.name)连接", role: .destructive) { confirmRemoval = true }
-                            .confirmationDialog("删除此设备上保存的连接和密钥？", isPresented: $confirmRemoval, titleVisibility: .visible) {
-                                Button("删除连接和密钥", role: .destructive) { perform(removing: true) }
-                                Button("取消", role: .cancel) {}
-                            }
-                    }
-                }
+                removal
             }
             .disabled(working)
             .formStyle(.grouped)
             .autocorrectionDisabled()
-            #if os(iOS)
-            .textInputAutocapitalization(.never)
-            .scrollDismissesKeyboard(.interactively)
-            #endif
             Divider()
             actions
+            #endif
         }
         #if os(iOS)
-        .navigationTitle("连接 API")
+        .tint(PhonePalette.accent)
+        .navigationTitle(original == nil ? "连接 API" : "管理 API")
         .navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItem(placement: .cancellationAction) { Button("取消", action: close).disabled(committing) }
@@ -220,19 +362,156 @@ private struct CaptureModelEditor: View {
         .onDisappear { job?.cancel(); key = ""; verified = nil }
     }
 
+    @ViewBuilder private var removal: some View {
+        if let original {
+            Section {
+                Button("删除\(original.provider.name)连接", role: .destructive) { confirmRemoval = true }
+                    .confirmationDialog("删除此设备上保存的连接和密钥？", isPresented: $confirmRemoval, titleVisibility: .visible) {
+                        Button("删除连接和密钥", role: .destructive) { perform(removing: true) }
+                        Button("取消", role: .cancel) {}
+                    }
+            }
+        }
+    }
+
+    #if os(iOS)
+    private var unchanged: Bool {
+        key.isEmpty && draft.approvalID != nil && draft == CaptureModelPreferences.workspaceConfig
+    }
+
+    private func step(_ number: Int, _ text: String) -> some View {
+        HStack(spacing: 9) {
+            Text("\(number)").font(.footnote.weight(.semibold))
+                .foregroundStyle(PhonePalette.accent)
+                .frame(width: 22, height: 22).background(PhonePalette.selection, in: Circle())
+            Text(text).font(.subheadline.weight(.medium)).foregroundStyle(.primary)
+        }.textCase(nil)
+    }
+
+    private var phoneProvider: some View {
+        Section {
+            Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
+                ForEach(CaptureModelProvider.allCases) { provider in
+                    Text(provider.name).tag(provider)
+                }
+            }
+            .accessibilityIdentifier("modelProvider")
+            if draft.provider == .compatible {
+                TextField("接口地址", text: $draft.baseURL, prompt: Text(verbatim: "https://example.com/v1"))
+                    .keyboardType(.URL)
+                    .accessibilityIdentifier("modelEndpoint")
+                    .onChange(of: draft.baseURL) { _, _ in key = "" }
+                modelField
+            } else {
+                DisclosureGroup(isExpanded: $advanced) {
+                    modelField
+                    if draft.model != draft.provider.defaultModel {
+                        Button("恢复默认模型") { draft.model = draft.provider.defaultModel }
+                    }
+                } label: {
+                    LabeledContent("模型", value: draft.model.isEmpty ? "请填写模型名称" : draft.model)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        } header: {
+            step(1, "选择服务商")
+        } footer: {
+            switch draft.provider {
+            case .compatible:
+                Text("使用可信的 HTTPS 接口，需兼容 OpenAI Chat Completions 和 JSON 输出。更改地址后请重新填写密钥。")
+            case .qwen:
+                Text("适用于阿里云百炼北京地域。其他地域请选择自定义兼容接口。")
+            default:
+                Text("已预选常用模型，点模型名称可以修改。")
+            }
+        }
+    }
+
+    private var phoneKey: some View {
+        Section {
+            SecureField("API Key", text: $key, prompt: Text(reuse ? "已保存，留空沿用原密钥" : "粘贴你的 API Key"))
+                .privacySensitive().focused($focused).accessibilityIdentifier("modelAPIKey")
+            DisclosureGroup("如何获取 API Key？", isExpanded: $showGuide) {
+                Text("登录服务商控制台，开通 API 并确认额度。在密钥管理中新建密钥，复制后粘贴到上方。")
+                    .font(.callout).foregroundStyle(.secondary)
+                if let url = draft.provider.keyManagementURL {
+                    Link("打开\(draft.provider.name)控制台 ↗", destination: url)
+                }
+            }.font(.callout)
+        } header: {
+            step(2, "填写 API Key")
+        } footer: {
+            Text("密钥仅保存在这台 iPhone 的钥匙串中。费用由服务商收取。")
+        }
+    }
+
+    private var phoneVerification: some View {
+        Section {
+            if let failure {
+                Label(failure, systemImage: "exclamationmark.circle")
+                    .foregroundStyle(.red).accessibilityIdentifier("modelTestFailure")
+            } else if let verified {
+                Label("连接成功", systemImage: "checkmark.circle.fill")
+                    .foregroundStyle(.green).accessibilityIdentifier("modelTestSuccess")
+                LabeledContent("已验证", value: [URL(string: verified.config.baseURL)?.host, verified.config.model]
+                    .compactMap { $0 }.joined(separator: " · "))
+                Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
+                    .foregroundStyle(.secondary)
+            } else {
+                Label("只发送一条测试指令，不发送个人记录。", systemImage: "checkmark.shield")
+                    .foregroundStyle(.secondary)
+            }
+        } header: {
+            step(3, unchanged ? "检查连接" : "测试并启用")
+        } footer: {
+            if !unchanged {
+                Text("启用前继续使用\(CaptureModelPreferences.config?.provider.name ?? "本机智能")。")
+            }
+        }
+        .font(.callout)
+    }
+
+    private var phoneActions: some View {
+        Button {
+            if verified != nil && unchanged { close() } else { perform() }
+        } label: {
+            HStack {
+                if working { ProgressView().tint(.white) }
+                if working {
+                    Text(committing ? "正在保存…" : "正在测试…")
+                } else if verified != nil {
+                    Text(unchanged ? "完成" : "保存并启用 " + draft.provider.name)
+                } else {
+                    Text(failure == nil ? "测试连接" : "重新测试")
+                }
+            }.frame(maxWidth: .infinity, minHeight: 34)
+        }
+        .disabled(!ready || working)
+        .accessibilityIdentifier(verified == nil ? "verifyCaptureModel" : (unchanged ? "finishCaptureModel" : "enableCaptureModel"))
+        .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
+        .font(.headline).tint(PhonePalette.action)
+        .padding(.horizontal, 20).padding(.vertical, 10).background(.bar)
+    }
+    #endif
+
+    private func chooseProvider(_ provider: CaptureModelProvider) {
+        guard provider != draft.provider else { return }
+        focused = false
+        key = ""
+        showGuide = false
+        advanced = false
+        resetVerification()
+        original = CaptureModelService.config(for: provider)
+        draft = original ?? CaptureModelConfig(provider: provider)
+    }
+
+    #if os(macOS)
     private var providerChoices: some View {
         Section("服务商") {
             ForEach(CaptureModelProvider.allCases) { provider in
                 let selected = draft.provider == provider
                 Button {
-                    guard !selected else { return }
-                    focused = false
-                    key = ""
-                    showGuide = false
-                    advanced = false
-                    resetVerification()
-                    original = CaptureModelService.config(for: provider)
-                    draft = original ?? CaptureModelConfig(provider: provider)
+                    chooseProvider(provider)
                 } label: {
                     HStack {
                         Text(provider.name)
@@ -258,9 +537,6 @@ private struct CaptureModelEditor: View {
                 TextField("接口地址", text: $draft.baseURL, prompt: Text(verbatim: "https://example.com/v1"))
                     .accessibilityIdentifier("modelEndpoint")
                     .onChange(of: draft.baseURL) { _, _ in key = "" }
-                    #if os(iOS)
-                    .keyboardType(.URL)
-                    #endif
                 modelField
             }
             SecureField("API Key", text: $key, prompt: Text(reuse ? "留空沿用已保存的密钥" : "粘贴你的 API Key"))
@@ -305,11 +581,14 @@ private struct CaptureModelEditor: View {
         }
     }
 
+    #endif
+
     private var modelField: some View {
         TextField("模型名称", text: $draft.model, prompt: Text("模型 ID"))
             .accessibilityIdentifier("modelID")
     }
 
+    #if os(macOS)
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let failure {
@@ -340,11 +619,13 @@ private struct CaptureModelEditor: View {
         .padding(.horizontal, 20).padding(.vertical, 12)
     }
 
+    #endif
+
     private var activationNotice: String {
         #if os(macOS)
         let scope = "工作区问答和整理会发送相关记录、分类与对话文字。"
         #else
-        let scope = "整理时会发送相关记录和分类名称。"
+        let scope = "问答与整理会发送问题、相关记录、分类名和对话片段。"
         #endif
         return scope + "知识梳理、今日优先级与阶段回顾会发送摘要片段。日记需在 Mac 单独授权。"
     }
