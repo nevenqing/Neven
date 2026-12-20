@@ -203,6 +203,8 @@ final class SnipSession: ObservableObject {
     private var toolbar: NSView?
     private var toolsOrigin: CGPoint?
     private var runner: Task<Void, Never>?
+    private let pickerID = UUID()
+    private var preparingFallback: Task<Void, Never>?
     private(set) var selectionRead: Task<String, Error>?
     private var partialText: SnipTextPanel.Document?
     @Published private(set) var hud: SnipPanel?
@@ -233,6 +235,12 @@ final class SnipSession: ObservableObject {
             }
             close()
             return
+        }
+        let system = ProcessInfo.processInfo
+        if !system.isLowPowerModeEnabled && (system.thermalState == .nominal || system.thermalState == .fair) {
+            preparingFallback = Task(priority: .utility) { [pickerID] in
+                await SnipTextReader.shared.prepareForPicker(pickerID)
+            }
         }
         do {
             let content = try await SCShareableContent.excludingDesktopWindows(false, onScreenWindowsOnly: true)
@@ -446,7 +454,7 @@ final class SnipSession: ObservableObject {
               let crop = canvas?.recognitionCrop() else { return }
         // A quick copy, tab change or repeated arrow press should cost no OCR.
         selectionRead = Task(priority: .utility) { [weak self] in
-            try await Task.sleep(for: .milliseconds(45))
+            try await Task.sleep(for: .milliseconds(25))
             do {
                 return try await SnipTextReader.shared.recognize(crop)
             } catch {
@@ -567,6 +575,8 @@ final class SnipSession: ObservableObject {
     private func close() {
         guard !finished else { return }
         finished = true
+        preparingFallback?.cancel()
+        Task { [pickerID] in await SnipTextReader.shared.endPicker(pickerID) }
         invalidateSelectionText()
         cancelRecognition()
         runner?.cancel()

@@ -187,6 +187,7 @@ actor SnipTextReader {
     private var lastRead: ContinuousClock.Instant?
     private var compatibilityUntil: ContinuousClock.Instant?
     private var isolationUntil: ContinuousClock.Instant?
+    private var standby: (id: UUID, worker: Worker)?
     private var preparationInFlight = false
     private var slowStart = false
 
@@ -207,7 +208,7 @@ actor SnipTextReader {
 
     // Exercise text detection and both language models without reading the
     // screen, asking for capture access or keeping any user text alive.
-    private static func sample() throws -> CGImage {
+    static func sample() throws -> CGImage {
         let bitmap = try SnipImage.context(width: 464, height: 78)
         bitmap.setFillColor(CGColor(gray: 1, alpha: 1))
         bitmap.fill(CGRect(x: 0, y: 0, width: bitmap.width, height: bitmap.height))
@@ -251,13 +252,30 @@ actor SnipTextReader {
         return true
     }
 
+    // On the first picker or after a failed in-process read, overlap the helper's
+    // startup with the user's selection. It gets no screen data at this stage.
+    func prepareForPicker(_ id: UUID) {
+        guard !Task.isCancelled, let recoveryTool, !preparationInFlight,
+              lastRead == nil || isolationUntil != nil,
+              let worker = try? Worker(tool: recoveryTool, prepare: true) else { return }
+        standby = (id, worker)
+        Task { [weak self] in
+            try? await Task.sleep(for: .seconds(8))
+            await self?.endPicker(id)
+        }
+    }
+
+    func endPicker(_ id: UUID) {
+        if standby?.id == id { standby = nil }
+    }
+
     func readBand(_ input: CGImage) throws -> [Line] {
         try Task.checkCancellation()
         // A failed Vision runtime can keep failing for the life of the process.
         // Reuse a successful fallback briefly, then probe the default again.
         let now = ContinuousClock.now
         if let recoveryTool, let until = isolationUntil, now < until {
-            if let lines = try? Self.isolatedRead(input, tool: recoveryTool) { return lines }
+            if let lines = try? isolatedRead(input, tool: recoveryTool) { return lines }
             isolationUntil = nil
         }
         let preferCompatibility = compatibilityUntil.map { now < $0 } ?? false
@@ -268,6 +286,8 @@ actor SnipTextReader {
                 let bitmap = compatible ? try Self.redraw(input) : input
                 try Task.checkCancellation()
                 try perform(bitmap, request)
+                isolationUntil = nil
+                standby = nil
                 if !compatible { compatibilityUntil = nil }
                 else if !preferCompatibility { compatibilityUntil = ContinuousClock.now.advanced(by: .seconds(120)) }
                 return (request.results ?? []).compactMap { item in
@@ -282,7 +302,7 @@ actor SnipTextReader {
         }
         // Both revisions can share a failed runtime. A single-use child only
         // reads this band. Earlier bands are kept, including their geometry.
-        if let recoveryTool, let lines = try? Self.isolatedRead(input, tool: recoveryTool) {
+        if let recoveryTool, let lines = try? isolatedRead(input, tool: recoveryTool) {
             isolationUntil = ContinuousClock.now.advanced(by: .seconds(120))
             return lines
         }
@@ -291,32 +311,51 @@ actor SnipTextReader {
     }
 
     // No screenshot files, clipboard changes, command-line data or network.
-    private static func isolatedRead(_ image: CGImage, tool: URL) throws -> [Line] {
+    private func isolatedRead(_ image: CGImage, tool: URL) throws -> [Line] {
         let data = try SnipImage.png(image)
         try Task.checkCancellation()
-        let process = Process()
-        let input = Pipe(), output = Pipe()
-        process.executableURL = tool
-        process.standardInput = input
-        process.standardOutput = output
-        process.standardError = FileHandle.nullDevice
-        let writer = input.fileHandleForWriting
-        guard fcntl(writer.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else { throw SnipError("无法连接文字识别服务。") }
-        try process.run()
-        let timeout = DispatchWorkItem {
+        if let ready = standby?.worker {
+            standby = nil
+            if let result = try? ready.read(data) { return result }
+            try Task.checkCancellation()
+        }
+        return try Worker(tool: tool, prepare: false).read(data)
+    }
+
+    private final class Worker {
+        private let process = Process()
+        private let input = Pipe(), output = Pipe()
+
+        init(tool: URL, prepare: Bool) throws {
+            process.executableURL = tool
+            if prepare { process.arguments = ["--prepare"] }
+            process.standardInput = input
+            process.standardOutput = output
+            process.standardError = FileHandle.nullDevice
+            guard fcntl(input.fileHandleForWriting.fileDescriptor, F_SETNOSIGPIPE, 1) != -1 else {
+                throw SnipError("无法连接文字识别服务。")
+            }
+            try process.run()
+        }
+
+        deinit {
+            try? input.fileHandleForWriting.close()
             if process.isRunning { process.terminate() }
         }
-        DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timeout)
-        defer {
-            timeout.cancel()
-            if process.isRunning { process.terminate() }
+
+        func read(_ data: Data) throws -> [Line] {
+            let timeout = DispatchWorkItem { [weak process] in
+                if let process, process.isRunning { process.terminate() }
+            }
+            DispatchQueue.global().asyncAfter(deadline: .now() + 45, execute: timeout)
+            defer { timeout.cancel() }
+            try input.fileHandleForWriting.write(contentsOf: data)
+            try input.fileHandleForWriting.close()
+            let bytes = try output.fileHandleForReading.readToEnd()
+            process.waitUntilExit()
+            guard process.terminationStatus == 0, let bytes else { throw SnipError("未能提取文字。") }
+            return try JSONDecoder().decode([Line].self, from: bytes)
         }
-        try writer.write(contentsOf: data)
-        try writer.close()
-        let bytes = try output.fileHandleForReading.readToEnd()
-        process.waitUntilExit()
-        guard process.terminationStatus == 0, let bytes else { throw SnipError("未能提取文字。") }
-        return try JSONDecoder().decode([Line].self, from: bytes)
     }
 
     private static func makeRequest(compatible: Bool) throws -> VNRecognizeTextRequest {

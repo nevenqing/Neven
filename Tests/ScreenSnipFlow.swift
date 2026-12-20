@@ -283,7 +283,16 @@ struct ScreenSnipFlow {
         try expect(retried.filter { $0.isASCII && $0.isNumber } == "126734967654", "备用识别重复或缺行")
         var attempts = 0
         let failedRuntime = SnipTextReader(recoveryTool: tool) { _, _ in attempts += 1; throw failedModel }
+        let oldPicker = UUID(), newPicker = UUID()
+        await failedRuntime.prepareForPicker(oldPicker)
+        await failedRuntime.endPicker(oldPicker)
+        await failedRuntime.prepareForPicker(newPicker)
+        await failedRuntime.endPicker(oldPicker)
+        try await Task.sleep(for: .milliseconds(600))
+        let standbyStart = ContinuousClock.now
         let recovered = try await failedRuntime.recognize(small)
+        print("OCR prepared recovery", standbyStart.duration(to: .now))
+        await failedRuntime.endPicker(newPicker)
         try expect(recovered.contains("截图") && recovered.contains("9825"), "独立进程未恢复文字识别")
         let isolated = try await failedRuntime.recognize(long)
         try expect(attempts == 2, "短时间内不应反复调用已经失效的引擎")
