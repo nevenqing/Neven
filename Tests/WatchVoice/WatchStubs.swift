@@ -21,13 +21,9 @@ enum Fixture {
     static var refuseDelete: UUID?
     static var db: Float = -23
     static var sessionActive = false
-    static var lastAudio: AVAudioRecorder?
+    static var lastAudio: WatchDayStream?
 }
 
-let AVFormatIDKey = "fmt"
-let AVSampleRateKey = "rate"
-let AVNumberOfChannelsKey = "channels"
-let AVEncoderBitRateKey = "bitrate"
 let AVAudioSessionInterruptionTypeKey = "interruption"
 let kAudioFormatMPEG4AAC = 0
 enum AVAudioApplication {
@@ -62,34 +58,6 @@ struct AVAudioFile {
         buffer.frameLength = min(length, 1024)
     }
 }
-final class AVAudioRecorder {
-    let url: URL
-    var currentTime: TimeInterval = 0
-    var isRecording = false
-    var isMeteringEnabled = false
-    init(url: URL, settings: [String: Any]) throws {
-        self.url = url
-        Fixture.lastAudio = self
-    }
-    func record() -> Bool {
-        guard Fixture.mayRecord else { return false }
-        var previous = (try? Data(contentsOf: url)) ?? Data()
-        previous.append(Data(repeating: 0xab, count: 128))
-        try! previous.write(to: url)
-        isRecording = true
-        currentTime += 1
-        return true
-    }
-    func pause() {
-        isRecording = false
-        currentTime = 0
-    }
-    func stop() { isRecording = false }
-    func updateMeters() {}
-    func averagePower(forChannel: Int) -> Float { Fixture.db }
-    func peakPower(forChannel: Int) -> Float { Fixture.db }
-}
-
 final class WKInterfaceDevice {
     var isBatteryMonitoringEnabled = false
     let batteryLevel: Float = 1
@@ -164,13 +132,48 @@ final class WatchDayStream {
     static var starts = 0
     static var stops = 0
     static var marks: [UUID?] = []
-    var stats = (seconds: 3.0, level: 0.5, lastInput: Date())
+    private let spool: WatchVoiceSpool
+    private let ready: @Sendable (WatchVoiceRecording) -> Void
+    private var active: WatchVoiceRecording?
+    private var seconds = 0.0
+    var isRecording = false
+    var stats: (seconds: Double, level: Double, lastInput: Date) {
+        let gain = Double(Fixture.db)
+        return (seconds, gain.isFinite ? (gain + 52) / 42 : gain, Date())
+    }
     init(spool: WatchVoiceSpool, ready: @escaping @Sendable (WatchVoiceRecording) -> Void,
-         failed: @escaping @Sendable () -> Void) {}
-    func start() throws { Self.starts += 1 }
-    func pause() {}
-    func resume() throws {}
-    func stop() { Self.stops += 1 }
+         failed: @escaping @Sendable () -> Void) {
+        self.spool = spool
+        self.ready = ready
+        Fixture.lastAudio = self
+    }
+    func start() throws {
+        try resume()
+        Self.starts += 1
+    }
+    func pause() { isRecording = false }
+    func resume() throws {
+        guard Fixture.mayRecord else { throw CocoaError(.fileWriteUnknown) }
+        isRecording = true
+        if let active { try append(active) }
+    }
+    private func append(_ entry: WatchVoiceRecording) throws {
+        let url = try spool.makeRecording(entry)
+        var data = (try? Data(contentsOf: url)) ?? Data()
+        data.append(Data(repeating: 0xab, count: 128))
+        try data.write(to: url)
+        seconds += 1
+    }
+    func stop(discarding: Bool = false) {
+        isRecording = false
+        Self.stops += 1
+    }
+    func switchMode(to single: WatchVoiceRecording?) {
+        if let active { ready(active) }
+        active = single
+        seconds = 0
+        if isRecording, let single { try! append(single) }
+    }
     func mark(_ entry: WatchVoiceRecording?) { Self.marks.append(entry?.id) }
 }
 

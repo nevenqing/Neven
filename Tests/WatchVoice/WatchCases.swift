@@ -165,7 +165,6 @@ struct Cases {
         let file = spool.audio(for: entry.id)
         let prefix = try Data(contentsOf: file)
         Fixture.db = -23
-        precondition(source.isMeteringEnabled)
         for value: Float in [.nan, .infinity, -.infinity, -100] {
             Fixture.db = value
             precondition(recorder.level() == 0)
@@ -608,6 +607,43 @@ struct Cases {
         print("watch setup signals on late connection, stop, cancellation and expiry OK")
     }
 
+    static func verifySwitching() async throws {
+        let old = try await start()
+        let engine = Fixture.lastAudio!
+        let starts = WatchDayStream.starts
+        let stops = WatchDayStream.stops
+        recorder.pause()
+        recorder.switchToDay(from: old.startedAt)
+        precondition(recorder.isPaused && recorder.dayStartedAt == nil)
+        precondition(recorder.resume())
+        recorder.switchToDay(from: old.startedAt)
+        precondition(recorder.dayStartedAt != nil && recorder.startedAt == nil)
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(session.transferred.contains(old.id))
+        recorder.toggleDayPause()
+        recorder.switchToSingle()
+        precondition(recorder.dayPaused && recorder.startedAt == nil)
+        recorder.toggleDayPause()
+        await recorder.quickCaptureGesture {}
+        recorder.switchToSingle()
+        precondition(recorder.markedClip != nil && recorder.dayStartedAt != nil)
+        await recorder.quickCaptureGesture {}
+        recorder.switchToSingle()
+        let fresh = spool.pending().first { $0.id != old.id }!
+        precondition(recorder.startedAt == fresh.startedAt && recorder.dayStartedAt == nil)
+        recorder.switchToDay(from: old.startedAt)
+        recorder.endDay()
+        try await ack(old)
+        precondition(recorder.startedAt == fresh.startedAt && !session.transferred.contains(fresh.id))
+        precondition(WatchDayStream.starts == starts && WatchDayStream.stops == stops)
+        precondition(engine === Fixture.lastAudio && engine.isRecording && Fixture.sessionActive)
+        await recorder.quickCaptureGesture {}
+        precondition(session.transferred.contains(fresh.id) && !Fixture.sessionActive)
+        try await ack(fresh)
+        precondition(ids.isEmpty)
+        print("PASS single → day → single: same microphone, delayed consent, pause, mark, receipt and gesture stop")
+    }
+
     static func main() async throws {
         try FileManager.default.createDirectory(at: Fixture.root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: Fixture.root) }
@@ -635,13 +671,16 @@ struct Cases {
         try await verifyTaskReceipts()
         try await verifyDiscardReceipts()
         try await verifySetup()
+        try await verifySwitching()
+        let baseline = WatchDayStream.starts
+        precondition(WatchDayStream.stops == baseline)
         await recorder.quickCaptureGesture { recorder.deliverPending() }
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         let single = recorder.startedAt
         precondition(single != nil && Fixture.sessionActive)
         recorder.deliverPending()
         recorder.beginDay() // A late confirmation must not replace the quick capture.
-        precondition(recorder.startedAt == single && !recorder.isStarting && WatchDayStream.starts == 0)
+        precondition(recorder.startedAt == single && !recorder.isStarting && WatchDayStream.starts == baseline + 1)
         await recorder.quickCaptureGesture { preconditionFailure("stopping should not require foreground") }
         precondition(recorder.startedAt == nil && !Fixture.sessionActive)
         print("PASS idle launch, gesture quick capture and stale day confirmation")
@@ -662,14 +701,14 @@ struct Cases {
             precondition(!recorder.dayPaused && recorder.dayStartedAt == day)
             await recorder.quickCaptureGesture { preconditionFailure("saving a mark should not require foreground") }
             precondition(recorder.markedClip == nil && WatchDayStream.marks.suffix(2).elementsEqual([id, nil]))
-            precondition(WatchDayStream.starts == 1 && WatchDayStream.stops == 0 && Fixture.sessionActive)
+            precondition(WatchDayStream.starts == baseline + 2 && WatchDayStream.stops == baseline + 1 && Fixture.sessionActive)
         }
         recorder.toggleDayPause()
         await recorder.quickCaptureGesture { preconditionFailure("paused day must stay private") }
         precondition(recorder.markedClip == nil && recorder.dayPaused)
         recorder.toggleDayPause()
         recorder.endDay()
-        precondition(WatchDayStream.stops == 1 && !Fixture.sessionActive && recorder.dayStartedAt == nil)
+        precondition(WatchDayStream.stops == baseline + 2 && !Fixture.sessionActive && recorder.dayStartedAt == nil)
         print("PASS day controls never stop or restart engine on marks, paused stays private")
     }
 }

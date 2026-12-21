@@ -6,7 +6,7 @@ import Foundation
     static func main() throws {
         let root = URL(fileURLWithPath: FileManager.default.currentDirectoryPath).appendingPathComponent("segments")
         let spool = WatchVoiceSpool(root: root)
-        let writer = DaySegmentWriter(spool: spool, ready: { _ in }, failed: { preconditionFailure("AAC write") })
+        var writer = DaySegmentWriter(spool: spool, ready: { _ in }, failed: { preconditionFailure("AAC write") })
         let format = AVAudioFormat(standardFormatWithSampleRate: 24000, channels: 1)!
         let source = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 2400)!
         source.frameLength = 2400
@@ -58,5 +58,44 @@ import Foundation
         }
         precondition(abs(writer.stats.seconds - 58) < 0.001 && total == 58 * 24000, "lost or duplicated frames \(total)")
         print("PASS single tap: 58s, \(total) frames, 2 marks, ambient rotation, no gaps or duplicated frames")
+
+        let switched = WatchVoiceSpool(root: root.appendingPathComponent("switching"))
+        writer = DaySegmentWriter(spool: switched, ready: { _ in }, failed: { preconditionFailure("switch write") })
+        index = 0
+        let first = WatchVoiceRecording(startedAt: base)
+        writer.mark(first, resetClock: true)
+        add(13, 330)
+        writer.pause()
+        add(4, 600) // A late callback during pause must not be written.
+        writer.reopen()
+        add(7, 330)
+        precondition(switched.pending().isEmpty && abs(writer.stats.seconds - 2) < 0.001)
+        writer.mark(nil, resetClock: true)
+        add(21, 660)
+        let temporary = WatchVoiceRecording(startedAt: base.addingTimeInterval(Double(index) / 10))
+        writer.mark(temporary)
+        add(15, 990)
+        writer.mark(nil)
+        add(23, 1320)
+        precondition(abs(writer.stats.seconds - 5.9) < 0.001)
+        let last = WatchVoiceRecording(startedAt: base.addingTimeInterval(Double(index) / 10))
+        writer.mark(last, resetClock: true)
+        add(19, 1650)
+        writer.seal()
+        let output = switched.pending()
+        precondition(output.map(\.isAmbient) == [false, true, false, true, false])
+        precondition(output.filter { !$0.isAmbient }.map(\.id) == [first.id, temporary.id, last.id])
+        for (i, recording) in output.enumerated() {
+            let file = try AVAudioFile(forReading: switched.audio(for: recording.id))
+            precondition(file.length == Int64([20,21,15,23,19][i] * 2400))
+            let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24000)!
+            file.framePosition = (file.length - 24000) / 2
+            try file.read(into: buf)
+            let wave = buf.floatChannelData![0]
+            let crossings = (1..<Int(buf.frameLength)).filter { wave[$0-1] < 0 && wave[$0] >= 0 }.count
+            precondition(abs(crossings - 330 * (i + 1)) < 10)
+        }
+        precondition(abs(writer.stats.seconds - 1.9) < 0.001)
+        print("PASS mode boundaries: 235200 frames, 5 distinct AAC files, same-ID pause/resume, independent clocks")
     }
 }

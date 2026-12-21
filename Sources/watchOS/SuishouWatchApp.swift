@@ -78,7 +78,7 @@ private struct WatchVoiceView: View {
             .id(day)
             .onAppear { minimizedDay = nil }
         } else if let start = recorder.startedAt {
-            RecordingPanel(recorder: recorder).id(start)
+            RecordingPanel(recorder: recorder, start: start).id(start)
         } else {
             home(recordingDay: recorder.dayStartedAt != nil)
         }
@@ -170,8 +170,36 @@ private struct RecordingGesture: ViewModifier {
     }
 }
 
+private struct ModeSwitchButton: View {
+    let toDay: Bool
+    let enabled: Bool
+    let action: () -> Void
+
+    var body: some View {
+        Button(action: action) {
+            HStack(spacing: 3) {
+                Image(systemName: toDay ? "sun.max.fill" : "mic.fill")
+                Text(toDay ? "全天" : "单次")
+            }
+            .font(.system(size: 12, weight: .semibold))
+            .foregroundStyle(WatchPalette.glow)
+            .padding(.horizontal, 7).frame(height: 25)
+            .background(WatchPalette.action.opacity(0.23), in: Capsule())
+            .frame(minWidth: 52, minHeight: 36)
+            .contentShape(Rectangle())
+        }
+        .buttonStyle(VoiceControlStyle())
+        .disabled(!enabled)
+        .opacity(enabled ? 1 : 0.4)
+        .accessibilityIdentifier(toDay ? "switchToDay" : "switchToSingle")
+        .accessibilityLabel(toDay ? "保存本条并切换为全天录音" : "结束全天录音并开始单次录音")
+    }
+}
+
 private struct RecordingPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
+    let start: Date
+    @State private var confirmDay = false
     @Environment(\.isLuminanceReduced) private var dimmed
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var arrived = false
@@ -223,19 +251,24 @@ private struct RecordingPanel: View {
                     else { withAnimation(.smooth(duration: 0.32)) { arrived = true } }
                 }
 
-                Group {
-                    if paused {
-                        duration
-                    } else {
-                        TimelineView(.periodic(from: .now, by: 0.5)) { _ in duration }
+                HStack(spacing: 4) {
+                    Group {
+                        if paused {
+                            duration
+                        } else {
+                            TimelineView(.periodic(from: .now, by: 0.5)) { _ in duration }
+                        }
+                    }
+                    .font(.system(size: min(clockSize, width * 0.16), weight: .medium).monospacedDigit())
+                    .lineLimit(1)
+                    .minimumScaleFactor(0.6)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    ModeSwitchButton(toDay: true, enabled: !paused && !confirmDiscard && failure == nil) {
+                        confirmDay = true
                     }
                 }
-                .font(.system(size: min(clockSize, width * 0.16), weight: .medium, design: .default)
-                    .monospacedDigit())
-                .lineLimit(1)
-                .minimumScaleFactor(0.7)
-                .frame(width: width * 0.85)
-                .position(x: width / 2, y: height * 0.303)
+                .frame(width: width * 0.84)
+                .position(x: width / 2, y: height * 0.274)
 
                 ZStack {
                     VoiceMeter(recorder: recorder, live: !paused && !dimmed && phase == .active,
@@ -280,7 +313,7 @@ private struct RecordingPanel: View {
                     Button { recorder.stop() } label: {
                         control("stop.fill", color: WatchPalette.recording, width: width)
                     }
-                    .modifier(RecordingGesture(enabled: !confirmDiscard && failure == nil && phase == .active))
+                    .modifier(RecordingGesture(enabled: !confirmDay && !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
                     .accessibilityIdentifier("voiceToggle")
                 }
@@ -291,6 +324,12 @@ private struct RecordingPanel: View {
             .foregroundStyle(.white)
         }
         .ignoresSafeArea(.container)
+        .alert("切换为全天录音？", isPresented: $confirmDay) {
+            Button("保存本条并开启") { recorder.switchToDay(from: start) }
+            Button("继续单次录音", role: .cancel) {}
+        } message: {
+            Text("确认前的内容会单独保存。请先征得在场人同意。持续录音会加快耗电。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。")
+        }
         .alert("放弃这段录音？", isPresented: $confirmDiscard) {
             Button("放弃录音", role: .destructive) {
                 if !recorder.discard() { failure = "未能放弃，录音已保留" }
@@ -371,12 +410,21 @@ private struct DayPanel: View {
             VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     Circle().fill(paused ? Color.orange : WatchPalette.recording).frame(width: 7, height: 7)
-                    Text(paused ? "全天已暂停" : "全天录音中")
+                    Text(paused ? "暂停" : "全天")
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         let n = Int(recorder.dayElapsed)
-                        Text(String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)).monospacedDigit()
+                        Text(n < 3600 ? String(format: "%02d:%02d", n / 60, n % 60)
+                             : String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60))
+                            .monospacedDigit()
                     }
-                }.font(.footnote.weight(.medium))
+                    Spacer(minLength: 0)
+                    ModeSwitchButton(toDay: false, enabled: canMinimize) {
+                        recorder.switchToSingle()
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .padding(.horizontal, 7)
+                .padding(.top, box.size.height < 160 ? -8 : 0)
                 Spacer(minLength: 1)
                 ZStack {
                     VoiceMeter(recorder: recorder, live: !paused && !dimmed && phase == .active, diameter: side)
@@ -408,7 +456,7 @@ private struct DayPanel: View {
                     Text(feedback)
                         .foregroundStyle(recorder.status == .saved || recorder.status == .savedTask ? Color.green : .secondary)
                 } else {
-                    DayCaptureTips().foregroundStyle(.secondary)
+                    DayCaptureTips().frame(height: 18).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 1)
                 HStack(spacing: 10) {

@@ -29,21 +29,22 @@ final class WatchDayStream: @unchecked Sendable {
     }
 
     func mark(_ clip: WatchVoiceRecording?) { writer.mark(clip) }
+    func switchMode(to single: WatchVoiceRecording?) { writer.mark(single, resetClock: true) }
     func pause() {
         engine.pause()
-        writer.seal()
+        writer.pause()
     }
     func resume() throws {
         writer.reopen()
         try engine.start()
     }
-    func stop() {
+    func stop(discarding: Bool = false) {
         if installed {
             engine.inputNode.removeTap(onBus: 0)
             installed = false
         }
         engine.stop()
-        writer.seal()
+        writer.seal(discarding: discarding)
     }
     var stats: DaySegmentWriter.Stats { writer.stats }
 }
@@ -75,19 +76,43 @@ final class DaySegmentWriter: @unchecked Sendable {
         self.failed = failed
     }
 
-    func mark(_ next: WatchVoiceRecording?) {
+    // Never stop the input tap for a mode change. The boundary is queued
+    // between whole PCM buffers, just like a temporary quick capture.
+    func mark(_ next: WatchVoiceRecording?, resetClock: Bool = false) {
         queue.async { [self] in
             close()
             if let mark, duration == 0, entry == nil, !failedOnce {
                 // A mark shorter than a single buffer has no audio to deliver.
                 ready(mark)
             }
+            if resetClock { progress.seconds = 0 }
             mark = next
             duration = 0
         }
     }
 
-    func seal() { queue.sync { accepting = false; close(); mark = nil } }
+    func pause() {
+        queue.sync {
+            accepting = false
+            // A paused single take resumes into the same AAC file and ID.
+            if mark == nil { close() }
+        }
+    }
+
+    func seal(discarding: Bool = false) {
+        queue.sync {
+            accepting = false
+            if discarding {
+                // The paused take's directory has already been removed.
+                output = nil
+                entry = nil
+            } else {
+                // stop/endDay synchronously scan the queue once after sealing.
+                close(notify: false)
+            }
+            mark = nil
+        }
+    }
     func reopen() { queue.sync { accepting = true } }
 
     func append(_ input: AVAudioPCMBuffer, at now: Date = Date()) {
@@ -155,14 +180,14 @@ final class DaySegmentWriter: @unchecked Sendable {
         url.deletingLastPathComponent().appendingPathComponent("writing.m4a")
     }
 
-    private func close() {
+    private func close(notify: Bool = true) {
         guard let clip = entry else { return }
         entry = nil
         output = nil // flush AAC and its container before publishing
         let url = spool.audio(for: clip.id)
         do {
             try FileManager.default.moveItem(at: Self.partial(url), to: url)
-            ready(clip)
+            if notify { ready(clip) }
         } catch { fail() }
     }
 
