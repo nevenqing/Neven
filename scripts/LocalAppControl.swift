@@ -62,7 +62,7 @@ struct LocalAppControl {
             let target = URL(fileURLWithPath: path).resolvingSymlinksInPath().standardizedFileURL
             guard let expectedBundle = Bundle(url: target), expectedBundle.bundleIdentifier == applicationID,
                   let version = expectedBundle.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String else {
-                fail("The selected bundle is not Neven.")
+                fail("The selected bundle is not Dot清单.")
             }
             for _ in 0..<20 {
                 let running = runningApps()
@@ -87,7 +87,7 @@ struct LocalAppControl {
                         guard matchesBuild(launched, at: target) else {
                             fail("Running app does not match the installed signature.")
                         }
-                        print("Launched Neven \(version) (pid \(launched.processIdentifier))")
+                        print("Launched Dot清单 \(version) (pid \(launched.processIdentifier))")
                         return
                     }
                     try await Task.sleep(for: .milliseconds(200))

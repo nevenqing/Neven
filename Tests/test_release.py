@@ -73,6 +73,19 @@ class PublishBuilds(unittest.TestCase):
         self.assertEqual(self.version("mac"), "1")
         self.mac.assert_not_called()
 
+    def test_mac_upgrade_replaces_sealed_legacy_name(self):
+        with patch.dict(store.APPS, mac="Neven.app"):
+            self.run_update("mac", build_only=True)
+        slot = store.LATEST / "mac"
+        self.assertTrue((slot / "Neven.app").is_dir())
+        self.box.source.write_text("let version = 2\n")
+        self.number = 2
+        self.run_update("mac")
+        self.assertEqual(release.INSTALLED.name, "Dot清单.app")
+        self.assertTrue((slot / release.INSTALLED.name).is_dir())
+        self.assertFalse((slot / "Neven.app").exists())
+        self.assertEqual(self.version("mac"), "2")
+
     def test_replace_one_leave_other_two_untouched(self):
         self.run_update("mac", "iphone", "watch")
         self.assertEqual(self.install.call_count, 2)

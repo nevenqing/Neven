@@ -18,10 +18,9 @@ mkdir -p "$output_dir"
 output_dir=${output_dir:A}
 
 info_plist="$project_dir/macOS/Info.plist"
-# The persistent bundle path is independent of the localized product name.
-bundle_name=Neven
+bundle_name="Dot清单"
 if [[ "$profile" == --standalone ]]; then
-    bundle_name="Neven Standalone"
+    bundle_name="Dot清单 Standalone"
     [[ ! -e "$output_dir/$bundle_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
 fi
 app="$output_dir/$bundle_name.app"

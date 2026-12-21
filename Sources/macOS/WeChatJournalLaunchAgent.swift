@@ -19,6 +19,7 @@ actor WeChatJournalLaunchAgent {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let registered = UserDefaults.standard.string(forKey: installedPathKey)
         let choices = registered.map { [URL(fileURLWithPath: $0)] } ?? [
+            URL(fileURLWithPath: "/Applications/Dot清单.app"), home.appendingPathComponent("Applications/Dot清单.app"),
             URL(fileURLWithPath: "/Applications/Neven.app"), home.appendingPathComponent("Applications/Neven.app"),
             URL(fileURLWithPath: "/Applications/随手记.app"), home.appendingPathComponent("Applications/随手记.app")
         ]

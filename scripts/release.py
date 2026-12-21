@@ -16,7 +16,7 @@ from release_store import (APPS, BUILD, LATEST, PENDING, digest, directory, insp
                            promote, receipt, seal, validate)
 
 ROOT = Path(__file__).resolve().parents[1]
-INSTALLED = ROOT.parent / "随手记.app"
+INSTALLED = ROOT.parent / "Dot清单.app"
 JOB = "publish.json"
 STAMP = ".neven-mac-build.json"
 

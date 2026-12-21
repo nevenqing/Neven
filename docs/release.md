@@ -21,7 +21,7 @@
 
 | 平台 | 唯一保留的发布构建 |
 | --- | --- |
-| Mac | `build/latest/mac/Neven.app` |
+| Mac | `build/latest/mac/Dot清单.app` |
 | iPhone | `build/latest/iphone/SuishouJi.app` |
 | Apple Watch | `build/latest/watch/SuishouWatch.app` |
 

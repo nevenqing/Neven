@@ -8,7 +8,7 @@ import subprocess
 
 from release_devices import TARGETS
 
-APPS = {"mac": "Neven.app", "iphone": "SuishouJi.app", "watch": "SuishouWatch.app"}
+APPS = {"mac": "Dot清单.app", "iphone": "SuishouJi.app", "watch": "SuishouWatch.app"}
 BUNDLES = {"mac": "com.neven.suishouinbox", **{k: v[2] for k, v in TARGETS.items()}}
 BUILD = Path("build")
 LATEST = BUILD / "latest"

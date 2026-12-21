@@ -14,17 +14,23 @@ built_app=${1:A}
 installed_app=${2:A}
 bundle_id=com.neven.suishouinbox
 
-for app in "$built_app" "$installed_app"; do
+# Upgrade the old installation in place, keeping old helper paths usable.
+previous_app=$installed_app
+legacy="${installed_app:h}/Neven.app"
+if [[ ${installed_app:t} == Dot清单.app && ! -e "$installed_app" && ! -L "$installed_app" && -d "$legacy" && ! -L "$legacy" ]]; then
+    previous_app=$legacy
+fi
+for app in "$built_app" "$previous_app"; do
     if [[ ! -d "$app" || "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" != "$bundle_id" ]]; then
-        print -u2 -- "Expected a Neven bundle at $app"
+        print -u2 -- "Expected a Dot清单 bundle at $app"
         exit 1
     fi
 done
 codesign --verify --deep --strict "$built_app"
 source "$script_dir/mac-signing.zsh"
-neven_verify_mac_upgrade "$installed_app" "$built_app" "$bundle_id"
+neven_verify_mac_upgrade "$previous_app" "$built_app" "$bundle_id"
 for component in journal-daily-open journal-sqlcipher snip-ocr; do
-    neven_verify_mac_upgrade "$installed_app/Contents/Helpers/$component" \
+    neven_verify_mac_upgrade "$previous_app/Contents/Helpers/$component" \
         "$built_app/Contents/Helpers/$component" "$bundle_id.$component"
 done
 
@@ -36,8 +42,12 @@ cleanup() {
             "$helper" quit || { print -u2 "Previous app retained in $stage"; return 1; }
             mv "$installed_app" "$stage/failed.app" || return 1
         fi
-        mv "$stage/previous.app" "$installed_app" || return 1
-        "$helper" open "$installed_app" || print -u2 'Previous app restored but could not be opened'
+        if [[ "$previous_app" != "$installed_app" && -L "$previous_app" && "$(readlink "$previous_app")" == "${installed_app:t}" ]]; then
+            unlink "$previous_app" || return 1
+        fi
+        mv "$stage/previous.app" "$previous_app" || return 1
+        /usr/bin/defaults write "$bundle_id" suishou.installedApplicationPath -string "$previous_app"
+        "$helper" open "$previous_app" || print -u2 'Previous app restored but could not be opened'
     fi
     rm -rf -- "$stage"
 }
@@ -56,8 +66,12 @@ fi
 "$helper" quit
 
 if [[ "$built_app" != "$installed_app" ]]; then
-    mv "$installed_app" "$stage/previous.app"
+    mv "$previous_app" "$stage/previous.app"
     mv "$stage/new.app" "$installed_app"
+    if [[ "$previous_app" != "$installed_app" ]]; then
+        ln -s "${installed_app:t}" "$previous_app"
+        chflags -h hidden "$previous_app"
+    fi
 fi
 
 /usr/bin/defaults write "$bundle_id" suishou.installedApplicationPath -string "$installed_app"
