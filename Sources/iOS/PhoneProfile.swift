@@ -134,7 +134,6 @@ struct PhoneProfileSheet: View {
     @AppStorage(CaptureModelPreferences.lastIssueKey) private var modelIssue = ""
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
-    @ObservedObject private var visits = PhoneDiaryVisits.shared
     @ObservedObject var watch: PhoneWatchVoiceInbox
     @ObservedObject var today: PhoneTodayActivity
     @ObservedObject private var identity = PhoneLocalProfile.shared
@@ -186,7 +185,7 @@ struct PhoneProfileSheet: View {
                     NavigationLink {
                         PhoneDiarySources(sync: sync)
                     } label: {
-                        row("日记来源", symbol: "book.closed", value: "地点" + visits.status)
+                        row("日记来源", symbol: "book.closed", value: "照片、定位服务")
                     }.accessibilityIdentifier("phoneDiarySources")
                     NavigationLink {
                         PhoneTodaySettings(activity: today, records: store.records)

@@ -1,3 +1,4 @@
+import Photos
 import CoreLocation
 import SwiftUI
 import Combine
@@ -149,11 +150,43 @@ struct PhoneDiarySources: View {
     @ObservedObject private var visits = PhoneDiaryVisits.shared
     @Environment(\.openURL) private var openURL
 
+    @Environment(\.scenePhase) private var phase
+    @AppStorage("diary.showLocalPhotos") private var photosEnabled = false
+    @State private var permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+    @State private var requesting = false
+
+    private var authorized: Bool { permission == .authorized || permission == .limited }
+
+    private var photos: some View {
+        Section {
+            Toggle(isOn: Binding(get: { photosEnabled && authorized }, set: { enabled in
+                guard enabled else { photosEnabled = false; return }
+                guard !authorized else { photosEnabled = true; return }
+                requesting = true
+                Task {
+                    permission = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    photosEnabled = authorized
+                    requesting = false
+                }
+            })) {
+                Label("照片", systemImage: "photo.on.rectangle")
+            }.disabled(requesting || permission == .denied || permission == .restricted)
+            if permission == .denied || permission == .restricted || permission == .limited {
+                Text(permission == .limited ? "仅可查看你选择的照片" : "未获得照片访问权限")
+                    .foregroundStyle(.secondary)
+                Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
+            }
+        } footer: {
+            Text("在「这一天」中按拍摄时间显示照片和截图。仅在此设备显示，不写入日记或发给 AI。")
+        }
+    }
+
     var body: some View {
         Form {
+            photos
             Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
-                    Label("地点停留", systemImage: DiaryActivity.visit.symbol)
+                    Label("定位服务", systemImage: DiaryActivity.visit.symbol)
                 }.disabled(sync.folderName == nil && !visits.enabled)
                 if visits.enabled {
                     if visits.authorization == .authorizedAlways {
@@ -179,10 +212,13 @@ struct PhoneDiarySources: View {
             }
             Section("在 Mac 管理") {
                 Label("笔记、任务、收藏和手表录音", systemImage: "book.closed")
-                Label("苹果日历", systemImage: "calendar")
+                Label("日历", systemImage: "calendar")
                 Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
+        }
+        .onChange(of: phase, initial: true) { _, value in
+            if value == .active { permission = PHPhotoLibrary.authorizationStatus(for: .readWrite) }
         }
         .navigationTitle("日记来源").navigationBarTitleDisplayMode(.inline)
     }
