@@ -14,6 +14,12 @@ enum Fixture {
     static var transcripts: [UUID: String] = [:]
 }
 class FixtureSync {
+    var diaryScope: String? = "synthetic"
+    var browseCatalog: CaptureBrowseCatalog?
+    var lines = [CaptureBrowseCatalog.DiaryAddition]()
+    func appendDiary(_ line: CaptureBrowseCatalog.DiaryAddition) throws {
+        if !lines.contains(where: { $0.id == line.id }) { lines.append(line) }
+    }
     var requests = 0
     func syncNow() { requests += 1 }
 }

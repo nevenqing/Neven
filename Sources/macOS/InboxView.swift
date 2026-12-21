@@ -890,13 +890,13 @@ struct InboxView: View {
                 .frame(width: Self.railDividerWidth)
                 .background(SuishouTheme.line, ignoresSafeAreaEdges: .vertical)
             if showingJournal {
-                WeChatJournalView(documents: journalDocuments,
+                WeChatJournalView(documents: journalDocuments, handled: store.hasProcessed,
                                   taskTopics: classifications.topics(in: .task),
                                   createTask: { draft, title, topic, date in
                     let category = topic.flatMap { requested in
                         classifications.topics(in: .task).first { $0.id == requested }?.id
                     }
-                    return store.add(title, kindOverride: .task, inferDueDate: false, fallbackDueDate: date,
+                    return store.add(title, id: draft.suggestedID ?? UUID(), kindOverride: .task, inferDueDate: false, fallbackDueDate: date,
                                      formattedBody: (title, draft.markdown), topicID: category, origin: .journalTask)?.id
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
                    categoryFilter: $journalCategoryFilter, scrollMemory: scrollMemory,

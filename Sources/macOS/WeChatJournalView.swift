@@ -59,6 +59,7 @@ extension JournalEvidence {
 @MainActor
 struct WeChatJournalView: View {
     @ObservedObject var documents: JournalDocumentStore
+    let handled: (UUID) -> Bool
     let taskTopics: [InboxClassificationItem]
     let createTask: (JournalTaskDraft, String, String?, Date?) -> UUID?
     let undoTask: (UUID) -> Bool
@@ -697,7 +698,8 @@ struct WeChatJournalView: View {
     private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
         let item = entry.item
         let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
-        return JournalItemRow(entry: entry, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
+        let suggestedID = item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
+        return JournalItemRow(entry: entry, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
             guard !entry.isExcerpt, sentence != item.sentence else { return }
             // Keep the active editor alive even if an edit removes the search term.
             if !searchTerms.isEmpty { editedMatch = item.id }
@@ -715,7 +717,7 @@ struct WeChatJournalView: View {
                         row.evidence.contains { related.contains($0.key) })
                 }
             }
-        }, makeTask: { taskDraft = .init(day: day, quotation: $0) })
+        }, makeTask: { taskDraft = .init(day: day, quotation: $0, suggestedID: suggestedID) })
     }
 
     private var entryBar: some View {

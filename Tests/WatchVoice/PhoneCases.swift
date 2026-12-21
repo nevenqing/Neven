@@ -325,6 +325,34 @@ import Foundation
         precondition(restarted.recordingTest == nil && wc.updates.last?.testUntil == nil)
         print("PASS setup trial binds one fresh ID and ignores replay, late arrivals and empty results")
 
+        precondition(DayRecordingDigest.entries("我明天把验证码发给你。我负责联系 123456789。", at: recorded).isEmpty)
+        let ambient = WatchVoiceRecording(isAmbient: true)
+        let marked = WatchVoiceRecording(startedAt: recorded)
+        let activeCount = store.records.count
+        Fixture.transcripts[ambient.id] = "我明天把报价发给客户。我明天把报价发给客户。"
+        Fixture.transcripts[marked.id] = command
+        try insert(ambient)
+        try insert(marked)
+        sync.diaryScope = nil
+        restarted.beginRecordingTest()
+        restarted.resumePending()
+        try await complete(restarted)
+        precondition(Fixture.attempts.suffix(2).elementsEqual([marked.id, ambient.id]))
+        precondition(store.records.count == activeCount + 1 && store.hasProcessed(marked.id))
+        precondition(restarted.pendingItems.first?.id == ambient.id && restarted.recordingTest?.recordingID == nil)
+        sync.diaryScope = "synthetic"
+        restarted.retry(ambient.id)
+        try await complete(restarted)
+        precondition(sync.lines.count == 1 && sync.lines.first?.suggestedTask == true && spool.pending().isEmpty)
+        let ambientAttempts = Fixture.attempts.count
+        try insert(ambient)
+        let afterDay = PhoneWatchVoiceInbox(store: store, sync: sync)
+        afterDay.resumePending()
+        try await complete(afterDay)
+        precondition(Fixture.attempts.count == ambientAttempts && !store.hasProcessed(ambient.id) && spool.pending().isEmpty)
+        precondition(wc.updates.last?.saved.contains(ambient.id) == true)
+        print("PASS mark priority, no ambient captures, diary retry, cleanup and replay after restart")
+
         // Force the actual atomic store write to fail after initialization.
         let blocked = Fixture.base.appendingPathComponent("blocked.json")
         let unwritable = CaptureStore(fileURL: blocked)

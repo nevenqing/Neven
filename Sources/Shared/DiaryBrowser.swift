@@ -9,6 +9,7 @@ struct JournalTaskDraft: Identifiable {
     let id = UUID()
     let day: String
     let quotation: String
+    var suggestedID: UUID? = nil
 
     var markdown: String {
         let quoted = quotation.components(separatedBy: .newlines).map { "> " + $0 }.joined(separator: "\n")
@@ -272,7 +273,7 @@ struct DiaryMonthView: View {
 /// Source IDs are also the on-disk and cross-device identifiers.
 enum DiaryActivity: String, CaseIterable, Sendable {
     case note = "笔记", task = "已完成任务", bookmark = "收藏", watch = "手表录音"
-    case calendar = "苹果日历", visit = "地点停留"
+    case calendar = "苹果日历", visit = "地点停留", ambient = "全天记录"
 
     var symbol: String {
         switch self {
@@ -282,6 +283,7 @@ enum DiaryActivity: String, CaseIterable, Sendable {
         case .watch: "applewatch"
         case .calendar: "calendar"
         case .visit: "mappin.and.ellipse"
+        case .ambient: "waveform"
         }
     }
 
@@ -308,5 +310,47 @@ extension CaptureBrowseCatalog.DiaryAddition {
         let length = mins < 60 ? "\(mins) 分钟" : "\(mins / 60) 小时" + (mins % 60 == 0 ? "" : " \(mins % 60) 分钟")
         return Self(id: id, day: day, section: "生活", minute: minute,
                     sentence: "\(whereText)停留了约 \(length)。", source: DiaryActivity.visit.rawValue)
+    }
+}
+
+// Opt-in ambient speech stays on iPhone. Only short, attributable excerpts
+// enter the journal queue. Never infer who spoke or execute a spoken command.
+enum DayRecordingDigest {
+    private static func identifier(_ key: String) -> UUID {
+        let b = Array(SHA256.hash(data: Data(key.utf8)))
+        return UUID(uuid: (b[0], b[1], b[2], b[3], b[4], b[5], (b[6] & 15) | 128, b[7],
+                           (b[8] & 63) | 128, b[9], b[10], b[11], b[12], b[13], b[14], b[15]))
+    }
+
+    static func taskID(_ id: UUID) -> UUID { identifier("dot.day.task.v1/" + id.uuidString) }
+
+    static func entries(_ text: String, at date: Date) -> [CaptureBrowseCatalog.DiaryAddition] {
+        let day = DiaryBrowser.key(date)
+        var seen = Set<UUID>()
+        var results = [CaptureBrowseCatalog.DiaryAddition]()
+        for part in text.components(separatedBy: CharacterSet(charactersIn: "。！!；;\n")) {
+            let line = part.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard (5...120).contains(line.count),
+                  !["？","?","验证码","校验码","密码","口令","银行卡","身份证","密钥","账号","不用了","算了","取消了"].contains(where: line.contains),
+                  line.range(of: #"(?i)https?://|@|(?:\d[ -]?){7,}|password|token|api[ _-]?key"#, options: .regularExpression) == nil
+            else { continue }
+            let cue = line.range(of: #"我(?:来|负责|会|答应|承诺|得|要|需要|明天|下午|稍后|回头|一会儿|下周)|记得|提醒我"#, options: .regularExpression)
+            let action = cue.map { line[$0.lowerBound...] } ?? line[...]
+            let negative = ["不用","不要","不需要","不必","不想","不能","已经","发过了","完成了","做完了","可能","如果","要不要","吗"]
+                .contains(where: line.contains)
+            let task = !negative && (CaptureClassifier.watchTaskTitle(in: String(action), capturedAt: date) != nil ||
+                (cue != nil && action.range(of: #"发给|发一|发[给个份下送]|提交|跟进|联系|回复|安排|整理|确认|准备|更新|完成|交付|订票|预约|去买|寄出|打电话|提醒|买[一两份点些]"#, options: .regularExpression) != nil))
+            let event = ["确定了","决定","达成一致","敲定","讨论了","确认了","约好","签了","参加了","去了","见了","完成了","通过了","谈妥"]
+                .contains(where: line.contains)
+            guard task || event else { continue }
+            let key = line.filter { $0.isLetter || $0.isNumber }.lowercased()
+            let id = identifier("dot.day.v1/\(day)/\(key)")
+            guard seen.insert(id).inserted else { continue }
+            let work = ["项目","客户","方案","报告","合同","会议","同事","报价","上线","需求","产品","公司","合作","汇报"]
+                .contains(where: line.contains)
+            results.append(.init(id: id, day: day, section: work ? "工作" : "生活", minute: DiaryActivity.minute(date),
+                                 sentence: line, source: DiaryActivity.ambient.rawValue, suggestedTask: task ? true : nil))
+        }
+        return results
     }
 }

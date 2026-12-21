@@ -37,6 +37,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     override init() {
         super.init()
+        DaySegmentWriter.recover(in: spool)
         connection.delegate = self
         connection.activate()
         NotificationCenter.default.addObserver(self, selector: #selector(interrupted(_:)),
@@ -58,9 +59,149 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                                replyHandler: nil, errorHandler: { _ in })
     }
 
-    func begin() {
-        guard recorder == nil, !isStarting else { return }
+    @Published private(set) var dayStartedAt: Date?
+    @Published private(set) var markedClip: WatchVoiceRecording?
+    @Published private(set) var dayPaused = false
+    @Published private(set) var dayMessage: String?
+    private var stream: WatchDayStream?
+    private var monitor: Task<Void, Never>?
+    private var resumedAt = Date()
+    private var daySessionID: UUID?
+    var dayElapsed: TimeInterval { stream?.stats.seconds ?? 0 }
+
+    // Called only by the confirmation button. Foreground changes, Siri and
+    // the complication must never opt a user into ambient recording.
+    func beginDay() {
+        guard stream == nil, !isStarting else { return }
+        if recording != nil { stop() }
         isStarting = true
+        dayMessage = nil
+        Task { [self] in
+            defer { isStarting = false }
+            guard await AVAudioApplication.requestRecordPermission() else {
+                status = .microphoneDenied
+                return
+            }
+            guard WKApplication.shared().applicationState == .active else { return }
+            let session = AVAudioSession.sharedInstance()
+            let token = UUID()
+            let audio = WatchDayStream(spool: spool) { [weak self] clip in
+                Task { @MainActor in self?.completedSegment(clip) }
+            } failed: { [weak self] in
+                Task { @MainActor in
+                    guard self?.daySessionID == token else { return }
+                    self?.endDay("写入失败，请检查空间")
+                }
+            }
+            do {
+                try session.setCategory(.record, mode: .default)
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                try session.setActive(true)
+                try audio.start()
+            } catch {
+                try? session.setActive(false)
+                status = .failedToStart
+                dayMessage = "全天记录未启动，请重试"
+                return
+            }
+            WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
+            daySessionID = token
+            stream = audio
+            resumedAt = Date()
+            dayStartedAt = resumedAt
+            dayPaused = false
+            latestStoppedID = nil
+            status = .ready
+            WKInterfaceDevice.current().play(.start)
+            monitor = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(5)) } catch { return }
+                    guard let self, daySessionID == token, let stream else { return }
+                    if !dayPaused, Date().timeIntervalSince(max(resumedAt, stream.stats.lastInput)) > 12 {
+                        endDay("麦克风中断，请重新开启")
+                        return
+                    }
+                    let battery = WKInterfaceDevice.current().batteryLevel
+                    if battery >= 0, battery <= 0.15, dayMessage == nil {
+                        dayMessage = "电量较低，留意续航"
+                        WKInterfaceDevice.current().play(.notification)
+                    }
+                    if let bytes = try? spool.root.resourceValues(forKeys: [.volumeAvailableCapacityKey]).volumeAvailableCapacity,
+                       bytes < 24 * 1024 * 1024 {
+                        endDay("空间不足，全天记录已结束")
+                        return
+                    }
+                }
+            }
+        }
+    }
+
+    func toggleMark() {
+        guard let stream else { return }
+        if let clip = markedClip {
+            latestStoppedID = clip.id
+            preferredWakeID = clip.id
+            status = .awaitingRead
+            markedClip = nil
+            stream.mark(nil)
+            signal(.ended, clip)
+            WKInterfaceDevice.current().play(.stop)
+        } else if !dayPaused {
+            let clip = WatchVoiceRecording()
+            progressTimeout?.cancel()
+            latestStoppedID = nil
+            status = .ready
+            stream.mark(clip)
+            markedClip = clip
+            signal(.began, clip)
+            WKInterfaceDevice.current().play(.start)
+        }
+    }
+
+    private func completedSegment(_ clip: WatchVoiceRecording) {
+        if !clip.isAmbient, !FileManager.default.fileExists(atPath: spool.audio(for: clip.id).path) {
+            if latestStoppedID == clip.id { status = .noSpeech }
+            signal(.empty, clip)
+            return
+        }
+        deliverPending()
+    }
+
+    func toggleDayPause() {
+        guard let stream, markedClip == nil else { return }
+        if dayPaused {
+            do {
+                try AVAudioSession.sharedInstance().setActive(true)
+                try stream.resume()
+                resumedAt = Date()
+                dayPaused = false
+            } catch { endDay("无法恢复，请重新开启") }
+        } else {
+            stream.pause()
+            dayPaused = true
+        }
+    }
+
+    func endDay(_ message: String = "全天记录已结束") {
+        guard let stream else { return }
+        if markedClip != nil { toggleMark() }
+        monitor?.cancel()
+        daySessionID = nil
+        WKInterfaceDevice.current().isBatteryMonitoringEnabled = false
+        stream.stop()
+        self.stream = nil
+        dayStartedAt = nil
+        dayPaused = false
+        dayMessage = message
+        try? AVAudioSession.sharedInstance().setActive(false)
+        WKInterfaceDevice.current().play(.stop)
+        deliverPending()
+    }
+
+    func begin() {
+        guard stream == nil, recorder == nil, !isStarting else { return }
+        isStarting = true
+        dayMessage = nil
         latestStoppedID = nil
         progressTimeout?.cancel()
         status = .ready
@@ -105,6 +246,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     func level() -> Double {
+        if let stream { return dayPaused ? 0 : stream.stats.level }
         guard let recorder, !isPaused, recorder.isRecording else { return 0 }
         recorder.updateMeters()
         let power = Double(recorder.averagePower(forChannel: 0))
@@ -251,6 +393,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         // On a cold launch the microphone can be ready before WCSession.
         if let recording, reportedStart != recording.id { signal(.began, recording) }
         let all = spool.pending().filter { $0.id != recording?.id }
+            .sorted { $0.isAmbient && !$1.isAmbient }
         // A local recording discovered again must be eligible for a fresh receipt.
         reconciledIDs.subtract(all.lazy.map(\.id))
         if connection.activationState == .activated {
@@ -286,7 +429,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard connection.activationState == .activated, !pending.isEmpty else { return }
         // Keep the durable file queue even if the interactive wake fails.
         var wakePacket: (id: UUID, payload: [String: Any])?
-        if connection.isReachable, let entry = nextWake(in: pending, now: now),
+        if connection.isReachable, let entry = nextWake(in: pending.filter({ !$0.isAmbient }), now: now),
            !queued.contains(entry.id) || isPlayable(entry.id) {
             if preferredWakeID == entry.id { preferredWakeID = nil }
             lastInteractiveWake = now
@@ -301,10 +444,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         lazy var queuedInfo = Set(connection.outstandingUserInfoTransfers.compactMap {
             WatchVoiceRecording(metadata: $0.userInfo)?.id
         })
-        for entry in pending where !queued.contains(entry.id) {
+        for entry in pending.reversed() where !queued.contains(entry.id) {
             recentTransfers[entry.id] = now
             connection.transferFile(spool.audio(for: entry.id), metadata: entry.metadata)
-            if !queuedInfo.contains(entry.id) {
+            if !entry.isAmbient, !queuedInfo.contains(entry.id) {
                 if let wakePacket, wakePacket.id == entry.id {
                     connection.transferUserInfo(wakePacket.payload)
                 } else {
@@ -348,7 +491,9 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         Task { @MainActor [weak self] in
             // A paused take may be awaiting a discard decision. Do not send it.
             guard let self, !isPaused else { return }
-            stop()
+            if stream != nil {
+                if !dayPaused { endDay("系统中断，请重新开启") }
+            } else { stop() }
         }
     }
 

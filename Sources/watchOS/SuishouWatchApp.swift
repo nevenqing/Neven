@@ -25,7 +25,7 @@ struct SuishouWatchApp: App {
     @MainActor private func startIfReady(_ phase: ScenePhase) {
         guard phase == .active, needsRecording else { return }
         needsRecording = false
-        recorder.begin()
+        if recorder.dayStartedAt == nil { recorder.begin() }
     }
 
     var body: some Scene {
@@ -33,8 +33,12 @@ struct SuishouWatchApp: App {
             WatchVoiceView(recorder: recorder)
                 .onOpenURL { url in
                     guard url.scheme == "suishou-watch", url.host == "record" else { return }
-                    needsRecording = true
-                    startIfReady(scenePhase)
+                    if recorder.dayStartedAt != nil {
+                        if recorder.markedClip == nil { recorder.toggleMark() }
+                    } else {
+                        needsRecording = true
+                        startIfReady(scenePhase)
+                    }
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
                     if phase == .background { needsRecording = true }
@@ -84,7 +88,9 @@ private struct WatchVoiceView: View {
     }
 
     var body: some View {
-        if let start = recorder.startedAt {
+        if recorder.dayStartedAt != nil {
+            DayPanel(recorder: recorder, hint: recorder.status == .ready ? "互点两下，记一条" : feedback.title)
+        } else if let start = recorder.startedAt {
             RecordingPanel(recorder: recorder).id(start)
         } else {
             idle
@@ -93,8 +99,8 @@ private struct WatchVoiceView: View {
 
     private var idle: some View {
         GeometryReader { bounds in
-            let diameter = min(82, max(54, bounds.size.height * 0.47))
-            VStack(spacing: max(4, bounds.size.height * 0.04)) {
+            let diameter = min(82, max(54, bounds.size.height * 0.37))
+            VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     if recorder.status == .ready && !recorder.isStarting {
                         BrandMark(ink: WatchPalette.ink).frame(width: 23, height: 23)
@@ -110,7 +116,7 @@ private struct WatchVoiceView: View {
                     }
                 }
                 .font(.headline)
-                .frame(height: min(46, bounds.size.height * 0.28))
+                .frame(height: min(34, bounds.size.height * 0.22))
                 Button {
                     recorder.begin()
                 } label: {
@@ -132,9 +138,10 @@ private struct WatchVoiceView: View {
                 .disabled(recorder.isStarting)
                 .accessibilityIdentifier("voiceToggle")
                 .accessibilityLabel("开始录音")
-                Text(feedback.hint)
+                Text(recorder.dayMessage ?? feedback.hint)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary.opacity(0.76))
+                DayStartButton(recorder: recorder)
             }
             .lineLimit(1)
             .minimumScaleFactor(0.65)
@@ -264,7 +271,9 @@ private struct RecordingPanel: View {
                     .accessibilityLabel("关闭录音")
                     .accessibilityHint("先暂停，确认后放弃本次录音")
                     .accessibilityIdentifier("voiceClose")
-                    Spacer()
+                    Spacer(minLength: 0)
+                    DayStartButton(recorder: recorder)
+                    Spacer(minLength: 0)
                     Button { recorder.stop() } label: {
                         control("stop.fill", color: WatchPalette.recording, width: width)
                     }
@@ -314,6 +323,110 @@ private struct RecordingPanel: View {
         }
         .frame(width: 44, height: 44)
         .contentShape(Circle())
+    }
+}
+
+private struct DayStartButton: View {
+    @ObservedObject var recorder: WatchVoiceRecorder
+    @State private var confirming = false
+    @State private var resumeOnCancel = false
+
+    var body: some View {
+        Button("全天") {
+            resumeOnCancel = recorder.startedAt != nil && !recorder.isPaused
+            if resumeOnCancel { recorder.pause() }
+            confirming = true
+        }
+            .font(.footnote.weight(.medium))
+            .buttonStyle(.plain)
+            .foregroundStyle(WatchPalette.glow)
+            .frame(width: 52, height: 36)
+            .disabled(recorder.isStarting)
+            .accessibilityLabel("开启全天记录")
+            .accessibilityIdentifier("dayStart")
+            .alert("开启全天记录？", isPresented: $confirming) {
+                Button("同意并开启") { recorder.beginDay() }
+                Button("取消", role: .cancel) {
+                    if resumeOnCancel { _ = recorder.resume() }
+                }
+            } message: {
+                Text((recorder.startedAt == nil ? "" : "当前速记会先保存。") +
+                     "请先征得在场人同意。持续录音会加快耗电。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。可随时暂停或结束。")
+            }
+    }
+}
+
+private struct DayPanel: View {
+    @ObservedObject var recorder: WatchVoiceRecorder
+    let hint: String
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @State private var confirmStop = false
+
+    private var marking: Bool { recorder.markedClip != nil }
+    private var paused: Bool { recorder.dayPaused }
+
+    var body: some View {
+        GeometryReader { box in
+            let side = min(60, max(42, box.size.height * 0.34))
+            VStack(spacing: 1) {
+                HStack(spacing: 5) {
+                    Circle().fill(paused ? Color.orange : WatchPalette.recording).frame(width: 7, height: 7)
+                    Text(paused ? "全天已暂停" : "全天记录中")
+                    TimelineView(.periodic(from: .now, by: 1)) { _ in
+                        let n = Int(recorder.dayElapsed)
+                        Text(String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)).monospacedDigit()
+                    }
+                }.font(.footnote.weight(.medium))
+                Spacer(minLength: 1)
+                ZStack {
+                    VoiceMeter(recorder: recorder, live: !paused && !dimmed && phase == .active, diameter: side)
+                        .frame(height: side)
+                    Button { recorder.toggleMark() } label: {
+                        Image(systemName: marking ? "checkmark" : "mic.fill")
+                            .font(.system(size: side * 0.43, weight: .semibold))
+                            .frame(width: side, height: side)
+                            .background(marking ? WatchPalette.recording : WatchPalette.action, in: Circle())
+                    }
+                    .buttonStyle(VoiceControlStyle())
+                    .modifier(RecordingStopGesture(enabled: !paused && !confirmStop && phase == .active))
+                    .disabled(paused)
+                    .opacity(paused ? 0.4 : 1)
+                    .accessibilityLabel(marking ? "完成临时速记" : "开始临时速记")
+                    .accessibilityIdentifier("dayMark")
+                }
+                if let clip = recorder.markedClip {
+                    HStack(spacing: 4) {
+                        Text("速记中")
+                        Text(clip.startedAt, style: .timer).monospacedDigit().fixedSize()
+                        Text("· 再互点保存")
+                    }.foregroundStyle(WatchPalette.recording)
+                } else {
+                    Text(paused ? "已暂停收音" : (recorder.dayMessage ?? hint))
+                        .foregroundStyle(recorder.status == .saved || recorder.status == .savedTask ? Color.green : .secondary)
+                }
+                Spacer(minLength: 1)
+                HStack(spacing: 10) {
+                    Button { recorder.toggleDayPause() } label: {
+                        Image(systemName: paused ? "play.fill" : "pause.fill")
+                            .frame(maxWidth: .infinity)
+                    }.accessibilityLabel(paused ? "恢复全天记录" : "暂停全天记录")
+                    Button { confirmStop = true } label: {
+                        Image(systemName: "stop.fill").foregroundStyle(WatchPalette.recording)
+                            .frame(maxWidth: .infinity)
+                    }.accessibilityLabel("结束全天记录")
+                }
+                .padding(.horizontal, 12)
+                .disabled(marking)
+                .opacity(marking ? 0.35 : 1)
+            }
+            .frame(maxWidth: .infinity, maxHeight: .infinity)
+            .font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.68)
+        }
+        .alert("结束全天记录？", isPresented: $confirmStop) {
+            Button("结束并保存") { recorder.endDay() }
+            Button("继续记录", role: .cancel) {}
+        }
     }
 }
 
@@ -396,7 +509,12 @@ struct ToggleWatchRecording: AppIntent {
     func perform() async throws -> some IntentResult {
         let recorder = WatchVoiceRecorder.shared
         // Decide before foregrounding. Foregrounding itself can auto-start recording.
-        if recorder.startedAt != nil {
+        if recorder.dayStartedAt != nil {
+            if recorder.markedClip == nil && WKApplication.shared().applicationState != .active {
+                try await continueInForeground(alwaysConfirm: false)
+            }
+            recorder.toggleMark()
+        } else if recorder.startedAt != nil {
             recorder.stop()
         } else if !recorder.isStarting {
             if WKApplication.shared().applicationState != .active {

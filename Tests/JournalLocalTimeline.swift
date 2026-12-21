@@ -122,6 +122,20 @@ struct JournalLocalTimelineTest {
         let page = reopened.days[day]!
         precondition(page.timelineItems.count == 8 && page.acceptedMobileEntries == [stop.id])
         precondition(page.items.last?.evidence.first?.localOnly == true)
+        let clips = DayRecordingDigest.entries("我们确定了下周的产品方案。我明天把报价发给客户。我明天把报价发给客户。今天不用提交了。", at: arrival)
+        precondition(clips.count == 2 && clips.last?.suggestedTask == true && clips.first?.suggestedTask == nil)
+        let suggestion = clips.last!
+        precondition(suggestion.line.suggestedTask == true && suggestion.section == "工作")
+        for _ in 0..<2 {
+            precondition(reopened.acceptMobileEntry(suggestion.id, day: day, section: suggestion.section, minute: suggestion.minute,
+                text: suggestion.sentence, source: suggestion.source, suggestedTask: suggestion.suggestedTask))
+        }
+        let after = JournalDocumentStore(directory: dir.appendingPathComponent("mixed")).days[day]!
+        precondition(after.timelineItems.filter { $0.suggestedTask == true }.count == 1)
+        let ambientSaved = after.items.first { $0.id == suggestion.id }!
+        precondition(ambientSaved.evidence.first?.localOnly == true && ambientSaved.evidence.first?.source.rawValue == "全天记录")
+        precondition(DayRecordingDigest.taskID(ambientSaved.id) == DayRecordingDigest.taskID(suggestion.id))
+        print("通过：全天记录摘录、建议去重、仅本地整理、重启后保留待确认状态。")
         print("通过：聊天与本机同跑、离线表端任务、按来源关闭、日历计划合并、跨日地点停留、重启不重复。")
         print("通过：无模型本地日记、同名条目、手表转写、真实完成时间、重跑不覆盖与手改保护。")
     }

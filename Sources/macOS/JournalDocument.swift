@@ -98,6 +98,7 @@ struct JournalItem: Codable, Equatable, Identifiable {
     // Only automatically grouped items have a generated sentence to refresh.
     var digestText: String? = nil
     var keepInTimeline: Bool? = nil
+    var suggestedTask: Bool? = nil
 
     /// Stable UUIDv8 for the same source event, even on a clean rebuild.
     static func plannedID(_ eventID: String) -> UUID {
@@ -557,7 +558,7 @@ final class JournalDocumentStore: ObservableObject {
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("写入失败，已保留草稿，可重试保存。") }
     }
 
-    func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String, source: String? = nil) -> Bool {
+    func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String, source: String? = nil, suggestedTask: Bool? = nil) -> Bool {
         guard JournalInput.validDay(day), let category = JournalSection(rawValue: section),
               minute.map({ (0..<1440).contains($0) }) ?? true, !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
               !unreadableDays.contains(day) else { return false }
@@ -570,9 +571,11 @@ final class JournalDocumentStore: ObservableObject {
             page.acceptedMobileEntries?.insert(id)
             if !page.items.contains(where: { $0.id == id }) {
                 var item = JournalItem(id: id, section: category, text: text, minuteOfDay: minute)
-                if source == DiaryActivity.visit.rawValue {
-                    item.evidence = [.init(source: .init(rawValue: DiaryActivity.visit.rawValue), title: "iPhone",
-                                           text: text, links: [], context: "iPhone · 大致位置",
+                if let source, source == DiaryActivity.visit.rawValue || source == DiaryActivity.ambient.rawValue {
+                    let ambient = source == DiaryActivity.ambient.rawValue
+                    item.suggestedTask = ambient && suggestedTask == true ? true : nil
+                    item.evidence = [.init(source: .init(rawValue: source), title: ambient ? "Apple Watch" : "iPhone",
+                                           text: text, links: [], context: ambient ? "手表录音片段 · 大致时间，未区分说话人" : "iPhone · 大致位置",
                                            eventMinute: minute, localOnly: true)]
                     if page.manuallyEdited {
                         page.pending.append(item)

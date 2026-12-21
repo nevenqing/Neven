@@ -3060,6 +3060,13 @@ struct PhoneWatchVoiceList: View {
     var body: some View {
         List {
             WatchRecordingEntries(inbox: inbox)
+            Section {
+                DisclosureGroup("全天记录") {
+                    Text("征得在场人同意后，在手表录音页轻点「全天」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
+                    Text("iPhone 在本机转写，提取决定、经历和可能的待办。请先设置同步文件夹。在日记中筛选「全天记录」，点「建议设为任务」核对后再保存。")
+                    Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
+                }.font(.callout)
+            }
             if inbox.pendingItems.isEmpty {
                 Section("录音同步") {
                     NevenActionIcon.waveform.label(inbox.status)
@@ -3153,7 +3160,7 @@ struct PhoneWatchVoiceList: View {
         let timestamp = item.startedAt.formatted(date: .numeric, time: .standard)
         let playing = preview.playingID == id
         let details = VStack(alignment: .leading, spacing: 3) {
-            Text(timestamp).font(.subheadline.weight(.medium)).monospacedDigit()
+            Text((item.isAmbient ? "全天 · " : "") + timestamp).font(.subheadline.weight(.medium)).monospacedDigit()
             Text(inbox.issueLabel(for: id)).font(.footnote).foregroundStyle(PhonePalette.icon)
             if preview.failedID == id {
                 Text("暂时无法播放").font(.footnote).foregroundStyle(PhonePalette.overdue)
@@ -3830,7 +3837,7 @@ private struct PhoneNewEntry: View {
             let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
             body = (body?.title ?? (plain.isEmpty ? files.attachment?.title ?? "日记任务" : plain), details)
         }
-        guard let record = store.add(text, id: entryID, kindOverride: kind, attachment: files.attachment,
+        guard let record = store.add(text, id: journal?.suggestedID ?? entryID, kindOverride: kind, attachment: files.attachment,
                                      inferDueDate: category == .task && automatic, fallbackDueDate: date, fallbackPrecision: precision,
                                      taskRecurrence: recurrence, formattedBody: body, topicID: topic,
                                      quickMemoText: category == .idea ? text : nil,
@@ -4330,6 +4337,8 @@ private struct PhoneDiary: View {
                                 .overlay { Circle().strokeBorder(emphasized ? .clear : PhonePalette.tertiaryText.opacity(0.65)) }
                                 .frame(width: 7, height: 7).padding(.top, 8).accessibilityHidden(true)
                         }
+                        let suggestedID = line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
+                        let handled = suggestedID.map { store.hasProcessed($0) } ?? false
                         VStack(alignment: .leading, spacing: 7) {
                             if typeSize.isAccessibilitySize, let time = line.time {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(PhonePalette.secondaryText)
@@ -4339,14 +4348,25 @@ private struct PhoneDiary: View {
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
                             Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
                                 .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                            if let suggestedID {
+                                if handled {
+                                    Label("已处理", systemImage: "checkmark").foregroundStyle(.secondary).font(.footnote)
+                                } else {
+                                    Button("建议设为任务") {
+                                        taskDraft = .init(day: day, quotation: line.sentence, suggestedID: suggestedID)
+                                    }.font(.subheadline.weight(.medium)).tint(PhonePalette.accent)
+                                }
+                            }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        Button { taskDraft = .init(day: day, quotation: line.sentence) } label: {
-                            NevenModule.task.glyph(20)
-                                .frame(width: 44, height: 44).contentShape(Rectangle())
+                        if suggestedID == nil {
+                            Button { taskDraft = .init(day: day, quotation: line.sentence) } label: {
+                                NevenModule.task.glyph(20)
+                                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                            }
+                            .foregroundStyle(PhonePalette.secondaryText)
+                            .accessibilityLabel("设为任务").accessibilityIdentifier("phoneDiaryTask")
+                            .padding(.top, -11).padding(.trailing, -10)
                         }
-                        .foregroundStyle(PhonePalette.secondaryText)
-                        .accessibilityLabel("设为任务").accessibilityIdentifier("phoneDiaryTask")
-                        .padding(.top, -11).padding(.trailing, -10)
                     }
                     .padding(.vertical, 13)
                     .background(alignment: .topLeading) {

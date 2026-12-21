@@ -146,6 +146,8 @@ struct CaptureSyncFlow {
         let phone = Device(root, "phone")
         let mac = Device(root, "mac")
         let item = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: "2026-12-12", section: "生活", minute: 602, sentence: "晚饭后散步。")
+        let clip = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: item.day, section: "工作", minute: 604,
+            sentence: "我负责整理报价", source: "全天记录", suggestedTask: true)
         let suite = UUID().uuidString
         let prefs = UserDefaults(suiteName: suite)!
         defer { prefs.removePersistentDomain(forName: suite) }
@@ -153,21 +155,22 @@ struct CaptureSyncFlow {
         let local = CaptureFolderSync(store: phone.store, preferences: prefs)
         try local.appendDiary(item)
         try local.appendDiary(item)
+        try local.appendDiary(clip)
         let reopened = CaptureFolderSync(store: phone.store, preferences: prefs)
-        precondition(reopened.pendingDiary == [item])
+        precondition(reopened.pendingDiary == [item, clip])
         _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, diaryAdditions: reopened.pendingDiary)
         // Reloading a phone without a queue must not clear an unacknowledged contribution.
         _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil)
         let result = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
-        precondition(result.diaryAdditions == [item])
+        precondition(result.diaryAdditions == [item, clip])
         var catalog = CaptureBrowseCatalog()
-        catalog.diary = [item.day: [item.line], "2026-12-11": []]
+        catalog.diary = [item.day: [item.line, clip.line], "2026-12-11": []]
         catalog.diaryStatus = ["2026-12-11": .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: "2026-12-10")]
-        catalog.diaryReceipts = [item.id]
+        catalog.diaryReceipts = [item.id, clip.id]
         try mac.sync(catalog)
         let received = try phone.sync()
         precondition(received?.diaryStatus == catalog.diaryStatus && received?.diary?["2026-12-11"]?.isEmpty == true)
-        precondition(received?.diaryReceipts == [item.id] && received?.diary?[item.day] == [item.line])
+        precondition(received?.diaryReceipts == [item.id, clip.id] && received?.diary?[item.day] == [item.line, clip.line])
         let cleared = try mac.exchange.exchange(mac.document, localBrowseCatalog: catalog)
         precondition(cleared.diaryAdditions.isEmpty)
         print("PASS persistent mobile journal queue, delivery, and acknowledgement")

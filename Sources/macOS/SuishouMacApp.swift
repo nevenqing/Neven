@@ -81,7 +81,8 @@ struct SuishouMacApp: App {
                         guard !item.sentence.isEmpty else { return nil }
                         return .init(id: item.id, time: item.timeLabel, section: item.section.rawValue,
                                      sentence: item.sentence, sources: Set(item.evidence.map { $0.source.rawValue }).sorted(),
-                                     supplemental: supplemental, sourceMethods: supplemental ? nil : FlowStatistics.journalMethods(item.evidence))
+                                     supplemental: supplemental, sourceMethods: supplemental ? nil : FlowStatistics.journalMethods(item.evidence),
+                                     suggestedTask: item.suggestedTask)
                     }
                 }
                 return lines(day.timelineItems, supplemental: false) + lines(day.pending, supplemental: true)
@@ -91,7 +92,8 @@ struct SuishouMacApp: App {
         diarySync.acceptSidebar = classifications.acceptSidebar
         diarySync.acceptDiary = { addition in
             JournalDocumentStore.shared.acceptMobileEntry(addition.id, day: addition.day, section: addition.section,
-                                                          minute: addition.minute, text: addition.sentence, source: addition.source)
+                                                          minute: addition.minute, text: addition.sentence, source: addition.source,
+                                                          suggestedTask: addition.suggestedTask)
         }
         _folderSync = StateObject(wrappedValue: diarySync)
         // Keep publishing generated days even when the user has closed the main window.

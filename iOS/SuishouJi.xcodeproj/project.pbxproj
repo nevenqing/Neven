@@ -69,6 +69,7 @@
 		EAAC12000000000000000005 /* AIEyes.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC12000000000000000001 /* AIEyes.swift */; };
 		A10000000000000000000035 /* SuishouWatchApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000035 /* SuishouWatchApp.swift */; };
 		A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000036 /* WatchVoiceRecorder.swift */; };
+		A100000000000000000000E9 /* WatchDayStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E9 /* WatchDayStream.swift */; };
 		A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* WatchVoiceWidget.swift */; };
 		A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
 		EAAC11000000000000000003 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
@@ -156,6 +157,7 @@
 		EAAC12000000000000000001 /* AIEyes.swift */ = {isa = PBXFileReference; path = AIEyes.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000035 /* SuishouWatchApp.swift */ = {isa = PBXFileReference; path = SuishouWatchApp.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000036 /* WatchVoiceRecorder.swift */ = {isa = PBXFileReference; path = WatchVoiceRecorder.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A200000000000000000000E9 /* WatchDayStream.swift */ = {isa = PBXFileReference; path = WatchDayStream.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000037 /* WatchVoiceWidget.swift */ = {isa = PBXFileReference; path = WatchVoiceWidget.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000038 /* SuishouWatch.app */ = {isa = PBXFileReference; path = SuishouWatch.app; explicitFileType = wrapper.application; includeInIndex = 0; sourceTree = BUILT_PRODUCTS_DIR;};
 		A20000000000000000000039 /* SuishouWatchWidget.appex */ = {isa = PBXFileReference; path = SuishouWatchWidget.appex; explicitFileType = "wrapper.app-extension"; includeInIndex = 0; sourceTree = BUILT_PRODUCTS_DIR;};
@@ -400,6 +402,7 @@
 			children = (
 				A20000000000000000000035 /* SuishouWatchApp.swift */,
 				A20000000000000000000036 /* WatchVoiceRecorder.swift */,
+				A200000000000000000000E9 /* WatchDayStream.swift */,
 			);
 			name = "Apple Watch";
 			path = ../Sources/watchOS;
@@ -663,6 +666,7 @@
 			files = (
 				A10000000000000000000035 /* SuishouWatchApp.swift in Sources */,
 				A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */,
+				A100000000000000000000E9 /* WatchDayStream.swift in Sources */,
 				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
 				EAAC11000000000000000003 /* BrandMark.swift in Sources */,
 			);
@@ -754,7 +758,7 @@
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
 				EXECUTABLE_NAME = "$(TARGET_NAME)";
 				WRAPPER_NAME = "$(TARGET_NAME).app";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "使用麦克风录制语音速记。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于主动速记，或手动开启全天记录后持续录音，在 iPhone 上提取日记片段。";
 				INFOPLIST_KEY_WKApplication = "YES";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "com.neven.suishouinbox.ios";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp";
@@ -773,7 +777,7 @@
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
 				EXECUTABLE_NAME = "$(TARGET_NAME)";
 				WRAPPER_NAME = "$(TARGET_NAME).app";
-				INFOPLIST_KEY_NSMicrophoneUsageDescription = "使用麦克风录制语音速记。";
+				INFOPLIST_KEY_NSMicrophoneUsageDescription = "用于主动速记，或手动开启全天记录后持续录音，在 iPhone 上提取日记片段。";
 				INFOPLIST_KEY_WKApplication = "YES";
 				INFOPLIST_KEY_WKCompanionAppBundleIdentifier = "com.neven.suishouinbox.ios";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp";

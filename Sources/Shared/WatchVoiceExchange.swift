@@ -4,20 +4,24 @@ struct WatchVoiceRecording: Codable, Identifiable, Sendable {
     let id: UUID
     let startedAt: Date
 
+    // A distinct wire type prevents old phones from importing background speech as notes.
+    private let ambient: Bool?
+    var isAmbient: Bool { ambient == true }
     var metadata: [String: Any] {
-        ["kind": "suishou.voice.v1", "id": id.uuidString, "startedAt": startedAt.timeIntervalSince1970]
+        ["kind": isAmbient ? "dot.ambient.v1" : "suishou.voice.v1", "id": id.uuidString, "startedAt": startedAt.timeIntervalSince1970]
     }
 
-    init(id: UUID = UUID(), startedAt: Date = Date()) {
+    init(id: UUID = UUID(), startedAt: Date = Date(), isAmbient: Bool = false) {
+        self.ambient = isAmbient ? true : nil
         self.id = id
         self.startedAt = startedAt
     }
 
     init?(metadata: [String: Any]?) {
-        guard metadata?["kind"] as? String == "suishou.voice.v1",
+        guard let kind = metadata?["kind"] as? String, kind == "suishou.voice.v1" || kind == "dot.ambient.v1",
               let rawID = metadata?["id"] as? String, let id = UUID(uuidString: rawID),
               let timestamp = metadata?["startedAt"] as? Double, timestamp.isFinite else { return nil }
-        self.init(id: id, startedAt: Date(timeIntervalSince1970: timestamp))
+        self.init(id: id, startedAt: Date(timeIntervalSince1970: timestamp), isAmbient: kind == "dot.ambient.v1")
     }
 
     func receipt(isTask: Bool) -> [String: Any] {

@@ -115,6 +115,7 @@ struct JournalEditor: NSViewRepresentable {
 
 struct JournalItemRow: View {
     let entry: JournalVisibleEntry
+    let suggestionHandled: Bool
     let isFirst: Bool
     let isLast: Bool
     let compact: Bool
@@ -188,6 +189,17 @@ struct JournalItemRow: View {
                 makeTask: makeTask
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            if entry.item.suggestedTask == true {
+                if suggestionHandled {
+                    Label("已处理", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                } else {
+                    Button { makeTask(sentence) } label: {
+                        Label("建议设为任务", systemImage: "plus.circle").font(.callout)
+                    }
+                    .buttonStyle(.plain).foregroundStyle(SuishouTheme.accent)
+                    .help("来自全天记录，核对说话人和日期后再创建")
+                }
+            }
             if entry.item.evidence.count > 1 {
                 JournalEvidenceDisclosure(entries: entry.evidence, reveal: revealEvidence)
             }
@@ -208,7 +220,7 @@ struct JournalItemRow: View {
             Button {
                 makeTask(selectedText.isEmpty ? sentence.trimmingCharacters(in: .whitespacesAndNewlines) : selectedText)
             } label: { NevenModule.task.label("转为任务", size: 16) }
-            .disabled(sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .disabled(suggestionHandled || sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
             NevenActionIcon.trash.button("删除", role: .destructive, action: remove)
         } label: {
             NevenActionIcon.more.image()

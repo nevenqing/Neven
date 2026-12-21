@@ -184,8 +184,9 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let sources: [String]
         let supplemental: Bool
         var sourceMethods: [String: String]? = nil
+        var suggestedTask: Bool? = nil
     }
-    // A phone contributes manual additions or opted-in visit summaries, never a replacement day.
+    // A phone contributes manual additions or opted-in summaries, never a replacement day.
     struct DiaryAddition: Codable, Equatable, Sendable, Identifiable {
         let id: UUID
         let day: String
@@ -193,9 +194,10 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let minute: Int?
         let sentence: String
         var source: String? = nil
+        var suggestedTask: Bool? = nil
         var line: DiaryLine {
             let time = minute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
-            return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: source.map { [$0] } ?? [], supplemental: false)
+            return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: source.map { [$0] } ?? [], supplemental: false, suggestedTask: suggestedTask)
         }
     }
     // Separate from diary lines: never count a source delay as a personal event.

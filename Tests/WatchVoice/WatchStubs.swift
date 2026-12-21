@@ -40,6 +40,7 @@ struct AVAudioSession {
     static func sharedInstance() -> Self { Self() }
     static let interruptionNotification = Notification.Name("fixture")
     func setCategory(_ category: Category, mode: Mode) throws {}
+    func setAllowHapticsAndSystemSoundsDuringRecording(_ enabled: Bool) throws {}
     func setActive(_ active: Bool) throws { Fixture.sessionActive = active }
 }
 final class AVAudioPCMBuffer {
@@ -89,7 +90,9 @@ final class AVAudioRecorder {
     func peakPower(forChannel: Int) -> Float { Fixture.db }
 }
 
-struct WKInterfaceDevice {
+final class WKInterfaceDevice {
+    var isBatteryMonitoringEnabled = false
+    let batteryLevel: Float = 1
     enum Feedback { case start, stop, click, directionUp, directionDown, success, failure, retry, notification }
     static func current() -> Self { Self() }
     func play(_ event: Feedback) {}
@@ -155,4 +158,22 @@ final class WCSession {
             replyHandler?(reply)
         }
     }
+}
+
+final class WatchDayStream {
+    static var starts = 0
+    static var stops = 0
+    static var marks: [UUID?] = []
+    var stats = (seconds: 3.0, level: 0.5, lastInput: Date())
+    init(spool: WatchVoiceSpool, ready: @escaping @Sendable (WatchVoiceRecording) -> Void,
+         failed: @escaping @Sendable () -> Void) {}
+    func start() throws { Self.starts += 1 }
+    func pause() {}
+    func resume() throws {}
+    func stop() { Self.stops += 1 }
+    func mark(_ entry: WatchVoiceRecording?) { Self.marks.append(entry?.id) }
+}
+
+enum DaySegmentWriter {
+    static func recover(in spool: WatchVoiceSpool) {}
 }

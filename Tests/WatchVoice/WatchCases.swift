@@ -634,5 +634,26 @@ struct Cases {
         try await verifyTaskReceipts()
         try await verifyDiscardReceipts()
         try await verifySetup()
+        recorder.beginDay()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        let day = recorder.dayStartedAt
+        precondition(day != nil && recorder.startedAt == nil)
+        for _ in 0..<2 {
+            recorder.begin()
+            recorder.toggleMark()
+            let id = recorder.markedClip!.id
+            recorder.toggleDayPause()
+            precondition(!recorder.dayPaused && recorder.dayStartedAt == day)
+            recorder.toggleMark()
+            precondition(recorder.markedClip == nil && WatchDayStream.marks.suffix(2).elementsEqual([id, nil]))
+            precondition(WatchDayStream.starts == 1 && WatchDayStream.stops == 0 && Fixture.sessionActive)
+        }
+        recorder.toggleDayPause()
+        recorder.toggleMark()
+        precondition(recorder.markedClip == nil && recorder.dayPaused)
+        recorder.toggleDayPause()
+        recorder.endDay()
+        precondition(WatchDayStream.stops == 1 && !Fixture.sessionActive && recorder.dayStartedAt == nil)
+        print("PASS day controls never stop or restart engine on marks, paused stays private")
     }
 }

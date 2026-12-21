@@ -58,9 +58,11 @@ Path('Shared.swift').write_text(p.replace('URL.applicationSupportDirectory','Fix
 PY
 tests="$project/Tests/WatchVoice"
 compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$project/build/ModuleCache" -parse-as-library -j 2)
+"${compiler[@]}" "$project"/Sources/Shared/WatchVoiceExchange.swift "$project"/Sources/watchOS/WatchDayStream.swift "$tests"/DayStreamCases.swift -o segments-test
+./segments-test
 "${compiler[@]}" Spool.swift Recorder.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
 ./watch
 "${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift \
-    "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker}.swift \
+    "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,DiaryBrowser,NevenActionIcon}.swift \
     "$project"/Sources/macOS/IdeaSortPlan.swift -o phone
 ./phone

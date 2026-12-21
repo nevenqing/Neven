@@ -53,7 +53,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         var stage: Stage = .waiting
 
         mutating func observe(_ entry: WatchVoiceRecording, _ next: Stage) {
-            guard entry.startedAt >= start, entry.startedAt <= until,
+            guard !entry.isAmbient, entry.startedAt >= start, entry.startedAt <= until,
                   entry.startedAt <= Date().addingTimeInterval(2),
                   recordingID == nil || recordingID == entry.id else { return }
             switch stage {
@@ -121,6 +121,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             // speech model. Recheck the audio once under the stricter policy.
             retries = prior.filter { $0.value.reason != "empty" }
         }
+        dayReceipts = (UserDefaults.standard.stringArray(forKey: dayKey) ?? []).compactMap(UUID.init(uuidString:))
+        dayProcessed = Set(dayReceipts)
         discardedIDs = (UserDefaults.standard.stringArray(forKey: discardedKey) ?? []).compactMap(UUID.init(uuidString:))
         discarded = Set(discardedIDs)
         noSpeech = Set((UserDefaults.standard.stringArray(forKey: noSpeechKey) ?? [])
@@ -156,7 +158,28 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private var noSpeech = Set<UUID>()
     private var discardedIDs: [UUID] = []
     private var discarded = Set<UUID>()
-    private func isFinished(_ id: UUID) -> Bool { store.hasProcessed(id) || discarded.contains(id) }
+    private let dayKey = "watchVoice.ambient.receipts.v1"
+    private var dayReceipts = [UUID]()
+    private var dayProcessed = Set<UUID>()
+    private func isSaved(_ id: UUID) -> Bool { store.hasProcessed(id) || dayProcessed.contains(id) }
+    private func isFinished(_ id: UUID) -> Bool { isSaved(id) || discarded.contains(id) }
+
+    private func saveDay(_ entry: WatchVoiceRecording, text: String, scope: String?) throws {
+        let lines = DayRecordingDigest.entries(text, at: entry.startedAt)
+        if !lines.isEmpty {
+            guard let scope, scope == sync.diaryScope else { throw TranscriptionError.diary }
+            for line in lines where sync.browseCatalog?.diaryReceipts?.contains(line.id) != true {
+                do { try sync.appendDiary(line) } catch { throw TranscriptionError.diary }
+            }
+            sync.syncNow()
+        }
+        // Do not retain raw text or create a Capture. Save only after every
+        // useful excerpt has been committed to the durable phone queue.
+        dayReceipts.insert(entry.id, at: 0)
+        dayProcessed.insert(entry.id)
+        if dayReceipts.count > 4096 { dayProcessed.remove(dayReceipts.removeLast()) }
+        UserDefaults.standard.set(dayReceipts.map(\.uuidString), forKey: dayKey)
+    }
 
     private func rememberDiscard(_ id: UUID, empty: Bool = false) {
         guard !isFinished(id) else { return }
@@ -200,6 +223,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         case .requiresUpdate: return "需更新 iOS"
         case .save: return "保存失败"
         case .connection: return "等待手表确认"
+        case .diary: return "请检查日记同步文件夹后重试"
         case nil: return "转写未完成"
         }
     }
@@ -295,13 +319,14 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 let ready = batch.filter { isFinished($0.id) }
                 let fresh = batch.filter { !isFinished($0.id) && retries[$0.id] == nil }
                 let backlog = batch.filter { !isFinished($0.id) && retries[$0.id] != nil }
-                for entry in ready + fresh + backlog {
+                let ordered = fresh + backlog
+                for entry in ready + ordered.filter({ !$0.isAmbient }) + ordered.filter({ $0.isAmbient }) {
                     if Task.isCancelled { break }
                     // A queued row may have been removed while another transcription awaited.
                     guard workItems.contains(where: { $0.id == entry.id }) else { continue }
                     attempted.insert(entry.id)
                     let wasSaved = store.hasProcessed(entry.id)
-                    let notify = !isFinished(entry.id) && retries[entry.id] == nil
+                    let notify = !entry.isAmbient && !isFinished(entry.id) && retries[entry.id] == nil
                     await process(entry, notify: notify)
                     let saved = store.hasProcessed(entry.id)
                     if !wasSaved && saved { wroteText = true }
@@ -368,6 +393,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                     else { progress?.finish(saved ? (savedAsTask(id) ? "已存入任务" : "已存入笔记") : "转写待重试", failed: !saved) }
                 }
                 #endif
+                let scope = sync.diaryScope
                 let text: String
                 do {
                     text = try await Self.transcribe(spool.audio(for: id))
@@ -379,6 +405,11 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                     return
                 }
                 try Task.checkCancellation()
+                if recording.isAmbient {
+                    try saveDay(recording, text: text, scope: scope)
+                    finish(recording)
+                    return
+                }
                 if !store.hasProcessed(id) {
                     let task = CaptureClassifier.watchTaskTitle(in: text, capturedAt: recording.startedAt)
                     let lines = text.split(separator: "\n", maxSplits: 1)
@@ -419,7 +450,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     // Keep confirmations beyond the lifetime of the phone's audio. The watch
     // can request them again even after both apps restart or either is offline.
     private func acknowledge(_ recording: WatchVoiceRecording) {
-        let saved = store.hasProcessed(recording.id)
+        let saved = isSaved(recording.id)
         guard saved || discarded.contains(recording.id) else { return }
         if saved && !receiptIDs.contains(recording.id) {
             receiptIDs.insert(recording.id, at: 0)
@@ -440,10 +471,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func publishFeedback(force: Bool = false) {
         guard connection.activationState == .activated else { return }
         var seen = Set<UUID>()
-        let saved = (queriedIDs + receiptIDs).filter { seen.insert($0).inserted && store.hasProcessed($0) }
+        let saved = (queriedIDs + receiptIDs).filter { seen.insert($0).inserted && isSaved($0) }
         seen.removeAll(keepingCapacity: true)
         let removed = (queriedIDs + discardedIDs.prefix(128)).filter {
-            seen.insert($0).inserted && discarded.contains($0) && !store.hasProcessed($0)
+            seen.insert($0).inserted && discarded.contains($0) && !isSaved($0)
         }
         let pending = pendingItems.map(\.id)
         let attention = pending.filter { retries[$0] != nil && $0 != activeID }
@@ -510,7 +541,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     enum TranscriptionError: String, LocalizedError {
-        case requiresUpdate, unavailable, empty, timeout, save, connection
+        case requiresUpdate, unavailable, empty, timeout, save, connection, diary
 
         var errorDescription: String? {
             switch self {
@@ -520,6 +551,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             case .timeout: "转写超时，录音已保留，稍后重试"
             case .save: "文字保存失败，录音已保留"
             case .connection: "文字已保存，等待通知手表"
+            case .diary: "日记未保存，录音已保留，请检查同步设置"
             }
         }
     }
