@@ -67,6 +67,7 @@ enum DiarySettings {
     static func key(_ activity: DiaryActivity) -> String { "journal.activity." + activity.rawValue }
     static func enabled(_ defaults: UserDefaults) -> Set<DiaryActivity> {
         var result = Set(captures.filter { defaults.object(forKey: key($0)) as? Bool ?? true })
+        if result.contains(.task) { result.insert(.createdTask) }
         if defaults.bool(forKey: calendarEnabled) { result.insert(.calendar) }
         return result
     }
@@ -161,7 +162,7 @@ struct DiaryActivitySettings: View {
                 }
             }
             LabeledContent {
-                Text("在 iPhone 头像 → 日记来源中开启").foregroundStyle(.secondary)
+                Text("在 iPhone 头像 → 日记来源中开启停留和足迹地图").foregroundStyle(.secondary)
             } label: { Label("地点停留", systemImage: "mappin.and.ellipse") }
             HStack {
                 Button(busy ? "正在补充…" : "补充昨天的记录") {
@@ -193,7 +194,7 @@ struct DiaryActivitySettings: View {
             _on = AppStorage(wrappedValue: true, DiarySettings.key(activity))
         }
         var body: some View {
-            Toggle(isOn: $on) { Label(activity.rawValue, systemImage: activity.symbol) }
+            Toggle(isOn: $on) { Label(activity == .task ? "任务（新建与完成）" : activity.rawValue, systemImage: activity.symbol) }
         }
     }
 }

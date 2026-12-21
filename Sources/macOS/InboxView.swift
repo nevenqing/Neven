@@ -891,6 +891,7 @@ struct InboxView: View {
                 .background(SuishouTheme.line, ignoresSafeAreaEdges: .vertical)
             if showingJournal {
                 WeChatJournalView(documents: journalDocuments, handled: store.hasProcessed,
+                                  openOriginal: { id in handleNavigation(.init(target: .record(id))) },
                                   taskTopics: classifications.topics(in: .task),
                                   createTask: { draft, title, topic, date in
                     let category = topic.flatMap { requested in

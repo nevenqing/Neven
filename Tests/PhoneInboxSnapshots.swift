@@ -241,11 +241,30 @@ struct PhoneInboxSnapshots: App {
             let topics = ["和团队敲定了下周的发布计划。", "修改了阅读清单的分组方式。", "整理了本周的客户访谈记录。", "讨论了手表录音的交互细节。", "试用了新的日历视图。"]
             catalog.diary = Dictionary(uniqueKeysWithValues: zip([-1,-2,-4,-11,-44], topics).map { offset, text in
                 let day = DiaryBrowser.calendar.date(byAdding: .day, value: offset, to: .now)!
-                let lines: [CaptureBrowseCatalog.DiaryLine] = [
+                var lines: [CaptureBrowseCatalog.DiaryLine] = [
                     .init(id: UUID(), time: "09:30", section: "工作", sentence: text, sources: ["飞书"], supplemental: false),
                     .init(id: UUID(), time: "下午", section: "工作", sentence: "收到试用反馈，确认两个需要调整的细节。", sources: ["微信"], supplemental: false),
                     .init(id: UUID(), time: "19:20", section: "生活", sentence: "晚饭后沿着河边散步。", sources: [], supplemental: false)
                 ]
+                if offset == -1 && ["journalDetail", "journalChat", "journalRecords"].contains(scene) {
+                    lines += [
+                        .init(id: UUID(), time: "09:00", section: "生活", sentence: "在人民公园附近停留了约 1 小时 20 分钟。",
+                              sources: ["地点停留"], supplemental: false,
+                              visit: .init(place: "人民公园", minutes: 80, cell: .init(latitudeHundredths: 3066, longitudeHundredths: 10406))),
+                        .init(id: UUID(), time: "09:18", section: "工作", sentence: "讨论了手表录音的交互细节。",
+                              sources: ["全天记录"], supplemental: false),
+                        .init(id: UUID(), time: "09:42", section: "工作", sentence: "我下午把新的设计方案发给同事。",
+                              sources: ["全天记录"], supplemental: false, suggestedTask: true),
+                        .init(id: UUID(), time: "10:05", section: "工作", sentence: "用手表记录「给录音增加暂停按钮」",
+                              sources: ["手表录音"], supplemental: false),
+                        .init(id: UUID(), time: "14:20", section: "生活", sentence: "在图书馆附近停留了约 2 小时。",
+                              sources: ["地点停留"], supplemental: false,
+                              visit: .init(place: "图书馆", minutes: 120, cell: .init(latitudeHundredths: 3067, longitudeHundredths: 10407))),
+                        .init(id: UUID(), time: "15:42", section: "生活", sentence: "收藏「春天的旅行计划」",
+                              sources: ["收藏"], supplemental: false)
+                    ]
+                    lines.sort { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
+                }
                 return (DiaryBrowser.key(day), lines)
             })
             let missing = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -3, to: .now)!)
@@ -615,6 +634,8 @@ private extension PhoneDiary {
         switch PhoneInboxSnapshots.scene {
         case "journalCalendar": calendarMode = true
         case "journalDetail": if let key = keys.first { open(key) }
+        case "journalChat": lens = .chat; if let key = keys.first { open(key) }
+        case "journalRecords": lens = .records; if let key = keys.first { open(key) }
         case "journalDrawer": showDrawer(true)
         case "journalFilter": category = "工作"; source = "飞书"
         case "journalComposer": if let key = keys.first { add(key) }

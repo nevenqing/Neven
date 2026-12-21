@@ -734,7 +734,7 @@ struct PhoneInboxView: View {
     @ViewBuilder private var navigation: some View {
         if page == .journal {
             PhoneDiary(sync: folderSync, store: store, linkedDay: $linkedJournalDay, now: now,
-                       showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewTask: { id in
+                       showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewRecord: { id in
                 diaryDetail = nil
                 viewSavedRecord(id)
                 feedback = nil
@@ -3931,12 +3931,14 @@ private struct PhoneDiaryFilters: View {
 }
 
 private struct PhoneDiary: View {
+    @State private var lens = DiaryLens.day
+    @State private var missingOriginal = false
     @ObservedObject var sync: CaptureFolderSync
     let store: CaptureStore
     @Binding var linkedDay: String?
     let now: Date
     let showInsight: (ContextInsightRequest) -> Void
-    let viewTask: (UUID) -> Void
+    let viewRecord: (UUID) -> Void
     @State private var taskDraft: JournalTaskDraft?
     @State private var addedTask: PhoneSaveFeedback?
     @State private var searchText = ""
@@ -4057,6 +4059,7 @@ private struct PhoneDiary: View {
                         range = .all
                     }
                     self.adding = nil
+                    if lens == .chat { lens = .day }
                     open(entry.day)
                 }
             }
@@ -4271,56 +4274,89 @@ private struct PhoneDiary: View {
     }
 
     private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]]) -> some View {
-        let lines = days[day] ?? []
+        let lines = (days[day] ?? []).filter { lens.accepts($0.sources) }
         let normal = lines.filter { !$0.supplemental }
         let pending = lines.filter(\.supplemental)
-        return ScrollView {
-            VStack(alignment: .leading, spacing: 12) {
-                if !filters.isEmpty {
-                    Text(filters.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
-                }
-                if filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], lines.isEmpty || status.incomplete {
-                    (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
-                        .font(.subheadline).foregroundStyle(.secondary)
-                } else if lines.isEmpty {
-                    ContentUnavailableView { NevenModule.diary.label("这一天还没有日记", size: 44) }
-                }
-                lineList(normal, day: day)
-                if !pending.isEmpty {
-                    DisclosureGroup {
-                        lineList(pending, day: day)
-                    } label: {
-                        Text("补充记录（\(pending.count)）").font(.callout.weight(.medium))
-                            .monospacedDigit().foregroundStyle(PhonePalette.ink).frame(minHeight: 44)
+        return VStack(spacing: 0) {
+            DiaryLensPicker(selection: Binding(get: { lens }, set: { next in
+                if !source.isEmpty && !next.accepts([source]) { source = "" }
+                lens = next
+            })).padding(.horizontal, 16).padding(.vertical, 8)
+            ScrollViewReader { proxy in
+                ScrollView {
+                    timelineContents(day, days: days, normal: normal, pending: pending) { id in
+                        withAnimation(foldAnimation) { proxy.scrollTo(id, anchor: .top) }
                     }
-                    .padding(.horizontal, 16).padding(.vertical, 4)
-                    .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
-                }
-            }.padding(16)
+                }.id([day, lens.rawValue, category, source])
+            }
+        }
+        .onChange(of: source, initial: true) { _, newSource in
+            if !newSource.isEmpty && !lens.accepts([newSource]) { lens = .day }
         }
         .background(PhonePalette.canvas.ignoresSafeArea())
         .background {
             if let addedTask {
-                PhoneIslandNotice.saved(addedTask, view: { viewTask(addedTask.recordID) }).delivery
+                PhoneIslandNotice.saved(addedTask, view: { viewRecord(addedTask.recordID) }).delivery
                     .task(id: addedTask.id) {
                         do { try await Task.sleep(for: .seconds(6)) } catch { return }
                         if self.addedTask?.id == addedTask.id { self.addedTask = nil }
                     }
             }
         }
+        .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
         .navigationTitle(DiaryBrowser.title(day)).navigationBarTitleDisplayMode(.inline)
         .toolbar {
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let addedTask {
                     Menu {
-                        PhoneIslandNotice.saved(addedTask, view: { viewTask(addedTask.recordID) }).menu
+                        PhoneIslandNotice.saved(addedTask, view: { viewRecord(addedTask.recordID) }).menu
                     } label: { NevenActionIcon.done.label("已添加的任务") }
                     .accessibilityIdentifier("phoneJournalTaskMenu")
                 }
-                PhoneInsightButton(action: { review([day], days, title: day) }).disabled(lines.isEmpty)
+                PhoneInsightButton(action: { review([day], [day: lines], title: day + " · " + lens.rawValue) }).disabled(lines.isEmpty)
                 Button { add(day) } label: { NevenActionIcon.add.label("补记") }.tint(PhonePalette.ink)
             }
         }
+    }
+
+    private func timelineContents(_ day: String, days: [String: [DiaryBrowser.Line]],
+                                  normal: [DiaryBrowser.Line], pending: [DiaryBrowser.Line],
+                                  jump: @escaping (UUID) -> Void) -> some View {
+        let empty = normal.isEmpty && pending.isEmpty
+        return VStack(alignment: .leading, spacing: 12) {
+            if !filters.isEmpty {
+                Text(filters.joined(separator: " · ")).font(.subheadline).foregroundStyle(.secondary)
+            }
+            if lens != .records, filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], empty || status.incomplete {
+                (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
+                    .font(.subheadline).foregroundStyle(.secondary)
+            } else if empty {
+                ContentUnavailableView {
+                    NevenModule.diary.label(filters.isEmpty ? lens.empty : "没有符合筛选的记录", size: 44)
+                } actions: {
+                    if !filters.isEmpty { Button("清除筛选") { category = ""; source = "" } }
+                }
+            }
+            if lens == .day && !normal.isEmpty {
+                let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
+                let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
+                DiaryJourneyView(journey: journey, jump: jump, showChat: { lens = .chat }) { group in
+                    lineList(group, day: day)
+                }
+            } else {
+                lineList(normal, day: day)
+            }
+            if !pending.isEmpty {
+                DisclosureGroup {
+                    lineList(pending, day: day)
+                } label: {
+                    Text("补充记录（\(pending.count)）").font(.callout.weight(.medium))
+                        .monospacedDigit().foregroundStyle(PhonePalette.ink).frame(minHeight: 44)
+                }
+                .padding(.horizontal, 16).padding(.vertical, 4)
+                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+            }
+        }.padding(16)
     }
 
     @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String) -> some View {
@@ -4348,6 +4384,15 @@ private struct PhoneDiary: View {
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
                             Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
                                 .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                            if lens == .records && DiaryLens.isCapture(line.sources) {
+                                Button {
+                                    if let id = DiaryJourney.original(line.id, day: day, records: store.records) {
+                                        viewRecord(id)
+                                    } else { missingOriginal = true }
+                                } label: {
+                                    Label("查看原记录", systemImage: "arrow.up.right").font(.footnote.weight(.medium))
+                                }.tint(PhonePalette.accent).frame(minHeight: 32)
+                            }
                             if let suggestedID {
                                 if handled {
                                     Label("已处理", systemImage: "checkmark").foregroundStyle(.secondary).font(.footnote)

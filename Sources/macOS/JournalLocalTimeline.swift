@@ -33,7 +33,9 @@ private enum LocalTimeline {
                                              eventMinute: minute, localOnly: true)
                 let section: JournalSection = record.origin?.source == "feishu" || title.hasPrefix("【工作】") ? .work : .life
                 // A watch take can result in a task. Capture and completion are separate facts.
-                let prefix = kind == .watch && record.category == .task ? "watch-task:" : "capture:"
+                let prefix: String
+                if kind == .createdTask { prefix = "created-task:" }
+                else { prefix = kind == .watch && record.category == .task ? "watch-task:" : "capture:" }
                 let key = prefix + record.id.uuidString
                 let item = JournalItem(id: JournalItem.plannedID(key), section: section, text: text, evidence: [source], minuteOfDay: minute)
                 entries.append(Entry(record: record, date: date, item: item, key: key))
@@ -44,6 +46,11 @@ private enum LocalTimeline {
             }
             switch record.category {
             case .task:
+                // A watch task already has its original capture. Legacy completions
+                // without timestamps cannot establish the original task lifecycle.
+                if record.origin != .watchVoice && record.origin != .recurrence && (!record.completed || record.taskCompletedAt != nil) {
+                    add(.createdTask, record.createdAt, "新建任务", record.taskDisplayTitle)
+                }
                 if record.completed, let date = record.taskCompletedAt {
                     add(.task, date, "完成任务", record.taskDisplayTitle)
                 }

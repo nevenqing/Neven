@@ -60,6 +60,8 @@ extension JournalEvidence {
 struct WeChatJournalView: View {
     @ObservedObject var documents: JournalDocumentStore
     let handled: (UUID) -> Bool
+    let openOriginal: (UUID) -> Void
+    @State private var missingOriginal = false
     let taskTopics: [InboxClassificationItem]
     let createTask: (JournalTaskDraft, String, String?, Date?) -> UUID?
     let undoTask: (UUID) -> Bool
@@ -67,6 +69,7 @@ struct WeChatJournalView: View {
     @Binding var sourceFilter: String
     @Binding var categoryFilter: String
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @State private var lens = DiaryLens.day
     @State private var taskDraft: JournalTaskDraft?
     @State private var createdTask: UUID?
     @State private var openSupplements: Set<String> = []
@@ -152,14 +155,14 @@ struct WeChatJournalView: View {
 
     private var journalChatTitle: String {
         let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
-        return ["日记", range, categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · ")
+        return ["日记", lens.rawValue, range, categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func journalChatRequest() -> ContextInsightRequest {
         let selectedDays = windowFilter == .all && searchTerms.isEmpty ? [dayKey] : dateGroups.flatMap(\.days)
         var days: [String: [CaptureBrowseCatalog.DiaryLine]] = [:]
         for day in selectedDays {
-            let content = previewLines(day)
+            let content = previewLines(day).filter { lens.accepts($0.sources) }
             if !content.isEmpty { days[day] = content }
         }
         return ContextInsightRequest(title: journalChatTitle, days: days)
@@ -207,6 +210,13 @@ struct WeChatJournalView: View {
     @State private var showCompactDetail = false
     @State private var month = Date()
     @State private var clock = Date()
+
+    private func selectLens(_ next: DiaryLens) {
+        if !sourceFilter.isEmpty && !next.accepts([sourceFilter]) { sourceFilter = "" }
+        lens = next
+        revealItem = nil
+        editedMatch = nil
+    }
 
     private func selectDate(_ day: String) {
         selectedDayKey = day
@@ -316,7 +326,8 @@ struct WeChatJournalView: View {
                                 NevenActionIcon.back.control()
                             }.accessibilityLabel("返回日记列表")
                         }
-                        Text("时间线").font(.system(size:13,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                        DiaryLensPicker(selection: Binding(get: { lens }, set: { selectLens($0) }))
+                            .frame(maxWidth: 240)
                         Spacer(minLength: 0)
                         scheduleButton
                     }
@@ -330,6 +341,10 @@ struct WeChatJournalView: View {
         .onAppear {
             if !JournalInput.validDay(selectedDayKey) { resetSelection() }
             else { month = selectedDay }
+        }
+        .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
+        .onChange(of: sourceFilter, initial: true) { _, source in
+            if !source.isEmpty && !lens.accepts([source]) { lens = .day }
         }
         .onChange(of: createRequest) { _, request in
             guard let request else { return }
@@ -594,12 +609,12 @@ struct WeChatJournalView: View {
             ScrollViewReader { scroll in
                 ScrollView {
                     timelineDay(compact: compact)
-                        .background(InboxScrollAnchor(memory: scrollMemory, section: "journal/" + dayKey + "/" + sourceFilter + "/" + categoryFilter))
+                        .background(InboxScrollAnchor(memory: scrollMemory, section: "journal/" + dayKey + "/" + sourceFilter + "/" + categoryFilter + "/" + lens.rawValue))
                         .frame(maxWidth: maxWidth, alignment: .leading)
                         .padding(.horizontal, inset).padding(.bottom, 72)
                         .frame(maxWidth: .infinity)
                 }
-                .id([dayKey, sourceFilter, categoryFilter])
+                .id([dayKey, sourceFilter, categoryFilter, lens.rawValue])
                 .accessibilityIdentifier("journalTimeline")
                 .task(id: revealItem) {
                     guard let id = revealItem else { return }
@@ -619,6 +634,7 @@ struct WeChatJournalView: View {
         if page.items.isEmpty && page.pending.isEmpty && (page.otherRecords ?? []).isEmpty {
             return "这一天还没有日记"
         }
+        if lens != .day && categoryFilter.isEmpty && sourceFilter.isEmpty { return lens.empty }
         let category = activeCategory.map(\.rawValue) ?? ""
         if let activeSource { return "当天没有来自\(activeSource.rawValue)的\(category)记录" }
         return "当天没有\(category)记录"
@@ -626,16 +642,19 @@ struct WeChatJournalView: View {
 
     private func timelineDay(compact: Bool) -> some View {
         let day = dayKey
-        let items = filteredTimeline(page.timelineItems, day: day)
-        let pending = filteredTimeline(page.pending, day: day)
-        let others = filteredTimeline(page.otherRecords ?? [], day: day)
+        func selected(_ items: [JournalItem]) -> [JournalVisibleEntry] {
+            filteredTimeline(items, day: day).filter { lens.accepts($0.sources) }
+        }
+        let items = selected(page.timelineItems)
+        let pending = selected(page.pending)
+        let others = selected(page.otherRecords ?? [])
         // An outer lazy stack estimates the height of the expanded footer.
         // On collapse, it may leave the clip view beyond the last journal row.
         return VStack(alignment: .leading, spacing: 14) {
             if documents.unsavedDays.contains(day) {
                 Button("草稿未保存 · 重试") { documents.save(day) }.buttonStyle(.link).font(.caption)
             }
-            if let status = page.visibleStatus, categoryFilter.isEmpty, sourceFilter.isEmpty, searchTerms.isEmpty {
+            if lens != .records, let status = page.visibleStatus, categoryFilter.isEmpty, sourceFilter.isEmpty, searchTerms.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
                     (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
@@ -659,14 +678,10 @@ struct WeChatJournalView: View {
                 .padding(.top, 8)
             }
             if !items.isEmpty {
-                let rows = ForEach(items) { entry in
-                    timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
-                        .id(entry.id)
-                }
-                if items.count > 40 {
-                    LazyVStack(alignment: .leading, spacing: 0) { rows }
+                if lens == .day {
+                    journeyView(items, day: day, compact: compact)
                 } else {
-                    VStack(alignment: .leading, spacing: 0) { rows }
+                    timelineRows(items, day: day, compact: compact)
                 }
             }
             if !pending.isEmpty {
@@ -695,11 +710,48 @@ struct WeChatJournalView: View {
         .padding(.top, 4)
     }
 
+    private func journeyView(_ items: [JournalVisibleEntry], day: String, compact: Bool) -> some View {
+        func line(_ entry: JournalVisibleEntry) -> DiaryBrowser.Line {
+            .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
+                  sentence: entry.sentence, sources: entry.sources, supplemental: false, visit: entry.item.visit)
+        }
+        let unfiltered = sourceFilter.isEmpty && categoryFilter.isEmpty && searchTerms.isEmpty
+        let carry = unfiltered ? DiaryJourney.carryOver(day: day) { key in
+            (documents.days[key]?.items ?? []).compactMap { item in
+                guard item.evidence.first?.source.rawValue == DiaryActivity.visit.rawValue,
+                      let entry = JournalVisibleEntry(item, source: nil) else { return nil }
+                return line(entry)
+            }
+        } : []
+        let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: searchTerms.isEmpty && sourceFilter.isEmpty)
+        let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        return DiaryJourneyView(journey: journey, jump: { revealItem = $0 }, showChat: { selectLens(.chat) }) { group in
+            timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact)
+        }
+    }
+
+    @ViewBuilder private func timelineRows(_ items: [JournalVisibleEntry], day: String, compact: Bool) -> some View {
+        let rows = ForEach(items) { entry in
+            timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
+                .id(entry.id)
+        }
+        if items.count > 40 {
+            LazyVStack(alignment: .leading, spacing: 0) { rows }
+        } else {
+            VStack(alignment: .leading, spacing: 0) { rows }
+        }
+    }
+
     private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
         let item = entry.item
         let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
         let suggestedID = item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
-        return JournalItemRow(entry: entry, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
+        let open: (() -> Void)? = lens == .records && DiaryLens.isCapture(entry.sources) ? {
+            if let id = DiaryJourney.original(item.id, day: day, records: documents.localRecords?() ?? []) {
+                openOriginal(id)
+            } else { missingOriginal = true }
+        } : nil
+        return JournalItemRow(entry: entry, openOriginal: open, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
             guard !entry.isExcerpt, sentence != item.sentence else { return }
             // Keep the active editor alive even if an edit removes the search term.
             if !searchTerms.isEmpty { editedMatch = item.id }
@@ -727,6 +779,7 @@ struct WeChatJournalView: View {
             closeSearch()
             if activeCategory != nil { categoryFilter = item.section.rawValue }
             if sourceFilter != DiaryBrowser.manual { sourceFilter = "" }
+            if lens == .chat { selectLens(.day) }
             selectDate(day)
             revealItem = item.id
         }

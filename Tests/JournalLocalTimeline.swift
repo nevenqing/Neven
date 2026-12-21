@@ -106,6 +106,21 @@ struct JournalLocalTimelineTest {
                                            allDay: false, work: true)], day: day)
         let keys = repeatTitle.items.flatMap(\.evidence).filter { $0.title == "交付文档" }.map(\.key)
         precondition(keys.count == 2 && Set(keys).count == 2)
+        let createdStore = JournalDocumentStore(directory: dir.appendingPathComponent("created"))
+        var created = record("下午跟进", .task, hour: 8)
+        created.completed = true
+        created.taskCompletedAt = date.addingTimeInterval(10 * 3600)
+        createdStore.localRecords = { [created] }
+        for _ in 0..<2 { try await createdStore.importLocalTimeline(day: day) }
+        let taskRows = createdStore.days[day]!.timelineItems
+        precondition(taskRows.map(\.timeLabel) == ["08:00", "10:00"])
+        precondition(Set(taskRows.map(\.id)).count == 2)
+        let sameTitle = record("下午跟进", .task, hour: 8)
+        for row in taskRows {
+            precondition(DiaryJourney.original(row.id, day: day, records: [sameTitle, created]) == created.id)
+            precondition(DiaryJourney.original(row.id, day: day, records: [sameTitle]) == nil)
+        }
+        precondition(taskRows.allSatisfy { DiaryLens.records.accepts($0.evidence.map { $0.source.rawValue }) })
         let arrival = date.addingTimeInterval(23 * 3600)
         func visit(_ end: Date, since: Date? = nil) -> CaptureBrowseCatalog.DiaryAddition? {
             .visit(arrival: arrival, departure: end, place: "公园", since: since ?? date, now: date.addingTimeInterval(36 * 3600))
@@ -135,8 +150,51 @@ struct JournalLocalTimelineTest {
         let ambientSaved = after.items.first { $0.id == suggestion.id }!
         precondition(ambientSaved.evidence.first?.localOnly == true && ambientSaved.evidence.first?.source.rawValue == "全天记录")
         precondition(DayRecordingDigest.taskID(ambientSaved.id) == DayRecordingDigest.taskID(suggestion.id))
+        try testJourney(date, dir: dir, stop: stop)
         print("通过：全天记录摘录、建议去重、仅本地整理、重启后保留待确认状态。")
         print("通过：聊天与本机同跑、离线表端任务、按来源关闭、日历计划合并、跨日地点停留、重启不重复。")
         print("通过：无模型本地日记、同名条目、手表转写、真实完成时间、重跑不覆盖与手改保护。")
+    }
+
+    private static func testJourney(_ date: Date, dir: URL, stop: CaptureBrowseCatalog.DiaryAddition) throws {
+        typealias Line = DiaryBrowser.Line
+        func line(_ time: String?, _ sources: [String] = ["全天记录"]) -> Line {
+            Line(id: UUID(), time: time, section: "生活", sentence: "讨论了旅行计划。", sources: sources, supplemental: false)
+        }
+        let location = CaptureBrowseCatalog.DiaryAddition.visit(arrival: date.addingTimeInterval(36000),
+            departure: date.addingTimeInterval(41400), place: "花园", since: date, now: date.addingTimeInterval(50000),
+            cell: .init(latitudeHundredths: 3123, longitudeHundredths: 12147))!
+        let directory = dir.appendingPathComponent("journey")
+        let store = JournalDocumentStore(directory: directory)
+        let ok = store.acceptMobileEntry(location.id, day: location.day, section: location.section, minute: location.minute,
+                                         text: location.sentence, source: location.source, visit: location.visit)
+        let saved = JournalDocumentStore(directory: directory).days[location.day]?.items.first
+        precondition(ok && saved?.visit == location.visit && saved?.evidence.first?.localOnly == true)
+        let json = try JSONEncoder().encode(location.line)
+        let decoded = try JSONDecoder().decode(Line.self, from: json)
+        precondition(decoded.visit?.cell == location.visit?.cell && stop.line.visit?.cell == nil)
+        var legacy = decoded
+        legacy.visit = nil
+        let voice = line("10:00"), mark = line("11:29", ["手表录音"]), end = line("11:30")
+        let early = line("09:59"), vague = line("上午"), unknown = line(nil)
+        let chat = line("10:30", ["飞书", "微信"]), plan = line("10:40", ["苹果日历"])
+        let journey = DiaryJourney(lines: [early, voice, legacy, chat, mark, end, vague, unknown])
+        precondition(journey.chats.map(\.id) == [chat.id] && journey.stops.first?.place == "花园")
+        precondition(journey.stops.first?.coordinate == nil)
+        precondition(journey.blocks.filter { $0.stop != nil }.flatMap(\.lines).map(\.id) == [voice.id, mark.id])
+        precondition(journey.blocks.filter { $0.stop == nil }.flatMap(\.lines).map(\.id) == [early.id, end.id, vague.id, unknown.id])
+        let overlap = CaptureBrowseCatalog.DiaryAddition.visit(arrival: date.addingTimeInterval(39600),
+            departure: date.addingTimeInterval(45000), place: "公园", since: date, now: date.addingTimeInterval(50000))!
+        let mixed = DiaryJourney(lines: [decoded, overlap.line, plan, mark, voice])
+        precondition(mixed.stops.first?.coordinate != nil)
+        precondition(mixed.blocks.filter { $0.stop != nil }.flatMap(\.lines).map(\.id) == [voice.id])
+        let next = DiaryBrowser.key(date.addingTimeInterval(86400))
+        let carry = DiaryJourney.carryOver(day: next) { $0 == stop.day ? [stop.line] : [] }
+        let afterMidnight = DiaryJourney(lines: [line("00:30"), line("01:00")], carry: carry)
+        precondition(afterMidnight.blocks.first?.recordingCount == 1 && afterMidnight.blocks.last?.stop == nil)
+        precondition(DiaryLens.chat.accepts(chat.sources) && !DiaryLens.records.accepts(chat.sources))
+        precondition(DiaryLens.records.accepts(mark.sources) && !DiaryLens.records.accepts(voice.sources))
+        precondition(DiaryLens.records.accepts([]) && !DiaryLens.records.accepts(plan.sources))
+        print("通过：三视图、地点元数据往返、旧版停留、交叠与跨日、计划和时段不推断位置。")
     }
 }

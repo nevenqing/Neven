@@ -2,7 +2,7 @@ import CoreLocation
 import SwiftUI
 import Combine
 
-/// System visit notifications only. Never start GPS tracking or sync coordinates.
+/// System visits only. No GPS tracking. A coarse map cell requires separate opt-in.
 @MainActor
 final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLocationManagerDelegate {
     static let shared = PhoneDiaryVisits()
@@ -12,6 +12,15 @@ final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLoca
     private weak var sync: CaptureFolderSync?
     private var observation: AnyCancellable?
     private var manager: CLLocationManager?
+    private let mapKey = "diary.visits.mapSince"
+    @Published private(set) var mapEnabled = UserDefaults.standard.object(forKey: "diary.visits.mapSince") != nil
+
+    func setMapEnabled(_ value: Bool) {
+        mapEnabled = enabled && value
+        if mapEnabled { defaults.set(Date(), forKey: mapKey) }
+        else { defaults.removeObject(forKey: mapKey) }
+    }
+
     @Published private(set) var enabled = false
     @Published private(set) var authorization: CLAuthorizationStatus = .notDetermined
     @Published private(set) var issue = ""
@@ -53,6 +62,7 @@ final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLoca
             requestPermission()
         } else {
             enabled = false
+            setMapEnabled(false)
             defaults.removeObject(forKey: sinceKey)
             defaults.removeObject(forKey: scopeKey)
             manager?.stopMonitoringVisits()
@@ -115,8 +125,14 @@ final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLoca
             let names = [visit.horizontalAccuracy <= 100 ? place?.areasOfInterest?.first : nil,
                          place?.subLocality, place?.locality, place?.administrativeArea]
             let label = names.compactMap { $0 }.first { !$0.isEmpty } ?? ""
+            var cell: CaptureBrowseCatalog.DiaryVisit.Cell?
+            if mapEnabled, let start = defaults.object(forKey: mapKey) as? Date,
+               visit.arrivalDate >= start, visit.horizontalAccuracy <= 1000 {
+                cell = .init(latitudeHundredths: Int((visit.coordinate.latitude * 100).rounded()),
+                             longitudeHundredths: Int((visit.coordinate.longitude * 100).rounded()))
+            }
             let entry = CaptureBrowseCatalog.DiaryAddition.visit(arrival: visit.arrivalDate, departure: visit.departureDate,
-                                                                place: label, since: since) ?? fallback
+                                                                place: label, since: since, cell: cell) ?? fallback
             do {
                 try sync.appendDiary(entry)
                 issue = ""
@@ -150,6 +166,7 @@ struct PhoneDiarySources: View {
                         }
                         Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
                     }
+                    Toggle("足迹地图", isOn: Binding(get: { visits.mapEnabled }, set: visits.setMapEnabled))
                     if !visits.issue.isEmpty { Text(visits.issue).foregroundStyle(.orange) }
                     if let latest = recent {
                         LabeledContent("最近一次", value: latest)
@@ -158,10 +175,10 @@ struct PhoneDiarySources: View {
                     Text("请先在「同步」中连接 Mac 使用的文件夹。")
                 }
             } footer: {
-                Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，仅同步时间、时长与地名。不会持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
+                Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。不持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
             }
             Section("在 Mac 管理") {
-                Label("笔记、已完成任务、收藏和手表录音", systemImage: "book.closed")
+                Label("笔记、任务、收藏和手表录音", systemImage: "book.closed")
                 Label("苹果日历", systemImage: "calendar")
                 Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
                     .font(.footnote).foregroundStyle(.secondary)

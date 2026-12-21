@@ -1,4 +1,5 @@
 import Foundation
+import CryptoKit
 import UniformTypeIdentifiers
 
 enum InboxSmartFilter: String, CaseIterable {
@@ -176,7 +177,27 @@ struct CaptureTopicAssignment: Codable, Hashable, Sendable {
 }
 
 struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
+    // The optional map cell is deliberately less precise than a CLVisit.
+    struct DiaryVisit: Codable, Equatable, Sendable {
+        struct Cell: Codable, Equatable, Hashable, Sendable {
+            let latitudeHundredths: Int
+            let longitudeHundredths: Int
+        }
+        let place: String
+        let minutes: Int
+        var cell: Cell? = nil
+    }
     struct DiaryLine: Codable, Equatable, Sendable, Identifiable {
+        /// Stable UUIDv8 for the same source event, even on a clean rebuild.
+        static func plannedID(_ eventID: String) -> UUID {
+            let b = Array(SHA256.hash(data: Data(("neven:journal:" + eventID).utf8)))
+            return UUID(uuid: (
+                b[0], b[1], b[2], b[3], b[4], b[5], (b[6] & 0x0f) | 0x80, b[7],
+                (b[8] & 0x3f) | 0x80, b[9], b[10], b[11], b[12], b[13], b[14], b[15]
+            ))
+        }
+
+
         let id: UUID
         let time: String?
         let section: String
@@ -185,6 +206,7 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let supplemental: Bool
         var sourceMethods: [String: String]? = nil
         var suggestedTask: Bool? = nil
+        var visit: DiaryVisit? = nil
     }
     // A phone contributes manual additions or opted-in summaries, never a replacement day.
     struct DiaryAddition: Codable, Equatable, Sendable, Identifiable {
@@ -195,9 +217,10 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let sentence: String
         var source: String? = nil
         var suggestedTask: Bool? = nil
+        var visit: DiaryVisit? = nil
         var line: DiaryLine {
             let time = minute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
-            return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: source.map { [$0] } ?? [], supplemental: false, suggestedTask: suggestedTask)
+            return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: source.map { [$0] } ?? [], supplemental: false, suggestedTask: suggestedTask, visit: visit)
         }
     }
     // Separate from diary lines: never count a source delay as a personal event.

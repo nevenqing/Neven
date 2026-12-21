@@ -115,6 +115,7 @@ struct JournalEditor: NSViewRepresentable {
 
 struct JournalItemRow: View {
     let entry: JournalVisibleEntry
+    let openOriginal: (() -> Void)?
     let suggestionHandled: Bool
     let isFirst: Bool
     let isLast: Bool
@@ -189,6 +190,10 @@ struct JournalItemRow: View {
                 makeTask: makeTask
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            if let openOriginal {
+                Button(action: openOriginal) { Label("查看原记录", systemImage: "arrow.up.right") }
+                    .buttonStyle(.link).font(.caption)
+            }
             if entry.item.suggestedTask == true {
                 if suggestionHandled {
                     Label("已处理", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)

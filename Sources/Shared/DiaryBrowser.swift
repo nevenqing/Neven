@@ -191,6 +191,8 @@ struct DiarySummaryText: View {
         let input = entries.isEmpty ? lines.map(\.sentence) : entries
         Text(rendered?.input == input ? (rendered?.text ?? "") : (input.first ?? ""))
             .task(id: input) {
+                // Avoid starting a fresh summary for every keystroke in an editable day.
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
                 let text = await DailySummarizer.shared.digest(input)
                 if !Task.isCancelled { rendered = (input, text) }
             }
@@ -272,12 +274,13 @@ struct DiaryMonthView: View {
 
 /// Source IDs are also the on-disk and cross-device identifiers.
 enum DiaryActivity: String, CaseIterable, Sendable {
-    case note = "笔记", task = "已完成任务", bookmark = "收藏", watch = "手表录音"
+    case note = "笔记", createdTask = "新建任务", task = "已完成任务", bookmark = "收藏", watch = "手表录音"
     case calendar = "苹果日历", visit = "地点停留", ambient = "全天记录"
 
     var symbol: String {
         switch self {
         case .note: "note.text"
+        case .createdTask: "plus.circle"
         case .task: "checkmark.circle"
         case .bookmark: "bookmark"
         case .watch: "applewatch"
@@ -295,7 +298,7 @@ enum DiaryActivity: String, CaseIterable, Sendable {
 
 extension CaptureBrowseCatalog.DiaryAddition {
     static func visit(arrival: Date, departure: Date, place: String, since: Date,
-                      now: Date = .now) -> Self? {
+                      now: Date = .now, cell: CaptureBrowseCatalog.DiaryVisit.Cell? = nil) -> Self? {
         let duration = departure.timeIntervalSince(arrival)
         guard arrival >= since, departure <= now, duration >= 600, duration < 7 * 86400 else { return nil }
         let day = DiaryBrowser.key(arrival)
@@ -309,7 +312,8 @@ extension CaptureBrowseCatalog.DiaryAddition {
         let mins = Int(duration / 60)
         let length = mins < 60 ? "\(mins) 分钟" : "\(mins / 60) 小时" + (mins % 60 == 0 ? "" : " \(mins % 60) 分钟")
         return Self(id: id, day: day, section: "生活", minute: minute,
-                    sentence: "\(whereText)停留了约 \(length)。", source: DiaryActivity.visit.rawValue)
+                    sentence: "\(whereText)停留了约 \(length)。", source: DiaryActivity.visit.rawValue,
+                    visit: .init(place: name, minutes: mins, cell: cell))
     }
 }
 
