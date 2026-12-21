@@ -195,6 +195,42 @@ struct JournalLocalTimelineTest {
         precondition(DiaryLens.chat.accepts(chat.sources) && !DiaryLens.records.accepts(chat.sources))
         precondition(DiaryLens.records.accepts(mark.sources) && !DiaryLens.records.accepts(voice.sources))
         precondition(DiaryLens.records.accepts([]) && !DiaryLens.records.accepts(plan.sources))
+        func item(_ time: String?, _ source: String, _ text: String) -> Line {
+            Line(id: UUID(), time: time, section: "工作", sentence: text, sources: [source], supplemental: false)
+        }
+        let brief = item("10:01", "苹果日历", "青竹试点周会")
+        let first = item("10:03", "全天记录", "讨论了青竹试点的报价")
+        let second = item("10:24", "全天记录", "青竹试点决定先在两家门店上线")
+        let note = item("10:25", "手表录音", "用手表记录「我觉得青竹试点的关键是效果」")
+        let other = item("10:25", "笔记", "记下笔记「明天去买花」")
+        let bookmark = item("10:26", "收藏", "收藏「青竹试点文档」")
+        let todo = item("10:27", "新建任务", "新建任务「发送青竹试点报价」")
+        let message = item("10:28", "微信", "青竹试点的报价已确认")
+        let vagueChat = item("上午", "飞书", "青竹试点")
+        let late = item("18:32", "飞书", "青竹试点")
+        let input = [decoded, brief, first, second, note, other, bookmark, todo, message, vagueChat, late]
+        let story = DiaryStory(DiaryJourney(lines: input))
+        let events = story.groups.values.flatMap { $0 }
+        let joined = events.first { $0.id == first.id }!
+        precondition(joined.originals.map(\.id) == [brief,first,second,note,bookmark,todo,message].map(\.id))
+        precondition(events.count == 2 && story.ideas.map(\.id) == [note.id])
+        precondition(DiaryStory(DiaryJourney(lines: input.reversed())).groups.values.flatMap { $0 }.first { $0.id == first.id }?.originals == joined.originals)
+        let revision = Line(id: note.id, time: note.time, section: note.section, sentence: "改到下周", sources: note.sources, supplemental: false)
+        let editing = DiaryStory(DiaryJourney(lines: [first, revision]), matchingLines: [note.id: note])
+        precondition(editing.groups[first.id]?.first?.originals.last?.sentence == revision.sentence)
+        precondition(editing.groups[first.id]?.count == 1)
+        let filtered = DiaryStory(DiaryJourney(lines: input, foldChats: false))
+        precondition(filtered.groups.values.flatMap { $0 }.allSatisfy { $0.originals.count == 1 })
+        precondition(DiaryPhoto(id: "start", minute: 600).stopID(in: mixed.stops) == decoded.id)
+        precondition(DiaryPhoto(id: "overlap", minute: 661).stopID(in: mixed.stops) == nil)
+        precondition(DiaryPhoto(id: "end", minute: 690).stopID(in: journey.stops) == nil)
+        precondition(DiaryPhoto(id: "night", minute: 10).stopID(in: afterMidnight.stops) == stop.id)
+        let walk = DiaryJourney(lines: input)
+        let moments = story.moments(in: walk, photos: [.init(id: "a", minute: 610), .init(id: "b", minute: 612), .init(id: "c", minute: 696)])
+        precondition(moments.map(\.time) == ["10:00", "10:03", "10:10", "10:25", "11:36"])
+        precondition(moments[2].place == "花园" && moments[2].images.count == 2 && moments.last?.place == nil)
+        precondition(moments.first?.recordings == 2 && moments[1].event?.originals.count == 7)
+        print("通过：跨来源归并、原文不丢失、筛选、想法提取、照片时段关联。")
         print("通过：三视图、地点元数据往返、旧版停留、交叠与跨日、计划和时段不推断位置。")
     }
 }

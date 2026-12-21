@@ -22,6 +22,10 @@ xcrun simctl install "$device" "$app"
 trap 'xcrun simctl uninstall "$device" "$bundle"' EXIT
 reports="$(xcrun simctl get_app_container "$device" "$bundle" data)/Documents"
 
+if [[ -n "${DIARY_PREVIEW_FILE:-}" ]]; then
+    cp "$DIARY_PREVIEW_FILE" "$reports/../Library/DotDiaryPreview.json"
+fi
+
 # For hold, completion and module switching demos. Stop with SIGINT so simctl finishes the movie before uninstall.
 record_ui_demo() {
     python3 - "$device" "$reports" "$out/$scene-$style.mov" <<'PY'
@@ -59,7 +63,7 @@ PY
 for style in "${styles[@]}"; do
     for scene in "${scenes[@]}"; do
         case "$scene" in
-            (journal|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|chat|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
+            (journal|journalExample|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|chat|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
         if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then

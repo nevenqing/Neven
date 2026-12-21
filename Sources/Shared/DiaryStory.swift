@@ -1,0 +1,219 @@
+import Foundation
+
+/// Reading projection only. Keep source identities for disclosure, editing and deletion.
+struct DiaryStory {
+    typealias Line = DiaryBrowser.Line
+
+    struct Event: Identifiable {
+        let anchor: Line
+        var members: [Line]
+        var related: [Line] = []
+        var id: UUID { anchor.id }
+        var originals: [Line] {
+            (members + related).sorted { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
+        }
+        var provenance: String {
+            var counts = [String: Int]()
+            let kinds = originals.map { line -> String in
+                if DiaryLens.includesChat(line.sources) { return "聊天" }
+                switch line.sources.first.flatMap(DiaryActivity.init(rawValue:)) {
+                case .ambient: return "录音"
+                case .calendar: return "日程"
+                case .task, .createdTask: return "任务"
+                case .bookmark: return "收藏"
+                default: return "笔记"
+                }
+            }
+            var order = [String]()
+            for kind in kinds {
+                if counts[kind] == nil { order.append(kind) }
+                counts[kind, default: 0] += 1
+            }
+            if order.count > 2 {
+                let main = ["录音","聊天"].filter { counts[$0] != nil }
+                let shown = Array((main + order.filter { !main.contains($0) }).prefix(2))
+                let more = kinds.count - shown.reduce(0) { $0 + (counts[$1] ?? 0) }
+                return (shown.map { "\(counts[$0] ?? 0) 条" + $0 } + ["另 \(more) 条"]).joined(separator: " · ")
+            }
+            return order.map { "\(counts[$0] ?? 0) 条" + $0 }.joined(separator: " · ")
+        }
+
+        // Keep the original wording, including negation, task status and uncertainty.
+        var summary: String {
+            let clips = members.filter { $0.sources.contains(DiaryActivity.ambient.rawValue) }
+            var excerpts = [String]()
+            for line in (clips.isEmpty ? members : clips) {
+                let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+                guard !text.isEmpty, !excerpts.contains(text) else { continue }
+                excerpts.append(text)
+            }
+            if excerpts.count > 3 || (excerpts.count > 2 && excerpts.joined().count > 108) { excerpts = [excerpts[0], excerpts[excerpts.count - 1]] }
+            return excerpts.map { "。！？?!…".contains($0.last ?? " ") ? $0 : $0 + "。" }.joined()
+        }
+    }
+
+    let groups: [UUID: [Event]]
+    let ideas: [Line]
+
+    static func body(_ line: Line) -> String {
+        let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        for prefix in ["记下笔记「","用手表记录「","收藏「","完成任务「","新建任务「"] where text.hasPrefix(prefix) && text.hasSuffix("」") {
+            return String(text.dropFirst(prefix.count).dropLast())
+        }
+        return text
+    }
+
+    private static func thoughts(_ lines: [Line]) -> [Line] {
+        var seen = Set<String>()
+        return lines.filter { line in
+            guard !line.supplemental, line.suggestedTask != true,
+                  line.sources.isEmpty || line.sources.allSatisfy({ ["笔记","手表录音",DiaryBrowser.manual].contains($0) }) else { return false }
+            let text = body(line)
+            guard (8...180).contains(text.count),
+                  !["提醒我","记得","待办","明天去","帮我"].contains(where: text.contains),
+                  ["我想","觉得","如果","也许","是不是","能不能","应该","本质","真正","价值","关键","希望","为什么","不一定","意义","想法","不如"].contains(where: text.contains)
+            else { return false }
+            return seen.insert(text.lowercased().filter { $0.isLetter || $0.isNumber }).inserted
+        }
+    }
+
+    // Topic matches require a distinctive phrase, never just clock or place.
+    // Ignore stock capture prefixes, common verbs and connectors before comparing.
+    private struct Topic {
+        let minute: Int
+        let grams: Set<String>
+        let words: Set<String>
+        init?(_ line: Line) {
+            guard !line.supplemental, let minute = DiaryJourney.minute(line.time) else { return nil }
+            self.minute = minute
+            var text = String(DiaryStory.body(line).prefix(360)).lowercased()
+            for word in ["讨论了","确认了","已经","今天","明天","下周","我们","决定","确定了","完成了","达成一致","产品","项目","客户","安排","会议","需要","一下","我负责","可以","方案","关于","记得"] {
+                text = text.replacingOccurrences(of: word, with: " ")
+            }
+            var pieces = Set<String>(), names = Set<String>()
+            for part in text.split(whereSeparator: { !$0.isLetter }) {
+                let chars = Array(part)
+                if chars.allSatisfy(\.isASCII) {
+                    if chars.count >= 4 { names.insert(String(part)) }
+                } else if chars.count >= 3 {
+                    for i in 2..<chars.count { pieces.insert(String(chars[(i - 2)...i])) }
+                }
+            }
+            grams = pieces
+            words = names
+        }
+        func score(_ other: Topic) -> Int {
+            guard abs(minute - other.minute) <= 90 else { return 0 }
+            let n = grams.intersection(other.grams).count + 2 * words.intersection(other.words).count
+            return n >= 2 ? n : 0
+        }
+    }
+
+    init(_ journey: DiaryJourney, matchingLines: [UUID: Line] = [:]) {
+        ideas = Self.thoughts(journey.highlights)
+        var result = [UUID: [Event]]()
+        var topics = [UUID: Topic]()
+        var plans = [Line]()
+        for block in journey.blocks {
+            var events = [Event]()
+            for line in block.lines {
+                let single = Event(anchor: line, members: [line])
+                guard journey.combine, let topic = Topic(matchingLines[line.id] ?? line) else { events.append(single); continue }
+                if line.sources.contains(DiaryActivity.calendar.rawValue) {
+                    plans.append(line)
+                    events.append(single)
+                    continue
+                }
+                // Match the first observation, never chain a whole day through weak links.
+                var best: Int?, high = 0
+                for i in events.indices.reversed() {
+                    guard let candidate = topics[events[i].id] else { continue }
+                    if topic.minute - candidate.minute > 90 { break }
+                    let score = candidate.score(topic)
+                    if score > high { high = score; best = i }
+                    else if score == high { best = nil }
+                }
+                if let best {
+                    events[best].members.append(line)
+                } else {
+                    topics[line.id] = topic
+                    events.append(single)
+                }
+            }
+            result[block.id] = events
+        }
+        // Chat and calendar evidence may explain a scene, but never establish
+        // physical presence. Keep unmatched plans in their own original position.
+        var related = [UUID: [Line]](), linked = Set<UUID>()
+        for line in journey.chats + plans {
+            guard let topic = Topic(matchingLines[line.id] ?? line) else { continue }
+            var winner: UUID?, high = 0
+            for (id, candidate) in topics {
+                let score = candidate.score(topic)
+                if score > high { high = score; winner = id }
+                else if score == high { winner = nil }
+            }
+            if let winner {
+                related[winner, default: []].append(line)
+                linked.insert(line.id)
+            }
+        }
+        groups = result.mapValues { events in
+            events.compactMap { item in
+                guard !linked.contains(item.id) else { return nil }
+                var event = item
+                event.related = related[event.id] ?? []
+                return event
+            }
+        }
+    }
+}
+
+extension DiaryStory {
+    struct Moment: Identifiable {
+        let id: UUID
+        let time: String?
+        var stop: DiaryJourney.Stop?
+        var recordings = 0
+        var event: Event?
+        var images = [DiaryPhoto]()
+        var place: String?
+    }
+
+    func moments(in journey: DiaryJourney, photos: [DiaryPhoto]) -> [Moment] {
+        var moments = [Moment]()
+        var recordings = [UUID: Int]()
+        for block in journey.blocks {
+            if let stop = block.stop { recordings[stop.id, default: 0] += block.recordingCount }
+        }
+        for stop in journey.stops {
+            moments.append(.init(id: stop.id, time: stop.start < 0 ? "跨日" : stop.line.time,
+                                 stop: stop, recordings: recordings[stop.id] ?? 0))
+        }
+        for block in journey.blocks {
+            for event in groups[block.id] ?? [] {
+                moments.append(.init(id: event.id, time: event.anchor.time, event: event))
+            }
+        }
+        // Batch nearby photos only within one visit. Keep unmatched photos at
+        // their true time, never infer an itinerary from an image.
+        var lastStop: UUID?
+        for photo in photos {
+            let stop = photo.stopID(in: journey.stops)
+            if let last = moments.last?.images.first, stop == lastStop,
+               (0..<15).contains(photo.minute - last.minute) {
+                moments[moments.count - 1].images.append(photo)
+            } else {
+                let place = journey.stops.first { $0.id == stop }?.place
+                moments.append(.init(id: Line.plannedID("local-photo:" + photo.id),
+                                     time: photo.time, images: [photo], place: place))
+            }
+            lastStop = stop
+        }
+        func rank(_ moment: Moment) -> Int {
+            if let stop = moment.stop { return stop.start * 2 }
+            return DiaryBrowser.timeRank(moment.time)
+        }
+        return moments.sorted { rank($0) < rank($1) }
+    }
+}

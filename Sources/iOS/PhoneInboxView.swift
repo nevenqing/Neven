@@ -3930,7 +3930,87 @@ private struct PhoneDiaryFilters: View {
     }
 }
 
+// An explicitly installed local preview. It never participates in browse catalogs,
+// exports, sync, activity generation, or the real day's editing actions.
+private struct PhoneDiaryExample: Decodable {
+    struct Illustration: Decodable {
+        let minute: Int
+        let caption: String
+    }
+    let day: String
+    let lines: [DiaryBrowser.Line]
+    let pictures: [Illustration]
+    static var url: URL {
+        URL.libraryDirectory.appendingPathComponent("DotDiaryPreview.json")
+    }
+    static func load() -> Self? {
+        guard let size = try? url.resourceValues(forKeys: [.fileSizeKey]).fileSize, size < 256_000,
+              let data = try? Data(contentsOf: url),
+              let result = try? JSONDecoder().decode(Self.self, from: data),
+              DiaryBrowser.date(result.day) != nil, (1...200).contains(result.lines.count),
+              Set(result.lines.map(\.id)).count == result.lines.count,
+              result.lines.allSatisfy({ ($0.visit?.minutes ?? 0) >= 0 && ($0.visit?.minutes ?? 0) < 1440 }),
+              result.pictures.allSatisfy({ (0..<1440).contains($0.minute) }) else { return nil }
+        return result
+    }
+}
+
+private struct PhoneDiaryPreview: View {
+    let example: PhoneDiaryExample
+    @State private var lens = DiaryLens.day
+    @Environment(\.dismiss) private var dismiss
+
+    var body: some View {
+        NavigationStack {
+            VStack(spacing: 6) {
+                DiaryLensPicker(selection: $lens).padding(.horizontal)
+                ScrollViewReader { proxy in
+                    ScrollView {
+                        VStack(alignment: .leading, spacing: 14) {
+                            Text("模拟内容 · 仅本机预览，不写入日记").font(.footnote).foregroundStyle(.secondary)
+                            if lens == .day {
+                                DiaryJourneyView(journey: DiaryJourney(lines: example.lines), photoDay: "",
+                                                 examples: example.pictures.enumerated().map {
+                                                     DiaryPhoto(id: String($0.offset), minute: $0.element.minute, illustration: $0.element.caption)
+                                                 }, jump: { proxy.scrollTo($0, anchor: .top) },
+                                                 showChat: { lens = .chat }) { exampleRows($0, embedded: $1) }
+                            } else {
+                                exampleRows(example.lines.filter { lens.accepts($0.sources) })
+                            }
+                        }.padding(16)
+                    }.id(lens)
+                }
+            }
+            .navigationTitle("示例日 · " + example.day).navigationBarTitleDisplayMode(.inline)
+            .toolbar {
+                ToolbarItem(placement: .confirmationAction) { Button("完成") { dismiss() } }
+            }
+        }
+    }
+
+    private func exampleRows(_ group: [DiaryBrowser.Line], embedded: Bool = false) -> some View {
+        VStack(alignment: .leading, spacing: 14) {
+            ForEach(group) { line in
+                HStack(alignment: .top, spacing: 10) {
+                    if !embedded {
+                        Text(line.time ?? "").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            .frame(width: 46, alignment: .leading).padding(.top, 2)
+                    }
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(line.sentence).font(.callout).lineSpacing(3).textSelection(.enabled)
+                        Text(line.sources.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, embedded ? 3 : 0)
+            }
+        }
+    }
+}
+
 private struct PhoneDiary: View {
+    @State private var example: PhoneDiaryExample?
+    @State private var showingExample = false
+    @State private var removeExample = false
+    @State private var removalFailed = false
     @State private var lens = DiaryLens.day
     @State private var missingOriginal = false
     @ObservedObject var sync: CaptureFolderSync
@@ -4024,6 +4104,7 @@ private struct PhoneDiary: View {
             sync.syncNow()
         }
         .onAppear {
+            example = PhoneDiaryExample.load()
             month = DiaryBrowser.date(keys.contains(lastDay) ? lastDay : (keys.first ?? "")) ?? now
             if let day = linkedDay {
                 category = ""
@@ -4084,6 +4165,27 @@ private struct PhoneDiary: View {
         return ScrollViewReader { proxy in
             ScrollView {
                 LazyVStack(spacing: 12) {
+                    if let example, searchText.isEmpty, filters.isEmpty {
+                        Button { showingExample = true } label: {
+                            HStack(spacing: 10) {
+                                Image(systemName: "map").foregroundStyle(PhonePalette.accent)
+                                Text("体验示例日").font(.callout.weight(.medium))
+                                Spacer()
+                                Text("仅本机").font(.caption).foregroundStyle(.secondary)
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }.padding(.horizontal, 16).frame(minHeight: 50)
+                                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }.buttonStyle(.plain)
+                            .contextMenu { Button("移除示例", role: .destructive) { removeExample = true } }
+                            .sheet(isPresented: $showingExample) { PhoneDiaryPreview(example: example) }
+                            .confirmationDialog("仅移除本机示例，保留所有日记。", isPresented: $removeExample, titleVisibility: .visible) {
+                                Button("移除示例", role: .destructive) {
+                                    do { try FileManager.default.removeItem(at: PhoneDiaryExample.url); self.example = nil }
+                                    catch { removalFailed = true }
+                                }
+                            }
+                            .alert("未能移除示例", isPresented: $removalFailed) { Button("好") {} }
+                    }
                     if !filters.isEmpty {
                         HStack {
                             Text(filters.joined(separator: " · ")).font(.footnote.weight(.medium))
@@ -4340,8 +4442,8 @@ private struct PhoneDiary: View {
             if lens == .day && !normal.isEmpty {
                 let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
                 let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
-                DiaryJourneyView(journey: journey, jump: jump, showChat: { lens = .chat }) { group in
-                    lineList(group, day: day)
+                DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", jump: jump, showChat: { lens = .chat }) { group, embedded in
+                    lineList(group, day: day, embedded: embedded)
                 }
             } else {
                 lineList(normal, day: day)
@@ -4359,12 +4461,12 @@ private struct PhoneDiary: View {
         }.padding(16)
     }
 
-    @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String) -> some View {
+    @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String, embedded: Bool = false) -> some View {
         if !lines.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(lines) { line in
                     HStack(alignment: .top, spacing: 8) {
-                        if !typeSize.isAccessibilitySize {
+                        if !embedded && !typeSize.isAccessibilitySize {
                             Text(line.time ?? "").font(.footnote.monospacedDigit())
                                 .foregroundStyle(PhonePalette.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 46, alignment: .trailing).padding(.top, 3)
@@ -4376,7 +4478,7 @@ private struct PhoneDiary: View {
                         let suggestedID = line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
                         let handled = suggestedID.map { store.hasProcessed($0) } ?? false
                         VStack(alignment: .leading, spacing: 7) {
-                            if typeSize.isAccessibilitySize, let time = line.time {
+                            if !embedded && typeSize.isAccessibilitySize, let time = line.time {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(PhonePalette.secondaryText)
                             }
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
@@ -4413,7 +4515,7 @@ private struct PhoneDiary: View {
                             .padding(.top, -11).padding(.trailing, -10)
                         }
                     }
-                    .padding(.vertical, 13)
+                    .padding(.vertical, embedded ? 3 : 13)
                     .background(alignment: .topLeading) {
                         if typeSize.isAccessibilitySize {
                             if line.id != lines.first?.id { Divider() }
@@ -4425,8 +4527,8 @@ private struct PhoneDiary: View {
                         }
                     }
                 }
-            }.padding(.vertical, 6).padding(.leading, typeSize.isAccessibilitySize ? 16 : 10).padding(.trailing, 16)
-                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+            }.padding(.vertical, embedded ? 0 : 6).padding(.leading, embedded ? 0 : (typeSize.isAccessibilitySize ? 16 : 10)).padding(.trailing, embedded ? 6 : 16)
+                .background(embedded ? Color.clear : PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
         }
     }
 }

@@ -74,6 +74,8 @@ struct WeChatJournalView: View {
     @State private var createdTask: UUID?
     @State private var openSupplements: Set<String> = []
     @State private var editedMatch: UUID?
+    // Freeze only the matching text while editing. Keep the rendered content live.
+    @State private var matchingLines: [UUID: DiaryBrowser.Line] = [:]
     @State private var revealItem: UUID?
     @State private var entryFocus: UUID?
     @State private var hoveredDay: String?
@@ -213,6 +215,7 @@ struct WeChatJournalView: View {
 
     private func selectLens(_ next: DiaryLens) {
         if !sourceFilter.isEmpty && !next.accepts([sourceFilter]) { sourceFilter = "" }
+        matchingLines.removeAll()
         lens = next
         revealItem = nil
         editedMatch = nil
@@ -353,6 +356,7 @@ struct WeChatJournalView: View {
         }
         .onChange(of: [dayKey, categoryFilter, sourceFilter]) { _, _ in
             entryFocus = nil
+            matchingLines.removeAll()
             editedMatch = nil
         }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
@@ -725,14 +729,14 @@ struct WeChatJournalView: View {
         } : []
         let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: searchTerms.isEmpty && sourceFilter.isEmpty)
         let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return DiaryJourneyView(journey: journey, jump: { revealItem = $0 }, showChat: { selectLens(.chat) }) { group in
-            timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact)
+        return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", matchingLines: matchingLines, jump: { revealItem = $0 }, showChat: { selectLens(.chat) }) { group, embedded in
+            timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact, embedded: embedded)
         }
     }
 
-    @ViewBuilder private func timelineRows(_ items: [JournalVisibleEntry], day: String, compact: Bool) -> some View {
+    @ViewBuilder private func timelineRows(_ items: [JournalVisibleEntry], day: String, compact: Bool, embedded: Bool = false) -> some View {
         let rows = ForEach(items) { entry in
-            timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id)
+            timelineItem(entry, day: day, compact: compact, isFirst: entry.id == items.first?.id, isLast: entry.id == items.last?.id, embedded: embedded)
                 .id(entry.id)
         }
         if items.count > 40 {
@@ -742,7 +746,7 @@ struct WeChatJournalView: View {
         }
     }
 
-    private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool) -> some View {
+    private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool, embedded: Bool = false) -> some View {
         let item = entry.item
         let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
         let suggestedID = item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
@@ -751,10 +755,14 @@ struct WeChatJournalView: View {
                 openOriginal(id)
             } else { missingOriginal = true }
         } : nil
-        return JournalItemRow(entry: entry, openOriginal: open, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
+        return JournalItemRow(embedded: embedded, entry: entry, openOriginal: open, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
             guard !entry.isExcerpt, sentence != item.sentence else { return }
             // Keep the active editor alive even if an edit removes the search term.
             if !searchTerms.isEmpty { editedMatch = item.id }
+            if lens == .day, matchingLines[item.id] == nil {
+                matchingLines[item.id] = .init(id: entry.id, time: entry.timeLabel, section: item.section.rawValue,
+                                              sentence: entry.sentence, sources: entry.sources, supplemental: false)
+            }
             documents.edit(day) {
                 if let index = $0.items.firstIndex(where: { $0.id == item.id }) {
                     $0.items[index].text = sentence

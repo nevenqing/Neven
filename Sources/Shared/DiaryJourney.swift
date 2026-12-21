@@ -112,8 +112,9 @@ struct DiaryJourney {
     let stops: [Stop]
     let chats: [Line]
     let highlights: [Line]
+    let combine: Bool
 
-    private static func minute(_ label: String?) -> Int? {
+    static func minute(_ label: String?) -> Int? {
         guard let label else { return nil }
         let parts = label.split(separator: ":", omittingEmptySubsequences: false)
         guard parts.count == 2, let hour = Int(parts[0]), let min = Int(parts[1]),
@@ -149,6 +150,7 @@ struct DiaryJourney {
     }
 
     init(lines: [Line], carry: [Stop] = [], foldChats: Bool = true) {
+        combine = foldChats
         let sorted = lines.sorted { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
         let canFold = foldChats && sorted.contains { !DiaryLens.includesChat($0.sources) }
         func folded(_ line: Line) -> Bool {
@@ -272,78 +274,176 @@ private struct JourneyMap: View {
 
 struct DiaryJourneyView<Rows: View>: View {
     let journey: DiaryJourney
+    let photoDay: String
+    var examples: [DiaryPhoto] = []
+    var matchingLines: [UUID: DiaryBrowser.Line] = [:]
     let jump: (UUID) -> Void
     let showChat: () -> Void
-    @ViewBuilder let rows: ([DiaryBrowser.Line]) -> Rows
+    @ViewBuilder let rows: ([DiaryBrowser.Line], Bool) -> Rows
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var showMap = false
     @State private var expanded = Set<UUID>()
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
+        let story = DiaryStory(journey, matchingLines: matchingLines)
+        DiaryPhotoAccess(day: photoDay) { local in
+            presentation(story, photos: photoDay.isEmpty ? examples : local)
+        }
+    }
+
+    private func presentation(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
+        return VStack(alignment: .leading, spacing: 14) {
             if journey.highlights.count > 1 && !journey.stops.isEmpty {
                 DiarySummaryText(lines: journey.highlights)
                     .font(.headline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
             }
-            if !journey.stops.isEmpty {
-                JourneyMap(stops: journey.stops, jump: jump)
-            }
-            if !journey.chats.isEmpty {
-                Button(action: showChat) {
-                    HStack(spacing: 8) {
-                        Image(systemName: "bubble.left.and.bubble.right").foregroundStyle(Color.accentColor)
-                        Text("聊天").fontWeight(.medium)
-                        Spacer()
-                        Text(DiaryBrowser.breakdown(journey.chats)).foregroundStyle(.secondary)
-                        Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
-                    }
-                    .font(.callout)
-                    .padding(.horizontal, 12).frame(minHeight: 44)
-                    .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 12))
-                    .contentShape(Rectangle())
-                }.buttonStyle(.plain)
-            }
-            ForEach(journey.blocks) { block in
-                VStack(alignment: .leading, spacing: 6) {
-                    if let stop = block.stop {
-                        let original = stop.start >= 0 && block.id == stop.id
-                        let visible = expanded.contains(stop.id)
-                        let header = HStack(spacing: 10) {
-                            JourneyNumber(number: stop.number)
-                            VStack(alignment: .leading, spacing: 3) {
-                                Text(stop.place).font(.headline)
-                                ViewThatFits(in: .horizontal) {
-                                    HStack(spacing: 8) { details(stop, count: block.recordingCount) }
-                                    VStack(alignment: .leading, spacing: 3) { details(stop, count: block.recordingCount) }
-                                }.font(.caption).foregroundStyle(.secondary)
-                            }
-                            Spacer(minLength: 0)
-                            if original {
-                                Image(systemName: visible ? "chevron.up" : "chevron.down")
-                                    .font(.caption).foregroundStyle(.secondary)
-                            }
-                        }.frame(minHeight: 44).contentShape(Rectangle())
-                        if original {
-                            Button {
-                                if visible { expanded.remove(stop.id) } else { expanded.insert(stop.id) }
-                            } label: { header }
-                            .buttonStyle(.plain).id(stop.id)
-                            .accessibilityHint(visible ? "收起停留详情" : "展开停留详情")
-                            if visible || DiaryJourney.Stop.legacy(stop.line.sentence) == nil {
-                                rows([stop.line])
-                            }
-                        } else if block.id == stop.id {
-                            header.id(stop.id)
-                        } else {
-                            header
+            if !journey.stops.isEmpty || !journey.chats.isEmpty {
+                HStack {
+                    if !journey.stops.isEmpty {
+                        Button { showMap.toggle() } label: {
+                            Label("\(journey.stops.count) 处停留", systemImage: "map")
+                            Image(systemName: showMap ? "chevron.up" : "chevron.down").font(.caption2)
                         }
                     }
-                    if !block.lines.isEmpty { rows(block.lines) }
+                    Spacer()
+                    if !journey.chats.isEmpty {
+                        Button(action: showChat) {
+                            Label("\(journey.chats.count) 条聊天", systemImage: "bubble.left.and.bubble.right")
+                            Image(systemName: "chevron.right").font(.caption2)
+                        }
+                    }
+                }.buttonStyle(.borderless).font(.callout).frame(minHeight: 36)
+                if showMap && !journey.stops.isEmpty {
+                    JourneyMap(stops: journey.stops, jump: jump)
                 }
+            }
+            timeline(story, photos: photos)
+            if !story.ideas.isEmpty {
+                DisclosureGroup {
+                    ForEach(story.ideas) { item in
+                        VStack(alignment: .leading, spacing: 5) {
+                            Text(DiaryStory.body(item)).lineSpacing(3).textSelection(.enabled)
+                            Text(([item.time].compactMap { $0 } + item.sources).joined(separator: " · "))
+                                .font(.caption).foregroundStyle(.secondary)
+                        }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                } label: {
+                    HStack {
+                        Label("今天的想法", systemImage: "lightbulb").font(.headline)
+                        Text(String(story.ideas.count)).foregroundStyle(.secondary)
+                    }.frame(minHeight: 36)
+                }.padding(12).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
             }
         }.frame(maxWidth: .infinity, alignment: .leading)
     }
 
+    private func timeline(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
+        let moments = story.moments(in: journey, photos: photos)
+        return VStack(alignment: .leading, spacing: 0) {
+            ForEach(moments) { moment in
+                HStack(alignment: .top, spacing: 0) {
+                    if !typeSize.isAccessibilitySize {
+                        Text(moment.time ?? "").font(.footnote.monospacedDigit())
+                            .foregroundStyle(moment.stop != nil ? Color.accentColor : .secondary)
+                            .lineLimit(1).minimumScaleFactor(0.75)
+                            .frame(width: 45, height: 28, alignment: .trailing)
+                    }
+                    ZStack {
+                        if let stop = moment.stop {
+                            JourneyNumber(number: stop.number)
+                        } else {
+                            Circle().fill(moment.images.isEmpty ? Color.accentColor : .secondary)
+                                .frame(width: 8, height: 8)
+                        }
+                    }.frame(width: 38, height: 28).accessibilityHidden(true)
+                    VStack(alignment: .leading, spacing: 4) {
+                        if typeSize.isAccessibilitySize, let time = moment.time {
+                            Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        }
+                        if let stop = moment.stop {
+                            stopHeader(stop, count: moment.recordings)
+                        } else if let event = moment.event {
+                            if event.members.count > 1 || !event.related.isEmpty {
+                                DiaryEventView(event: event) { rows($0, false) }
+                            } else {
+                                rows(event.members, true)
+                            }
+                        } else {
+                            if let place = moment.place {
+                                Label(place, systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                            } else {
+                                Text("照片 · 未关联地点").font(.caption).foregroundStyle(.secondary)
+                            }
+                            DiaryPhotoStrip(photos: moment.images)
+                        }
+                    }.frame(maxWidth: .infinity, alignment: .leading)
+                        .padding(.bottom, 18).padding(.leading, 4)
+                }
+                .background(alignment: .topLeading) {
+                    if moments.count > 1 {
+                        Rectangle().fill(Color.accentColor.opacity(0.22))
+                            .frame(width: 1, height: moment.id == moments.last?.id ? 14 : nil)
+                            .padding(.top, moment.id == moments.first?.id ? 14 : 0)
+                            .padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
+                            .accessibilityHidden(true)
+                    }
+                }
+                .id(moment.id)
+            }
+        }
+    }
+
+    @ViewBuilder private func stopHeader(_ stop: DiaryJourney.Stop, count: Int) -> some View {
+        let visible = expanded.contains(stop.id)
+        let label = VStack(alignment: .leading, spacing: 2) {
+            HStack {
+                Text(stop.place).font(.headline)
+                Spacer()
+                if stop.start >= 0 {
+                    Image(systemName: visible ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                }
+            }.frame(minHeight: 28)
+            ViewThatFits(in: .horizontal) {
+                HStack(spacing: 8) { details(stop, count: count) }
+                VStack(alignment: .leading, spacing: 3) { details(stop, count: count) }
+            }.font(.caption).foregroundStyle(.secondary)
+        }.contentShape(Rectangle())
+        if stop.start >= 0 {
+            Button {
+                if visible { expanded.remove(stop.id) } else { expanded.insert(stop.id) }
+            } label: { label }.buttonStyle(.plain)
+            .accessibilityHint(visible ? "收起停留详情" : "展开停留详情")
+            if visible || DiaryJourney.Stop.legacy(stop.line.sentence) == nil {
+                rows([stop.line], true)
+            }
+        } else { label }
+    }
+
     @ViewBuilder private func details(_ stop: DiaryJourney.Stop, count: Int) -> some View {
-        Text(stop.interval).monospacedDigit()
+        Text(stop.start < 0 || typeSize.isAccessibilitySize ? stop.interval : "停留至 " + stop.interval.suffix(5)).monospacedDigit()
         if count > 0 { Label("\(count) 条录音摘录", systemImage: "waveform") }
+    }
+}
+
+private struct DiaryEventView<Rows: View>: View {
+    let event: DiaryStory.Event
+    let rows: ([DiaryBrowser.Line]) -> Rows
+    @State private var open = false
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Text(event.summary).font(.callout).lineSpacing(4).lineLimit(open ? nil : 4)
+                .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
+            Button { open.toggle() } label: {
+                HStack(spacing: 6) {
+                    Image(systemName: "square.stack")
+                    Text(event.provenance).multilineTextAlignment(.leading)
+                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                }.font(.footnote).foregroundStyle(Color.accentColor)
+                    .frame(minHeight: 36).contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityHint(open ? "收起来源" : "查看原文")
+            if open { rows(event.originals) }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+            .padding(.top, 3)
     }
 }

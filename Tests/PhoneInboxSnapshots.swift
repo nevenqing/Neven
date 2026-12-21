@@ -632,6 +632,7 @@ private extension PhoneInboxView {
 private extension PhoneDiary {
     func showDiarySnapshot(_ keys: [String]) {
         switch PhoneInboxSnapshots.scene {
+        case "journalExample": showingExample = true
         case "journalCalendar": calendarMode = true
         case "journalDetail": if let key = keys.first { open(key) }
         case "journalChat": lens = .chat; if let key = keys.first { open(key) }

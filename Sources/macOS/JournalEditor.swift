@@ -114,6 +114,7 @@ struct JournalEditor: NSViewRepresentable {
 }
 
 struct JournalItemRow: View {
+    var embedded = false
     let entry: JournalVisibleEntry
     let openOriginal: (() -> Void)?
     let suggestionHandled: Bool
@@ -136,22 +137,24 @@ struct JournalItemRow: View {
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {
-            if !compact {
-                time.frame(width: 38, alignment: .trailing).padding(.trailing, 10)
-            }
-            Circle()
-                .fill(isFirst || hovered ? SuishouTheme.accent : SuishouTheme.paper)
-                .overlay {
-                    Circle().strokeBorder(isFirst || hovered ? .clear : SuishouTheme.muted.opacity(0.55))
+            if !embedded {
+                if !compact {
+                    time.frame(width: 38, alignment: .trailing).padding(.trailing, 10)
                 }
-                .frame(width: 8, height: 8)
-                .frame(height: 20)
-                .padding(.trailing, 10)
-                .accessibilityHidden(true)
+                Circle()
+                    .fill(isFirst || hovered ? SuishouTheme.accent : SuishouTheme.paper)
+                    .overlay {
+                        Circle().strokeBorder(isFirst || hovered ? .clear : SuishouTheme.muted.opacity(0.55))
+                    }
+                    .frame(width: 8, height: 8)
+                    .frame(height: 20)
+                    .padding(.trailing, 10)
+                    .accessibilityHidden(true)
+            }
             if compact {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        if entry.timeLabel != nil { time }
+                        if !embedded && entry.timeLabel != nil { time }
                         sourceIcons
                         Spacer(minLength: 0)
                         actions
@@ -164,7 +167,7 @@ struct JournalItemRow: View {
                 actions.padding(.leading, 6)
             }
         }
-        .padding(.vertical, 14)
+        .padding(.vertical, embedded ? 4 : 14)
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .background(alignment: .topLeading) {
