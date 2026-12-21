@@ -26,3 +26,5 @@ ASSETCATALOG_COMPILER_APPICON_NAME = AppIcon
 
 CODE_SIGN_ENTITLEMENTS = Capture.entitlements
 INFOPLIST_KEY_NSMicrophoneUsageDescription = 点按麦克风或长按加号可录音。转写成功并存入笔记后，自动清理录音。
+
+INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = 在日记时间轴中显示当天的日历安排，仅在此设备展示。

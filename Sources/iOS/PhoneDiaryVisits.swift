@@ -1,3 +1,4 @@
+import EventKit
 import Photos
 import CoreLocation
 import SwiftUI
@@ -145,6 +146,28 @@ final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLoca
     }
 }
 
+enum PhoneDiaryCalendar {
+    static func entries(_ day: String, excluding existing: [DiaryBrowser.Line]) async -> [DiaryBrowser.Line] {
+        guard EKEventStore.authorizationStatus(for: .event) == .fullAccess,
+              let date = DiaryBrowser.date(day),
+              let interval = DiaryBrowser.calendar.dateInterval(of: .day, for: date) else { return [] }
+        let store = EKEventStore()
+        let query = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: nil)
+        var seen = Set(existing.map { ($0.time ?? "") + $0.sentence.lowercased() })
+        return store.events(matching: query).compactMap { event -> DiaryBrowser.Line? in
+            guard event.status != .canceled, let start = event.startDate, start >= interval.start, start < interval.end,
+                  let title = event.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+            let m = DiaryActivity.minute(start)
+            let time = event.isAllDay ? nil : String(format: "%02d:%02d", m / 60, m % 60)
+            let text = "日历安排「" + title + "」"
+            let key = (time ?? "") + text.lowercased()
+            guard seen.insert(key).inserted else { return nil }
+            return DiaryBrowser.Line(id: DiaryBrowser.Line.plannedID("iphone-calendar:" + day + key), time: time, section: "日程",
+                                     sentence: text, sources: [DiaryActivity.calendar.rawValue], supplemental: false)
+        }
+    }
+}
+
 struct PhoneDiarySources: View {
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject private var visits = PhoneDiaryVisits.shared
@@ -154,6 +177,10 @@ struct PhoneDiarySources: View {
     @AppStorage("diary.showLocalPhotos") private var photosEnabled = false
     @State private var permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
     @State private var requesting = false
+
+    @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
+    @State private var calendarAccess = EKEventStore.authorizationStatus(for: .event)
+    @State private var askingCalendar = false
 
     private var authorized: Bool { permission == .authorized || permission == .limited }
 
@@ -185,6 +212,25 @@ struct PhoneDiarySources: View {
         Form {
             photos
             Section {
+                Toggle(isOn: Binding(get: { calendarEnabled && calendarAccess == .fullAccess }, set: { value in
+                    guard value else { calendarEnabled = false; return }
+                    if calendarAccess == .fullAccess { calendarEnabled = true; return }
+                    askingCalendar = true
+                    Task {
+                        _ = try? await EKEventStore().requestFullAccessToEvents()
+                        calendarAccess = EKEventStore.authorizationStatus(for: .event)
+                        calendarEnabled = calendarAccess == .fullAccess
+                        askingCalendar = false
+                    }
+                })) { Label("日历", systemImage: "calendar") }
+                    .disabled(askingCalendar || calendarAccess == .denied || calendarAccess == .restricted)
+                if calendarAccess == .denied || calendarAccess == .restricted || calendarAccess == .writeOnly {
+                    Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
+                }
+            } footer: {
+                Text("在「这一天」显示 iPhone 当天开始的日程，仅本机可见。关闭后仍保留 Mac 已写入的日程。")
+            }
+            Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
                     Label("定位服务", systemImage: DiaryActivity.visit.symbol)
                 }.disabled(sync.folderName == nil && !visits.enabled)
@@ -212,13 +258,15 @@ struct PhoneDiarySources: View {
             }
             Section("在 Mac 管理") {
                 Label("笔记、任务、收藏和手表录音", systemImage: "book.closed")
-                Label("日历", systemImage: "calendar")
                 Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
                     .font(.footnote).foregroundStyle(.secondary)
             }
         }
         .onChange(of: phase, initial: true) { _, value in
-            if value == .active { permission = PHPhotoLibrary.authorizationStatus(for: .readWrite) }
+            if value == .active {
+                permission = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+                calendarAccess = EKEventStore.authorizationStatus(for: .event)
+            }
         }
         .navigationTitle("日记来源").navigationBarTitleDisplayMode(.inline)
     }

@@ -185,7 +185,7 @@ struct PhoneProfileSheet: View {
                     NavigationLink {
                         PhoneDiarySources(sync: sync)
                     } label: {
-                        row("日记来源", symbol: "book.closed", value: "照片、定位服务")
+                        row("日记来源", symbol: "book.closed", value: "照片、日历、定位服务")
                     }.accessibilityIdentifier("phoneDiarySources")
                     NavigationLink {
                         PhoneTodaySettings(activity: today, records: store.records)

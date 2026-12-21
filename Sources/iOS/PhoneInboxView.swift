@@ -4007,6 +4007,9 @@ private struct PhoneDiaryPreview: View {
 }
 
 private struct PhoneDiary: View {
+    @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
+    @Environment(\.scenePhase) private var calendarPhase
+    @State private var localPlans: (day: String, rows: [DiaryBrowser.Line])?
     @State private var example: PhoneDiaryExample?
     @State private var showingExample = false
     @State private var removeExample = false
@@ -4377,7 +4380,9 @@ private struct PhoneDiary: View {
 
     private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]]) -> some View {
         let lines = (days[day] ?? []).filter { lens.accepts($0.sources) }
-        let normal = lines.filter { !$0.supplemental }
+        let includePlans = calendarEnabled && lens == .day && filters.isEmpty && searchText.isEmpty && calendarPhase == .active
+        let plans = includePlans && localPlans?.day == day ? localPlans?.rows ?? [] : []
+        let normal = lines.filter { !$0.supplemental } + plans
         let pending = lines.filter(\.supplemental)
         return VStack(spacing: 0) {
             DiaryLensPicker(selection: Binding(get: { lens }, set: { next in
@@ -4391,6 +4396,11 @@ private struct PhoneDiary: View {
                     }
                 }.id([day, lens.rawValue, category, source])
             }
+        }
+        .task(id: [day, String(includePlans), String(describing: days[day]?.filter { $0.sources.contains(DiaryActivity.calendar.rawValue) }.map(\.id))]) {
+            guard includePlans else { localPlans = nil; return }
+            let rows = await PhoneDiaryCalendar.entries(day, excluding: days[day] ?? [])
+            if !Task.isCancelled { localPlans = (day, rows) }
         }
         .onChange(of: source, initial: true) { _, newSource in
             if !newSource.isEmpty && !lens.accepts([newSource]) { lens = .day }

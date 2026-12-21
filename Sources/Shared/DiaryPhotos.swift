@@ -65,6 +65,7 @@ struct DiaryPhotoAccess<Content: View>: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             content(enabled && allowed && loaded?.day == day ? (loaded?.photos ?? []) : [])
+            #if os(macOS)
             if !day.isEmpty {
                 Divider()
                 HStack {
@@ -84,7 +85,9 @@ struct DiaryPhotoAccess<Content: View>: View {
                         .font(.caption).foregroundStyle(.secondary)
                 }
             }
+            #endif
         }
+        #if os(macOS)
         .confirmationDialog("关联日记与照片", isPresented: $explaining, titleVisibility: .visible) {
             Button("继续") {
                 Task {
@@ -96,6 +99,7 @@ struct DiaryPhotoAccess<Content: View>: View {
         } message: {
             Text("打开日记时，按拍摄时间展示当天可访问的照片和截图。停留时段仅作参考，照片不会写入日记或发给 AI。可随时停止关联。")
         }
+        #endif
         .task(id: "\(day)-\(enabled)-\(phase == .active)-\(changes.revision)") {
             guard enabled, !day.isEmpty, phase == .active else { loaded = nil; return }
             status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
