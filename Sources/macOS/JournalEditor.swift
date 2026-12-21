@@ -11,7 +11,7 @@ struct JournalEditor: NSViewRepresentable {
     var placeholder: String
     var editable: Bool = true
     var selectionChanged: (String) -> Void
-    var makeTask: (String) -> Void
+    var makeTask: ((String) -> Void)?
 
     final class Field: NSTextView {
         var placeholder = ""
@@ -34,7 +34,7 @@ struct JournalEditor: NSViewRepresentable {
         override func menu(for event: NSEvent) -> NSMenu? {
             let selection = selectedText
             let menu = super.menu(for: event) ?? NSMenu()
-            if !selection.isEmpty {
+            if makeTask != nil, !selection.isEmpty {
                 let action = NSMenuItem(title: "转为任务", action: #selector(convertSelection(_:)), keyEquivalent: "")
                 action.target = self
                 action.image = NevenModule.task.menuImage()
@@ -124,14 +124,14 @@ struct JournalItemRow: View {
     let revealEvidence: Bool
     let save: (String) -> Void
     let remove: () -> Void
-    let makeTask: (String) -> Void
+    let makeTask: ((String) -> Void)?
     @State private var selectedText = ""
     @State private var hovered = false
     @FocusState private var menuFocused: Bool
     @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    private var markerX: CGFloat { compact ? 4 : 52 }
+    private var markerX: CGFloat { compact ? 10 : 58 }
     private let markerY: CGFloat = 24
     private var sentence: String { entry.sentence }
 
@@ -141,28 +141,21 @@ struct JournalItemRow: View {
                 if !compact {
                     time.frame(width: 38, alignment: .trailing).padding(.trailing, 10)
                 }
-                Circle()
-                    .fill(isFirst || hovered ? SuishouTheme.accent : SuishouTheme.paper)
-                    .overlay {
-                        Circle().strokeBorder(isFirst || hovered ? .clear : SuishouTheme.muted.opacity(0.55))
-                    }
-                    .frame(width: 8, height: 8)
-                    .frame(height: 20)
+                DiaryMarker(symbol: DiaryMarker.symbol(for: entry.sources))
                     .padding(.trailing, 10)
-                    .accessibilityHidden(true)
             }
             if compact {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
                         if !embedded && entry.timeLabel != nil { time }
-                        sourceIcons
+                        if needsSourceIcons { sourceIcons }
                         Spacer(minLength: 0)
                         actions
                     }
                     editor
                 }
             } else {
-                sourceIcons.padding(.trailing, 10)
+                if needsSourceIcons { sourceIcons.padding(.trailing, 10) }
                 editor
                 actions.padding(.leading, 6)
             }
@@ -171,13 +164,9 @@ struct JournalItemRow: View {
         .contentShape(Rectangle())
         .onHover { hovered = $0 }
         .background(alignment: .topLeading) {
-            if !isFirst || !isLast {
-                Rectangle()
-                    .fill(SuishouTheme.line)
-                    .frame(width: 1, height: isLast ? markerY : nil)
-                    .padding(.top, isFirst ? markerY : 0)
+            if !embedded {
+                DiaryRail(first: isFirst, last: isLast, center: markerY)
                     .padding(.leading, markerX - 0.5)
-                    .accessibilityHidden(true)
             }
         }
     }
@@ -193,11 +182,12 @@ struct JournalItemRow: View {
                 makeTask: makeTask
             )
             .frame(maxWidth: .infinity, alignment: .leading)
+            .help(entry.sources.map(DiaryBrowser.sourceLabel).joined(separator: " · "))
             if let openOriginal {
                 Button(action: openOriginal) { Label("查看原记录", systemImage: "arrow.up.right") }
                     .buttonStyle(.link).font(.caption)
             }
-            if entry.item.suggestedTask == true {
+            if let makeTask, entry.item.suggestedTask == true {
                 if suggestionHandled {
                     Label("已处理", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
                 } else {
@@ -225,10 +215,12 @@ struct JournalItemRow: View {
     private var actions: some View {
         let visible = hovered || menuFocused || voiceOver || !selectedText.isEmpty
         return Menu {
-            Button {
-                makeTask(selectedText.isEmpty ? sentence.trimmingCharacters(in: .whitespacesAndNewlines) : selectedText)
-            } label: { NevenModule.task.label("转为任务", size: 16) }
-            .disabled(suggestionHandled || sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            if let makeTask {
+                Button {
+                    makeTask(selectedText.isEmpty ? sentence.trimmingCharacters(in: .whitespacesAndNewlines) : selectedText)
+                } label: { NevenModule.task.label("转为任务", size: 16) }
+                .disabled(suggestionHandled || sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
             NevenActionIcon.trash.button("删除", role: .destructive, action: remove)
         } label: {
             NevenActionIcon.more.image()
@@ -243,9 +235,13 @@ struct JournalItemRow: View {
         .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 6))
         .opacity(visible ? 1 : 0.001)
         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: visible)
-        .help("转为任务或删除")
+        .help(makeTask == nil ? "删除" : "转为任务或删除")
         .accessibilityLabel("记录操作")
         .accessibilityIdentifier("journalItemActions")
+    }
+
+    private var needsSourceIcons: Bool {
+        entry.icons.count > 1 || DiaryLens.includesChat(entry.sources)
     }
 
     private var sourceIcons: some View {

@@ -203,6 +203,57 @@ struct DiaryJourney {
     }
 }
 
+/// The vertical rail stops at the edge of each glyph, including in dark mode.
+struct DiaryRail: View {
+    let first: Bool
+    let last: Bool
+    let center: CGFloat
+
+    var body: some View {
+        VStack(spacing: 0) {
+            Rectangle().fill(first ? Color.clear : Color.accentColor.opacity(0.20))
+                .frame(height: max(0, center - 12))
+            Color.clear.frame(height: 24)
+            Rectangle().fill(last ? Color.clear : Color.accentColor.opacity(0.20))
+        }
+        .frame(width: 1)
+        .accessibilityHidden(true)
+    }
+}
+
+struct DiaryMarker: View {
+    let symbol: String
+
+    static func symbol(for sources: [String]) -> String {
+        // The primary observation owns the marker even if it also has a calendar reference.
+        if DiaryLens.includesChat(sources) { return "bubble.left.and.bubble.right" }
+        let activities = sources.compactMap(DiaryActivity.init(rawValue:))
+        let primary = activities.first { $0 != .calendar && $0 != .feishuCalendar } ?? activities.first
+        switch primary {
+        case .createdTask: return "square"
+        case .task: return "checkmark.square"
+        case nil: return "square.and.pencil"
+        default: return primary?.symbol ?? "note.text"
+        }
+    }
+
+    var body: some View {
+        Image(systemName: symbol)
+            .font(.system(size: 14, weight: .medium))
+            .foregroundStyle(Color.accentColor)
+            .frame(width: 20, height: 20)
+            .accessibilityHidden(true)
+    }
+}
+
+extension DiaryStory.Moment {
+    var markerSymbol: String {
+        if stop != nil { return DiaryActivity.visit.symbol }
+        if !images.isEmpty { return "photo" }
+        return DiaryMarker.symbol(for: event?.anchor.sources ?? [])
+    }
+}
+
 private struct JourneyNumber: View {
     let number: Int
     var body: some View {
@@ -349,14 +400,7 @@ struct DiaryJourneyView<Rows: View>: View {
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: 45, height: 28, alignment: .trailing)
                     }
-                    ZStack {
-                        if let stop = moment.stop {
-                            JourneyNumber(number: stop.number)
-                        } else {
-                            Circle().fill(moment.images.isEmpty ? Color.accentColor : .secondary)
-                                .frame(width: 8, height: 8)
-                        }
-                    }.frame(width: 38, height: 28).accessibilityHidden(true)
+                    DiaryMarker(symbol: moment.markerSymbol).frame(width: 38, height: 28)
                     VStack(alignment: .leading, spacing: 4) {
                         if typeSize.isAccessibilitySize, let time = moment.time {
                             Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
@@ -375,7 +419,7 @@ struct DiaryJourneyView<Rows: View>: View {
                             }
                         } else {
                             if let place = moment.place {
-                                Label(place, systemImage: "photo").font(.caption).foregroundStyle(.secondary)
+                                Text(place).font(.caption).foregroundStyle(.secondary)
                             } else {
                                 Text("照片 · 未关联地点").font(.caption).foregroundStyle(.secondary)
                             }
@@ -385,13 +429,8 @@ struct DiaryJourneyView<Rows: View>: View {
                         .padding(.bottom, 18).padding(.leading, 4)
                 }
                 .background(alignment: .topLeading) {
-                    if moments.count > 1 {
-                        Rectangle().fill(Color.accentColor.opacity(0.22))
-                            .frame(width: 1, height: moment.id == moments.last?.id ? 14 : nil)
-                            .padding(.top, moment.id == moments.first?.id ? 14 : 0)
-                            .padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
-                            .accessibilityHidden(true)
-                    }
+                    DiaryRail(first: moment.id == moments.first?.id, last: moment.id == moments.last?.id, center: 14)
+                        .padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
                 }
                 .id(moment.id)
             }
@@ -402,6 +441,7 @@ struct DiaryJourneyView<Rows: View>: View {
         let visible = expanded.contains(stop.id)
         let label = VStack(alignment: .leading, spacing: 2) {
             HStack {
+                if showMap { JourneyNumber(number: stop.number) }
                 Text(stop.place).font(.headline)
                 Spacer()
                 if stop.start >= 0 {

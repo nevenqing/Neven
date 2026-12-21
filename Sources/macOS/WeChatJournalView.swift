@@ -749,7 +749,7 @@ struct WeChatJournalView: View {
     private func timelineItem(_ entry: JournalVisibleEntry, day: String, compact: Bool, isFirst: Bool, isLast: Bool, embedded: Bool = false) -> some View {
         let item = entry.item
         let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
-        let suggestedID = item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
+        let suggestedID = lens != .day && item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
         let open: (() -> Void)? = lens == .records && DiaryLens.isCapture(entry.sources) ? {
             if let id = DiaryJourney.original(item.id, day: day, records: documents.localRecords?() ?? []) {
                 openOriginal(id)
@@ -777,7 +777,7 @@ struct WeChatJournalView: View {
                         row.evidence.contains { related.contains($0.key) })
                 }
             }
-        }, makeTask: { taskDraft = .init(day: day, quotation: $0, suggestedID: suggestedID) })
+        }, makeTask: lens == .day ? nil : { taskDraft = .init(day: day, quotation: $0, suggestedID: suggestedID) })
     }
 
     private var entryBar: some View {

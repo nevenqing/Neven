@@ -1516,6 +1516,10 @@ import XCTest
   func testDiaryTask() {
     start("journalDetail")
     XCTAssertFalse(node("phoneTab-journal").exists)
+    verify("diaryLens")
+    XCTAssertFalse(node("phoneDiaryTask").exists)
+    XCTAssertFalse(node("建议设为任务").exists)
+    app.segmentedControls.buttons["聊天"].firstMatch.tap()
     touch("phoneDiaryTask")
     verify("phoneSaveNewRecord")
     Thread.sleep(forTimeInterval: 1.0)
@@ -1528,7 +1532,7 @@ import XCTest
     Thread.sleep(forTimeInterval: 1.5)
     XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
     link.tap()
-    XCTAssertTrue(node("phoneDiaryTask").waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
   func testDiarySearch() {
     start("journal")

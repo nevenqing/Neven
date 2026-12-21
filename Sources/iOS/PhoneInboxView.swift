@@ -3063,7 +3063,7 @@ struct PhoneWatchVoiceList: View {
             Section {
                 DisclosureGroup("全天记录") {
                     Text("征得在场人同意后，在手表录音页轻点「全天录音」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
-                    Text("iPhone 在本机转写，提取决定、经历和可能的待办。请先设置同步文件夹。在日记中筛选「全天记录」，点「建议设为任务」核对后再保存。")
+                    Text("iPhone 在本机转写，提取决定、经历和可能的待办。请先设置同步文件夹。在日记「这一天」中筛选「全天记录」即可查看。")
                     Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
                 }.font(.callout)
             }
@@ -3995,6 +3995,7 @@ private struct PhoneDiaryPreview: View {
                     if !embedded {
                         Text(line.time ?? "").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
                             .frame(width: 46, alignment: .leading).padding(.top, 2)
+                        DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources))
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(line.sentence).font(.callout).lineSpacing(3).textSelection(.enabled)
@@ -4486,12 +4487,9 @@ private struct PhoneDiary: View {
                             Text(line.time ?? "").font(.footnote.monospacedDigit())
                                 .foregroundStyle(PhonePalette.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 46, alignment: .trailing).padding(.top, 3)
-                            let emphasized = line.id == lines.first?.id && line.time != nil
-                            Circle().fill(emphasized ? PhonePalette.accent : PhonePalette.surface)
-                                .overlay { Circle().strokeBorder(emphasized ? .clear : PhonePalette.tertiaryText.opacity(0.65)) }
-                                .frame(width: 7, height: 7).padding(.top, 8).accessibilityHidden(true)
+                            DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources)).padding(.top, 1)
                         }
-                        let suggestedID = line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
+                        let suggestedID = lens != .day && line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
                         let handled = suggestedID.map { store.hasProcessed($0) } ?? false
                         VStack(alignment: .leading, spacing: 7) {
                             if !embedded && typeSize.isAccessibilitySize, let time = line.time {
@@ -4521,7 +4519,7 @@ private struct PhoneDiary: View {
                                 }
                             }
                         }.frame(maxWidth: .infinity, alignment: .leading)
-                        if suggestedID == nil {
+                        if lens != .day && suggestedID == nil {
                             Button { taskDraft = .init(day: day, quotation: line.sentence) } label: {
                                 NevenModule.task.glyph(20)
                                     .frame(width: 44, height: 44).contentShape(Rectangle())
@@ -4533,13 +4531,13 @@ private struct PhoneDiary: View {
                     }
                     .padding(.vertical, embedded ? 3 : 13)
                     .background(alignment: .topLeading) {
-                        if typeSize.isAccessibilitySize {
-                            if line.id != lines.first?.id { Divider() }
-                        } else if lines.count > 1 {
-                            Rectangle().fill(PhonePalette.line).frame(width: 1, height: line.id == lines.last?.id ? 24 : nil)
-                                .padding(.leading, 57)
-                                .padding(.top, line.id == lines.first?.id ? 25 : 0)
-                                .accessibilityHidden(true)
+                        if !embedded {
+                            if typeSize.isAccessibilitySize {
+                                if line.id != lines.first?.id { Divider() }
+                            } else {
+                                DiaryRail(first: line.id == lines.first?.id, last: line.id == lines.last?.id, center: 24)
+                                    .padding(.leading, 63.5)
+                            }
                         }
                     }
                 }
