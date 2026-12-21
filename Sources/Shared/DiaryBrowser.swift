@@ -275,7 +275,7 @@ struct DiaryMonthView: View {
 /// Source IDs are also the on-disk and cross-device identifiers.
 enum DiaryActivity: String, CaseIterable, Sendable {
     case note = "笔记", createdTask = "新建任务", task = "已完成任务", bookmark = "收藏", watch = "手表录音"
-    case calendar = "苹果日历", visit = "地点停留", ambient = "全天记录"
+    case calendar = "苹果日历", feishuCalendar = "飞书日历", visit = "地点停留", ambient = "全天记录"
 
     var symbol: String {
         switch self {
@@ -284,7 +284,7 @@ enum DiaryActivity: String, CaseIterable, Sendable {
         case .task: "checkmark.circle"
         case .bookmark: "bookmark"
         case .watch: "applewatch"
-        case .calendar: "calendar"
+        case .calendar, .feishuCalendar: "calendar"
         case .visit: "mappin.and.ellipse"
         case .ambient: "waveform"
         }

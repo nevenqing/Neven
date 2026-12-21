@@ -42,8 +42,9 @@ enum FeishuDailySource {
     static func read(day: String) async throws -> (rows: [Row], coverage: String) {
         guard WorkspaceConfiguration.current.localJournalSourcesEnabled else { throw IdeaSortFailure("当前日记仅使用本机记录。") }
         guard JournalInput.validDay(day) else { throw IdeaSortFailure("日记日期无效。") }
+        let legacyCalendar = DiaryCalendarChoice.saved(.standard) == nil
         if let api = try await FeishuConnection.shared.authorizedAPI() {
-            return try await readNative(day: day, api: api)
+            return try await readNative(day: day, api: api, includeCalendar: legacyCalendar)
         }
         guard let cli = FeishuAccountChatClient.findExecutable(),
               let user = try await FeishuJournalVerification.currentUserID(executable: cli),
@@ -81,7 +82,7 @@ enum FeishuDailySource {
                 cursor = ["--page-token",token]
             }
         }
-        let events = try await fetch(["calendar","+agenda"], [Event].self)
+        let events = legacyCalendar ? try await fetch(["calendar","+agenda"], [Event].self) : []
         for event in events {
             guard let date = event.start_time?.datetime, date.hasPrefix(day + "T"),
                   let title = event.summary, let url = event.app_link.flatMap(URL.init(string:)),

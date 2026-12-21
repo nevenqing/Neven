@@ -2,11 +2,64 @@ import Foundation
 
 @main @MainActor
 struct JournalLocalTimelineTest {
+    private static func calendarSync(day: String, date: Date, dir: URL) async throws {
+        let choice = DiaryCalendarChoice(provider: .feishu)
+        let both = choice.toggling("team@calendar")
+        precondition(choice.toggling("primary") == choice && !both.toggling("../invalid").valid)
+        let api = FeishuAPI(openID: "ou_test") { method, path, _, _ in
+            precondition(method == "GET")
+            if path.hasSuffix("/calendars") {
+                return ["calendar_list": [
+                    ["role":"reader", "calendar_id":"team@calendar", "summary":"团队"],
+                    ["role":"free_busy_reader", "calendar_id":"busy", "summary":"仅忙闲"]
+                ]]
+            }
+            precondition(path.hasSuffix("/primary/events/instance_view") || path.hasSuffix("/team@calendar/events/instance_view"))
+            let stamp = ["timestamp":String(Int(date.timeIntervalSince1970) + 36000)]
+            let rows: [[String: Any]] = [
+                ["summary":"产品评审", "start_time":stamp],
+                ["summary":"团队例会", "start_time":stamp],
+                ["summary":"已拒绝", "start_time":stamp, "self_rsvp_status":"decline"],
+                ["summary":"已取消", "start_time":stamp, "status":"cancelled"],
+                ["summary":"节日", "start_time":["date":day]]
+            ]
+            return ["items":rows]
+        }
+        let reader = FeishuCalendarReader(api: api)
+        let books = try await reader.calendars()
+        precondition(books.map(\.id) == ["primary", "team@calendar"])
+        let plans = try await reader.plans(date, choice: both)
+        var page = JournalDay(manuallyEdited: true)
+        page.addCalendarPlans(plans, day: day, live: true, replacing: true)
+        precondition(page.items.count == 3 && page.items.filter { $0.timeLabel == "10:00" }.count == 2)
+        precondition(page.items.allSatisfy { $0.evidence.first?.source.rawValue == "飞书日历" })
+        page.items[0].text = "自己写的内容"
+        page.items.removeLast()
+        page.addCalendarPlans(plans, day: day, live: true, replacing: true)
+        precondition(page.items.count == 2)
+        page.addCalendarPlans([], day: day, live: true, replacing: true)
+        precondition(page.items.map(\.text) == ["自己写的内容"])
+        let folder = dir.appendingPathComponent("pair")
+        let mac = CaptureFolderExchange(folder: folder, localDirectory: dir.appendingPathComponent("mac"), deviceID: UUID())
+        let phone = CaptureFolderExchange(folder: folder, localDirectory: dir.appendingPathComponent("phone"), deviceID: UUID())
+        var catalog = CaptureBrowseCatalog()
+        catalog.calendarBooks = books
+        catalog.calendarChoice = both
+        _ = try mac.exchange(CaptureDocument(), localBrowseCatalog: catalog)
+        let received = try phone.exchange(CaptureDocument(), localBrowseCatalog: nil)
+        precondition(received.browseCatalog?.calendarBooks == books && received.browseCatalog?.calendarChoice == both)
+        let apple = both.choosing(.apple)
+        _ = try phone.exchange(CaptureDocument(), localBrowseCatalog: nil, mobileCalendar: apple)
+        let returned = try mac.exchange(CaptureDocument(), localBrowseCatalog: catalog)
+        precondition(returned.browseCatalog?.calendarChoice == apple)
+    }
+
     static func main() async throws {
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let day = "2025-04-15"
         let date = DiaryBrowser.date(day)!
+        try await calendarSync(day: day, date: date, dir: dir)
         func record(_ text: String, _ kind: CaptureKind, hour: Int, origin: CaptureOrigin? = nil) -> Capture {
             let time = DiaryBrowser.calendar.date(byAdding: .hour, value: hour, to: date)!
             return Capture(id: UUID(), text: text, kind: kind, link: nil, createdAt: time, dueDate: nil,
@@ -199,7 +252,14 @@ struct JournalLocalTimelineTest {
             Line(id: UUID(), time: time, section: "工作", sentence: text, sources: [source], supplemental: false)
         }
         let brief = item("10:01", "苹果日历", "青竹试点周会")
+        let flight = item("10:01", "飞书日历", "青竹试点周会")
+        let scheduled = DiaryJourney(lines: [decoded, flight])
+        let scheduledMoments = DiaryStory(scheduled).moments(in: scheduled, photos: [.init(id: "same", minute: 610)])
+        precondition(scheduledMoments.count == 3 && scheduledMoments[1].place == "花园" && scheduledMoments[2].place == "花园")
+        precondition(scheduled.chats.isEmpty && scheduledMoments[1].event?.provenance == "1 条日程")
         let first = item("10:03", "全天记录", "讨论了青竹试点的报价")
+        let combinedFlight = DiaryStory(DiaryJourney(lines: [decoded, flight, first]))
+        precondition(combinedFlight.groups.values.flatMap { $0 }.first?.originals.map(\.id) == [flight.id, first.id])
         let second = item("10:24", "全天记录", "青竹试点决定先在两家门店上线")
         let note = item("10:25", "手表录音", "用手表记录「我觉得青竹试点的关键是效果」")
         let other = item("10:25", "笔记", "记下笔记「明天去买花」")

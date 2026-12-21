@@ -132,6 +132,7 @@ struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
     var editParents: [String: Date]?
     var sidebarOrders: [String: SidebarOrder]?
     var sidebarAdditions: [SidebarAddition]?
+    var calendarChoice: DiaryCalendarChoice?
     var diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]?
     let browseCatalog: CaptureBrowseCatalog.Revision?
 
@@ -241,6 +242,7 @@ struct CaptureFolderExchange {
     }
 
     func exchange(_ document: CaptureDocument, localBrowseCatalog: CaptureBrowseCatalog?, mobileOrders: [String: SidebarOrder]? = nil,
+                  mobileCalendar: DiaryCalendarChoice? = nil,
                   sidebarAdditions: [SidebarAddition] = [],
                   diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = []) throws -> Result {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -257,10 +259,14 @@ struct CaptureFolderExchange {
         var previous: CaptureSyncSnapshot?
         var additions: [CaptureBrowseCatalog.DiaryAddition] = []
         var sidebar = sidebarAdditions
+        var choice = localBrowseCatalog?.calendarChoice ?? mobileCalendar
         var orders = mobileOrders ?? [:]
         var latestCatalog: CaptureBrowseCatalog.Revision?
         for url in inboxFiles where Self.snapshotDevice(at: url) != nil {
             let snapshot = try CaptureSyncSnapshot.read(from: url, cache: cache)
+            if let update = snapshot.calendarChoice ?? snapshot.browseCatalog?.catalog.calendarChoice, update.newer(than: choice) {
+                choice = update
+            }
             if url.lastPathComponent == own.lastPathComponent {
                 previous = snapshot
             } else {
@@ -384,6 +390,7 @@ struct CaptureFolderExchange {
         }
         var snapshot = CaptureSyncSnapshot(merged, browseCatalog: ownCatalog)
         if localBrowseCatalog == nil {
+            snapshot.calendarChoice = choice
             snapshot.sidebarOrders = mobileOrders
             // Keep unacknowledged names if the phone reselects this folder.
             var known = Set(sidebar.map(\.id))
@@ -407,6 +414,7 @@ struct CaptureFolderExchange {
             SidebarAddition.apply(sidebar, to: &catalog.sections)
             received = catalog
         }
+        received?.calendarChoice = choice
         received?.mergeOrders(orders)
         var nextBases: [Capture] = []
         if let previous {
@@ -699,6 +707,15 @@ final class CaptureFolderSync: ObservableObject {
         didSet { if oldValue?.diary != browseCatalog?.diary { diaryRevision &+= 1 } }
     }
     @Published private(set) var pendingDiary: [CaptureBrowseCatalog.DiaryAddition] = []
+    var acceptCalendar: ((DiaryCalendarChoice) -> Void)?
+    func chooseCalendar(_ choice: DiaryCalendarChoice) {
+        guard choice.valid, localBrowseCatalog == nil else { return }
+        var catalog = browseCatalog ?? CaptureBrowseCatalog().unifiedNotes
+        catalog.calendarChoice = choice
+        updateBrowseCatalog(catalog)
+        schedule()
+    }
+
     var acceptDiary: ((CaptureBrowseCatalog.DiaryAddition) -> Bool)?
     var acceptSidebar: (([SidebarAddition]) -> Bool)?
     private var pendingSidebar: [SidebarAddition] = []
@@ -959,6 +976,7 @@ final class CaptureFolderSync: ObservableObject {
         let directory = store.localDirectory
         let deviceID = deviceID
         let outgoingCatalog = localBrowseCatalog?()
+        let mobileCalendar = browseCatalog?.calendarChoice
         let mobileOrders = browseCatalog?.sidebarOrders
         if sidebarQueueUnavailable { loadSidebarQueue() }
         let sidebar = pendingSidebar
@@ -989,7 +1007,7 @@ final class CaptureFolderSync: ObservableObject {
                 observeFolder(url)
                 let incoming = try await Task.detached(priority: .utility) {
                     try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
-                        .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders,
+                        .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
                                   sidebarAdditions: sidebar, diaryAdditions: additions)
                 }.value
                 if observeFolder(url) { scheduleIncoming() }
@@ -1018,6 +1036,9 @@ final class CaptureFolderSync: ObservableObject {
                             received = catalog
                         }
                     }
+                    if let choice = browseCatalog?.calendarChoice, choice.newer(than: received?.calendarChoice) {
+                        received?.calendarChoice = choice
+                    }
                     received?.mergeOrders(browseCatalog?.sidebarOrders ?? [:])
                     updateBrowseCatalog(received)
                     if let receipts = received?.diaryReceipts, !pendingDiary.isEmpty {
@@ -1028,6 +1049,7 @@ final class CaptureFolderSync: ObservableObject {
                         }
                     }
                 } else if let acceptDiary {
+                    if let choice = incoming.browseCatalog?.calendarChoice { acceptCalendar?(choice) }
                     for entry in incoming.diaryAdditions where outgoingCatalog?.diaryReceipts?.contains(entry.id) != true {
                         guard acceptDiary(entry) else { throw CaptureFolderError.localSaveFailed }
                         shouldRepeat = true

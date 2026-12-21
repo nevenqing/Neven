@@ -1,9 +1,9 @@
 import Foundation
 
 extension FeishuDailySource {
-    static func readNative(day: String, api: FeishuAPI) async throws -> (rows: [Row], coverage: String) {
+    static func readNative(day: String, api: FeishuAPI, includeCalendar: Bool = true) async throws -> (rows: [Row], coverage: String) {
         guard JournalInput.validDay(day), api.openID.hasPrefix("ou_") else { throw FeishuFailure.invalidResponse }
-        return try await FeishuNativeDay(day: day, api: api).read()
+        return try await FeishuNativeDay(day: day, api: api).read(includeCalendar: includeCalendar)
     }
 }
 
@@ -32,7 +32,7 @@ private struct FeishuNativeDay {
         self.clock = clock
     }
 
-    func read() async throws -> (rows: [Row], coverage: String) {
+    func read(includeCalendar: Bool) async throws -> (rows: [Row], coverage: String) {
         let sent = try await search("from_ids")
         let mentioned = try await search("at_chatter_ids")
         let ids = sent.union(mentioned).sorted()
@@ -53,7 +53,7 @@ private struct FeishuNativeDay {
             guard remaining.isEmpty else { throw IdeaSortFailure("部分飞书消息未返回，请检查消息读取权限。") }
         }
         let messages = rows.count
-        rows += try await appointments()
+        if includeCalendar { rows += try await appointments() }
         return (rows.sorted { ($0.time, $0.key) < ($1.time, $1.key) },
                 "直接读取飞书 · 本人发送及提及去重后共 \(messages) 条消息，\(rows.count - messages) 项日程。日程仅表示安排。")
     }

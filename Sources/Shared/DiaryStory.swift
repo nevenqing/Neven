@@ -18,7 +18,7 @@ struct DiaryStory {
                 if DiaryLens.includesChat(line.sources) { return "聊天" }
                 switch line.sources.first.flatMap(DiaryActivity.init(rawValue:)) {
                 case .ambient: return "录音"
-                case .calendar: return "日程"
+                case .calendar, .feishuCalendar: return "日程"
                 case .task, .createdTask: return "任务"
                 case .bookmark: return "收藏"
                 default: return "笔记"
@@ -119,7 +119,7 @@ struct DiaryStory {
             for line in block.lines {
                 let single = Event(anchor: line, members: [line])
                 guard journey.combine, let topic = Topic(matchingLines[line.id] ?? line) else { events.append(single); continue }
-                if line.sources.contains(DiaryActivity.calendar.rawValue) {
+                if line.sources == [DiaryActivity.calendar.rawValue] || line.sources == [DiaryActivity.feishuCalendar.rawValue] {
                     plans.append(line)
                     events.append(single)
                     continue
@@ -192,7 +192,15 @@ extension DiaryStory {
         }
         for block in journey.blocks {
             for event in groups[block.id] ?? [] {
-                moments.append(.init(id: event.id, time: event.anchor.time, event: event))
+                // Co-occurrence supplies context, never an assertion of attendance.
+                var place: String?
+                let sources = event.anchor.sources
+                if (sources == [DiaryActivity.calendar.rawValue] || sources == [DiaryActivity.feishuCalendar.rawValue]),
+                   let minute = DiaryJourney.minute(event.anchor.time) {
+                    let stops = journey.stops.filter { $0.start <= minute && minute < $0.end }
+                    if stops.count == 1, !stops[0].place.isEmpty { place = stops[0].place }
+                }
+                moments.append(.init(id: event.id, time: event.anchor.time, event: event, place: place))
             }
         }
         // Batch nearby photos only within one visit. Keep unmatched photos at

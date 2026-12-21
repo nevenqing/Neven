@@ -51,7 +51,7 @@ struct FeishuOAuth {
     static let token = "/oauth/v3/token"
     static func scopes(document: Bool) -> [String] {
         var permissions = ["offline_access", "search:message", "im:message:readonly", "im:message.p2p_msg:get_as_user",
-                           "im:message.group_msg:get_as_user", "calendar:calendar.event:read"]
+                           "im:message.group_msg:get_as_user", "calendar:calendar.event:read", "calendar:calendar:read"]
         if document {
             permissions += ["docx:document:readonly", "wiki:node:read", "vc:meeting.meetingevent:read"]
         }

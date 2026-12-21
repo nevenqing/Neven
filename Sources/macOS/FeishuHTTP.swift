@@ -70,7 +70,7 @@ struct FeishuHTTP: Sendable {
         guard (method == "GET" && body == nil) || (method == "POST" && path == "/open-apis/im/v1/messages/search"),
               path.hasPrefix("/open-apis/"), !path.contains("//"), !path.contains(".."),
               path.utf8.allSatisfy({ (48...57).contains($0) || (65...90).contains($0) ||
-                                     (97...122).contains($0) || [45, 46, 47, 95].contains($0) }) else {
+                                     (97...122).contains($0) || [45, 46, 47, 95].contains($0) || ($0 == 64 && path.hasPrefix("/open-apis/calendar/v4/calendars/")) }) else {
             throw Failure.invalidRequest
         }
         guard !token.isEmpty, token.utf8.allSatisfy({ (33...126).contains($0) }) else { throw Failure.invalidToken }

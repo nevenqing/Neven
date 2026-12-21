@@ -4051,6 +4051,12 @@ private struct PhoneDiary: View {
     }
     private var pages: [String: [DiaryBrowser.Line]] {
         var days = sync.browseCatalog?.diary ?? [:]
+        if let provider = sync.browseCatalog?.calendarChoice?.provider {
+            days[DiaryBrowser.key(.now)]?.removeAll { line in
+                (provider != .apple && line.sources == [DiaryActivity.calendar.rawValue]) ||
+                (provider != .feishu && line.sources == [DiaryActivity.feishuCalendar.rawValue])
+            }
+        }
         for entry in sync.pendingDiary {
             if days[entry.day]?.contains(where: { $0.id == entry.id }) != true {
                 days[entry.day, default: []].append(entry.line)
@@ -4380,7 +4386,7 @@ private struct PhoneDiary: View {
 
     private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]]) -> some View {
         let lines = (days[day] ?? []).filter { lens.accepts($0.sources) }
-        let includePlans = calendarEnabled && lens == .day && filters.isEmpty && searchText.isEmpty && calendarPhase == .active
+        let includePlans = (sync.browseCatalog?.calendarChoice?.provider ?? .apple) == .apple && calendarEnabled && lens == .day && filters.isEmpty && searchText.isEmpty && calendarPhase == .active
         let plans = includePlans && localPlans?.day == day ? localPlans?.rows ?? [] : []
         let normal = lines.filter { !$0.supplemental } + plans
         let pending = lines.filter(\.supplemental)

@@ -68,6 +68,12 @@ struct SuishouMacApp: App {
         _store = StateObject(wrappedValue: store)
         let diarySync = CaptureFolderSync(store: store, localBrowseCatalog: {
             var catalog = classifications.browseCatalog
+            let calendars = DiaryCalendarCoordinator.shared
+            catalog.calendarChoice = calendars.choice.changed == .distantPast ? nil : calendars.choice
+            if calendars.choice.provider == .feishu {
+                catalog.calendarBooks = calendars.books
+                catalog.calendarIssue = calendars.issue
+            }
             let journal = JournalDocumentStore.shared
             let receipts = Set(journal.days.flatMap { day, page in
                 journal.unsavedDays.contains(day) ? [] : Array(page.acceptedMobileEntries ?? [])
@@ -96,6 +102,7 @@ struct SuishouMacApp: App {
                                                           suggestedTask: addition.suggestedTask, visit: addition.visit)
         }
         _folderSync = StateObject(wrappedValue: diarySync)
+        DiaryCalendarCoordinator.shared.start(diarySync)
         // Keep publishing generated days even when the user has closed the main window.
         journalChanges = JournalDocumentStore.shared.$days.dropFirst().sink { [weak diarySync] _ in
             diarySync?.schedule()

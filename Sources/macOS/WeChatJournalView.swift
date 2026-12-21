@@ -773,7 +773,7 @@ struct WeChatJournalView: View {
             let related = Set(item.evidence.map(\.key))
             documents.edit(day) { page in
                 page.items.removeAll { row in
-                    row.id == item.id || (row.evidence.first?.source.rawValue == DiaryActivity.calendar.rawValue &&
+                    row.id == item.id || ([DiaryActivity.calendar.rawValue, DiaryActivity.feishuCalendar.rawValue].contains(row.evidence.first?.source.rawValue ?? "") &&
                         row.evidence.contains { related.contains($0.key) })
                 }
             }

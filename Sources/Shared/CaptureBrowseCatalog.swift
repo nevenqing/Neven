@@ -260,6 +260,9 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
             return label + " · 微信记录截至 " + latestWeChatDay
         }
     }
+    var calendarChoice: DiaryCalendarChoice?
+    var calendarBooks: [DiaryCalendarChoice.Book]?
+    var calendarIssue: String?
     var diaryStatus: [String: DiaryStatus]? = nil
     var diary: [String: [DiaryLine]]? = nil
     var diaryReceipts: Set<UUID>? = nil
@@ -731,5 +734,43 @@ extension CaptureBrowseCatalog {
             if sidebarOrders == nil { sidebarOrders = [:] }
             sidebarOrders?[key] = order
         }
+    }
+}
+
+/// Only the choice and list of readable calendars travel in the paired folder.
+/// Apple calendar identifiers and both providers' credentials remain local.
+struct DiaryCalendarChoice: Codable, Equatable, Sendable {
+    enum Provider: String, Codable, CaseIterable, Sendable {
+        case off = "关闭", feishu = "飞书日历", apple = "苹果日历"
+    }
+    struct Book: Codable, Equatable, Identifiable, Sendable {
+        let id: String
+        let name: String
+        static let primary = Self(id: "primary", name: "我的主日历")
+    }
+    var provider: Provider
+    var ids = ["primary"]
+    var changed = Date()
+
+    var valid: Bool {
+        !ids.isEmpty && ids.count <= 128 && Set(ids).count == ids.count &&
+        ids.allSatisfy { !$0.isEmpty && $0.count <= 256 && !$0.contains("..") &&
+            $0.utf8.allSatisfy { (48...57).contains($0) || (65...90).contains($0) ||
+                (97...122).contains($0) || [45,46,64,95].contains($0) } }
+    }
+    func choosing(_ provider: Provider, ids: [String]? = nil) -> Self {
+        .init(provider: provider, ids: ids ?? self.ids, changed: max(Date(), changed.addingTimeInterval(0.001)))
+    }
+    func toggling(_ id: String) -> Self {
+        let next = ids.contains(id) ? ids.filter { $0 != id } : ids + [id]
+        return next.isEmpty ? self : choosing(.feishu, ids: next.sorted())
+    }
+    func newer(than prior: Self?) -> Bool {
+        valid && changed <= Date().addingTimeInterval(300) && (prior == nil || changed > prior!.changed)
+    }
+    static let key = "journal.calendar.selection.v1"
+    static func saved(_ defaults: UserDefaults) -> Self? {
+        guard let data = defaults.data(forKey: key), let c = try? JSONDecoder().decode(Self.self, from: data), c.valid else { return nil }
+        return c
     }
 }

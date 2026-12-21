@@ -155,8 +155,12 @@ enum PhoneDiaryCalendar {
         let query = store.predicateForEvents(withStart: interval.start, end: interval.end, calendars: nil)
         var seen = Set(existing.map { ($0.time ?? "") + $0.sentence.lowercased() })
         return store.events(matching: query).compactMap { event -> DiaryBrowser.Line? in
-            guard event.status != .canceled, let start = event.startDate, start >= interval.start, start < interval.end,
-                  let title = event.title?.trimmingCharacters(in: .whitespacesAndNewlines), !title.isEmpty else { return nil }
+            guard event.status != .canceled,
+                  event.attendees?.contains(where: { $0.isCurrentUser && $0.participantStatus == .declined }) != true,
+                  let start = event.startDate, start >= interval.start, start < interval.end,
+                  let rawTitle = event.title else { return nil }
+            let title = String(rawTitle.split(whereSeparator: { $0.isWhitespace }).joined(separator: " ").prefix(100))
+            guard !title.isEmpty else { return nil }
             let m = DiaryActivity.minute(start)
             let time = event.isAllDay ? nil : String(format: "%02d:%02d", m / 60, m % 60)
             let text = "日历安排「" + title + "」"
@@ -181,6 +185,63 @@ struct PhoneDiarySources: View {
     @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
     @State private var calendarAccess = EKEventStore.authorizationStatus(for: .event)
     @State private var askingCalendar = false
+
+    @State private var expanded = false
+    private var choice: DiaryCalendarChoice {
+        sync.browseCatalog?.calendarChoice ?? .init(provider: calendarEnabled ? .apple : .off, changed: .distantPast)
+    }
+
+    private func requestCalendar() {
+        guard calendarAccess != .fullAccess else { calendarEnabled = true; return }
+        guard calendarAccess != .denied && calendarAccess != .restricted else { return }
+        askingCalendar = true
+        Task {
+            _ = try? await EKEventStore().requestFullAccessToEvents()
+            calendarAccess = EKEventStore.authorizationStatus(for: .event)
+            calendarEnabled = calendarAccess == .fullAccess
+            askingCalendar = false
+        }
+    }
+
+    private var calendarSource: some View {
+        Section {
+            Picker(selection: Binding(get: { choice.provider }, set: { next in
+                expanded = false
+                sync.chooseCalendar(choice.choosing(next))
+                if next == .apple { requestCalendar() }
+            })) {
+                ForEach(DiaryCalendarChoice.Provider.allCases, id: \.self) { provider in
+                    Text(provider.rawValue).tag(provider)
+                }
+            } label: { Label("日历", systemImage: "calendar") }
+                .pickerStyle(.menu).disabled(askingCalendar)
+            if choice.provider == .feishu {
+                DisclosureGroup("选择日历 · 已选 " + String(choice.ids.count), isExpanded: $expanded) {
+                    ForEach(sync.browseCatalog?.calendarBooks ?? [.primary]) { book in
+                        Toggle(book.name, isOn: Binding(get: { choice.ids.contains(book.id) }, set: { _ in
+                            sync.chooseCalendar(choice.toggling(book.id))
+                        })).disabled(choice.ids == [book.id])
+                    }
+                }
+                if let issue = sync.browseCatalog?.calendarIssue { Text(issue).foregroundStyle(.secondary) }
+            } else if choice.provider == .apple {
+                if calendarAccess == .denied || calendarAccess == .restricted {
+                    Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
+                } else if !calendarEnabled || calendarAccess != .fullAccess {
+                    Button("允许访问日历") { requestCalendar() }.disabled(askingCalendar)
+                }
+            }
+        } footer: {
+            switch choice.provider {
+            case .feishu:
+                Text(sync.folderName == nil ? "请先在「同步」中连接 Mac 使用的文件夹。" : "由 Mac 读取所选飞书日历，同步到「这一天」。日程仅表示计划。")
+            case .apple:
+                Text("显示本机日程和 Mac 同步的苹果日历安排，重复日程只显示一次。")
+            case .off:
+                Text("已关闭日历，保留往日记录。")
+            }
+        }
+    }
 
     private var authorized: Bool { permission == .authorized || permission == .limited }
 
@@ -211,25 +272,7 @@ struct PhoneDiarySources: View {
     var body: some View {
         Form {
             photos
-            Section {
-                Toggle(isOn: Binding(get: { calendarEnabled && calendarAccess == .fullAccess }, set: { value in
-                    guard value else { calendarEnabled = false; return }
-                    if calendarAccess == .fullAccess { calendarEnabled = true; return }
-                    askingCalendar = true
-                    Task {
-                        _ = try? await EKEventStore().requestFullAccessToEvents()
-                        calendarAccess = EKEventStore.authorizationStatus(for: .event)
-                        calendarEnabled = calendarAccess == .fullAccess
-                        askingCalendar = false
-                    }
-                })) { Label("日历", systemImage: "calendar") }
-                    .disabled(askingCalendar || calendarAccess == .denied || calendarAccess == .restricted)
-                if calendarAccess == .denied || calendarAccess == .restricted || calendarAccess == .writeOnly {
-                    Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
-                }
-            } footer: {
-                Text("在「这一天」显示 iPhone 当天开始的日程，仅本机可见。关闭后仍保留 Mac 已写入的日程。")
-            }
+            calendarSource
             Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
                     Label("定位服务", systemImage: DiaryActivity.visit.symbol)

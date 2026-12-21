@@ -419,12 +419,23 @@ final class WeChatJournalSchedule: ObservableObject {
         let selected = Set(defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
         let activities = DiarySettings.enabled(defaults)
         guard !activities.isEmpty else { return }
-        let plans = calendarPlans && activities.contains(.calendar)
-            ? await JournalCalendarReader.plans(day: date, selected: selected) : []
-        try await documents.importLocalTimeline(day: dateParser.string(from: date), enabled: activities, plans: plans) {
+        let choice = DiaryCalendarChoice.saved(defaults)
+        var plans = [JournalCalendarPlan]()
+        if calendarPlans && activities.contains(.calendar) {
+            if let choice, choice.provider == .feishu {
+                let reader = try await FeishuCalendarReader(api: FeishuConnection.shared.authorizedAPI())
+                plans = try await reader.plans(date, choice: choice)
+            } else {
+                plans = await JournalCalendarReader.plans(day: date, selected: selected)
+            }
+        }
+        try await documents.importLocalTimeline(day: dateParser.string(from: date), enabled: activities, plans: plans,
+                                                replaceCalendar: calendarPlans && choice != nil &&
+                                                   (choice?.provider == .feishu || (JournalCalendarReader.authorized && !selected.isEmpty))) {
             self.progress?.session == session && activities == DiarySettings.enabled(self.defaults)
+                && choice == DiaryCalendarChoice.saved(self.defaults)
                 && selected == Set(self.defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
-                && (plans.isEmpty || JournalCalendarReader.authorized)
+                && (plans.isEmpty || choice?.provider == .feishu || JournalCalendarReader.authorized)
         }
     }
 

@@ -155,6 +155,7 @@ struct DiaryJourney {
         let canFold = foldChats && sorted.contains { !DiaryLens.includesChat($0.sources) }
         func folded(_ line: Line) -> Bool {
             canFold && DiaryLens.includesChat(line.sources) && !line.sources.contains(DiaryActivity.calendar.rawValue)
+                && !line.sources.contains(DiaryActivity.feishuCalendar.rawValue)
         }
         chats = sorted.filter(folded)
         let events = sorted.filter { !folded($0) }
@@ -363,6 +364,10 @@ struct DiaryJourneyView<Rows: View>: View {
                         if let stop = moment.stop {
                             stopHeader(stop, count: moment.recordings)
                         } else if let event = moment.event {
+                            if let place = moment.place {
+                                Label("同期停留 · " + place, systemImage: "mappin")
+                                    .font(.caption).foregroundStyle(.secondary)
+                            }
                             if event.members.count > 1 || !event.related.isEmpty {
                                 DiaryEventView(event: event) { rows($0, false) }
                             } else {

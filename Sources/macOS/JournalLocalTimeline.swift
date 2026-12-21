@@ -71,21 +71,22 @@ private enum LocalTimeline {
 
 extension JournalDocumentStore {
     func importLocalTimeline(day: String, enabled: Set<DiaryActivity> = Set(DiaryActivity.allCases),
-                             plans: [JournalCalendarPlan] = [], authorized: () -> Bool = { true }) async throws {
+                             plans: [JournalCalendarPlan] = [], live: Bool = false, replaceCalendar: Bool = false, authorized: () -> Bool = { true }) async throws {
         guard let date = DiaryBrowser.date(day), let records = localRecords?() else {
             throw IdeaSortFailure("本机记录尚未就绪。")
         }
         let entries = try await LocalTimeline.entries(records, day: date, enabled: enabled)
         try Task.checkCancellation()
         guard authorized() else { throw CancellationError() }
+        if entries.isEmpty && plans.isEmpty && days[day] == nil { return }
         update(day) { page in
             for entry in entries where page.seenEvidence.insert(entry.key).inserted {
                 var item = entry.item
                 if let section = localSection?(entry.record) { item.section = section }
-                if page.manuallyEdited { page.pending.append(item) }
+                if page.manuallyEdited && !live { page.pending.append(item) }
                 else { page.items.append(item) }
             }
-            if enabled.contains(.calendar) { page.addCalendarPlans(plans, day: day) }
+            if enabled.contains(.calendar) { page.addCalendarPlans(plans, day: day, live: live, replacing: replaceCalendar) }
         }
         if unsavedDays.contains(day) { save(day) }
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("本机日记保存失败。") }
