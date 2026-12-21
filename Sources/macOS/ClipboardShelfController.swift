@@ -1,3 +1,4 @@
+import UniformTypeIdentifiers
 import AppKit
 import ApplicationServices
 import Carbon
@@ -471,7 +472,25 @@ final class ClipboardShelfController: ObservableObject {
                 }
                 text = entry.fileURLs.map(\.lastPathComponent).joined(separator: "、")
                 notice = "正在保存附件…"
-                imported = try await importFiles(entry.fileURLs)
+                do {
+                    imported = try await importFiles(entry.fileURLs)
+                } catch RecordAttachmentPicker.ImportError.unreadableImage {
+                    guard entry.fileURLs.count == 1, let original = entry.fileURLs.first else {
+                        throw RecordAttachmentPicker.ImportError.unreadableImage
+                    }
+                    let picker = NSOpenPanel()
+                    picker.title = "允许读取这张图片"
+                    picker.message = "请选中原图以添加到附件。取消会保留剪贴板记录。"
+                    picker.prompt = "添加原图"
+                    picker.directoryURL = original.deletingLastPathComponent()
+                    picker.nameFieldStringValue = original.lastPathComponent
+                    picker.allowedContentTypes = [.png]
+                    guard await picker.begin() == .OK, let selected = picker.url,
+                          selected.standardizedFileURL == original.standardizedFileURL else {
+                        throw RecordAttachmentPicker.ImportError.unreadableImage
+                    }
+                    imported = try await importFiles([selected])
+                }
                 attachment = imported?.attachment
             case .image:
                 if let existingCapture, let destination {

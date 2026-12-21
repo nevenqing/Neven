@@ -14,9 +14,16 @@ enum RecordAttachmentPicker {
     }
 
     #if os(macOS)
+    nonisolated static func isTemporaryPNG(_ url: URL) -> Bool {
+        url.isFileURL && url.pathExtension.lowercased() == "png" &&
+            url.pathComponents.contains("RWTemp")
+    }
+
     /// Snapshot the user-initiated paste or drop before other apps can change its contents.
     static func inputs(from pasteboard: NSPasteboard) -> [Input] {
         let fileURLs = files(from: pasteboard)
+        if fileURLs.count == 1, isTemporaryPNG(fileURLs[0]),
+           let png = pasteboard.data(forType: .png), validPNG(png) { return [.image(png)] }
         if !fileURLs.isEmpty { return fileURLs.map(Input.file) }
         let imageTypes: [NSPasteboard.PasteboardType] = [.png, .init(UTType.jpeg.identifier), .init(UTType.heic.identifier), .init(UTType.gif.identifier), .tiff]
         return (pasteboard.pasteboardItems ?? []).compactMap { item in
@@ -170,6 +177,12 @@ enum RecordAttachmentPicker {
         #endif
     }
 
+    nonisolated static func validPNG(_ data: Data) -> Bool {
+        guard data.starts(with: [137,80,78,71,13,10,26,10]),
+              let source = CGImageSourceCreateWithData(data as CFData, nil) else { return false }
+        return CGImageSourceGetStatus(source) == .statusComplete && CGImageSourceGetCount(source) > 0
+    }
+
     nonisolated private static func copyLocalFile(_ url: URL, named name: String, to folder: URL) throws -> String {
         let source = url.resolvingSymlinksInPath()
         let values = try? source.resourceValues(forKeys: [.volumeIsLocalKey])
@@ -183,9 +196,25 @@ enum RecordAttachmentPicker {
             let manager = FileManager.default
             try manager.createDirectory(at: folder, withIntermediateDirectories: false, attributes: [.posixPermissions: 0o700])
             let target = folder.appendingPathComponent(name)
+            #if os(macOS)
+            do {
+                try manager.copyItem(at: source, to: target)
+            } catch {
+                // Some temporary exports are readable but their file metadata cannot be copied.
+                guard isTemporaryPNG(source), info.st_size > 0, info.st_size <= 256 * 1024 * 1024 else { throw error }
+                let data: Data
+                do { data = try Data(contentsOf: source, options: .mappedIfSafe) }
+                catch { throw ImportError.unreadableImage }
+                guard data.count == info.st_size, validPNG(data) else { throw ImportError.unreadableImage }
+                try data.write(to: target, options: .atomic)
+            }
+            #else
             try manager.copyItem(at: source, to: target)
+            #endif
             let copied = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard copied.isRegularFile == true, copied.isSymbolicLink != true else { throw ImportError.invalidFile(name) }
+        } catch let issue as ImportError {
+            throw issue
         } catch {
             throw ImportError.fileCopyFailed(name)
         }
@@ -209,11 +238,13 @@ enum RecordAttachmentPicker {
         return name
     }
 
-    private enum ImportError: LocalizedError {
+    enum ImportError: LocalizedError {
+        case unreadableImage
         case storageUnavailable, invalidFile(String), fileCopyFailed(String), originalImageUnreadable
 
         var errorDescription: String? {
             switch self {
+            case .unreadableImage: "无法读取临时图片。请在微信里重新复制原图。"
             case .storageUnavailable: "无法保存附件。请检查本机可用空间和权限。"
             case .invalidFile(let name): "无法读取「\(name)」。请选择本机已下载的普通文件。"
             case .fileCopyFailed(let name): "无法保存「\(name)」。请检查文件权限和本机可用空间。"

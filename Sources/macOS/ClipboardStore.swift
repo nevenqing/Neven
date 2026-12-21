@@ -587,6 +587,18 @@ final class ClipboardStore: ObservableObject {
         let files = items.compactMap { item in
             item.string(forType: .fileURL).flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
         }
+        // A WeChat temporary URL may expire before the user files the clipboard entry.
+        if files.count == 1, items.count == 1, RecordAttachmentPicker.isTemporaryPNG(files[0]),
+           let item = items.first, item.types.contains(.png), let png = item.data(forType: .png),
+           png.count <= Self.maximumImageBytes, RecordAttachmentPicker.validPNG(png),
+           let source = CGImageSourceCreateWithData(png as CFData, nil),
+           let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+           let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 {
+            return ClipboardEntry(kind: .image, text: nil, imageData: png, fileURLs: [], createdAt: Date(),
+                sourceName: sourceName, imageInfo: .init(pasteboardType: NSPasteboard.PasteboardType.png.rawValue,
+                                                        width: width, height: height))
+        }
         if !files.isEmpty {
             guard files.count <= Self.maximumFiles else {
                 errorMessage = "这次复制了超过 \(Self.maximumFiles) 个文件，未收录。请分批复制。"
