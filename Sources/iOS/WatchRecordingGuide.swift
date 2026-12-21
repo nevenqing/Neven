@@ -43,7 +43,7 @@ private enum RecordingMethod: String, CaseIterable {
     case face, fingers, siri
     var title: String {
         switch self {
-        case .face: "表盘一键录音"
+        case .face: "从表盘录音"
         case .fingers: "双指互点录音"
         case .siri: "Siri 录音"
         }
@@ -57,7 +57,7 @@ private enum RecordingMethod: String, CaseIterable {
     }
     var summary: String {
         switch self {
-        case .face: "点表盘开始，互点两下结束"
+        case .face: "轻点图标，选择录音方式"
         case .fingers: "互点两下开始，再互点两下结束"
         case .siri: "在手表上说「切换 Dot清单 录音」"
         }
@@ -92,8 +92,8 @@ private struct WatchRecordingGuide: View {
             case .face:
                 Section {
                     step(1, "把录音放到表盘", "长按表盘，点「编辑」，滑到「复杂功能」。选一个位置，添加「Dot清单 录音」。")
-                    step(2, "点一下开始", "轻点表盘上的录音图标。首次使用请允许麦克风，看到计时后再说话。")
-                    step(3, "互点两下结束", "保持录音页亮屏，拇指和食指快速互点两次。也可以点右下角的红色停止键。")
+                    step(2, "选择录音方式", "轻点表盘或手表 App 图标，选「单次录音」。首次使用请允许麦克风，看到计时后再说话。需要连续记录时，选「全天录音」并确认。")
+                    step(3, "结束单次录音", "点红色停止键，或保持录音页亮屏，拇指和食指快速互点两次。全天录音时，互点两下只控制速记，全天录音会继续。")
                 } footer: {
                     Text("互点结束需要支持此手势的手表，且已在手表「设置 → 手势」打开互点两下。使用辅助触控时，请改用「双指互点录音」方案。")
                 }
@@ -165,7 +165,7 @@ private struct WatchRecordingGuide: View {
 
     private func demo(_ t: Double) -> some View {
         let recording = t >= 1.13 && t < 3.85
-        let first = method == .fingers ? 0.55 : 0.87
+        let first = method == .siri ? 0.87 : 0.55
         let last = method == .siri ? 3.85 : 3.50
         let pulses = [first, 0.87, last, 3.85]
         let pulse = reduceMotion ? 0 : max(0, 1 - (pulses.map { abs(t - $0) }.min() ?? 1) / 0.17)
@@ -186,6 +186,14 @@ private struct WatchRecordingGuide: View {
                         }
                     }
                     Circle().fill(.red).frame(width: 6).offset(y: 21)
+                } else if method == .face && t < 1.13 {
+                    VStack(spacing: 4) {
+                        ForEach(["单次录音", "全天录音"], id: \.self) { label in
+                            Text(label).font(.system(size: 9, weight: .medium)).foregroundStyle(.white)
+                                .frame(width: 52, height: 19)
+                                .background(label == "单次录音" ? PhonePalette.action : Color.white.opacity(0.15), in: Capsule())
+                        }
+                    }
                 } else {
                     Image(systemName: t >= 3.85 ? "checkmark" : "mic.fill")
                         .foregroundStyle(.white).font(.title2)
@@ -227,11 +235,11 @@ private struct RecordingTrial: View {
         case .waiting:
             if showHint { return "还没收到开始信号。若手表已在计时，请继续说话并结束录音。否则返回检查指令和手势。" }
             switch method {
-            case .face: return "请轻点表盘上的 Dot清单 录音图标。"
+            case .face: return "请轻点表盘上的录音图标，选择「单次录音」。"
             case .fingers: return "请抬腕亮屏，拇指和食指快速互点两下。"
             case .siri: return "请对手表说「切换 Dot清单 录音」。"
             }
-        case .recording: return method == .siri ? "说完后点手表的红色停止键。" : "说完后，保持手表亮屏，拇指和食指互点两下。"
+        case .recording: return method != .fingers ? "说完后点手表的红色停止键。" : "说完后，保持手表亮屏，拇指和食指互点两下。"
         case .transferring, .transcribing: return "若暂时离线，手表会在重连后继续传送。"
         case .savedTask, .savedNote: return "待分类"
         case .empty: return "看到计时后再说一句试试。"

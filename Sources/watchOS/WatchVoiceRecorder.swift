@@ -72,8 +72,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     // Called only by the confirmation button. Foreground changes, Siri and
     // the complication must never opt a user into ambient recording.
     func beginDay() {
-        guard stream == nil, !isStarting else { return }
-        if recording != nil { stop() }
+        guard stream == nil, recorder == nil, recording == nil, !isStarting else { return }
         isStarting = true
         dayMessage = nil
         Task { [self] in
@@ -196,6 +195,18 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         try? AVAudioSession.sharedInstance().setActive(false)
         WKInterfaceDevice.current().play(.stop)
         deliverPending()
+    }
+
+    // Finish immediately, even in the background. A foreground request can
+    // suspend, so only start if the same mode is still idle on return.
+    func quickCaptureGesture(activate: () async throws -> Void) async rethrows {
+        guard !isStarting, !dayPaused else { return }
+        if markedClip != nil { toggleMark(); return }
+        if startedAt != nil { stop(); return }
+        let day = dayStartedAt
+        try await activate()
+        guard day == dayStartedAt, markedClip == nil, startedAt == nil else { return }
+        if day != nil { toggleMark() } else { begin() }
     }
 
     func begin() {

@@ -10,7 +10,7 @@ mkdir -p "$sources"
 inputs=(Sources/Shared/*.swift Sources/Share/*.swift Sources/ContextFlow/{Flow,Models,Statistics}.swift
         Sources/iOS/{WatchRecordingGuide,PhoneCaptureSelection,BackTapGuide}.swift
         Sources/iOS/VoiceTask{Planner,Analysis,Review}.swift
-        Sources/iOS/Phone{AttachmentEditor,ContextFlow,EntryCommands,Island,MarkdownEditor,QuickEntryEditor,MediaPreview,MemoView,RecordEditor,Profile,TodayActivity}.swift
+        Sources/iOS/Phone{AttachmentEditor,ContextFlow,DiaryVisits,EntryCommands,Island,MarkdownEditor,QuickEntryEditor,MediaPreview,MemoView,RecordEditor,Profile,TodayActivity}.swift
         Sources/Today/TodayAttributes.swift)
 cp "${inputs[@]}" "$sources/"
 # Exercise the extension's actual composer without receiving or publishing a real share.

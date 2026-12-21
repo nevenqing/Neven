@@ -362,7 +362,7 @@ import XCTest
     }
     verify("watchMethod-fingers")
     shot("watch-guide")
-    for (method, title) in [("fingers","双指互点录音"), ("face","表盘一键录音"), ("siri","Siri 录音")] {
+    for (method, title) in [("fingers","双指互点录音"), ("face","从表盘录音"), ("siri","Siri 录音")] {
       touch("watchMethod-" + method)
       verify("watchTry")
       if method == "fingers" {
@@ -372,6 +372,9 @@ import XCTest
       touch("watchTry")
       verify("watchTestResult")
       XCTAssertEqual(node("watchTestResult").label, "等待手表开始录音")
+      if method == "face" {
+        XCTAssertTrue(app.staticTexts["请轻点表盘上的录音图标，选择「单次录音」。"].waitForExistence(timeout: 4))
+      }
       if method == "fingers" { shot("watch-trial") }
       touch("watchTrialBack")
       verify("watchTry")

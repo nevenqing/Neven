@@ -8,13 +8,9 @@ struct SuishouWatchApp: App {
     @StateObject private var recorder = WatchVoiceRecorder.shared
     @Environment(\.scenePhase) private var scenePhase
 
-    // A wrist raise or a permission sheet can cause inactive → active
-    // without a new launch. Consume each foreground request only once.
-    @State private var needsRecording = true
-
     init() {
-        // The complication uses a static timeline. Refresh installed faces on a rename.
-        let key = "watch.lastComplicationDisplayName"
+        // Refresh static faces on upgrade so cached direct-record links are replaced.
+        let key = "watch.modePicker.complicationDisplayName"
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Dot清单"
         if UserDefaults.standard.string(forKey: key) != name {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
@@ -22,30 +18,13 @@ struct SuishouWatchApp: App {
         }
     }
 
-    @MainActor private func startIfReady(_ phase: ScenePhase) {
-        guard phase == .active, needsRecording else { return }
-        needsRecording = false
-        if recorder.dayStartedAt == nil { recorder.begin() }
-    }
-
     var body: some Scene {
         WindowGroup {
             WatchVoiceView(recorder: recorder)
-                .onOpenURL { url in
-                    guard url.scheme == "suishou-watch", url.host == "record" else { return }
-                    if recorder.dayStartedAt != nil {
-                        if recorder.markedClip == nil { recorder.toggleMark() }
-                    } else {
-                        needsRecording = true
-                        startIfReady(scenePhase)
-                    }
-                }
+                // Launching from the face, reopening or raising the wrist only
+                // restores the current panel. Only an explicit action records.
                 .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .background { needsRecording = true }
-                    if phase == .active {
-                        startIfReady(phase)
-                        recorder.deliverPending()
-                    }
+                    if phase == .active { recorder.deliverPending() }
                 }
         }
         .backgroundTask(.appRefresh) { _ in
@@ -67,10 +46,13 @@ private enum WatchPalette {
 private struct WatchVoiceView: View {
     @ObservedObject var recorder: WatchVoiceRecorder
 
+    @Environment(\.scenePhase) private var phase
+    @State private var confirmDay = false
+
     private var feedback: (title: String, icon: String, color: Color, hint: String) {
         if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
         switch recorder.status {
-        case .ready: return ("Dot清单", "waveform", WatchPalette.glow, "轻点开始录音")
+        case .ready: return ("Dot清单", "waveform", WatchPalette.glow, "互点两下直接速记")
         case .awaitingRead: return ("录音暂不可读", "clock", .orange, "已保留，稍后自动重试")
         case .waiting: return ("已录好", "checkmark.circle", WatchPalette.glow, "等待 iPhone 接收")
         case .received: return ("iPhone 已接收", "iphone", WatchPalette.glow, "等待转写")
@@ -99,61 +81,65 @@ private struct WatchVoiceView: View {
 
     private var idle: some View {
         GeometryReader { bounds in
-            let diameter = min(82, max(54, bounds.size.height * 0.37))
-            VStack(spacing: 1) {
+            let height = min(52, max(44, (bounds.size.height - 56) / 2))
+            VStack(spacing: bounds.size.height < 155 ? 4 : 7) {
                 HStack(spacing: 5) {
-                    if recorder.status == .ready && !recorder.isStarting {
-                        BrandMark(ink: WatchPalette.ink).frame(width: 23, height: 23)
-                        Text(feedback.title).font(.headline)
-                            .lineLimit(1).minimumScaleFactor(0.78)
-                            .foregroundStyle(WatchPalette.ink)
-
+                    if recorder.isStarting {
+                        ProgressView().controlSize(.mini)
+                    } else if recorder.status == .ready {
+                        BrandMark(ink: WatchPalette.ink).frame(width: 20, height: 20)
                     } else {
                         Image(systemName: feedback.icon)
                             .foregroundStyle(feedback.color)
                             .accessibilityHidden(true)
-                        Text(feedback.title)
                     }
+                    Text(feedback.title)
                 }
                 .font(.headline)
-                .frame(height: min(34, bounds.size.height * 0.22))
-                Button {
-                    recorder.begin()
-                } label: {
-                    ZStack {
-                        if recorder.isStarting {
-                            Circle().fill(WatchPalette.action.opacity(0.22))
-                            ProgressView()
-                        } else {
-                            Circle().fill(WatchPalette.action)
-                            Image(systemName: "mic.fill")
-                                .font(.system(size: diameter * 0.44, weight: .medium))
-                                .foregroundStyle(.white)
-                        }
-                    }
-                    .frame(width: diameter, height: diameter)
-                    .contentShape(Circle())
+                .foregroundStyle(WatchPalette.ink)
+                Button { recorder.begin() } label: {
+                    modeLabel("单次录音", symbol: "mic.fill", fill: WatchPalette.action, height: height)
                 }
-                .buttonStyle(VoiceControlStyle())
-                .disabled(recorder.isStarting)
+                .modifier(RecordingGesture(enabled: phase == .active && !confirmDay && !recorder.isStarting))
                 .accessibilityIdentifier("voiceToggle")
-                .accessibilityLabel("开始录音")
+                Button { confirmDay = true } label: {
+                    modeLabel("全天录音", symbol: "waveform", fill: .white.opacity(0.15), height: height)
+                }
+                .accessibilityIdentifier("dayStart")
+                .alert("开启全天录音？", isPresented: $confirmDay) {
+                    Button("同意并开启") { recorder.beginDay() }
+                    Button("取消", role: .cancel) {}
+                } message: {
+                    Text("请先征得在场人同意。持续录音会加快耗电，可随时暂停或结束。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。")
+                }
                 Text(recorder.dayMessage ?? feedback.hint)
                     .font(.footnote.weight(.medium))
                     .foregroundStyle(.primary.opacity(0.76))
-                DayStartButton(recorder: recorder)
             }
+            .buttonStyle(VoiceControlStyle())
+            .disabled(recorder.isStarting)
             .lineLimit(1)
             .minimumScaleFactor(0.65)
             .padding(.horizontal, 5)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
         }
     }
+
+    private func modeLabel(_ title: String, symbol: String, fill: Color, height: CGFloat) -> some View {
+        HStack(spacing: 7) {
+            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
+            Text(title)
+        }
+        .font(.body.weight(.semibold))
+        .foregroundStyle(.white)
+        .frame(maxWidth: .infinity, minHeight: height)
+        .background(fill, in: Capsule())
+        .contentShape(Capsule())
+    }
 }
 
-// Only offer the primary gesture while the stop control is on screen.
-// Keeping it off the idle screen also avoids an accidental second take.
-private struct RecordingStopGesture: ViewModifier {
+// The primary gesture always controls a quick capture, never the day session.
+private struct RecordingGesture: ViewModifier {
     let enabled: Bool
 
     @ViewBuilder func body(content: Content) -> some View {
@@ -272,12 +258,10 @@ private struct RecordingPanel: View {
                     .accessibilityHint("先暂停，确认后放弃本次录音")
                     .accessibilityIdentifier("voiceClose")
                     Spacer(minLength: 0)
-                    DayStartButton(recorder: recorder)
-                    Spacer(minLength: 0)
                     Button { recorder.stop() } label: {
                         control("stop.fill", color: WatchPalette.recording, width: width)
                     }
-                    .modifier(RecordingStopGesture(enabled: !confirmDiscard && failure == nil && phase == .active))
+                    .modifier(RecordingGesture(enabled: !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
                     .accessibilityIdentifier("voiceToggle")
                 }
@@ -326,36 +310,6 @@ private struct RecordingPanel: View {
     }
 }
 
-private struct DayStartButton: View {
-    @ObservedObject var recorder: WatchVoiceRecorder
-    @State private var confirming = false
-    @State private var resumeOnCancel = false
-
-    var body: some View {
-        Button("全天") {
-            resumeOnCancel = recorder.startedAt != nil && !recorder.isPaused
-            if resumeOnCancel { recorder.pause() }
-            confirming = true
-        }
-            .font(.footnote.weight(.medium))
-            .buttonStyle(.plain)
-            .foregroundStyle(WatchPalette.glow)
-            .frame(width: 52, height: 36)
-            .disabled(recorder.isStarting)
-            .accessibilityLabel("开启全天记录")
-            .accessibilityIdentifier("dayStart")
-            .alert("开启全天记录？", isPresented: $confirming) {
-                Button("同意并开启") { recorder.beginDay() }
-                Button("取消", role: .cancel) {
-                    if resumeOnCancel { _ = recorder.resume() }
-                }
-            } message: {
-                Text((recorder.startedAt == nil ? "" : "当前速记会先保存。") +
-                     "请先征得在场人同意。持续录音会加快耗电。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。可随时暂停或结束。")
-            }
-    }
-}
-
 private struct DayPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
     let hint: String
@@ -389,7 +343,7 @@ private struct DayPanel: View {
                             .background(marking ? WatchPalette.recording : WatchPalette.action, in: Circle())
                     }
                     .buttonStyle(VoiceControlStyle())
-                    .modifier(RecordingStopGesture(enabled: !paused && !confirmStop && phase == .active))
+                    .modifier(RecordingGesture(enabled: !paused && !confirmStop && phase == .active))
                     .disabled(paused)
                     .opacity(paused ? 0.4 : 1)
                     .accessibilityLabel(marking ? "完成临时速记" : "开始临时速记")
@@ -507,20 +461,10 @@ struct ToggleWatchRecording: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult {
-        let recorder = WatchVoiceRecorder.shared
-        // Decide before foregrounding. Foregrounding itself can auto-start recording.
-        if recorder.dayStartedAt != nil {
-            if recorder.markedClip == nil && WKApplication.shared().applicationState != .active {
-                try await continueInForeground(alwaysConfirm: false)
-            }
-            recorder.toggleMark()
-        } else if recorder.startedAt != nil {
-            recorder.stop()
-        } else if !recorder.isStarting {
+        try await WatchVoiceRecorder.shared.quickCaptureGesture {
             if WKApplication.shared().applicationState != .active {
                 try await continueInForeground(alwaysConfirm: false)
             }
-            recorder.begin()
         }
         return .result()
     }

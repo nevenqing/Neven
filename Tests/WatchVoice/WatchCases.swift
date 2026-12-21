@@ -58,6 +58,7 @@ struct Cases {
         try Data(repeating: 1, count: 512).write(to: spool.makeRecording(stale))
         recorder.deliverPending()
         precondition(recorder.status == .ready && ids == [stale.id])
+        precondition(!recorder.isStarting && !Fixture.sessionActive && recorder.dayStartedAt == nil)
         try await ack(stale)
         precondition(recorder.status == .ready && ids.isEmpty)
         print("historical backlog and receipt invisible on new session OK")
@@ -634,22 +635,37 @@ struct Cases {
         try await verifyTaskReceipts()
         try await verifyDiscardReceipts()
         try await verifySetup()
+        await recorder.quickCaptureGesture { recorder.deliverPending() }
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        let single = recorder.startedAt
+        precondition(single != nil && Fixture.sessionActive)
+        recorder.deliverPending()
+        recorder.beginDay() // A late confirmation must not replace the quick capture.
+        precondition(recorder.startedAt == single && !recorder.isStarting && WatchDayStream.starts == 0)
+        await recorder.quickCaptureGesture { preconditionFailure("stopping should not require foreground") }
+        precondition(recorder.startedAt == nil && !Fixture.sessionActive)
+        print("PASS idle launch, gesture quick capture and stale day confirmation")
+
         recorder.beginDay()
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         let day = recorder.dayStartedAt
         precondition(day != nil && recorder.startedAt == nil)
         for _ in 0..<2 {
             recorder.begin()
-            recorder.toggleMark()
+            recorder.deliverPending()
+            precondition(recorder.markedClip == nil)
+            await recorder.quickCaptureGesture { recorder.deliverPending() }
             let id = recorder.markedClip!.id
+            recorder.deliverPending()
+            precondition(recorder.markedClip?.id == id)
             recorder.toggleDayPause()
             precondition(!recorder.dayPaused && recorder.dayStartedAt == day)
-            recorder.toggleMark()
+            await recorder.quickCaptureGesture { preconditionFailure("saving a mark should not require foreground") }
             precondition(recorder.markedClip == nil && WatchDayStream.marks.suffix(2).elementsEqual([id, nil]))
             precondition(WatchDayStream.starts == 1 && WatchDayStream.stops == 0 && Fixture.sessionActive)
         }
         recorder.toggleDayPause()
-        recorder.toggleMark()
+        await recorder.quickCaptureGesture { preconditionFailure("paused day must stay private") }
         precondition(recorder.markedClip == nil && recorder.dayPaused)
         recorder.toggleDayPause()
         recorder.endDay()

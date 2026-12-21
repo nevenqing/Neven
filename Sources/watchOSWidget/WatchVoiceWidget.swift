@@ -6,13 +6,12 @@ struct WatchVoiceWidget: Widget {
     var body: some WidgetConfiguration {
         StaticConfiguration(kind: "suishou.watch.record", provider: VoiceWidgetProvider()) { _ in
             VoiceWidgetLabel()
-                .widgetURL(URL(string: "suishou-watch://record"))
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Dot清单，开始录音")
+                .accessibilityLabel("Dot清单，打开录音")
                 .containerBackground(.clear, for: .widget)
         }
         .configurationDisplayName("Dot清单 录音")
-        .description("点一下开始录音。")
+        .description("选择单次录音或全天录音。")
         .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryRectangular, .accessoryCorner])
     }
 }
@@ -55,7 +54,7 @@ private struct VoiceWidgetLabel: View {
                 signature(26)
                 VStack(alignment: .leading, spacing: 1) {
                     Text("Dot清单").font(.headline)
-                    Text("轻点录音").font(.caption2).foregroundStyle(.secondary)
+                    Text("打开录音").font(.caption2).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
                 .minimumScaleFactor(0.8)
