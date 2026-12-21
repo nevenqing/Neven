@@ -48,6 +48,7 @@ private struct WatchVoiceView: View {
 
     @Environment(\.scenePhase) private var phase
     @State private var confirmDay = false
+    @State private var minimizedDay: Date?
 
     private var feedback: (title: String, icon: String, color: Color, hint: String) {
         if recorder.isStarting { return ("准备录音", "mic", .secondary, "正在启动麦克风") }
@@ -70,16 +71,20 @@ private struct WatchVoiceView: View {
     }
 
     var body: some View {
-        if recorder.dayStartedAt != nil {
-            DayPanel(recorder: recorder, hint: recorder.status == .ready ? "互点两下，记一条" : feedback.title)
+        if let day = recorder.dayStartedAt, minimizedDay != day || recorder.markedClip != nil {
+            DayPanel(recorder: recorder, feedback: feedback.title) {
+                minimizedDay = day
+            }
+            .id(day)
+            .onAppear { minimizedDay = nil }
         } else if let start = recorder.startedAt {
             RecordingPanel(recorder: recorder).id(start)
         } else {
-            idle
+            home(recordingDay: recorder.dayStartedAt != nil)
         }
     }
 
-    private var idle: some View {
+    private func home(recordingDay: Bool) -> some View {
         GeometryReader { bounds in
             let height = min(52, max(44, (bounds.size.height - 56) / 2))
             VStack(spacing: bounds.size.height < 155 ? 4 : 7) {
@@ -97,24 +102,38 @@ private struct WatchVoiceView: View {
                 }
                 .font(.headline)
                 .foregroundStyle(WatchPalette.ink)
-                Button { recorder.begin() } label: {
-                    modeLabel("单次录音", symbol: "mic.fill", fill: WatchPalette.action, height: height)
+                Button {
+                    if recordingDay { recorder.toggleMark() } else { recorder.begin() }
+                } label: {
+                    modeLabel(recordingDay ? "记一条" : "单次录音", symbol: "mic.fill", fill: WatchPalette.action, height: height)
                 }
                 .modifier(RecordingGesture(enabled: phase == .active && !confirmDay && !recorder.isStarting))
                 .accessibilityIdentifier("voiceToggle")
-                Button { confirmDay = true } label: {
-                    modeLabel("全天录音", symbol: "waveform", fill: .white.opacity(0.15), height: height)
+                Button {
+                    if recordingDay { minimizedDay = nil } else { confirmDay = true }
+                } label: {
+                    modeLabel(recordingDay ? "全天录音中" : "全天录音",
+                              symbol: recordingDay ? "record.circle.fill" : "waveform",
+                              fill: .white.opacity(0.15), height: height,
+                              tint: recordingDay ? WatchPalette.recording : .white)
                 }
-                .accessibilityIdentifier("dayStart")
+                .accessibilityIdentifier(recordingDay ? "dayControls" : "dayStart")
+                .accessibilityHint(recordingDay ? "查看时长、暂停或结束录音" : "确认后开始全天录音")
                 .alert("开启全天录音？", isPresented: $confirmDay) {
                     Button("同意并开启") { recorder.beginDay() }
                     Button("取消", role: .cancel) {}
                 } message: {
                     Text("请先征得在场人同意。持续录音会加快耗电，可随时暂停或结束。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。")
                 }
-                Text(recorder.dayMessage ?? feedback.hint)
-                    .font(.footnote.weight(.medium))
-                    .foregroundStyle(.primary.opacity(0.76))
+                Group {
+                    if recordingDay && recorder.dayMessage == nil {
+                        DayCaptureTips()
+                    } else {
+                        Text(recorder.dayMessage ?? feedback.hint)
+                    }
+                }
+                .font(.footnote.weight(.medium))
+                .foregroundStyle(.primary.opacity(0.76))
             }
             .buttonStyle(VoiceControlStyle())
             .disabled(recorder.isStarting)
@@ -125,9 +144,9 @@ private struct WatchVoiceView: View {
         }
     }
 
-    private func modeLabel(_ title: String, symbol: String, fill: Color, height: CGFloat) -> some View {
+    private func modeLabel(_ title: String, symbol: String, fill: Color, height: CGFloat, tint: Color = .white) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
+            Image(systemName: symbol).foregroundStyle(tint).frame(width: 20).accessibilityHidden(true)
             Text(title)
         }
         .font(.body.weight(.semibold))
@@ -310,15 +329,41 @@ private struct RecordingPanel: View {
     }
 }
 
+private struct DayCaptureTips: View {
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var showGesture = false
+
+    var body: some View {
+        Text(showGesture ? "互点两下记一条" : "点麦克风按钮记一条")
+            .contentTransition(.opacity)
+            .accessibilityLabel("点麦克风按钮或互点两下，记一条")
+            .task(id: phase == .active && !dimmed) {
+                guard phase == .active, !dimmed else { return }
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .seconds(3)) } catch { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.25)) {
+                        showGesture.toggle()
+                    }
+                }
+            }
+    }
+}
+
 private struct DayPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
-    let hint: String
+    let feedback: String
+    let minimize: () -> Void
     @Environment(\.scenePhase) private var phase
     @Environment(\.isLuminanceReduced) private var dimmed
     @State private var confirmStop = false
+    @State private var lastTap = Date.now
+    @State private var showingResult = false
 
     private var marking: Bool { recorder.markedClip != nil }
     private var paused: Bool { recorder.dayPaused }
+    private var canMinimize: Bool { !paused && !marking && !confirmStop }
 
     var body: some View {
         GeometryReader { box in
@@ -326,7 +371,7 @@ private struct DayPanel: View {
             VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     Circle().fill(paused ? Color.orange : WatchPalette.recording).frame(width: 7, height: 7)
-                    Text(paused ? "全天已暂停" : "全天记录中")
+                    Text(paused ? "全天已暂停" : "全天录音中")
                     TimelineView(.periodic(from: .now, by: 1)) { _ in
                         let n = Int(recorder.dayElapsed)
                         Text(String(format: "%d:%02d:%02d", n / 3600, n / 60 % 60, n % 60)).monospacedDigit()
@@ -355,9 +400,15 @@ private struct DayPanel: View {
                         Text(clip.startedAt, style: .timer).monospacedDigit().fixedSize()
                         Text("· 再互点保存")
                     }.foregroundStyle(WatchPalette.recording)
-                } else {
-                    Text(paused ? "已暂停收音" : (recorder.dayMessage ?? hint))
+                } else if paused {
+                    Text("已暂停收音").foregroundStyle(.secondary)
+                } else if let message = recorder.dayMessage {
+                    Text(message).foregroundStyle(.orange)
+                } else if showingResult || recorder.status == .needsAttention {
+                    Text(feedback)
                         .foregroundStyle(recorder.status == .saved || recorder.status == .savedTask ? Color.green : .secondary)
+                } else {
+                    DayCaptureTips().foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 1)
                 HStack(spacing: 10) {
@@ -376,6 +427,21 @@ private struct DayPanel: View {
             }
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.68)
+        }
+        .contentShape(Rectangle())
+        .simultaneousGesture(TapGesture().onEnded { lastTap = .now })
+        .task(id: recorder.status) {
+            showingResult = recorder.status != .ready
+            guard showingResult else { return }
+            do { try await Task.sleep(for: .seconds(3)) } catch { return }
+            showingResult = false
+        }
+        // Only dismiss controls. The same recording session owns the microphone.
+        .task(id: canMinimize ? lastTap : nil) {
+            guard canMinimize else { return }
+            do { try await Task.sleep(for: .seconds(15)) } catch { return }
+            guard !Task.isCancelled, canMinimize, recorder.dayStartedAt != nil else { return }
+            minimize()
         }
         .alert("结束全天记录？", isPresented: $confirmStop) {
             Button("结束并保存") { recorder.endDay() }
