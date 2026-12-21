@@ -204,6 +204,7 @@ private struct RecordingPanel: View {
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .body) private var clockSize = 26
     @ScaledMetric(relativeTo: .footnote) private var statusSize = 13
+    @State private var confirmDay = false
     @State private var confirmDiscard = false
     @State private var resumeOnCancel = false
     @State private var failure: String?
@@ -262,8 +263,7 @@ private struct RecordingPanel: View {
                     .minimumScaleFactor(0.6)
                     .frame(maxWidth: .infinity, alignment: .leading)
                     PromoteToDayButton(enabled: !paused && !confirmDiscard && failure == nil) {
-                        do { try recorder.switchToDay(from: start) }
-                        catch { failure = "未能切换，单次录音仍在继续" }
+                        confirmDay = true
                     }
                 }
                 .frame(width: width * 0.84)
@@ -312,7 +312,7 @@ private struct RecordingPanel: View {
                     Button { recorder.stop() } label: {
                         control("stop.fill", color: WatchPalette.recording, width: width)
                     }
-                    .modifier(RecordingGesture(enabled: !confirmDiscard && failure == nil && phase == .active))
+                    .modifier(RecordingGesture(enabled: !confirmDay && !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
                     .accessibilityIdentifier("voiceToggle")
                 }
@@ -323,6 +323,14 @@ private struct RecordingPanel: View {
             .foregroundStyle(.white)
         }
         .ignoresSafeArea(.container)
+        .alert("转为全天录音？", isPresented: $confirmDay) {
+            Button("确认") {
+                do { try recorder.switchToDay(from: start) }
+                catch { failure = "未能切换，单次录音仍在继续" }
+            }
+        } message: {
+            Text("无法转回单次录音")
+        }
         .alert("放弃这段录音？", isPresented: $confirmDiscard) {
             Button("放弃录音", role: .destructive) {
                 if !recorder.discard() { failure = "未能放弃，录音已保留" }
