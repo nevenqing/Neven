@@ -102,7 +102,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
                 try session.setActive(true)
                 // Select the file destination before the very first input buffer.
-                if let single { audio.switchMode(to: single) }
+                if let single { audio.mark(single) }
                 try audio.start()
             } catch {
                 try? session.setActive(false)
@@ -151,42 +151,26 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         }
     }
 
-    private func showDay() {
+    private func showDay(start: Date = Date()) {
         recording = nil
         startedAt = nil
-        dayStartedAt = Date()
+        dayStartedAt = start
         WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
     }
 
     private func showSingle(_ clip: WatchVoiceRecording) {
-        if dayStartedAt != nil { WKInterfaceDevice.current().isBatteryMonitoringEnabled = false }
-        dayStartedAt = nil
-        dayMessage = nil
-        latestStoppedID = nil
-        progressTimeout?.cancel()
-        status = .ready
         recording = clip
         startedAt = clip.startedAt
         signal(.began, clip)
     }
 
-    // Bind the consent to this particular take. A delayed confirmation
-    // must never start ambient recording after a stop or a new take.
-    func switchToDay(from start: Date) {
+    func switchToDay(from start: Date) throws {
         guard let stream, let clip = recording, clip.startedAt == start,
               !isPaused, !isStarting, WKApplication.shared().applicationState == .active else { return }
-        stream.switchMode(to: nil)
-        showDay()
-        awaitTransfer(clip)
-        WKInterfaceDevice.current().play(.click)
-    }
-
-    func switchToSingle() {
-        guard let stream, dayStartedAt != nil, !dayPaused, markedClip == nil, !isStarting else { return }
-        let single = WatchVoiceRecording()
-        stream.switchMode(to: single)
-        showSingle(single)
-        WKInterfaceDevice.current().play(.click)
+        try stream.promoteToDay(clip)
+        showDay(start: clip.startedAt)
+        // End any phone setup trial without advertising a transferable quick capture.
+        if reportedStart == clip.id { signal(.cancelled, clip) }
     }
 
     private func awaitTransfer(_ clip: WatchVoiceRecording) {

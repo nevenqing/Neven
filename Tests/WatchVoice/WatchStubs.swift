@@ -168,13 +168,16 @@ final class WatchDayStream {
         isRecording = false
         Self.stops += 1
     }
-    func switchMode(to single: WatchVoiceRecording?) {
-        if let active { ready(active) }
-        active = single
-        seconds = 0
-        if isRecording, let single { try! append(single) }
+    func promoteToDay(_ single: WatchVoiceRecording) throws {
+        precondition(active?.id == single.id)
+        let ambient = WatchVoiceRecording(id: single.id, startedAt: single.startedAt, isAmbient: true)
+        _ = try spool.makeRecording(ambient)
+        active = nil
     }
-    func mark(_ entry: WatchVoiceRecording?) { Self.marks.append(entry?.id) }
+    func mark(_ entry: WatchVoiceRecording?) {
+        if !isRecording { active = entry }
+        Self.marks.append(entry?.id)
+    }
 }
 
 enum DaySegmentWriter {

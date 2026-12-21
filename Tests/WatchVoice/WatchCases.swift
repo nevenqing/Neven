@@ -613,35 +613,33 @@ struct Cases {
         let starts = WatchDayStream.starts
         let stops = WatchDayStream.stops
         recorder.pause()
-        recorder.switchToDay(from: old.startedAt)
+        try recorder.switchToDay(from: old.startedAt)
         precondition(recorder.isPaused && recorder.dayStartedAt == nil)
         precondition(recorder.resume())
-        recorder.switchToDay(from: old.startedAt)
-        precondition(recorder.dayStartedAt != nil && recorder.startedAt == nil)
-        try await Task.sleep(for: .milliseconds(15))
-        precondition(session.transferred.contains(old.id))
+        try recorder.switchToDay(from: .distantPast)
+        precondition(recorder.startedAt == old.startedAt && recorder.dayStartedAt == nil)
+        let elapsed = recorder.elapsed
+        try recorder.switchToDay(from: old.startedAt)
+        precondition(recorder.dayStartedAt == old.startedAt && recorder.startedAt == nil)
+        precondition(recorder.dayElapsed == elapsed && recorder.status == .ready)
+        precondition(!session.transferred.contains(old.id))
         recorder.toggleDayPause()
-        recorder.switchToSingle()
         precondition(recorder.dayPaused && recorder.startedAt == nil)
         recorder.toggleDayPause()
         await recorder.quickCaptureGesture {}
-        recorder.switchToSingle()
-        precondition(recorder.markedClip != nil && recorder.dayStartedAt != nil)
+        precondition(recorder.markedClip != nil && recorder.markedClip?.id != old.id)
         await recorder.quickCaptureGesture {}
-        recorder.switchToSingle()
-        let fresh = spool.pending().first { $0.id != old.id }!
-        precondition(recorder.startedAt == fresh.startedAt && recorder.dayStartedAt == nil)
-        recorder.switchToDay(from: old.startedAt)
-        recorder.endDay()
-        try await ack(old)
-        precondition(recorder.startedAt == fresh.startedAt && !session.transferred.contains(fresh.id))
+        precondition(recorder.markedClip == nil && recorder.dayStartedAt == old.startedAt)
         precondition(WatchDayStream.starts == starts && WatchDayStream.stops == stops)
         precondition(engine === Fixture.lastAudio && engine.isRecording && Fixture.sessionActive)
-        await recorder.quickCaptureGesture {}
-        precondition(session.transferred.contains(fresh.id) && !Fixture.sessionActive)
-        try await ack(fresh)
+        recorder.endDay()
+        let sent = session.outstandingFileTransfers.compactMap { WatchVoiceRecording(metadata: $0.file.metadata) }
+            .filter { $0.id == old.id }
+        precondition(sent.count == 1 && sent[0].isAmbient && sent[0].startedAt == old.startedAt)
+        precondition(!Fixture.sessionActive)
+        try await ack(old)
         precondition(ids.isEmpty)
-        print("PASS single → day → single: same microphone, delayed consent, pause, mark, receipt and gesture stop")
+        print("PASS one-way promotion: original time, same microphone, ambient transfer only, gesture marks preserved")
     }
 
     static func main() async throws {

@@ -29,7 +29,7 @@ final class WatchDayStream: @unchecked Sendable {
     }
 
     func mark(_ clip: WatchVoiceRecording?) { writer.mark(clip) }
-    func switchMode(to single: WatchVoiceRecording?) { writer.mark(single, resetClock: true) }
+    func promoteToDay(_ single: WatchVoiceRecording) throws { try writer.promoteToDay(single) }
     func pause() {
         engine.pause()
         writer.pause()
@@ -62,6 +62,7 @@ final class DaySegmentWriter: @unchecked Sendable {
     private var output: AVAudioFile?
     private var entry: WatchVoiceRecording?
     private var mark: WatchVoiceRecording?
+    private var firstAmbient: WatchVoiceRecording?
     private var duration = 0.0
     private var silent = 0.0
     private var failedOnce = false
@@ -76,16 +77,35 @@ final class DaySegmentWriter: @unchecked Sendable {
         self.failed = failed
     }
 
-    // Never stop the input tap for a mode change. The boundary is queued
-    // between whole PCM buffers, just like a temporary quick capture.
-    func mark(_ next: WatchVoiceRecording?, resetClock: Bool = false) {
+    // A single take is private until close(). Relabel it before publication,
+    // keeping the same open AAC file, original start, duration and recorder ID.
+    func promoteToDay(_ single: WatchVoiceRecording) throws {
+        try queue.sync {
+            guard accepting, !failedOnce, mark?.id == single.id, !single.isAmbient else {
+                throw CocoaError(.fileWriteUnknown)
+            }
+            let ambient = WatchVoiceRecording(id: single.id, startedAt: single.startedAt, isAmbient: true)
+            if entry != nil {
+                // makeRecording atomically replaces only the manifest. On error
+                // the original single take remains open and can still be saved.
+                _ = try spool.makeRecording(ambient)
+                entry = ambient
+            } else {
+                // The tap may not have delivered its first buffer yet.
+                firstAmbient = ambient
+            }
+            mark = nil
+        }
+    }
+
+    func mark(_ next: WatchVoiceRecording?) {
         queue.async { [self] in
             close()
             if let mark, duration == 0, entry == nil, !failedOnce {
                 // A mark shorter than a single buffer has no audio to deliver.
                 ready(mark)
             }
-            if resetClock { progress.seconds = 0 }
+            firstAmbient = nil
             mark = next
             duration = 0
         }
@@ -136,7 +156,8 @@ final class DaySegmentWriter: @unchecked Sendable {
 
     private func consume(_ pcm: AVAudioPCMBuffer, at now: Date) throws {
         if output == nil {
-            let clip = mark ?? WatchVoiceRecording(startedAt: now, isAmbient: true)
+            let clip = mark ?? firstAmbient ?? WatchVoiceRecording(startedAt: now, isAmbient: true)
+            firstAmbient = nil
             let url = try spool.makeRecording(clip)
             entry = clip
             output = try AVAudioFile(forWriting: Self.partial(url), settings: [

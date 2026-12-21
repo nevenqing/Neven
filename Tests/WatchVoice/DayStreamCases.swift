@@ -63,39 +63,53 @@ import Foundation
         writer = DaySegmentWriter(spool: switched, ready: { _ in }, failed: { preconditionFailure("switch write") })
         index = 0
         let first = WatchVoiceRecording(startedAt: base)
-        writer.mark(first, resetClock: true)
+        writer.mark(first)
         add(13, 330)
         writer.pause()
         add(4, 600) // A late callback during pause must not be written.
         writer.reopen()
         add(7, 330)
         precondition(switched.pending().isEmpty && abs(writer.stats.seconds - 2) < 0.001)
-        writer.mark(nil, resetClock: true)
+        try writer.promoteToDay(first)
         add(21, 660)
+        precondition(abs(writer.stats.seconds - 4.1) < 0.001 && switched.pending().isEmpty)
         let temporary = WatchVoiceRecording(startedAt: base.addingTimeInterval(Double(index) / 10))
         writer.mark(temporary)
         add(15, 990)
         writer.mark(nil)
         add(23, 1320)
-        precondition(abs(writer.stats.seconds - 5.9) < 0.001)
-        let last = WatchVoiceRecording(startedAt: base.addingTimeInterval(Double(index) / 10))
-        writer.mark(last, resetClock: true)
-        add(19, 1650)
         writer.seal()
         let output = switched.pending()
-        precondition(output.map(\.isAmbient) == [false, true, false, true, false])
-        precondition(output.filter { !$0.isAmbient }.map(\.id) == [first.id, temporary.id, last.id])
+        precondition(output.map(\.isAmbient) == [true, false, true])
+        precondition(output[0].id == first.id && output[0].startedAt == first.startedAt)
+        precondition(output[1].id == temporary.id)
+        precondition(abs(writer.stats.seconds - 7.9) < 0.001)
         for (i, recording) in output.enumerated() {
             let file = try AVAudioFile(forReading: switched.audio(for: recording.id))
-            precondition(file.length == Int64([20,21,15,23,19][i] * 2400))
-            let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24000)!
-            file.framePosition = (file.length - 24000) / 2
-            try file.read(into: buf)
-            let wave = buf.floatChannelData![0]
-            let crossings = (1..<Int(buf.frameLength)).filter { wave[$0-1] < 0 && wave[$0] >= 0 }.count
-            precondition(abs(crossings - 330 * (i + 1)) < 10)
+            precondition(file.length == Int64([41,15,23][i] * 2400))
+            func verifyTone(_ hz: Int, from offset: Int64) throws {
+                let buf = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 24000)!
+                file.framePosition = offset
+                try file.read(into: buf)
+                let wave = buf.floatChannelData![0]
+                let crossings = (1..<Int(buf.frameLength)).filter { wave[$0-1] < 0 && wave[$0] >= 0 }.count
+                precondition(abs(crossings - hz) < 10)
+            }
+            if i == 0 {
+                try verifyTone(330, from: 12000)
+                try verifyTone(660, from: 60000)
+            } else { try verifyTone(i == 1 ? 990 : 1320, from: 2400) }
         }
-        precondition(abs(writer.stats.seconds - 1.9) < 0.001)
-        print("PASS mode boundaries: 235200 frames, 5 distinct AAC files, same-ID pause/resume, independent clocks")
+        print("PASS original + new tone in one continuous ambient file, 189600 frames, only deliberate mark is a note")
+
+        let early = WatchVoiceRecording(startedAt: base.addingTimeInterval(80))
+        writer = DaySegmentWriter(spool: switched, ready: { _ in }, failed: { preconditionFailure("early switch") })
+        writer.mark(early)
+        try writer.promoteToDay(early)
+        add(15, 500)
+        writer.seal()
+        let saved = switched.pending().first { $0.id == early.id }
+        precondition(saved?.isAmbient == true && saved?.startedAt == early.startedAt)
+        print("PASS promotion before first microphone buffer keeps original metadata")
     }
 }
