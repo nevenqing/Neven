@@ -33,6 +33,19 @@ struct SuishouMacApp: App {
         WorkspaceConfiguration.prepareInstallation(hasLocalData: FileManager.default.fileExists(atPath: directory.path))
         let store = CaptureStore()
         NoteEnrichment.install(on: store)
+        SnipController.shared.storeScreenshot = { [weak store] destination, data in
+            guard let store else { throw SnipError("存储尚未就绪，请重试。") }
+            let category: CaptureCategory = switch destination {
+            case .task: .task
+            case .collection: .collection
+            case .note: .idea
+            }
+            let title = "截图 " + Date.now.formatted(date: .numeric, time: .standard)
+            guard store.add(title, kindOverride: category.kind(for: title, hasAttachment: true),
+                            attachment: .image(data), inferDueDate: false) != nil else {
+                throw SnipError(store.errorMessage ?? "截图存入失败，请重试。")
+            }
+        }
         let history = store.localDirectory.appendingPathComponent("Clipboard/history.json")
         let shelf = ClipboardShelfController(store: ClipboardStore(storageURL: history), inbox: store)
         let classifications = InboxClassificationStore(directory: store.localDirectory)

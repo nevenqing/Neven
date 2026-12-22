@@ -347,7 +347,7 @@ struct ScreenSnipFlow {
         let all = descendants(canvas)
         let hints = all.compactMap { $0 as? SnipHint.Anchor }
         let labels = Set(hints.map(\.text))
-        try expect(labels.count == SnipTool.allCases.count + 7 && labels.contains("提取文字"), "图标提示不全")
+        try expect(labels.count == SnipTool.allCases.count + 8 && labels.contains("提取文字") && labels.contains("存入任务、收藏或笔记"), "图标提示不全")
         for hint in hints {
             try expect(hint.bounds.width >= 16 && hint.bounds.height >= 20, "提示区域过小")
             panel.showHint(from: hint)

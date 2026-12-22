@@ -7,6 +7,7 @@ import SwiftUI
 @MainActor
 final class SnipController: ObservableObject {
     static let shared = SnipController()
+    var storeScreenshot: ((SnipDestination, Data) throws -> Void)?
     @Published private(set) var available = false
     @Published private(set) var binding = NativeShortcut.snipDefault
     private var shortcut: GlobalShortcut?
@@ -383,6 +384,30 @@ final class SnipSession: ObservableObject {
         case .scroll: startScroll(automatic: false)
         case .record: record()
         }
+    }
+
+    func fileScreenshot(_ destination: SnipDestination) {
+        guard !finished, !busy, mode == .still, let canvas, canvas.selection != nil else { return }
+        do {
+            let image = try canvas.output()
+            busy = true
+            runner = Task {
+                defer { busy = false }
+                do {
+                    let data = try await Task.detached(priority: .userInitiated) {
+                        try SnipImage.png(image)
+                    }.value
+                    guard !Task.isCancelled, !finished else { return }
+                    guard let save = SnipController.shared.storeScreenshot else {
+                        throw SnipError("存储尚未就绪，请重试。")
+                    }
+                    try save(destination, data)
+                    close()
+                } catch {
+                    if !finished { showError(error.localizedDescription) }
+                }
+            }
+        } catch { showError(error.localizedDescription) }
     }
 
     func copy() {
