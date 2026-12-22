@@ -120,6 +120,9 @@ struct ClipboardShelfView: View {
     @State private var isNamingCollection = false
     @State private var renamingID: UUID?
     @State private var collectionName = ""
+    @State private var recentGroupID: UUID?
+    @State private var showGroupTargets = false
+    @State private var groupFeedback: String?
     @State private var confirmClear = false
     @State private var confirmRecording = false
     @State private var savedEntryID: UUID?
@@ -168,6 +171,23 @@ struct ClipboardShelfView: View {
                 .padding(.horizontal, size(17))
             }
             cardArea(records, selected: selection?.id)
+                .overlay(alignment: .top) {
+                    if showGroupTargets, inboxDrop.entryID != nil {
+                        groupTargets
+                    } else if let groupFeedback, inboxDrop.entryID == nil {
+                        Label(groupFeedback, systemImage: "checkmark.circle.fill")
+                            .font(ShelfType.status)
+                            .foregroundStyle(ShelfColor.action)
+                            .lineLimit(1)
+                            .padding(.horizontal, 12).padding(.vertical, 6)
+                            .background(ShelfColor.notice, in: Capsule())
+                            .allowsHitTesting(false)
+                            .task(id: groupFeedback) {
+                                do { try await Task.sleep(for: .milliseconds(1300)) } catch { return }
+                                self.groupFeedback = nil
+                            }
+                    }
+                }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .foregroundStyle(ShelfColor.text)
@@ -180,12 +200,19 @@ struct ClipboardShelfView: View {
         .clipped()
         .onExitCommand(perform: escape)
         .onDisappear { inboxDrop.end() }
+        .onChange(of: inboxDrop.entryID) { _, id in
+            showGroupTargets = false
+            if id != nil { groupFeedback = nil }
+        }
+        .onChange(of: scope) { recentGroupID = nil }
         .task(id: openToken) {
             scope = .history
             kind = nil
             query = ""
             savedEntryID = nil
             inboxDrop.end()
+            recentGroupID = nil
+            groupFeedback = nil
             isNamingCollection = false
             renamingID = nil
             confirmClear = false
@@ -271,9 +298,10 @@ struct ClipboardShelfView: View {
             remaining -= cost
             visibleIndices.append(index)
         }
-        // Keep the selected group in sight after choosing it from the overflow menu.
+        // Keep a newly created destination in reach without switching to its empty list.
+        let preferred = recentGroupID.map(Scope.collection) ?? scope
         let maximumTabWidth = max(0, budget - gap - (groups.count > 1 ? menuWidth + gap : 0))
-        if case .collection(let id) = scope, maximumTabWidth >= 48,
+        if case .collection(let id) = preferred, maximumTabWidth >= 48,
            let index = groups.firstIndex(where: { $0.id == id }), !visibleIndices.contains(index) {
             let required = min(groupWidth(groups[index]), maximumTabWidth) + menuWidth + 2 * gap
             while remaining < required, let last = visibleIndices.popLast() {
@@ -294,11 +322,23 @@ struct ClipboardShelfView: View {
                     .textFieldStyle(.plain)
                     .font(ShelfType.body)
                     .padding(.horizontal, size(7))
-                    .frame(width: max(0, min(size(125), width - historyWidth - gap)), height: max(28, size(24)))
+                    .frame(width: max(0, min(size(125), budget - gap)), height: max(28, size(24)))
                     .background(ShelfColor.field, in: RoundedRectangle(cornerRadius: size(5)))
                     .focused($focus, equals: .collectionName)
                     .onAppear { focus = .collectionName }
                     .onSubmit(createCollection)
+                Button(action: createCollection) {
+                    NevenActionIcon.check.image(Int(size(16).rounded()))
+                        .foregroundStyle(ShelfColor.action)
+                        .frame(width: menuWidth, height: max(28, size(24)))
+                        .background(ShelfColor.selection.opacity(0.16), in: RoundedRectangle(cornerRadius: size(5)))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .disabled(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                .accessibilityLabel("保存分组")
+                .accessibilityIdentifier("clipboardSaveGroup")
+                .help("保存分组（回车）")
             } else {
                 ForEach(visibleIndices, id: \.self) { index in
                     let group = groups[index]
@@ -306,11 +346,14 @@ struct ClipboardShelfView: View {
                                 dot: ShelfColor.label(group.labelColor ?? .initial(index)).dot)
                         .frame(width: min(groupWidth(group), tabLimit))
                         .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename(group) })
-                        .help(group.displayName + " · 双击重命名，右键更改颜色")
+                        .help(group.displayName + " · 拖入添加，双击重命名，右键更改颜色")
                         .contextMenu {
                             groupActions(group)
                             Divider()
                             Button("删除分组", role: .destructive) { deleteGroup(group) }
+                        }
+                        .overlay {
+                            if inboxDrop.entryID != nil { groupTarget(group) }
                         }
                 }
                 if visibleIndices.count < groups.count {
@@ -345,6 +388,11 @@ struct ClipboardShelfView: View {
                     .accessibilityLabel("更多分组")
                     .accessibilityIdentifier("clipboardGroupOverflow")
                     .help(selection.map { "当前分组：" + $0.displayName } ?? "更多分组")
+                    .overlay {
+                        if inboxDrop.entryID != nil {
+                            ClipboardGroupDropTarget(drop: inboxDrop, reveal: { showGroupTargets = true })
+                        }
+                    }
                 }
                 Button(action: beginNamingCollection) {
                     NevenActionIcon.add.image(Int(size(17).rounded()))
@@ -575,7 +623,7 @@ struct ClipboardShelfView: View {
                 }
                 .accessibilityHidden(true)
             }
-            .help("点击粘贴，按空格预览，拖到 Dot清单 归类")
+            .help("点击粘贴，按空格预览，拖到分组或 Dot清单 归类")
             .accessibilityElement(children: .ignore)
             .accessibilityLabel([entry.kind.label, entry.title == entry.kind.label ? nil : String(entry.title.prefix(90)), entry.displaySourceName]
                 .compactMap { $0 }.joined(separator: "，"))
@@ -668,6 +716,44 @@ struct ClipboardShelfView: View {
         if let entry = records.first(where: { $0.id == selectedID }) ?? records.first { onUse(entry.id) }
     }
 
+    private func groupTarget(_ group: ClipboardCollection) -> some View {
+        ClipboardGroupDropTarget(drop: inboxDrop, add: { id in
+            let present = store.entries.first { $0.id == id }?.collectionIDs.contains(group.id) == true
+            guard store.addToCollection(group.id, for: id) else { return false }
+            groupFeedback = (present ? "已在「" : "已加入「") + group.displayName + "」"
+            return true
+        })
+        .overlay {
+            RoundedRectangle(cornerRadius: 6).stroke(ShelfColor.action.opacity(0.35))
+                .allowsHitTesting(false)
+        }
+    }
+
+    // A menu cannot accept a drop while AppKit tracks the card. Hovering over
+    // “more” exposes the same groups inside the shelf, without moving the tabs.
+    private var groupTargets: some View {
+        GeometryReader { proxy in
+            let columns = max(1, max(Int(proxy.size.width / 145), (store.collections.count + 3) / 4))
+            let rows = max(1, (store.collections.count + columns - 1) / columns)
+            let height = max(16, min(30, (proxy.size.height - 12) / CGFloat(rows) - 4))
+            LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 5), count: columns), spacing: 4) {
+                ForEach(store.collections) { group in
+                    HStack(spacing: 5) {
+                        Circle().fill(ShelfColor.label(group.labelColor ?? .pink).dot).frame(width: 8, height: 8)
+                        Text(group.displayName).font(ShelfType.label).lineLimit(1)
+                    }
+                    .padding(.horizontal, 7)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(height: height)
+                    .overlay { groupTarget(group) }
+                }
+            }
+            .padding(6)
+            .background(ShelfColor.surface, in: RoundedRectangle(cornerRadius: 8))
+        }
+        .padding(.horizontal, size(12))
+    }
+
     private func beginNamingCollection() {
         renamingID = nil
         collectionName = ""
@@ -695,10 +781,11 @@ struct ClipboardShelfView: View {
             return
         }
         guard !collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty,
-              let collection = store.createCollection(collectionName) else { return }
-        scope = .collection(collection.id)
-        kind = nil
-        query = ""
+              let collection = store.createCollection(collectionName) else {
+            focus = .collectionName
+            return
+        }
+        recentGroupID = collection.id
         cancelCollection()
     }
 

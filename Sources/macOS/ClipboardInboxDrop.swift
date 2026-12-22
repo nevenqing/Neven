@@ -8,7 +8,7 @@ final class ClipboardInboxDrop: ObservableObject {
     static let entryType = NSPasteboard.PasteboardType("com.neven.suishouinbox.clipboard-entry")
     weak var anchor: ClipboardDropButton?
     private var choices: NSPanel?
-    private(set) var entryID: UUID?
+    @Published private(set) var entryID: UUID?
 
     func begin(_ id: UUID) {
         end()
@@ -78,6 +78,12 @@ final class ClipboardInboxDrop: ObservableObject {
         return true
     }
 
+    func commitCollection(_ add: (UUID) -> Bool) -> Bool {
+        guard let id = entryID, add(id) else { return false }
+        entryID = nil
+        return true
+    }
+
     func end() {
         entryID = nil
         hideChoices()
@@ -90,6 +96,71 @@ final class ClipboardInboxDrop: ObservableObject {
         choices.parent?.removeChildWindow(choices)
         choices.orderOut(nil)
         self.choices = nil
+    }
+}
+
+// Mounted over a group label only for the duration of an internal card drag.
+// At rest SwiftUI keeps all click, rename and context-menu handling.
+struct ClipboardGroupDropTarget: NSViewRepresentable {
+    let drop: ClipboardInboxDrop
+    var reveal: (() -> Void)?
+    var add: ((UUID) -> Bool)?
+
+    func makeNSView(context: Context) -> Target {
+        let view = Target()
+        view.registerForDraggedTypes([ClipboardInboxDrop.entryType])
+        view.wantsLayer = true
+        view.layer?.cornerRadius = 6
+        view.layer?.cornerCurve = .continuous
+        view.setAccessibilityElement(false)
+        return view
+    }
+
+    func updateNSView(_ view: Target, context: Context) {
+        view.drop = drop
+        view.reveal = reveal
+        view.add = add
+    }
+
+    final class Target: NSView {
+        weak var drop: ClipboardInboxDrop?
+        var reveal: (() -> Void)?
+        var add: ((UUID) -> Bool)?
+
+        private func accepts(_ sender: NSDraggingInfo) -> Bool {
+            guard let source = sender.draggingSource as? ClipboardCardDragView,
+                  let drop, let id = drop.entryID else { return false }
+            return source.drop === drop && source.entryID == id
+        }
+
+        override func draggingEntered(_ sender: NSDraggingInfo) -> NSDragOperation {
+            guard accepts(sender) else { return [] }
+            let accent = NSColor(srgbRed: 0.48, green: 0.64, blue: 1, alpha: 1)
+            layer?.backgroundColor = accent.withAlphaComponent(0.26).cgColor
+            layer?.borderColor = accent.cgColor
+            layer?.borderWidth = 1
+            reveal?()
+            return add == nil ? [] : .copy
+        }
+
+        override func draggingExited(_ sender: NSDraggingInfo?) {
+            layer?.backgroundColor = nil
+            layer?.borderWidth = 0
+        }
+
+        override func draggingUpdated(_ sender: NSDraggingInfo) -> NSDragOperation {
+            accepts(sender) && add != nil ? .copy : []
+        }
+
+        override func prepareForDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            accepts(sender) && add != nil
+        }
+
+        override func performDragOperation(_ sender: NSDraggingInfo) -> Bool {
+            guard accepts(sender), let add,
+                  bounds.contains(convert(sender.draggingLocation, from: nil)) else { return false }
+            return drop?.commitCollection(add) == true
+        }
     }
 }
 

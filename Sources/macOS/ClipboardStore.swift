@@ -531,16 +531,28 @@ final class ClipboardStore: ObservableObject {
         commit(next)
     }
 
+    // Dropping is additive, even when a clip already belongs to the destination.
+    @discardableResult
+    func addToCollection(_ collectionID: UUID, for entryID: UUID) -> Bool {
+        updateCollection(collectionID, for: entryID, toggle: false)
+    }
+
     func toggleCollection(_ collectionID: UUID, for entryID: UUID) {
+        _ = updateCollection(collectionID, for: entryID, toggle: true)
+    }
+
+    private func updateCollection(_ collectionID: UUID, for entryID: UUID, toggle: Bool) -> Bool {
         guard collections.contains(where: { $0.id == collectionID }),
-              let index = archive.entries.firstIndex(where: { $0.id == entryID }) else { return }
+              let index = archive.entries.firstIndex(where: { $0.id == entryID }) else { return false }
+        let membership = archive.entries[index].collectionIDs.firstIndex(of: collectionID)
+        if !toggle && membership != nil { return true }
         var next = archive
-        if let membership = next.entries[index].collectionIDs.firstIndex(of: collectionID) {
+        if let membership {
             next.entries[index].collectionIDs.remove(at: membership)
         } else {
             next.entries[index].collectionIDs.append(collectionID)
         }
-        commit(next)
+        return commit(next)
     }
 
     // Reserving the record ID makes the two-file save safe to retry.

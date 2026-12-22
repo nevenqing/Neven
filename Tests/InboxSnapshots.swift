@@ -57,13 +57,31 @@ enum InboxSnapshots {
         precondition(clipboard.entries.count == 1)
         let clip = clipboard.entries[0]
         let group = clipboard.createCollection("测试分组")!
-        clipboard.toggleCollection(group.id, for: clip.id)
+        let drop = ClipboardInboxDrop()
+        let revision = board.changeCount
+        func add(_ id: UUID) -> Bool { clipboard.addToCollection(group.id, for: id) }
+        drop.begin(clip.id)
+        drop.end()
+        precondition(!drop.commitCollection(add) && clipboard.entries[0].collectionIDs.isEmpty)
+        for _ in 0..<2 {
+            drop.begin(clip.id)
+            precondition(drop.commitCollection(add) && !drop.commitCollection(add))
+            drop.end()
+        }
+        precondition(clipboard.entries[0].collectionIDs == [group.id])
         let other = clipboard.createCollection("另一组")!
+        precondition(clipboard.addToCollection(other.id, for: clip.id))
+        precondition(clipboard.entries[0].collectionIDs == [group.id, other.id])
+        clipboard.toggleCollection(other.id, for: clip.id)
+        precondition(clipboard.entries[0].collectionIDs == [group.id])
+        precondition(!clipboard.addToCollection(other.id, for: UUID()) && board.changeCount == revision)
         precondition(!clipboard.renameCollection(group.id, to: "  "))
         precondition(!clipboard.renameCollection(group.id, to: other.name))
         precondition(clipboard.renameCollection(group.id, to: "  营业执照  "))
         clipboard.setCollectionColor(group.id, to: .purple)
         clipboard.deleteCollection(other.id)
+        precondition(!clipboard.addToCollection(other.id, for: clip.id))
+        print("PASS clipboard group drop, cancellation, repeat, multiple groups and stale destinations")
         let restored = ClipboardStore(storageURL: temp.appendingPathComponent("clipboard.json"), pasteboard: board,
                                       sourceApplication: { nil })
         precondition(restored.collections.first?.name == "营业执照" && restored.collections.first?.labelColor == .purple)
@@ -81,7 +99,6 @@ enum InboxSnapshots {
         precondition(clipboard.entries[0].isInInbox && clipboard.entries[0].collectionIDs.contains(group.id))
         clipboard.deleteCollection(group.id)
         precondition(clipboard.entries[0].collectionIDs.isEmpty)
-        let drop = ClipboardInboxDrop()
         let anchor = ClipboardDropButton(category: nil)
         drop.anchor = anchor
         var destinations: [CaptureCategory?] = []
