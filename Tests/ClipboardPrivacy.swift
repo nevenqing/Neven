@@ -152,7 +152,28 @@ enum ClipboardPrivacy {
         precondition(board.writeObjects([item]))
         store.checkForChanges()
         precondition(store.entries.first?.kind == .image && store.entries.count == 3)
-        print("PASS WeChat image export, legacy paste, expiration, symlink, private cache and regular files")
+        let live = store.entries[0]
+        let originalCount = board.changeCount
+        precondition(store.preparePaste(live) == originalCount && board.changeCount == originalCount)
+        precondition(board.string(forType: .fileURL) != nil && board.data(forType: .png) == png)
+        // Simulate a URL whose contents the reader cannot access.
+        try fm.removeItem(at: file)
+        copyFiles([file])
+        let denied = store.entries[0]
+        precondition(denied.kind == .file)
+        let exportRevision = board.changeCount
+        precondition(store.preparePaste(denied) == exportRevision && board.changeCount == exportRevision)
+        precondition(make().preparePaste(denied) == exportRevision)
+        board.clearContents()
+        board.setString("Keep me", forType: .string)
+        precondition(store.preparePaste(denied) == nil && board.string(forType: .string) == "Keep me")
+        try png.write(to: file)
+        precondition(!store.copyAuthorizedImage(ordinary, for: denied.id))
+        precondition(store.copyAuthorizedImage(file, for: denied.id) && board.data(forType: .png) == png)
+        try fm.removeItem(at: file)
+        let repaired = make()
+        precondition(repaired.entries[0].id == denied.id && repaired.imageData(for: repaired.entries[0]) == png)
+        print("PASS WeChat paste with intact grant, inaccessible URL, changed clipboard and explicit recovery")
     }
 
     static func verifyCredentialFiltering(directory: URL, board: NSPasteboard) throws {

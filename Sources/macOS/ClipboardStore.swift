@@ -186,6 +186,7 @@ final class ClipboardStore: ObservableObject {
     private var canWrite = true
     private var started = false
     private var lastChangeCount: Int?
+    private var liveWeChatImage: (id: UUID, revision: Int)?
     private var pollingTask: Task<Void, Never>?
 
     init(
@@ -265,7 +266,53 @@ final class ClipboardStore: ObservableObject {
             return
         }
         entry.sourceBundleID = source?.bundleIdentifier
-        register(entry)
+        guard register(entry), let saved = entries.first else { return }
+        if (saved.kind == .image || saved.kind == .file), weChatImage(fileURLs(items)) != nil {
+            liveWeChatImage = (saved.id, changeCount)
+        }
+    }
+
+    // A re-created file URL loses the original pasteboard's temporary read grant.
+    // Keep the revision we verified, so a concurrent copy cancels the pending paste.
+    func preparePaste(_ entry: ClipboardEntry) -> Int? {
+        let revision = pasteboard.changeCount
+        if let live = liveWeChatImage, live.id == entry.id, live.revision == revision {
+            return revision
+        }
+        // A restart loses the in-memory revision but can leave the same export on the board.
+        if let file = weChatImage(entry.fileURLs), let items = pasteboard.pasteboardItems,
+           items.count == 1, !items.contains(where: hasIgnoredType),
+           weChatImage(fileURLs(items)) == file, pasteboard.changeCount == revision {
+            return revision
+        }
+        return restore(entry) ? lastChangeCount : nil
+    }
+
+    func weChatExport(for id: UUID) -> URL? {
+        guard let entry = entries.first(where: { $0.id == id }), entry.kind == .file else { return nil }
+        return weChatImage(entry.fileURLs)
+    }
+
+    // Only the original file, explicitly picked by the user, may repair this history row.
+    func copyAuthorizedImage(_ file: URL, for id: UUID) -> Bool {
+        guard let index = archive.entries.firstIndex(where: { $0.id == id }),
+              file.standardizedFileURL == weChatExport(for: id) else { return false }
+        let scoped = file.startAccessingSecurityScopedResource()
+        defer { if scoped { file.stopAccessingSecurityScopedResource() } }
+        let old = archive.entries[index]
+        guard let image = readExport(file),
+              let value = imageEntry(image.data, type: image.type, sourceName: old.sourceName) else { return false }
+        var saved = ClipboardEntry(id: id, kind: .image, text: nil, imageData: image.data, fileURLs: [],
+            createdAt: old.createdAt, sourceName: old.sourceName, collectionIDs: old.collectionIDs,
+            inboxCaptureID: old.inboxCaptureID, savedToInbox: old.savedToInbox,
+            imageInfo: value.imageInfo, sourceBundleID: old.sourceBundleID)
+        if isRecording && canWrite {
+            do { try storeImage(for: &saved) } catch { return false }
+            var next = archive
+            next.entries[index] = saved
+            guard commit(next) else { removeImage(for: saved); return false }
+        }
+        return restore(saved)
     }
 
     @discardableResult
@@ -648,17 +695,28 @@ final class ClipboardStore: ObservableObject {
         return item
     }
 
-    private func readEntry(_ items: [NSPasteboardItem], sourceName: String?) -> ClipboardEntry? {
-        let files = items.compactMap { item in
+    private func fileURLs(_ items: [NSPasteboardItem]) -> [URL] {
+        items.compactMap { item in
             item.string(forType: .fileURL).flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
         }
+    }
+
+    private func readEntry(_ items: [NSPasteboardItem], sourceName: String?) -> ClipboardEntry? {
+        let files = fileURLs(items)
         if let file = weChatImage(files) {
             // Prefer lossless inline data, then the actual export. Snapshot now:
             // WeChat can unlink RWTemp before the user picks this history entry.
             if let data = items.first(where: { $0.types.contains(.png) })?.data(forType: .png),
                let entry = imageEntry(data, type: .png, sourceName: sourceName) { return entry }
-            if let image = readExport(file),
-               let entry = imageEntry(image.data, type: image.type, sourceName: sourceName) { return entry }
+            // Ask AppKit for the original NSURL with its system-granted access.
+            // A URL built from the file string alone does not carry that access.
+            if let urls = pasteboard.readObjects(forClasses: [NSURL.self], options: [.urlReadingFileURLsOnly: true]) as? [URL],
+               weChatImage(urls) == file, let original = urls.first {
+                let scoped = original.startAccessingSecurityScopedResource()
+                defer { if scoped { original.stopAccessingSecurityScopedResource() } }
+                if let image = readExport(original),
+                   let entry = imageEntry(image.data, type: image.type, sourceName: sourceName) { return entry }
+            }
             for item in items {
                 for type in Self.imageTypes where type != .png && item.types.contains(type) {
                     if let data = item.data(forType: type),

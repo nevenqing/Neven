@@ -87,6 +87,7 @@ struct ClipboardShelfView: View {
     let onAddToInbox: (UUID, CaptureCategory?) async -> Bool
     let onRevealInInbox: (UUID) -> Void
     let onRequestPasteAccess: () -> Void
+    let onChooseOriginal: (UUID) -> Void
     let onPreview: (UUID, String) -> Void
     var pasteFailure: ClipboardShelfController.PasteFailure?
     var notice: String? = nil
@@ -627,7 +628,11 @@ struct ClipboardShelfView: View {
             if let failure {
                 Group {
                     Button("重试粘贴") { onUse(failure.entryID) }
-                    Button("只复制") { onCopy(failure.entryID) }
+                    if failure.needsImage {
+                        Button("选择原图并复制") { onChooseOriginal(failure.entryID) }
+                    } else {
+                        Button("只复制") { onCopy(failure.entryID) }
+                    }
                     if failure.needsPermission { Button("申请权限", action: onRequestPasteAccess) }
                 }
                 .foregroundStyle(ShelfColor.action)

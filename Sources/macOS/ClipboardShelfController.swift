@@ -12,6 +12,7 @@ final class ClipboardShelfController: ObservableObject {
         let entryID: UUID
         let reason: String
         var needsPermission = false
+        var needsImage = false
     }
     @Published private(set) var pasteFailure: PasteFailure?
     private var resumeAfterPermission = false
@@ -185,11 +186,11 @@ final class ClipboardShelfController: ObservableObject {
             return
         }
         store.checkForChanges()
-        guard let entry = entry(for: entryID), store.restore(entry) else {
-            failPaste(entryID, store.errorMessage ?? notice ?? "无法将这条记录写入剪贴板。")
+        guard let entry = entry(for: entryID), let count = store.preparePaste(entry) else {
+            failPaste(entryID, store.errorMessage ?? notice ?? "无法将这条记录写入剪贴板。", needsImage: store.weChatExport(for: entryID) != nil)
             return
         }
-        let count = store.currentChangeCount
+        let preferKey = store.weChatExport(for: entryID) != nil || (entry.kind == .image && entry.sourceBundleID?.lowercased() == "com.tencent.xinwechat")
         hidePanel()
         switch destination {
         case let .ownResponder(window, responder):
@@ -201,7 +202,7 @@ final class ClipboardShelfController: ObservableObject {
             }
         case let .external(app, menu):
             restoreTask = Task { [weak self] in
-                await self?.pasteAfterFocusRestores(entryID, to: app, menu: menu, clipboardCount: count)
+                await self?.pasteAfterFocusRestores(entryID, to: app, menu: preferKey && CGPreflightPostEventAccess() ? nil : menu, clipboardCount: count)
             }
         }
     }
@@ -210,11 +211,33 @@ final class ClipboardShelfController: ObservableObject {
         pasteFailure = nil
         store.clearError()
         store.checkForChanges()
-        guard let entry = entry(for: entryID), store.restore(entry) else {
-            failPaste(entryID, store.errorMessage ?? notice ?? "无法将这条记录写入剪贴板。")
+        guard let entry = entry(for: entryID), store.preparePaste(entry) != nil else {
+            failPaste(entryID, store.errorMessage ?? notice ?? "无法将这条记录写入剪贴板。", needsImage: store.weChatExport(for: entryID) != nil)
             return
         }
         close()
+    }
+
+    func chooseOriginal(_ id: UUID) {
+        guard let file = store.weChatExport(for: id) else { return }
+        let picker = NSOpenPanel()
+        picker.message = "选中这张微信原图后，回到输入框按 ⌘V 粘贴。"
+        picker.prompt = "复制原图"
+        picker.allowedContentTypes = [.png, .jpeg]
+        picker.directoryURL = file.deletingLastPathComponent()
+        picker.nameFieldStringValue = file.lastPathComponent
+        let revision = store.currentChangeCount
+        close()
+        Task {
+            guard await picker.begin() == .OK, let selected = picker.url else { return }
+            guard revision == store.currentChangeCount else {
+                failPaste(id, "剪贴板已变化，已保留新内容。")
+                return
+            }
+            if !store.copyAuthorizedImage(selected, for: id) {
+                failPaste(id, "未能读取对应原图，请在微信里重新复制。", needsImage: true)
+            }
+        }
     }
 
     func preview(_ entryID: UUID, match: String = "") {
@@ -313,8 +336,8 @@ final class ClipboardShelfController: ObservableObject {
         return true
     }
 
-    private func failPaste(_ entryID: UUID, _ reason: String, needsPermission: Bool = false) {
-        pasteFailure = PasteFailure(entryID: entryID, reason: reason, needsPermission: needsPermission)
+    private func failPaste(_ entryID: UUID, _ reason: String, needsPermission: Bool = false, needsImage: Bool = false) {
+        pasteFailure = PasteFailure(entryID: entryID, reason: reason, needsPermission: needsPermission, needsImage: needsImage)
         guard let panel, !panel.isVisible else { return }
         // Reopen the same view and keep its source application and first responder for retry.
         isShowingPanel = true
@@ -663,6 +686,7 @@ private struct ClipboardShelfContent: View {
             onAddToInbox: coordinator.addToInbox,
             onRevealInInbox: coordinator.revealInInbox,
             onRequestPasteAccess: coordinator.requestPasteAccess,
+            onChooseOriginal: coordinator.chooseOriginal,
             onPreview: coordinator.preview,
             pasteFailure: coordinator.pasteFailure,
             notice: coordinator.notice,
