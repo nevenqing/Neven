@@ -99,7 +99,79 @@ final class MarkdownEditorTest: NSObject, WKScriptMessageHandler {
         view = try await openEditor()
         _ = try await evaluate(Self.tableActions)
         _ = try await evaluate(Self.formats)
+        for memo in [false, true] {
+            for format in ["checklist", "bullets", "ordered"] {
+                view = try await openEditor()
+                window.makeFirstResponder(view)
+                _ = try await evaluate("""
+                    setMarkdown('', memo, 0); restoreCursor({}); applyMemoFormat(format);
+                    check(note.querySelector("li") && currentMarkdown(), "list not inserted");
+                    """, ["memo": memo, "format": format])
+                let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                    characters: "\u{7f}", charactersIgnoringModifiers: "\u{7f}", isARepeat: false, keyCode: 51)!
+                view.keyDown(with: event)
+                try await Task.sleep(for: .milliseconds(120))
+                _ = try await evaluate("""
+                    check(!note.querySelector('li,input') && !currentMarkdown(), 'first Backspace: ' + note.innerHTML);
+                    check(currentNoteSelection()?.isCollapsed, 'lost caret');
+                    """)
+                guard lastSource == "" else { Self.fail("Empty list deletion was not published") }
+                _ = try await evaluate("""
+                    document.execCommand('insertText', false, '继续输入');
+                    check(currentMarkdown() === '继续输入', 'list marker returned');
+                    """)
+            }
+        }
+        view = try await openEditor()
+        _ = try await evaluate(Self.checklistDeletion)
+        print("PASS single native Backspace, checklist boundaries, soft deletion, undo and redo")
     }
+
+    private static let checklistDeletion = #"""
+    const selection = getSelection();
+    function place(source, index = 0) {
+        setMarkdown(source, false, 0);
+        note.focus();
+        const box = note.querySelectorAll("input")[index];
+        selection.collapse(box.nextSibling, 1);
+        return box;
+    }
+    function erase() {
+        const event = new InputEvent("beforeinput", {inputType:"deleteContentBackward",cancelable:true,bubbles:true});
+        note.dispatchEvent(event);
+        return event.defaultPrevented;
+    }
+    for (const [source, index, expected] of [
+        ["- [x]", 0, ""],
+        ["- [x] 甲\n- [ ]\n- 乙", 1, "- [x] 甲\n- 乙"],
+        ["- [x] 甲\n\n- [ ]", 1, "- [x] 甲"],
+        ["- 父\n  - [ ]\n- 乙", 0, "- 父\n- 乙"],
+        ["1. [ ]\n2. 乙", 0, "1. 乙"],
+        ["---\n\n- [ ]", 0, "---"],
+        ["前言\n\n- [ ]\n\n后文", 0, "前言\n\n后文"],
+        ["- [ ] **文字**", 0, "- **文字**"],
+        ["- [ ] ![图](https://example.org/a.png)", 0, "- ![图](https://example.org/a.png)"]
+    ]) {
+        place(source, index);
+        check(erase() && currentMarkdown() === expected, source + " -> " + currentMarkdown());
+        check(document.execCommand("undo") && currentMarkdown() === source, "undo: " + currentMarkdown());
+        check(document.execCommand("redo") && currentMarkdown() === expected, "redo: " + currentMarkdown());
+    }
+    const box = place("- [ ] 文字");
+    const text = box.parentElement.lastChild;
+    selection.collapse(text, 1);
+    check(!erase(), "intercepted ordinary character deletion");
+    selection.setBaseAndExtent(text, 0, text, text.length);
+    check(!erase(), "intercepted text selection");
+    selection.collapse(box.nextSibling, 1);
+    note.dispatchEvent(new Event("compositionstart"));
+    check(!erase() && currentMarkdown() === "- [ ] 文字", "intercepted IME deletion");
+    note.dispatchEvent(new Event("compositionend"));
+    const empty = place("- [ ]");
+    selection.selectAllChildren(empty.parentElement);
+    check(erase() && !currentMarkdown(), "selected empty checklist not removed");
+    """#
 
     private static let fixture = #"""
     ### Apple Watch

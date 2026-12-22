@@ -187,6 +187,66 @@ enum MarkdownEditorPage {
       return (node.nodeType === Node.ELEMENT_NODE ? node : node.parentElement)?.closest("li");
     }
 
+    // WebKit treats the checkbox and its separator as two separate stops.
+    // Use native edits so the whole operation participates in undo/redo.
+    let deletingCheck = false;
+    function eraseChecklistMarker() {
+      const selection = currentNoteSelection();
+      if (!selection || deletingCheck || !rawInput.hidden) return false;
+      const range = selection.getRangeAt(0);
+      const row = closestListItem(range.startContainer);
+      if (!row || !row.contains(range.endContainer) || !listTag(row.parentElement)) return false;
+      const box = row.firstChild;
+      if (!box?.matches?.("input[type=checkbox]")) return false;
+      const blank = /^[ \u00a0]?$/.test(row.textContent) &&
+        !row.querySelector("ul,ol,pre,table,img,.md-image,a,hr,br[data-hard],input:not(:first-child)");
+      const marker = document.createRange();
+      marker.selectNodeContents(row);
+      if (!blank) {
+        const next = box.nextSibling;
+        const hasSpace = next?.nodeType === Node.TEXT_NODE && /^[ \u00a0]/.test(next.data);
+        if (hasSpace) marker.setEnd(next, 1);
+        else marker.setEndAfter(box);
+        // Never swallow a letter, a text selection or a second paragraph.
+        if (range.collapsed) {
+          if (range.startContainer === row && range.startOffset === 0) return false;
+          // Parsed Markdown may keep the separator in its own text node.
+          const body = hasSpace && next.length === 1 ? next.nextSibling : next;
+          const atBodyStart = (!hasSpace || next.length === 1) &&
+            range.startContainer === body && range.startOffset === 0;
+          if (!atBodyStart && !marker.isPointInRange(range.startContainer, range.startOffset)) return false;
+        } else if (!range.intersectsNode(box) || !marker.isPointInRange(range.endContainer, range.endOffset)) {
+          return false;
+        }
+      }
+      deletingCheck = true;
+      try {
+        box.defaultChecked = box.checked;
+        box.removeAttribute("contenteditable");
+        selection.removeAllRanges();
+        selection.addRange(marker);
+        // Replacing an entire empty item with a caret stop avoids WebKit
+        // expanding a deletion into the preceding block (notably an HR).
+        if (blank) document.execCommand("insertHTML", false, "<br>");
+        else document.execCommand("delete");
+        if (blank && !box.isConnected && row.isConnected && selection.isCollapsed &&
+            row.contains(selection.anchorNode) && !row.textContent && !row.querySelector("input")) {
+          const list = row.parentElement;
+          if (!row.previousElementSibling && !listTag(list.parentElement)) {
+            document.execCommand(list.tagName === "OL" ? "insertOrderedList" : "insertUnorderedList");
+          } else {
+            document.execCommand("delete");
+          }
+        }
+      } finally {
+        deletingCheck = false;
+        listLevels(noteInput);
+      }
+      publishMarkdown();
+      rememberCursor();
+      return true;
+    }
+
     function noteTextOffset(node, offset) {
       const range = document.createRange();
       range.selectNodeContents(noteInput);
@@ -471,8 +531,9 @@ enum MarkdownEditorPage {
       requestTableMenu(cell);
     });
     noteInput.addEventListener("beforeinput", event => {
-      if (event.inputType === "deleteContentBackward" && event.cancelable &&
-          !event.isComposing && !composing.active && eraseBlankTable()) event.preventDefault();
+      if (event.inputType === "deleteContentBackward" && event.cancelable && !event.defaultPrevented &&
+          !event.isComposing && !composing.active && !deletingCheck &&
+          (eraseBlankTable() || eraseChecklistMarker())) event.preventDefault();
     });
     window.addEventListener("scroll", () => {
       if (!rawInput.hidden || window.phoneMarkdown) return;
@@ -486,7 +547,7 @@ enum MarkdownEditorPage {
     document.execCommand("defaultParagraphSeparator", false, "p");
     document.execCommand("styleWithCSS", false, false);
     noteInput.addEventListener("input", event => {
-      if (event.isComposing) return;
+      if (event.isComposing || deletingCheck) return;
       if (event.inputType === "insertText") applyNoteShortcut();
       if (["insertParagraph", "historyUndo", "historyRedo"].includes(event.inputType)) listLevels(noteInput);
       publishMarkdown();
@@ -512,7 +573,8 @@ enum MarkdownEditorPage {
       }
       if (!rawInput.hidden) return;
       if (key === "backspace" && !event.metaKey && !event.altKey && !event.ctrlKey &&
-          !event.shiftKey && !composing.active && eraseBlankTable()) {
+          !event.shiftKey && !composing.active && !event.defaultPrevented &&
+          (eraseBlankTable() || eraseChecklistMarker())) {
         event.preventDefault();
         return;
       }

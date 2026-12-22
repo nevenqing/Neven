@@ -38,9 +38,10 @@ function listLevels(root) {
     const outer = list.parentElement?.closest("ul,ol");
     list.dataset.level = outer ? (Number(outer.dataset.level) + 1) % 3 : 0;
   }
-  for (const checkbox of root.querySelectorAll("li > input[type='checkbox']")) {
-    checkbox.parentElement.classList.add("markdown-check");
-    checkbox.setAttribute("contenteditable", "false");
+  for (const row of root.querySelectorAll("li.markdown-check,li:has(> input[type='checkbox'])")) {
+    const checkbox = row.querySelector(":scope > input[type='checkbox']");
+    row.classList.toggle("markdown-check", !!checkbox);
+    checkbox?.setAttribute("contenteditable", "false");
   }
 }
 
@@ -148,6 +149,9 @@ function renderMarkdown(text, firstLineIsTitle = false, remember = false) {
       if (parent.matches("td, th, li") && !parent.hasChildNodes()) parent.append(document.createElement("br"));
       // WebKit's indent/outdent commands expect sublists as siblings of the parent item.
       if (parent.matches("li")) {
+        // In loose lists the marker was moved out of the first paragraph.
+        // An empty wrapper would leave an invisible second line on deletion.
+        if (parent.classList.contains("markdown-check")) parent.querySelector(":scope > p:empty")?.remove();
         while (listTag(parent.lastChild)) parent.after(parent.lastChild);
       }
       parent = parent.parentNode;

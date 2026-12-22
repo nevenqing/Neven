@@ -246,6 +246,16 @@ private struct TestEditor: View {
                 check(!!closestListItem(getSelection().focusNode), "caret outside new list");
                 setMarkdown("", false, -1);
                 focusPhone(true);
+                applyMemoFormat("checklist");
+                check(!!note.querySelector("li input"), "missing new checklist");
+                const deletion = new InputEvent("beforeinput", {
+                    inputType:"deleteContentBackward", bubbles:true, cancelable:true
+                });
+                note.dispatchEvent(deletion);
+                check(deletion.defaultPrevented && !note.querySelector("li,input") && !currentMarkdown(),
+                      "soft backspace left a checklist marker");
+                check(document.activeElement === note && currentNoteSelection()?.isCollapsed,
+                      "soft backspace lost editing focus");
                 """#)
         }
         if autoFocus {
