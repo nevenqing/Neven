@@ -189,7 +189,6 @@ enum SnipDestination: String, CaseIterable {
 }
 
 struct SnipToolsBar: View {
-    @State private var choosingDestination = false
     @ObservedObject var session: SnipSession
     var body: some View {
         HStack(spacing: 0) {
@@ -205,7 +204,7 @@ struct SnipToolsBar: View {
         Group {
             switch session.mode {
             case .still:
-                HStack(spacing: 2) {
+                HStack(spacing: 0) {
                     ForEach(SnipTool.allCases, id: \.self) { item in
                         SnipButton(title: item.rawValue, icon: item.icon, active: session.tool == item) {
                             session.canvas?.commitText()
@@ -218,37 +217,23 @@ struct SnipToolsBar: View {
                     SnipButton(title: "贴到屏幕", icon: "pin", action: session.pin)
                     Divider().frame(height: 18)
                     SnipButton(title: "撤销 ⌘Z", icon: "arrow.uturn.backward") { session.canvas?.undo() }
-                    SnipButton(title: "存入任务、收藏或笔记", icon: "tray.and.arrow.down") {
-                        choosingDestination = true
+                    Divider().frame(height: 18)
+                    ForEach(SnipDestination.allCases, id: \.self) { destination in
+                        SnipButton(title: "存入" + destination.rawValue, icon: destination.symbol) {
+                            session.fileScreenshot(destination)
+                        }
                     }
+                    Divider().frame(height: 18)
                     SnipButton(title: "保存 ⌘S", icon: "arrow.down.to.line", action: session.save)
                     SnipButton(title: "取消 Esc", icon: "xmark", action: session.cancel)
                     SnipButton(title: "完成并复制 ↩", icon: "checkmark", tint: .blue, action: session.copy)
                 }
                 .padding(5)
-                .opacity(session.recognizing || choosingDestination ? 0 : 1)
-                .allowsHitTesting(!session.busy && !choosingDestination)
-                .accessibilityHidden(session.recognizing || choosingDestination)
+                .opacity(session.recognizing ? 0 : 1)
+                .allowsHitTesting(!session.busy)
+                .accessibilityHidden(session.recognizing)
                 .overlay {
-                    if choosingDestination && !session.recognizing {
-                        HStack(spacing: 16) {
-                            SnipButton(title: "返回截图工具", icon: "chevron.left") {
-                                choosingDestination = false
-                                session.refocus()
-                            }
-                            Text(session.busy ? "存入中…" : "存入").foregroundStyle(.secondary)
-                            ForEach(SnipDestination.allCases, id: \.self) { destination in
-                                Button {
-                                    session.fileScreenshot(destination)
-                                } label: {
-                                    Label(destination.rawValue, systemImage: destination.symbol)
-                                        .padding(6).contentShape(Rectangle())
-                                }
-                                .buttonStyle(.plain)
-                                .snipHint("将截图存入" + destination.rawValue)
-                            }
-                        }.disabled(session.busy)
-                    } else if session.recognizing {
+                    if session.recognizing {
                         HStack(spacing: 10) {
                             ProgressView().controlSize(.small)
                             Text("正在提取文字…").font(.system(size: 13))
