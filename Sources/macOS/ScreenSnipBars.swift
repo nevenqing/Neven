@@ -12,6 +12,14 @@ enum SnipMode: String, CaseIterable {
 }
 
 private struct SnipButton: View {
+    private var symbolSize: CGFloat {
+        switch icon {
+        case "rectangle", "oval", "checkerboard.rectangle": 16
+        case "bookmark", "pin", "pencil.tip", "checkmark": 18
+        default: 17
+        }
+    }
+
     let title: String
     let icon: String
     var active = false
@@ -23,15 +31,16 @@ private struct SnipButton: View {
         Button(action: action) {
             Group {
                 if icon == SnipTool.text.icon {
-                    Text(verbatim: "T").font(.system(size: 18, weight: .semibold, design: .serif))
+                    Text(verbatim: "T").font(.system(size: 20, weight: .medium))
                 } else {
-                    Image(systemName: icon).font(.system(size: 15, weight: .medium))
+                    Image(systemName: icon).font(.system(size: symbolSize, weight: .regular))
                 }
             }
                 .foregroundStyle(active ? Color.blue : tint)
-                .frame(width: 31, height: 31)
+                .frame(width: 32, height: 32)
                 .background(active ? Color.blue.opacity(0.15) : hover ? Color.primary.opacity(0.09) : .clear,
                             in: RoundedRectangle(cornerRadius: 7))
+                .padding(.horizontal, 2)
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
@@ -200,6 +209,10 @@ struct SnipToolsBar: View {
         .snipPlate()
     }
 
+    private var groupDivider: some View {
+        Divider().frame(height: 18).padding(.horizontal, 5)
+    }
+
     private var tools: some View {
         Group {
             switch session.mode {
@@ -212,18 +225,17 @@ struct SnipToolsBar: View {
                             session.refocus()
                         }
                     }
-                    Divider().frame(height: 18)
+                    SnipButton(title: "撤销 ⌘Z", icon: "arrow.uturn.backward") { session.canvas?.undo() }
+                    groupDivider
                     SnipButton(title: "提取文字", icon: "text.viewfinder", action: session.ocr)
                     SnipButton(title: "贴到屏幕", icon: "pin", action: session.pin)
-                    Divider().frame(height: 18)
-                    SnipButton(title: "撤销 ⌘Z", icon: "arrow.uturn.backward") { session.canvas?.undo() }
-                    Divider().frame(height: 18)
+                    groupDivider
                     ForEach(SnipDestination.allCases, id: \.self) { destination in
                         SnipButton(title: "存入" + destination.rawValue, icon: destination.symbol) {
                             session.fileScreenshot(destination)
                         }
                     }
-                    Divider().frame(height: 18)
+                    groupDivider
                     SnipButton(title: "保存 ⌘S", icon: "arrow.down.to.line", action: session.save)
                     SnipButton(title: "取消 Esc", icon: "xmark", action: session.cancel)
                     SnipButton(title: "完成并复制 ↩", icon: "checkmark", tint: .blue, action: session.copy)

@@ -146,7 +146,7 @@ struct ScreenSnipFlow {
             try expect(canvas.selection?.minX == 20, "切换丢失选区")
             let view = NSHostingView(rootView: SnipToolsBar(session: session))
             let size = view.fittingSize
-            try expect(size.width > 100 && size.width < 600 && size.height > 30, "工具栏布局错误 \(size)")
+            try expect(size.width > 100 && size.width < (mode == .still ? 710 : 600) && size.height > 30, "工具栏布局错误 \(size)")
             print(mode.rawValue, size)
         }
         session.change(.still)
@@ -348,6 +348,11 @@ struct ScreenSnipFlow {
         let hints = all.compactMap { $0 as? SnipHint.Anchor }
         let labels = Set(hints.map(\.text))
         try expect(labels.count == SnipTool.allCases.count + 10 && labels.isSuperset(of: ["提取文字", "存入任务", "存入收藏", "存入笔记", "完成并复制 ↩"]), "图标提示不全")
+        let buttons = hints.filter { $0.text != "拖动工具栏" }
+        let frames = buttons.map { $0.convert($0.bounds, to: canvas) }.sorted { $0.midX < $1.midX }
+        try expect(frames.allSatisfy { $0.width >= 36 && $0.height >= 32 }, "截图按钮点击区过小")
+        let gaps = zip(frames, frames.dropFirst()).map { $1.midX - $0.midX }
+        try expect(gaps.allSatisfy { $0 >= 36 } && gaps.filter { $0 >= 46 }.count == 3, "工具栏分组间距错误")
         for hint in hints {
             try expect(hint.bounds.width >= 16 && hint.bounds.height >= 20, "提示区域过小")
             panel.showHint(from: hint)
