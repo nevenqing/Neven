@@ -58,6 +58,9 @@ struct ClipboardHistorySettings: View {
     var body: some View {
         Section {
             Toggle("记录剪贴板历史", isOn: Binding(get: { store.isRecording }, set: { store.setRecording($0) }))
+            if store.hasWeChatFolder {
+                Button("忘记微信临时图片文件夹授权") { store.forgetWeChatFolder() }
+            }
             if store.hasUngroupedHistory {
                 Button("清空未分组历史…", role: .destructive) { confirmErase = true }
                     .confirmationDialog("永久清空未分组的剪贴板历史？", isPresented: $confirmErase, titleVisibility: .visible) {
@@ -87,7 +90,7 @@ struct ClipboardShelfView: View {
     let onAddToInbox: (UUID, CaptureCategory?) async -> Bool
     let onRevealInInbox: (UUID) -> Void
     let onRequestPasteAccess: () -> Void
-    let onChooseOriginal: (UUID) -> Void
+    let onChooseOriginal: (UUID, Bool) -> Void
     let onPreview: (UUID, String) -> Void
     var pasteFailure: ClipboardShelfController.PasteFailure?
     var notice: String? = nil
@@ -629,7 +632,10 @@ struct ClipboardShelfView: View {
                 Group {
                     Button("重试粘贴") { onUse(failure.entryID) }
                     if failure.needsImage {
-                        Button("选择原图并复制") { onChooseOriginal(failure.entryID) }
+                        if store.isRecording {
+                            Button("授权微信图片文件夹…") { onChooseOriginal(failure.entryID, true) }
+                        }
+                        Button("仅选原图…") { onChooseOriginal(failure.entryID, false) }
                     } else {
                         Button("只复制") { onCopy(failure.entryID) }
                     }

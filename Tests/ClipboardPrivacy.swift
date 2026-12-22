@@ -153,17 +153,16 @@ enum ClipboardPrivacy {
         store.checkForChanges()
         precondition(store.entries.first?.kind == .image && store.entries.count == 3)
         let live = store.entries[0]
-        let originalCount = board.changeCount
-        precondition(store.preparePaste(live) == originalCount && board.changeCount == originalCount)
-        precondition(board.string(forType: .fileURL) != nil && board.data(forType: .png) == png)
+        precondition(store.preparePaste(live) != nil)
+        precondition(board.string(forType: .fileURL) == nil && board.data(forType: .png) == png)
         // Simulate a URL whose contents the reader cannot access.
         try fm.removeItem(at: file)
         copyFiles([file])
         let denied = store.entries[0]
         precondition(denied.kind == .file)
         let exportRevision = board.changeCount
-        precondition(store.preparePaste(denied) == exportRevision && board.changeCount == exportRevision)
-        precondition(make().preparePaste(denied) == exportRevision)
+        precondition(store.preparePaste(denied) == nil && board.changeCount == exportRevision)
+        precondition(make().preparePaste(denied) == nil)
         board.clearContents()
         board.setString("Keep me", forType: .string)
         precondition(store.preparePaste(denied) == nil && board.string(forType: .string) == "Keep me")
@@ -173,7 +172,36 @@ enum ClipboardPrivacy {
         try fm.removeItem(at: file)
         let repaired = make()
         precondition(repaired.entries[0].id == denied.id && repaired.imageData(for: repaired.entries[0]) == png)
-        print("PASS WeChat paste with intact grant, inaccessible URL, changed clipboard and explicit recovery")
+        // WeChat also exports file://localhost/.../RWTemp/yyyy-MM/<id>/<id>.jpg.
+        let nested = folder.appendingPathComponent(String(repeating: "a", count: 32))
+        try fm.createDirectory(at: nested, withIntermediateDirectories: true)
+        let jpegFile = nested.appendingPathComponent("photo.jpg")
+        let link = NSPasteboardItem()
+        link.setString("file://localhost" + jpegFile.path, forType: .fileURL)
+        board.clearContents()
+        precondition(board.writeObjects([link]))
+        store.checkForChanges()
+        let nestedRow = store.entries[0]
+        let temp = folder.deletingLastPathComponent()
+        precondition(nestedRow.kind == .file && store.weChatFolder(for: nestedRow.id)?.path == temp.path)
+        let count = board.changeCount
+        precondition(store.preparePaste(nestedRow) == nil && board.changeCount == count)
+        precondition(!store.authorizeWeChatFolder(root, for: nestedRow.id))
+        precondition(!store.authorizeWeChatFolder(nested, for: nestedRow.id))
+        precondition(store.authorizeWeChatFolder(temp, for: nestedRow.id))
+        let reopened = make()
+        precondition(reopened.hasWeChatFolder)
+        let jpeg = bitmap.representation(using: .jpeg, properties: [:])!
+        try jpeg.write(to: jpegFile)
+        precondition(reopened.preparePaste(nestedRow) != nil)
+        precondition(board.data(forType: .init("public.jpeg")) == jpeg)
+        precondition(board.data(forType: .png) != nil && board.string(forType: .fileURL) == nil)
+        try fm.removeItem(at: jpegFile)
+        let cached = make()
+        precondition(cached.entries.first?.id == nestedRow.id && cached.imageData(for: cached.entries[0]) == jpeg)
+        cached.forgetWeChatFolder()
+        precondition(!make().hasWeChatFolder)
+        print("PASS WeChat flat/nested exports, blocked access, folder selection, restart, cached paste and revocation")
     }
 
     static func verifyCredentialFiltering(directory: URL, board: NSPasteboard) throws {

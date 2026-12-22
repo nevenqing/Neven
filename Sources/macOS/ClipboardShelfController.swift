@@ -218,23 +218,37 @@ final class ClipboardShelfController: ObservableObject {
         close()
     }
 
-    func chooseOriginal(_ id: UUID) {
+    func chooseOriginal(_ id: UUID, folder: Bool) {
         guard let file = store.weChatExport(for: id) else { return }
         let picker = NSOpenPanel()
-        picker.message = "选中这张微信原图后，回到输入框按 ⌘V 粘贴。"
-        picker.prompt = "复制原图"
-        picker.allowedContentTypes = [.png, .jpeg]
-        picker.directoryURL = file.deletingLastPathComponent()
-        picker.nameFieldStringValue = file.lastPathComponent
+        picker.canChooseDirectories = folder
+        picker.canChooseFiles = !folder
+        picker.canCreateDirectories = false
+        if folder {
+            picker.message = "请选择微信临时图片文件夹 RWTemp。仅保存你复制的图片，不扫描其他文件。授权后回到输入框按 ⌘V。"
+            picker.prompt = "允许读取"
+            picker.directoryURL = store.weChatFolder(for: id)
+        } else {
+            picker.message = "选中这张微信原图后，回到输入框按 ⌘V 粘贴。"
+            picker.prompt = "复制原图"
+            picker.allowedContentTypes = [.png, .jpeg]
+            picker.directoryURL = file.deletingLastPathComponent()
+            picker.nameFieldStringValue = file.lastPathComponent
+        }
         let revision = store.currentChangeCount
         close()
         Task {
+            NSApp.activate()
             guard await picker.begin() == .OK, let selected = picker.url else { return }
+            if folder && !store.authorizeWeChatFolder(selected, for: id) {
+                failPaste(id, "未获得授权，请选中这张图片所在的 RWTemp 文件夹。", needsImage: true)
+                return
+            }
             guard revision == store.currentChangeCount else {
                 failPaste(id, "剪贴板已变化，已保留新内容。")
                 return
             }
-            if !store.copyAuthorizedImage(selected, for: id) {
+            if !store.copyAuthorizedImage(folder ? file : selected, for: id) {
                 failPaste(id, "未能读取对应原图，请在微信里重新复制。", needsImage: true)
             }
         }
