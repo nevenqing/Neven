@@ -178,6 +178,7 @@ final class ClipboardStore: ObservableObject {
     ]
 
     private let storageURL: URL
+    private let weChatFiles: URL
     private var imagesDirectory: URL { storageURL.appendingPathExtension("images") }
     private lazy var pasteboard = NSPasteboard.general
     private let sourceApplication: () -> NSRunningApplication?
@@ -190,10 +191,13 @@ final class ClipboardStore: ObservableObject {
     init(
         storageURL: URL,
         pasteboard: NSPasteboard? = nil,
+        weChatFiles: URL = FileManager.default.homeDirectoryForCurrentUser
+            .appendingPathComponent("Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files"),
         recordByDefault: Bool = WorkspaceConfiguration.current.clipboardCaptureByDefault,
         sourceApplication: @escaping () -> NSRunningApplication? = { NSWorkspace.shared.frontmostApplication }
     ) {
         self.storageURL = storageURL
+        self.weChatFiles = weChatFiles
         self.sourceApplication = sourceApplication
         // The installation default applies only if no saved preference exists.
         self.archive = Archive(isRecording: recordByDefault)
@@ -269,18 +273,27 @@ final class ClipboardStore: ObservableObject {
         let objects: [any NSPasteboardWriting]
         switch entry.kind {
         case .file:
-            objects = entry.fileURLs.filter(\.isFileURL).map { $0 as NSURL }
+            if let file = weChatImage(entry.fileURLs) {
+                // Older history rows only contain the export URL. A file promise or URL
+                // alone doesn't give a chat editor a clipboard image.
+                guard let image = readExport(file), let item = imageItem(image.data, type: image.type) else {
+                    errorMessage = "微信临时图片已失效或无法读取，请在微信中重新复制原图。"
+                    return false
+                }
+                objects = [item]
+            } else {
+                objects = entry.fileURLs.filter(\.isFileURL).map { $0 as NSURL }
+            }
         case .text, .link, .image:
-            let item = NSPasteboardItem()
+            let item: NSPasteboardItem
             if entry.kind == .image {
-                guard let data = imageData(for: entry), let info = entry.imageInfo else {
+                guard let data = imageData(for: entry), let info = entry.imageInfo,
+                      let image = imageItem(data, type: .init(info.pasteboardType)) else {
                     errorMessage = "无法读取这条剪贴板图片。"
                     return false
                 }
-                let type = NSPasteboard.PasteboardType(info.pasteboardType)
-                guard Self.imageTypes.contains(type) else { return false }
-                item.setData(data, forType: type)
-            }
+                item = image
+            } else { item = NSPasteboardItem() }
             if let text = entry.text ?? entry.linkURL?.absoluteString { item.setString(text, forType: .string) }
             if let url = entry.linkURL { item.setString(url.absoluteString, forType: .URL) }
             if let rtf = entry.rtfData { item.setData(rtf, forType: .rtf) }
@@ -583,21 +596,75 @@ final class ClipboardStore: ObservableObject {
         return false
     }
 
+    // Do not turn arbitrary copied files, folders or multi-file selections into images.
+    private func weChatImage(_ files: [URL]) -> URL? {
+        guard files.count == 1, let file = files.first, file.isFileURL,
+              file.host.map({ $0.isEmpty || $0 == "localhost" }) ?? true,
+              ["png", "jpg", "jpeg"].contains(file.pathExtension.lowercased()) else { return nil }
+        let parts = file.standardizedFileURL.pathComponents
+        let root = weChatFiles.standardizedFileURL.pathComponents
+        guard parts.starts(with: root), parts.count == root.count + 5,
+              parts[root.count + 1] == "temp", parts[root.count + 2] == "RWTemp" else { return nil }
+        return file.standardizedFileURL
+    }
+
+    private func readExport(_ file: URL) -> (data: Data, type: NSPasteboard.PasteboardType)? {
+        guard file.resolvingSymlinksInPath().path == file.path,
+              let info = try? file.resourceValues(forKeys: [.isRegularFileKey, .fileSizeKey, .volumeIsLocalKey]),
+              info.isRegularFile == true, info.volumeIsLocal == true,
+              let size = info.fileSize, (1...Self.maximumImageBytes).contains(size),
+              let data = try? Data(contentsOf: file, options: .mappedIfSafe), data.count == size,
+              let source = CGImageSourceCreateWithData(data as CFData, nil),
+              CGImageSourceGetStatus(source) == .statusComplete,
+              let uti = CGImageSourceGetType(source) as String?,
+              uti == UTType.png.identifier || uti == UTType.jpeg.identifier else { return nil }
+        return (data, .init(uti))
+    }
+
+    private func imageEntry(_ data: Data, type: NSPasteboard.PasteboardType, sourceName: String?) -> ClipboardEntry? {
+        guard data.count <= Self.maximumImageBytes,
+              let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
+              CGImageSourceGetCount(source) > 0,
+              let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+              let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+              let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 else { return nil }
+        return ClipboardEntry(kind: .image, text: nil, imageData: data, fileURLs: [], createdAt: Date(),
+            sourceName: sourceName, imageInfo: .init(pasteboardType: type.rawValue, width: width, height: height))
+    }
+
+    private func imageItem(_ data: Data, type: NSPasteboard.PasteboardType) -> NSPasteboardItem? {
+        let item = NSPasteboardItem()
+        guard Self.imageTypes.contains(type), item.setData(data, forType: type) else { return nil }
+        // Expose PNG to web-based editors while retaining the original representation.
+        if type == .tiff || type.rawValue == UTType.jpeg.identifier || type.rawValue == UTType.heic.identifier,
+           let source = CGImageSourceCreateWithData(data as CFData, nil),
+           let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
+           let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
+           let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0, width <= 8_000_000 / height,
+           let bitmap = NSBitmapImageRep(data: data),
+           let png = bitmap.representation(using: .png, properties: [:]) {
+            item.setData(png, forType: .png)
+        }
+        return item
+    }
+
     private func readEntry(_ items: [NSPasteboardItem], sourceName: String?) -> ClipboardEntry? {
         let files = items.compactMap { item in
             item.string(forType: .fileURL).flatMap(URL.init(string:)).flatMap { $0.isFileURL ? $0 : nil }
         }
-        // A WeChat temporary URL may expire before the user files the clipboard entry.
-        if files.count == 1, items.count == 1, RecordAttachmentPicker.isTemporaryPNG(files[0]),
-           let item = items.first, item.types.contains(.png), let png = item.data(forType: .png),
-           png.count <= Self.maximumImageBytes, RecordAttachmentPicker.validPNG(png),
-           let source = CGImageSourceCreateWithData(png as CFData, nil),
-           let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any],
-           let width = info[kCGImagePropertyPixelWidth] as? Int, width > 0,
-           let height = info[kCGImagePropertyPixelHeight] as? Int, height > 0 {
-            return ClipboardEntry(kind: .image, text: nil, imageData: png, fileURLs: [], createdAt: Date(),
-                sourceName: sourceName, imageInfo: .init(pasteboardType: NSPasteboard.PasteboardType.png.rawValue,
-                                                        width: width, height: height))
+        if let file = weChatImage(files) {
+            // Prefer lossless inline data, then the actual export. Snapshot now:
+            // WeChat can unlink RWTemp before the user picks this history entry.
+            if let data = items.first(where: { $0.types.contains(.png) })?.data(forType: .png),
+               let entry = imageEntry(data, type: .png, sourceName: sourceName) { return entry }
+            if let image = readExport(file),
+               let entry = imageEntry(image.data, type: image.type, sourceName: sourceName) { return entry }
+            for item in items {
+                for type in Self.imageTypes where type != .png && item.types.contains(type) {
+                    if let data = item.data(forType: type),
+                       let entry = imageEntry(data, type: type, sourceName: sourceName) { return entry }
+                }
+            }
         }
         if !files.isEmpty {
             guard files.count <= Self.maximumFiles else {
@@ -613,16 +680,7 @@ final class ClipboardStore: ObservableObject {
             for type in Self.imageTypes where item.types.contains(type) {
                 guard let data = item.data(forType: type) else { continue }
                 guard data.count <= Self.maximumImageBytes else { exceedsLimit = true; continue }
-                guard let source = CGImageSourceCreateWithData(data as CFData, [kCGImageSourceShouldCache: false] as CFDictionary),
-                      CGImageSourceGetCount(source) > 0 else { continue }
-                let info = CGImageSourceCopyPropertiesAtIndex(source, 0, nil) as? [CFString: Any]
-                guard let width = info?[kCGImagePropertyPixelWidth] as? Int, width > 0,
-                      let height = info?[kCGImagePropertyPixelHeight] as? Int, height > 0 else { continue }
-                let dimensions = ClipboardEntry.ImageInfo(pasteboardType: type.rawValue, width: width, height: height)
-                return ClipboardEntry(
-                    kind: .image, text: nil, imageData: data, fileURLs: [], createdAt: Date(),
-                    sourceName: sourceName, imageInfo: dimensions
-                )
+                if let entry = imageEntry(data, type: type, sourceName: sourceName) { return entry }
             }
             errorMessage = exceedsLimit ? "剪贴板图片超过 256 MB，未收录。可通过「添加附件」保存原文件。"
                                         : "无法读取这张剪贴板图片，未收录。请重新复制原图。"

@@ -31,6 +31,7 @@ enum ClipboardPrivacy {
             precondition(board.setString(text, forType: .string))
         }
         try verifyCredentialFiltering(directory: directory, board: board)
+        try verifyWeChatImages(directory: directory.resolvingSymlinksInPath(), board: board)
 
         let installed = ClipboardStore(storageURL: url, pasteboard: board, sourceApplication: { nil })
         #if NEVEN_STANDALONE
@@ -100,6 +101,58 @@ enum ClipboardPrivacy {
         unwritable.checkForChanges()
         precondition(!unwritable.isRecording && unwritable.errorMessage != nil && reads == 2)
         print("PASS clipboard default \(installed.isRecording), opt-in, pause, resume, erase, corrupt archive and write failure")
+    }
+
+    static func verifyWeChatImages(directory: URL, board: NSPasteboard) throws {
+        let root = directory.appendingPathComponent("xwechat_files")
+        let folder = root.appendingPathComponent("test/temp/RWTemp/2026-12")
+        let history = directory.appendingPathComponent("wechat.json")
+        let file = folder.appendingPathComponent("export.png")
+        let ordinary = directory.appendingPathComponent("ordinary.png")
+        let fm = FileManager.default
+        try fm.createDirectory(at: folder, withIntermediateDirectories: true)
+        let bitmap = NSBitmapImageRep(bitmapDataPlanes: nil, pixelsWide: 4, pixelsHigh: 3, bitsPerSample: 8,
+            samplesPerPixel: 4, hasAlpha: true, isPlanar: false, colorSpaceName: .deviceRGB, bytesPerRow: 0, bitsPerPixel: 0)!
+        let png = bitmap.representation(using: .png, properties: [:])!
+        try png.write(to: file)
+        try png.write(to: ordinary)
+        func make() -> ClipboardStore {
+            ClipboardStore(storageURL: history, pasteboard: board, weChatFiles: root,
+                           recordByDefault: true, sourceApplication: { nil })
+        }
+        let store = make()
+        store.checkForChanges()
+        func copyFiles(_ files: [URL]) {
+            board.clearContents()
+            precondition(board.writeObjects(files.map { $0 as NSURL }))
+            store.checkForChanges()
+        }
+        copyFiles([ordinary])
+        precondition(store.entries.first?.kind == .file)
+        copyFiles([file, ordinary])
+        precondition(store.entries.first?.fileURLs == [file, ordinary])
+        let legacy = ClipboardEntry(kind: .file, text: nil, imageData: nil, fileURLs: [file],
+                                    createdAt: Date(), sourceName: "微信")
+        precondition(store.restore(legacy))
+        precondition(board.data(forType: .png) == png && board.string(forType: .fileURL) == nil)
+        copyFiles([file])
+        precondition(store.entries.first?.kind == .image)
+        try fm.removeItem(at: file)
+        let restored = make()
+        precondition(restored.restore(restored.entries[0]) && board.data(forType: .png) == png)
+        precondition(NSImage(pasteboard: board) != nil)
+        let revision = board.changeCount
+        precondition(!restored.restore(legacy) && board.changeCount == revision && restored.errorMessage != nil)
+        try fm.createSymbolicLink(at: file, withDestinationURL: ordinary)
+        precondition(!restored.restore(legacy) && board.changeCount == revision)
+        let item = NSPasteboardItem()
+        item.setString(file.absoluteString, forType: .fileURL)
+        item.setData(png, forType: .png)
+        board.clearContents()
+        precondition(board.writeObjects([item]))
+        store.checkForChanges()
+        precondition(store.entries.first?.kind == .image && store.entries.count == 3)
+        print("PASS WeChat image export, legacy paste, expiration, symlink, private cache and regular files")
     }
 
     static func verifyCredentialFiltering(directory: URL, board: NSPasteboard) throws {
