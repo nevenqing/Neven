@@ -168,10 +168,7 @@ final class ClipboardShelfController: ObservableObject {
             }
             destination = .ownResponder(window, responder)
         } else {
-            guard !IsSecureEventInputEnabled() else {
-                failPaste(entryID, "当前输入位置开启了安全输入，无法直接粘贴。")
-                return
-            }
+            // Secure Event Input is session-wide. Let the focused app decide whether it accepts Paste.
             let trusted = AXIsProcessTrusted()
             let menu = trusted ? ClipboardPasteMenu.item(in: target.processIdentifier) : nil
             guard menu != nil || CGPreflightPostEventAccess() else {
@@ -310,8 +307,7 @@ final class ClipboardShelfController: ObservableObject {
             if readyChecks >= 4 {
                 if let menu, AXIsProcessTrusted(), ClipboardPasteMenu.isEnabled(menu) {
                     guard store.currentChangeCount == clipboardCount, target.isActive,
-                          NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
-                          !IsSecureEventInputEnabled() else {
+                          NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier else {
                         failPaste(entryID, "目标输入位置或剪贴板已改变。")
                         return
                     }
@@ -338,7 +334,7 @@ final class ClipboardShelfController: ObservableObject {
     private func postPasteKeystroke(to target: NSRunningApplication, clipboardCount: Int) -> Bool {
         guard target.isActive, store.currentChangeCount == clipboardCount,
               NSWorkspace.shared.frontmostApplication?.processIdentifier == target.processIdentifier,
-              CGPreflightPostEventAccess(), !IsSecureEventInputEnabled(),
+              CGPreflightPostEventAccess(),
               let source = CGEventSource(stateID: .privateState),
               let down = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: true),
               let up = CGEvent(keyboardEventSource: source, virtualKey: CGKeyCode(kVK_ANSI_V), keyDown: false)
