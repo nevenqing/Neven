@@ -1,7 +1,7 @@
 #include "AppVersion.xcconfig"
 
 // Keep the existing executable, Swift intent module and Xcode output path.
-PRODUCT_NAME = Dot清单
+PRODUCT_NAME = 括号清单
 PRODUCT_MODULE_NAME = $(TARGET_NAME)
 EXECUTABLE_NAME = $(TARGET_NAME)
 WRAPPER_NAME = $(TARGET_NAME).app
@@ -16,7 +16,7 @@ TARGETED_DEVICE_FAMILY = 1
 
 GENERATE_INFOPLIST_FILE = YES
 INFOPLIST_FILE = Phone-Info.plist
-INFOPLIST_KEY_CFBundleDisplayName = Dot清单
+INFOPLIST_KEY_CFBundleDisplayName = 括号清单
 INFOPLIST_KEY_NSCameraUsageDescription = 在笔记、任务或收藏中拍照并添加为附件。
 INFOPLIST_KEY_NSPhotoLibraryUsageDescription = 在日记中按时间展示允许访问的照片，快速收集时识别最近的截图。日记照片仅在本机展示。
 INFOPLIST_KEY_UIApplicationSceneManifest_Generation = YES

@@ -11,7 +11,7 @@ struct SuishouWatchApp: App {
     init() {
         // Refresh static faces on upgrade so cached direct-record links are replaced.
         let key = "watch.modePicker.complicationDisplayName"
-        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "Dot清单"
+        let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "括号清单"
         if UserDefaults.standard.string(forKey: key) != name {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
             UserDefaults.standard.set(name, forKey: key)

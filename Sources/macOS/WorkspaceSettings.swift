@@ -56,7 +56,7 @@ struct WorkspaceSettings: View {
                     if !followsSystemAppearance { Text("使用浅色外观").foregroundStyle(.secondary) }
                 }
                 Section("关于") {
-                    LabeledContent("Dot清单", value: "Mac 版")
+                    LabeledContent("括号清单", value: "Mac 版")
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         LabeledContent("版本", value: version).textSelection(.enabled)
                     }

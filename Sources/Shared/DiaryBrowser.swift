@@ -33,7 +33,7 @@ enum DiaryBrowser {
     static let manual = "手动记录"
     // Journal source IDs are part of existing evidence hashes and sync snapshots.
     static func sourceLabel(_ id: String) -> String {
-        id == "随手记" ? "Dot清单" : id
+        id == "随手记" ? "括号清单" : id
     }
     static func key(_ date: Date) -> String {
         let c = calendar.dateComponents([.year, .month, .day], from: date)

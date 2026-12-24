@@ -32,7 +32,7 @@
     <key>NSLocationWhenInUseUsageDescription</key>
     <string>开启日记地点停留后，使用大致位置记录停留地点与时长，不记录连续路线。</string>
     <key>NSLocationAlwaysAndWhenInUseUsageDescription</key>
-    <string>即使未打开 Dot清单，也能在离开后记下停留时间和大致地名，并同步到 Mac 日记。</string>
+    <string>即使未打开 括号清单，也能在离开后记下停留时间和大致地名，并同步到 Mac 日记。</string>
     <key>NSSupportsLiveActivities</key>
     <true/>
     <key>CFBundleURLTypes</key>

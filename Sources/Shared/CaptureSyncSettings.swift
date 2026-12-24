@@ -12,7 +12,7 @@ struct CaptureSyncSettings: View {
     #if os(iOS)
     private let otherDevice = "在 Mac 点头像 → 连接与设置 → 同步与设备，选择同一个文件夹。"
     #else
-    private let otherDevice = "在 iPhone 打开 Dot清单，点侧栏头像 → 同步，选择同一个文件夹。"
+    private let otherDevice = "在 iPhone 打开 括号清单，点侧栏头像 → 同步，选择同一个文件夹。"
     #endif
 
     private var folderHint: String {
@@ -23,7 +23,7 @@ struct CaptureSyncSettings: View {
             return "可点「立即同步」重试。若需更换文件夹或重新授权，请先断开本机同步，再选择文件夹。"
         }
         if sync.hasPeerSnapshot == true {
-            return "打开 Dot清单 时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
+            return "打开 括号清单 时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
         }
         return otherDevice + "请勿选自动生成的「随手记同步数据」子文件夹。"
     }
@@ -36,7 +36,7 @@ struct CaptureSyncSettings: View {
                 } else {
                     NevenActionIcon.cloud.label("通过 iCloud 云盘同步")
                         .font(.headline)
-                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「Dot清单」。")
+                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「括号清单」。")
                     Text(otherDevice)
                         .foregroundStyle(.secondary)
                 }
@@ -75,8 +75,8 @@ struct CaptureSyncSettings: View {
             #if os(macOS)
             Section("Apple Watch") {
                 DisclosureGroup("手表录音如何同步？") {
-                    Text("在配对的手表上打开 Dot清单 并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
-                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许 Dot清单 在后台刷新。")
+                    Text("在配对的手表上打开 括号清单 并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
+                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许 括号清单 在后台刷新。")
                     Text("在 iPhone 点侧栏头像 → 手表录音，查看转写进度。转写结果会作为笔记或任务同步到 Mac。")
                 }
             }
@@ -97,7 +97,7 @@ struct CaptureSyncSettings: View {
             Button("连接并合并") { sync.connect(to: folder) }
             Button("取消", role: .cancel) {}
         } message: { folder in
-            Text("Dot清单 会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
+            Text("括号清单 会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
         }
         .confirmationDialog("断开本机同步？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("断开同步", role: .destructive, action: sync.disconnect)

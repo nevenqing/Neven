@@ -16,13 +16,13 @@ bundle_id=com.neven.suishouinbox
 
 # Upgrade the old installation in place, keeping old helper paths usable.
 previous_app=$installed_app
-legacy="${installed_app:h}/Neven.app"
-if [[ ${installed_app:t} == Dot清单.app && ! -e "$installed_app" && ! -L "$installed_app" && -d "$legacy" && ! -L "$legacy" ]]; then
+legacy="${installed_app:h}/Dot清单.app"
+if [[ ${installed_app:t} == 括号清单.app && ! -e "$installed_app" && ! -L "$installed_app" && -d "$legacy" && ! -L "$legacy" ]]; then
     previous_app=$legacy
 fi
 for app in "$built_app" "$previous_app"; do
     if [[ ! -d "$app" || "$(plutil -extract CFBundleIdentifier raw "$app/Contents/Info.plist")" != "$bundle_id" ]]; then
-        print -u2 -- "Expected a Dot清单 bundle at $app"
+        print -u2 -- "Expected a 括号清单 bundle at $app"
         exit 1
     fi
 done

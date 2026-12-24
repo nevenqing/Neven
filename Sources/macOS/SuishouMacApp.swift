@@ -130,7 +130,7 @@ struct SuishouMacApp: App {
     }
 
     var body: some Scene {
-        Window("Dot清单", id: "inbox") {
+        Window("括号清单", id: "inbox") {
             InboxView(
                 store: store,
                 quickCapture: quickCapture,
@@ -214,7 +214,7 @@ struct SuishouMacApp: App {
     }
 
     static let menuBarMark: NSImage = {
-        let image = SuishouBrand.asset("MenuMark") ?? NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "Dot清单") ?? NSImage()
+        let image = SuishouBrand.asset("MenuMark") ?? NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "括号清单") ?? NSImage()
         image.size = NSSize(width: 18, height: 18)
         image.isTemplate = true
         return image

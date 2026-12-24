@@ -765,8 +765,8 @@
 				DEVELOPMENT_TEAM = W8Y334TX5G;
 				ASSETCATALOG_COMPILER_APPICON_NAME = "NevenWatchIcon";
 				INFOPLIST_FILE = "Watch-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Dot清单";
-				PRODUCT_NAME = "Dot清单";
+				INFOPLIST_KEY_CFBundleDisplayName = "括号清单";
+				PRODUCT_NAME = "括号清单";
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
 				EXECUTABLE_NAME = "$(TARGET_NAME)";
 				WRAPPER_NAME = "$(TARGET_NAME).app";
@@ -784,8 +784,8 @@
 				DEVELOPMENT_TEAM = W8Y334TX5G;
 				ASSETCATALOG_COMPILER_APPICON_NAME = "NevenWatchIcon";
 				INFOPLIST_FILE = "Watch-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Dot清单";
-				PRODUCT_NAME = "Dot清单";
+				INFOPLIST_KEY_CFBundleDisplayName = "括号清单";
+				PRODUCT_NAME = "括号清单";
 				PRODUCT_MODULE_NAME = "$(TARGET_NAME)";
 				EXECUTABLE_NAME = "$(TARGET_NAME)";
 				WRAPPER_NAME = "$(TARGET_NAME).app";
@@ -803,7 +803,7 @@
 				DEVELOPMENT_TEAM = W8Y334TX5G;
 				APPLICATION_EXTENSION_API_ONLY = "YES";
 				INFOPLIST_FILE = "WatchWidget-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Dot清单 录音";
+				INFOPLIST_KEY_CFBundleDisplayName = "括号清单 录音";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp.widgets";
 			};
 			name = Debug;
@@ -815,7 +815,7 @@
 				DEVELOPMENT_TEAM = W8Y334TX5G;
 				APPLICATION_EXTENSION_API_ONLY = "YES";
 				INFOPLIST_FILE = "WatchWidget-Info.plist";
-				INFOPLIST_KEY_CFBundleDisplayName = "Dot清单 录音";
+				INFOPLIST_KEY_CFBundleDisplayName = "括号清单 录音";
 				PRODUCT_BUNDLE_IDENTIFIER = "com.neven.suishouinbox.ios.watchkitapp.widgets";
 			};
 			name = Release;

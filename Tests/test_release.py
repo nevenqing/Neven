@@ -91,7 +91,7 @@ class PublishBuilds(unittest.TestCase):
         self.box.source.write_text("let version = 2\n")
         self.number = 2
         self.run_update("mac")
-        self.assertEqual(release.INSTALLED.name, "Dot清单.app")
+        self.assertEqual(release.INSTALLED.name, "括号清单.app")
         self.assertTrue((slot / release.INSTALLED.name).is_dir())
         self.assertFalse((slot / "Neven.app").exists())
         self.assertEqual(self.version("mac"), "2")

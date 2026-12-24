@@ -117,7 +117,7 @@ struct WorkspaceAIPanel: View {
     private var header: some View {
         HStack(spacing: 8) {
             ChatEyes(chat: chat, size: 18)
-            Text("Dot清单 AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
+            Text("括号清单 AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
             if chat.canPreviewCleanup {
                 Button("整理当前分区", action: previewCleanup)
@@ -323,7 +323,7 @@ struct WorkspaceAIPanel: View {
                     .buttonStyle(.borderedProminent)
                     .disabled(scopeTitle == nil || chat.progress != nil || chat.input.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
                     .keyboardShortcut(composerFocused ? KeyboardShortcut(.return, modifiers: .command) : nil)
-                    .accessibilityLabel("发送给 Dot清单 AI")
+                    .accessibilityLabel("发送给 括号清单 AI")
                     .accessibilityIdentifier("workspaceAISend")
                 }
             }

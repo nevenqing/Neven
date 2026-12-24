@@ -18,9 +18,9 @@ mkdir -p "$output_dir"
 output_dir=${output_dir:A}
 
 info_plist="$project_dir/macOS/Info.plist"
-bundle_name="Dot清单"
+bundle_name="括号清单"
 if [[ "$profile" == --standalone ]]; then
-    bundle_name="Dot清单 Standalone"
+    bundle_name="括号清单 Standalone"
     [[ ! -e "$output_dir/$bundle_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
 fi
 app="$output_dir/$bundle_name.app"
@@ -28,8 +28,8 @@ mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCach
 cp "$info_plist" "$app/Contents/Info.plist"
 if [[ "$profile" == --standalone ]]; then
     plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
-    plutil -replace CFBundleDisplayName -string "Dot清单 Standalone" "$app/Contents/Info.plist"
-    plutil -replace CFBundleName -string "Dot清单 Standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleDisplayName -string "括号清单 Standalone" "$app/Contents/Info.plist"
+    plutil -replace CFBundleName -string "括号清单 Standalone" "$app/Contents/Info.plist"
 elif [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
     preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
     plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"

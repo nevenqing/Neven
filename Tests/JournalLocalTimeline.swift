@@ -92,7 +92,7 @@ struct JournalLocalTimelineTest {
             precondition(first.items[1].text == "用手表记录「散步」" && first.items.last?.text.contains("交付文档") == true)
             precondition(first.items.last?.section == .work && first.items[1].section == .life)
             let sourceID = first.items[1].evidence[0].source.rawValue
-            precondition(sourceID == "手表录音" && DiaryBrowser.sourceLabel("随手记") == "Dot清单")
+            precondition(sourceID == "手表录音" && DiaryBrowser.sourceLabel("随手记") == "括号清单")
             precondition(DiaryBrowser.sourceLabel("微信") == "微信")
             precondition(DiaryBrowser.matches(["手表录音"], day: day, sentence: first.items[1].text,
                                               time: nil, section: "生活", sources: [sourceID]))

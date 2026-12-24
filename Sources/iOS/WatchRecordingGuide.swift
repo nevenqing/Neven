@@ -30,9 +30,9 @@ struct WatchRecordingEntries: View {
             }
         } footer: {
             switch inbox.watchLink {
-            case .missing: Text("在 iPhone 的 Watch App 中找到 Dot清单，轻点「安装」。")
+            case .missing: Text("在 iPhone 的 Watch App 中找到 括号清单，轻点「安装」。")
             case .unpaired: Text("先在 Watch App 中配对 Apple Watch。")
-            case .paired: Text("手表打开 Dot清单 后可实时查看进度，离线录音会在重连后传回。")
+            case .paired: Text("手表打开 括号清单 后可实时查看进度，离线录音会在重连后传回。")
             default: EmptyView()
             }
         }
@@ -59,7 +59,7 @@ private enum RecordingMethod: String, CaseIterable {
         switch self {
         case .face: "轻点图标，选择录音方式"
         case .fingers: "互点两下开始，再互点两下结束"
-        case .siri: "在手表上说「切换 Dot清单 录音」"
+        case .siri: "在手表上说「切换 括号清单 录音」"
         }
     }
 }
@@ -91,7 +91,7 @@ private struct WatchRecordingGuide: View {
             switch method {
             case .face:
                 Section {
-                    step(1, "把录音放到表盘", "长按表盘，点「编辑」，滑到「复杂功能」。选一个位置，添加「Dot清单 录音」。")
+                    step(1, "把录音放到表盘", "长按表盘，点「编辑」，滑到「复杂功能」。选一个位置，添加「括号清单 录音」。")
                     step(2, "选择录音方式", "轻点表盘或手表 App 图标，选「单次录音」。首次使用请允许麦克风，看到计时后再说话。需要连续记录时，选「全天录音」并确认。")
                     step(3, "结束单次录音", "点红色停止键，或保持录音页亮屏，拇指和食指快速互点两次。全天录音时，互点两下只控制速记，全天录音会继续。")
                 } footer: {
@@ -115,10 +115,10 @@ private struct WatchRecordingGuide: View {
                 }
             case .siri:
                 Section {
-                    step(1, "对着手表说", "抬腕唤醒 Siri，或按住数码表冠，说「切换 Dot清单 录音」。")
+                    step(1, "对着手表说", "抬腕唤醒 Siri，或按住数码表冠，说「切换 括号清单 录音」。")
                     step(2, "看到计时后说话", "首次使用允许麦克风。说完点右下角红色停止键，或再次运行「速记开关」。")
                 } footer: {
-                    Text("需要 watchOS 26 或更高版本。若 Siri 没找到指令，先在手表打开一次 Dot清单。")
+                    Text("需要 watchOS 26 或更高版本。若 Siri 没找到指令，先在手表打开一次 括号清单。")
                 }
             }
             Section {
@@ -237,13 +237,13 @@ private struct RecordingTrial: View {
             switch method {
             case .face: return "请轻点表盘上的录音图标，选择「单次录音」。"
             case .fingers: return "请抬腕亮屏，拇指和食指快速互点两下。"
-            case .siri: return "请对手表说「切换 Dot清单 录音」。"
+            case .siri: return "请对手表说「切换 括号清单 录音」。"
             }
         case .recording: return method != .fingers ? "说完后点手表的红色停止键。" : "说完后，保持手表亮屏，拇指和食指互点两下。"
         case .transferring, .transcribing: return "若暂时离线，手表会在重连后继续传送。"
         case .savedTask, .savedNote: return "待分类"
         case .empty: return "看到计时后再说一句试试。"
-        case .denied: return "请在 Apple Watch 的隐私与安全性设置中允许 Dot清单 使用麦克风。"
+        case .denied: return "请在 Apple Watch 的隐私与安全性设置中允许 括号清单 使用麦克风。"
         case .failed: return "请检查手表的麦克风和可用空间，再试一次。"
         case .cancelled: return "这次没有创建记录。"
         case .retry: return "在「手表录音」查看详情或重试，无需重新录音。"

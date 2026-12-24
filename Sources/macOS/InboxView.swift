@@ -2067,7 +2067,7 @@ struct InboxView: View {
                     .padding(.bottom, aiBottomInset + 48)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
-            MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 Dot清单 AI 对话",
+            MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 括号清单 AI 对话",
                                action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope],
                                followsPointer: !showChat && recordDrag == nil)

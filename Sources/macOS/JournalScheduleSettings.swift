@@ -40,7 +40,7 @@ struct JournalAutomationSettings: View {
                 if schedule.enabled {
                     Text(schedule.supportsBackgroundLaunch
                         ? "按 Mac 本机时间运行。资料未到齐时会自动重试。"
-                        : "请保持 Dot清单 运行，错过的日期会在下次打开时补齐。")
+                        : "请保持 括号清单 运行，错过的日期会在下次打开时补齐。")
                 }
             }
             if let day = documents.days.lazy.compactMap({ $0.value.generation == nil ? nil : $0.key }).max(),

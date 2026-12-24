@@ -164,7 +164,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
         if code == errSecItemNotFound { return nil }
         guard code == errSecSuccess, let data = result as? Data,
               let grant = try? JSONDecoder().decode(WeChatJournalDatabaseGrant.self, from: data) else {
-            throw JournalDatabaseSettingError("无法访问 Dot清单 的钥匙串配置，请解锁钥匙串或重新选择来源。")
+            throw JournalDatabaseSettingError("无法访问 括号清单 的钥匙串配置，请解锁钥匙串或重新选择来源。")
         }
         return grant
     }
@@ -305,7 +305,7 @@ final class WeChatJournalDatabaseSettings: ObservableObject {
         guard code == errSecSuccess || code == errSecItemNotFound else { status = "未能移除钥匙串中的来源，请解锁后重试。"; return false }
         sourceName = nil
         for previous in previousRoots { Task { await WeChatJournalLocalDatabase.discardCache(for: previous) } }
-        status = previousRoots.isEmpty ? "已移除数据库来源。" : "已移除来源，Dot清单 将清理该来源的本地读取缓存。"
+        status = previousRoots.isEmpty ? "已移除数据库来源。" : "已移除来源，括号清单 将清理该来源的本地读取缓存。"
         WeChatJournalSchedule.shared.exportFolderDidChange()
         return true
     }

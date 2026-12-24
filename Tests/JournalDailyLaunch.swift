@@ -26,7 +26,7 @@ struct JournalDailyLaunchTest {
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? fm.removeItem(at: root) }
-        let app = root.appendingPathComponent("Dot清单.app")
+        let app = root.appendingPathComponent("括号清单.app")
         let helper = app.appendingPathComponent("Contents/Helpers/journal-daily-open")
         try fm.createDirectory(at: helper.deletingLastPathComponent(), withIntermediateDirectories: true)
         guard fm.createFile(atPath: helper.path, contents: Data(), attributes: [.posixPermissions: 0o700]) else { fatalError() }

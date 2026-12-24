@@ -164,7 +164,7 @@ final class SelectionCapture: NSObject, ObservableObject {
     }
 
     private func finish(_ passage: SelectedPassage?) {
-        guard let passage else { notify("未读到选区，可右键选择「服务 → 存入 Dot清单」", success: false); return }
+        guard let passage else { notify("未读到选区，可右键选择「服务 → 存入 括号清单」", success: false); return }
         if passage.save(to: store) { notify("已存入笔记") }
         else { notify("保存失败，请稍后重试", success: false) }
     }

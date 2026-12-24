@@ -196,7 +196,7 @@ struct ContextConversationView: View {
             HStack(spacing: 10) {
                 AIEyes(size: 24, thinking: chat.pending != nil, completion: chat.turns.last?.id.uuidString)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("Dot清单 AI").font(.headline)
+                    Text("括号清单 AI").font(.headline)
                     Text(verbatim: page.category.map { $0.label + " › " + page.title } ?? page.title).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
@@ -248,7 +248,7 @@ struct ContextConversationView: View {
                             NevenActionIcon.send.image(18).foregroundStyle(.white)
                                 .frame(width: 34, height: 34).background(accent, in: Circle())
                                 .frame(width: 44, height: 44)
-                        }.buttonStyle(.plain).accessibilityLabel("发送给 Dot清单 AI")
+                        }.buttonStyle(.plain).accessibilityLabel("发送给 括号清单 AI")
                             .keyboardShortcut(.return, modifiers: .command)
                             .opacity(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
                             .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)

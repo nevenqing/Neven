@@ -172,7 +172,7 @@ final class ClipboardShelfController: ObservableObject {
             let trusted = AXIsProcessTrusted()
             let menu = trusted ? ClipboardPasteMenu.item(in: target.processIdentifier) : nil
             guard menu != nil || CGPreflightPostEventAccess() else {
-                failPaste(entryID, trusted ? "此应用需要发送按键的权限。" : "macOS 尚未授权 Dot清单 直接粘贴。", needsPermission: true)
+                failPaste(entryID, trusted ? "此应用需要发送按键的权限。" : "macOS 尚未授权 括号清单 直接粘贴。", needsPermission: true)
                 return
             }
             destination = .external(target, menu: menu)
@@ -439,7 +439,7 @@ final class ClipboardShelfController: ObservableObject {
     func revealInInbox(_ entryID: UUID) {
         guard let entry = entry(for: entryID) else { return }
         guard let id = entry.inboxCaptureID, inbox.records.contains(where: { $0.id == id }) else {
-            notice = "Dot清单 里的这条记录已不存在。"
+            notice = "括号清单 里的这条记录已不存在。"
             return
         }
         openInboxRecord?(id)
@@ -455,7 +455,7 @@ final class ClipboardShelfController: ObservableObject {
             return false
         }
         guard store.markInInbox(entryID) else {
-            notice = "记录已存入 Dot清单，保存剪贴板关联时失败。请重试。"
+            notice = "记录已存入 括号清单，保存剪贴板关联时失败。请重试。"
             return false
         }
         let message = "已存入" + record.category.label
@@ -552,7 +552,7 @@ final class ClipboardShelfController: ObservableObject {
                 }
             }
         } catch {
-            notice = "附件未存入 Dot清单。\(error.localizedDescription)"
+            notice = "附件未存入 括号清单。\(error.localizedDescription)"
             return false
         }
 

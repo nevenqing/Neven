@@ -7,10 +7,10 @@ struct WatchVoiceWidget: Widget {
         StaticConfiguration(kind: "suishou.watch.record", provider: VoiceWidgetProvider()) { _ in
             VoiceWidgetLabel()
                 .accessibilityElement(children: .ignore)
-                .accessibilityLabel("Dot清单，打开录音")
+                .accessibilityLabel("括号清单，打开录音")
                 .containerBackground(.clear, for: .widget)
         }
-        .configurationDisplayName("Dot清单 录音")
+        .configurationDisplayName("括号清单 录音")
         .description("选择单次录音或全天录音。")
         .supportedFamilies([.accessoryCircular, .accessoryInline, .accessoryRectangular, .accessoryCorner])
     }
@@ -48,12 +48,12 @@ private struct VoiceWidgetLabel: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label("Dot清单 录音", image: "NevenMonogram")
+            Label("括号清单 录音", image: "NevenMonogram")
         case .accessoryRectangular:
             HStack(spacing: 8) {
                 signature(26)
                 VStack(alignment: .leading, spacing: 1) {
-                    Text("Dot清单").font(.headline)
+                    Text("括号清单").font(.headline)
                     Text("打开录音").font(.caption2).foregroundStyle(.secondary)
                 }
                 .lineLimit(1)
@@ -61,7 +61,7 @@ private struct VoiceWidgetLabel: View {
             }
             .frame(maxWidth: .infinity, alignment: .leading)
         case .accessoryCorner:
-            signature(20).widgetLabel("Dot清单 录音")
+            signature(20).widgetLabel("括号清单 录音")
         default:
             ZStack {
                 AccessoryWidgetBackground()
