@@ -58,3 +58,14 @@ Mac 个人版和两个日记辅助程序默认使用本机 Apple Development 证
 初次连接只允许新增、访问此连接新增的记录和回传已交接任务的结果。授权后可查询指定模块、读取小型本地图片或文本附件、追加正文、移动分类和完成单条任务。日记只读已保存的摘要，不提供原始来源或仅本机条目。客户端可将获准读取的内容交给远程模型处理。断开后，当前访问和未使用的回执立即失效。连接凭据保存在本机，勿分享客户端配置。应用仅记录最近 40 次访问的操作和状态。
 
 执行 `zsh scripts/test-nowdot-mcp.zsh` 可在隔离的临时目录测试两套客户端配置、标准输入输出、编辑冲突、越权拦截和回执去重。测试不需要真实账号。
+
+### TestFlight 内部测试
+
+使用当前主线代码，独立标识 com.neven.dotlist.mobile，分享扩展与主程序使用独立 App Group。不会覆盖个人版或自动迁移数据。先确认付费团队和对应 App Store Connect 记录、内部测试组及自动分发设置。首次验证前不要打开自动上传。
+
+- python3 scripts/testflight.py check 在临时目录进行无签名归档，核对五个组件。
+- python3 scripts/testflight.py archive --team TEAMID 试签并验证，结束后清理归档。
+- python3 scripts/testflight.py upload --team TEAMID 自动归档并仅上传内部测试。用真实团队编号替换 TEAMID。可不连接设备。上传后在后台检查处理状态和出口合规。
+- 给 release.py update 进程设置 DOT_TESTFLIGHT_TEAM，成功安装移动端、核对 GitHub 并保留构建后会触发一次上传。未设置时保持原行为。仅编译、仅发布源码或仅安装 Mac 不触发。若云端上传失败，先核实后台，再单独重跑 upload。
+
+签名与上传依赖本机 Xcode 账户。临时内测归档不替代 build/latest。Mac 个人版继续校验原团队与钥匙串访问，不能直接覆盖为不同团队的发行包。

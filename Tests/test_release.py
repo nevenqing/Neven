@@ -18,6 +18,7 @@ class PublishBuilds(unittest.TestCase):
         self.addCleanup(box.doCleanups)
         box.setUp()
         self.box = box
+        self.beta = self.mock("release.upload_beta")
         self.number = 1
         store.LATEST.mkdir(parents=True)
         self.unrelated = Path("build/archive/keep.txt")
@@ -52,6 +53,15 @@ class PublishBuilds(unittest.TestCase):
     def run_update(*platforms, build_only=False):
         release.release(argparse.Namespace(command="update", message="Update",
                         platforms=platforms, build_only=build_only, iphone_id=None, watch_id=None))
+
+    def test_internal_beta_after_verified_mobile_install_only(self):
+        with patch.dict("os.environ", DOT_TESTFLIGHT_TEAM="TESTTEAM01"):
+            self.run_update("iphone", build_only=True)
+            self.beta.assert_not_called()
+            self.box.source.write_text("let version = 2\n")
+            self.number = 2
+            self.run_update("iphone", "watch")
+            self.beta.assert_called_once_with("TESTTEAM01")
 
     def version(self, key):
         return store.receipt(store.LATEST / key, key)["build"]

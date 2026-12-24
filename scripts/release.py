@@ -65,6 +65,10 @@ def build(work, platforms):
             paths[key].rename(slot)
 
 
+def upload_beta(team):
+    subprocess.run([sys.executable, "scripts/testflight.py", "upload", "--team", team], check=True)
+
+
 def finish():
     directory(PENDING)
     file = PENDING / JOB
@@ -78,6 +82,14 @@ def finish():
         promote(platform, job["head"])
     file.unlink()
     PENDING.rmdir()
+    team = os.environ.get("DOT_TESTFLIGHT_TEAM")
+    if team and job.get("internal_beta"):
+        if pub.git("rev-parse", "HEAD") != job["head"]:
+            raise RuntimeError("源码已变更，未上传内测包")
+        try:
+            upload_beta(team)
+        except subprocess.CalledProcessError as exc:
+            raise RuntimeError("GitHub 和本地发布已完成，TestFlight 未确认。先检查后台，避免重复上传。") from exc
 
 
 def release(args):
@@ -164,7 +176,9 @@ def release(args):
         head = pub.commit(tree, args.message or "更新 Neven " + (versions or "项目代码"))
         for key, data in verified.items():
             seal(new / key, data, head)
-        (new / JOB).write_text(json.dumps({"base": base, "head": head, "platforms": platforms}))
+        beta = not args.build_only and not failures and bool({"iphone", "watch"} & set(platforms))
+        (new / JOB).write_text(json.dumps({"base": base, "head": head, "platforms": platforms,
+                                           "internal_beta": beta}))
         new.rename(PENDING)
     finish()
     if mac_only:
