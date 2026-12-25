@@ -124,6 +124,54 @@ final class MarkdownEditorTest: NSObject, WKScriptMessageHandler {
             }
         }
         view = try await openEditor()
+        func enter() async throws {
+            let event = NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: [],
+                timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+                characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!
+            view.keyDown(with: event)
+            try await Task.sleep(for: .milliseconds(100))
+        }
+        for memo in [false, true] {
+            for format in ["plain", "checklist", "bullets", "ordered"] {
+                view = try await openEditor()
+                window.makeFirstResponder(view)
+                _ = try await evaluate("""
+                    setMarkdown('', memo, 0); restoreCursor({});
+                    if (format !== 'plain') applyMemoFormat(format);
+                    """, ["memo": memo, "format": format])
+                for part in ["甲", "", "乙", "", "", "丙"] {
+                    if part.isEmpty { try await enter() }
+                    else { _ = try await evaluate("document.execCommand('insertText', false, part)", ["part": part]) }
+                }
+                _ = try await evaluate(#"""
+                    const expected = {plain:'甲\n\n乙\n\n\n丙', checklist:'- [ ] 甲\n- [ ] 乙\n\n丙',
+                                      bullets:'- 甲\n- 乙\n\n丙', ordered:'1. 甲\n2. 乙\n\n丙'}[format];
+                    check(currentMarkdown() === expected, format + ': ' + currentMarkdown());
+                    setMarkdown(expected, memo, 0);
+                    if (format === 'plain') check(note.querySelectorAll('p').length === 4, 'lost blank line');
+                    if (format === 'checklist') check(note.querySelectorAll('input').length === 2, 'lost check');
+                    note.lastChild.append('丁');
+                    check(currentMarkdown() === expected + '丁', 'edit after reopen');
+                    """#, ["memo": memo, "format": format])
+            }
+        }
+        for offset in 0...2 {
+            view = try await openEditor()
+            window.makeFirstResponder(view)
+            _ = try await evaluate("""
+                setMarkdown('- [x] 甲乙', false, 0); note.focus();
+                getSelection().collapse(note.querySelector('li').lastChild, offset);
+                """, ["offset": offset])
+            try await enter()
+            _ = try await evaluate(#"""
+                const expected = ['- [ ] \n- [x] 甲乙','- [x] 甲\n- [ ] 乙','- [x] 甲乙\n- [ ] '][offset];
+                check(currentMarkdown() === expected, 'split: ' + currentMarkdown());
+                check(document.execCommand('undo') && currentMarkdown() === '- [x] 甲乙', 'split undo');
+                check(document.execCommand('redo') && currentMarkdown() === expected, 'split redo');
+                """#, ["offset": offset])
+        }
+        print("PASS native Return, list continuation, blank line persistence and completed splits")
+        view = try await openEditor()
         _ = try await evaluate(Self.checklistDeletion)
         print("PASS single native Backspace, checklist boundaries, soft deletion, undo and redo")
     }

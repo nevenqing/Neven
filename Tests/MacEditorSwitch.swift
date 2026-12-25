@@ -81,6 +81,24 @@ enum MacEditorSwitchTest {
         let folder = root.appendingPathComponent("fixture")
         let file = folder.appendingPathComponent("captures.json")
         let store = CaptureStore(fileURL: file)
+        for kind in [CaptureKind.task, .article, .inbox] {
+            let id = UUID()
+            guard var item = store.add("测试记录", id: id, kindOverride: kind,
+                                       quickMemoText: kind == .inbox ? "测试记录" : nil) else { fail("create") }
+            let body = "标题\n\n甲\n\n\n乙"
+            if kind == .task { item.taskMarkdown = body }
+            else if kind == .article { item.noteMarkdown = body }
+            else { item.quickMemoText = body }
+            check(store.update(item), "update")
+            check(store.delete(id) && !store.records.contains { $0.id == id }, "delete")
+            check(store.restoreDeleted(id), "restore")
+            let doc = try JSONDecoder().decode(CaptureDocument.self, from: Data(contentsOf: file))
+            guard let saved = doc.records.first(where: { $0.id == id }) else { fail("missing restored record") }
+            let restored = kind == .task ? saved.taskMarkdown : (kind == .article ? saved.noteMarkdown : saved.unifiedNoteText)
+            check(restored == body, "restored body mismatch: \(kind)")
+            check(store.delete(id), "remove fixture")
+        }
+        print("PASS create, modify, delete and restore across note, bookmark and task")
         let a = UUID(), b = UUID(), skip = UUID()
         let original = "甲\n\n| 列一 | 列二 |\n| --- | --- |\n| 苏州 | 杭州 |"
         var expected = [a: original, b: "乙", skip: "不应打开"]

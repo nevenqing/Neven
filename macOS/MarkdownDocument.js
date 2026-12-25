@@ -202,7 +202,17 @@ function renderMarkdown(text, firstLineIsTitle = false, remember = false) {
       container.className = "md-table";
       container.append(element);
     }
-    if (parent === fragment && token.map) rememberBlock(container, token.map);
+    if (parent === fragment && token.map) {
+      // Two newlines separate Markdown paragraphs. Each additional one is a visible empty row.
+      if (remember && lastLine && element.tagName === "P" && fragment.lastChild?.tagName === "P") {
+        for (let n = lastLine + 1; n < token.map[0] && !lines[n].trim(); ++n) {
+          const blank = document.createElement("p");
+          blank.append(document.createElement("br"));
+          fragment.append(blank);
+        }
+      }
+      rememberBlock(container, token.map);
+    }
     parent.append(container);
     if (token.nesting === 1) parent = element;
   }
@@ -274,16 +284,20 @@ function markdownFromEditor(root) {
   function blocks(node) {
     const result = [];
     let run = "";
+    let blankLines = 0;
     function append(value, nestedList = false) {
       if (!value) return;
       const separation = !result.length ? "" : nestedList && node.tagName === "LI" ? "\n" : "\n\n";
-      result.push(separation, value);
+      result.push(separation, "\n".repeat(blankLines), value);
+      blankLines = 0;
     }
     for (const child of node.childNodes) {
       if (!blockTags.test(child.tagName)) { run += inline(child); continue; }
       if (run.trim()) append(plainLine(run.trim()));
       run = "";
       const value = block(child);
+      if (node === root && result.length && !value && child.matches("p,div:not(.md-table)") &&
+          !child.querySelector("img,input,table,ul,ol")) blankLines++;
       const original = sourceBlocks.get(child);
       // Keep the author's exact delimiters, indentation and reference links
       // for every untouched block. Reverting an edit restores its source too.

@@ -189,17 +189,55 @@ enum MarkdownEditorPage {
 
     // WebKit treats the checkbox and its separator as two separate stops.
     // Use native edits so the whole operation participates in undo/redo.
-    let deletingCheck = false;
-    function eraseChecklistMarker() {
+    let editingCheck = false;
+    function emptyChecklistRow(row) {
+      return /^[ \u00a0]?$/.test(row.textContent) &&
+        !row.querySelector("ul,ol,pre,table,img,.md-image,a,hr,br[data-hard],input:not(:first-child)");
+    }
+
+    function continueChecklist() {
+      const cursor = currentNoteSelection();
+      if (!cursor?.isCollapsed || editingCheck || !rawInput.hidden) return false;
+      const row = closestListItem(cursor.anchorNode);
+      const box = row?.firstChild;
+      if (!box?.matches?.("input[type=checkbox]") || elementAt(cursor.anchorNode)?.closest("td,th,pre")) return false;
+      if (emptyChecklistRow(row)) return eraseChecklistMarker(true);
+      if (cursor.anchorNode === row && !cursor.anchorOffset) return false;
+      // Splitting before the first character keeps completion with the original text.
+      const prefix = cursor.getRangeAt(0).cloneRange();
+      prefix.setStartBefore(box);
+      const carry = box.checked && !prefix.toString().trim() &&
+        !prefix.cloneContents().querySelector("br,img,.md-image");
+      editingCheck = true;
+      try {
+        if (carry) cursor.collapse(row, 0);
+        if (!document.execCommand("insertParagraph")) return false;
+        const next = closestListItem(cursor.anchorNode);
+        const target = carry ? next?.previousElementSibling : next;
+        if (target?.tagName === "LI" && (carry || next !== row) && !target.querySelector(":scope > input")) {
+          if (carry) cursor.collapse(target, 0);
+          const fragment = document.createDocumentFragment();
+          fragment.append(noteCheckbox(), " ");
+          insertNoteMarkup(fragment);
+        }
+      } finally {
+        editingCheck = false;
+        listLevels(noteInput);
+      }
+      publishMarkdown();
+      rememberCursor();
+      return true;
+    }
+
+    function eraseChecklistMarker(exitList = false) {
       const selection = currentNoteSelection();
-      if (!selection || deletingCheck || !rawInput.hidden) return false;
+      if (!selection || editingCheck || !rawInput.hidden) return false;
       const range = selection.getRangeAt(0);
       const row = closestListItem(range.startContainer);
       if (!row || !row.contains(range.endContainer) || !listTag(row.parentElement)) return false;
       const box = row.firstChild;
       if (!box?.matches?.("input[type=checkbox]")) return false;
-      const blank = /^[ \u00a0]?$/.test(row.textContent) &&
-        !row.querySelector("ul,ol,pre,table,img,.md-image,a,hr,br[data-hard],input:not(:first-child)");
+      const blank = emptyChecklistRow(row);
       const marker = document.createRange();
       marker.selectNodeContents(row);
       if (!blank) {
@@ -219,7 +257,7 @@ enum MarkdownEditorPage {
           return false;
         }
       }
-      deletingCheck = true;
+      editingCheck = true;
       try {
         box.defaultChecked = box.checked;
         box.removeAttribute("contenteditable");
@@ -232,14 +270,16 @@ enum MarkdownEditorPage {
         if (blank && !box.isConnected && row.isConnected && selection.isCollapsed &&
             row.contains(selection.anchorNode) && !row.textContent && !row.querySelector("input")) {
           const list = row.parentElement;
-          if (!row.previousElementSibling && !listTag(list.parentElement)) {
+          if (exitList) {
+            document.execCommand("insertParagraph");
+          } else if (!row.previousElementSibling && !listTag(list.parentElement)) {
             document.execCommand(list.tagName === "OL" ? "insertOrderedList" : "insertUnorderedList");
           } else {
             document.execCommand("delete");
           }
         }
       } finally {
-        deletingCheck = false;
+        editingCheck = false;
         listLevels(noteInput);
       }
       publishMarkdown();
@@ -531,9 +571,9 @@ enum MarkdownEditorPage {
       requestTableMenu(cell);
     });
     noteInput.addEventListener("beforeinput", event => {
-      if (event.inputType === "deleteContentBackward" && event.cancelable && !event.defaultPrevented &&
-          !event.isComposing && !composing.active && !deletingCheck &&
-          (eraseBlankTable() || eraseChecklistMarker())) event.preventDefault();
+      if (!event.cancelable || event.defaultPrevented || event.isComposing || composing.active || editingCheck) return;
+      if (event.inputType === "insertParagraph" && continueChecklist()) event.preventDefault();
+      if (event.inputType === "deleteContentBackward" && (eraseBlankTable() || eraseChecklistMarker())) event.preventDefault();
     });
     window.addEventListener("scroll", () => {
       if (!rawInput.hidden || window.phoneMarkdown) return;
@@ -547,7 +587,7 @@ enum MarkdownEditorPage {
     document.execCommand("defaultParagraphSeparator", false, "p");
     document.execCommand("styleWithCSS", false, false);
     noteInput.addEventListener("input", event => {
-      if (event.isComposing || deletingCheck) return;
+      if (event.isComposing || editingCheck) return;
       if (event.inputType === "insertText") applyNoteShortcut();
       if (["insertParagraph", "historyUndo", "historyRedo"].includes(event.inputType)) listLevels(noteInput);
       publishMarkdown();
