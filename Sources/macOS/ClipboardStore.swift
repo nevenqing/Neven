@@ -30,9 +30,12 @@ enum ClipboardKind: String, CaseIterable, Codable, Identifiable {
 
 struct ClipboardCollection: Codable, Identifiable, Equatable {
     enum LabelColor: String, Codable, CaseIterable {
-        case pink, green, orange, blue, purple
+        case pink, green, orange, blue, purple, neutral
 
-        static func initial(_ index: Int) -> Self { allCases[index % allCases.count] }
+        static func initial(_ index: Int) -> Self {
+            let palette: [Self] = [.pink, .green, .orange, .blue, .purple]
+            return palette[index % palette.count]
+        }
     }
     fileprivate static let legacyInboxID = UUID(uuid: (0x72, 0x8D, 0xE6, 0xFF, 0x51, 0xF1, 0x4B, 0xB3,
                                                      0xB8, 0x05, 0xDA, 0xE0, 0x4F, 0x6D, 0x9A, 0x47))

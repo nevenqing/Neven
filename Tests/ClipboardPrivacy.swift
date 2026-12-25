@@ -70,6 +70,12 @@ enum ClipboardPrivacy {
         precondition(store.renameEntry(clip.id, to: " "))
         precondition(store.entries.first?.displayAlias == nil)
         let group = store.createCollection("Fixture")!
+        store.setCollectionColor(group.id, to: .blue)
+        precondition(store.collections.first?.labelColor == .blue)
+        store.setCollectionColor(group.id, to: .neutral)
+        precondition(makeStore(true).collections.first?.labelColor == .neutral)
+        store.setCollectionColor(group.id, to: .pink)
+        precondition(store.collections.first?.labelColor == .pink)
         store.toggleCollection(group.id, for: store.entries[0].id)
         let original = directory.appendingPathComponent("original.txt")
         try Data("fixture".utf8).write(to: original)

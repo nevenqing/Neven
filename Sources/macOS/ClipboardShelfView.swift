@@ -26,6 +26,7 @@ private enum ShelfColor {
 
     static func label(_ color: ClipboardCollection.LabelColor) -> (name: String, dot: Color) {
         switch color {
+        case .neutral: ("默认", text)
         case .pink: ("粉红", rgb(0xff5071))
         case .green: ("绿色", rgb(0x54ce66))
         case .orange: ("橙色", rgb(0xff951b))
@@ -267,8 +268,14 @@ struct ClipboardShelfView: View {
             HStack(spacing: gap) {
                 groupNavigation(width: sideWidth)
                     .frame(width: sideWidth, alignment: .leading)
-                ClipboardInboxDropAnchor(drop: inboxDrop, selectedID: selection?.id, save: saveToInbox)
-                    .frame(width: centerWidth, height: max(30, size(26)))
+                Group {
+                    if isNamingCollection {
+                        nameEditor(width: centerWidth)
+                    } else {
+                        ClipboardInboxDropAnchor(drop: inboxDrop, selectedID: selection?.id, save: saveToInbox)
+                    }
+                }
+                .frame(width: centerWidth, height: max(30, size(26)))
                 HStack(spacing: gap) {
                     let compact = sideWidth < 225
                     let canReveal = selection?.isInInbox == true && selection?.inboxCaptureID != nil
@@ -341,93 +348,98 @@ struct ClipboardShelfView: View {
                     historyOptions
                 }
 
-            if isNamingCollection {
-                TextField("名称", text: $collectionName, prompt: Text(namingHistory ? "历史名称" : "分组名称").foregroundColor(ShelfColor.secondary))
-                    .textFieldStyle(.plain)
-                    .font(ShelfType.body)
-                    .padding(.horizontal, size(7))
-                    .frame(width: max(0, min(size(125), budget - gap)), height: max(28, size(24)))
-                    .background(ShelfColor.field, in: RoundedRectangle(cornerRadius: size(5)))
-                    .focused($focus, equals: .collectionName)
-                    .onAppear { focus = .collectionName }
-                    .onSubmit(createCollection)
-                Button(action: createCollection) {
-                    NevenActionIcon.check.image(Int(size(16).rounded()))
-                        .foregroundStyle(ShelfColor.action)
-                        .frame(width: menuWidth, height: max(28, size(24)))
-                        .background(ShelfColor.selection.opacity(0.16), in: RoundedRectangle(cornerRadius: size(5)))
-                        .contentShape(Rectangle())
-                }
-                .buttonStyle(.plain)
-                .disabled(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel(namingHistory ? "保存名称" : "保存分组")
-                .accessibilityIdentifier("clipboardSaveGroup")
-                .help("保存名称（回车）")
-            } else {
-                ForEach(visibleIndices, id: \.self) { index in
-                    let group = groups[index]
-                    scopeButton(.collection(group.id), title: group.displayName,
-                                dot: ShelfColor.label(group.labelColor ?? .initial(index)).dot)
-                        .frame(width: min(groupWidth(group), tabLimit))
-                        .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename(group) })
-                        .help(group.displayName + " · 拖入添加，双击重命名，右键更改颜色")
-                        .contextMenu {
-                            groupActions(group)
-                            Divider()
-                            Button("删除分组", role: .destructive) { deleteGroup(group) }
-                        }
-                        .overlay {
-                            if inboxDrop.entryID != nil { groupTarget(group) }
-                        }
-                }
-                if visibleIndices.count < groups.count {
-                    let hidden = groups.indices.filter { !visibleIndices.contains($0) }.map { groups[$0] }
-                    let selection = hidden.first { scope == .collection($0.id) }
-                    Menu {
-                        ForEach(hidden) { group in
-                            Button {
-                                scope = .collection(group.id)
-                                focus = .cards
-                            } label: {
-                                if selection?.id == group.id {
-                                    NevenActionIcon.check.label(group.displayName)
-                                } else {
-                                    Text(group.displayName)
-                                }
+            ForEach(visibleIndices, id: \.self) { index in
+                let group = groups[index]
+                scopeButton(.collection(group.id), title: group.displayName,
+                            dot: ShelfColor.label(group.labelColor ?? .initial(index)).dot)
+                    .frame(width: min(groupWidth(group), tabLimit))
+                    .simultaneousGesture(TapGesture(count: 2).onEnded { beginRename(group) })
+                    .help(group.displayName + " · 拖入添加，双击重命名，右键更改颜色")
+                    .contextMenu {
+                        groupActions(group)
+                        Divider()
+                        Button("删除分组", role: .destructive) { deleteGroup(group) }
+                    }
+                    .overlay {
+                        if inboxDrop.entryID != nil { groupTarget(group) }
+                    }
+            }
+            if visibleIndices.count < groups.count {
+                let hidden = groups.indices.filter { !visibleIndices.contains($0) }.map { groups[$0] }
+                let selection = hidden.first { scope == .collection($0.id) }
+                Menu {
+                    ForEach(hidden) { group in
+                        Button {
+                            scope = .collection(group.id)
+                            focus = .cards
+                        } label: {
+                            if selection?.id == group.id {
+                                NevenActionIcon.check.label(group.displayName)
+                            } else {
+                                Text(group.displayName)
                             }
                         }
-                        if let selection {
-                            Divider()
-                            groupActions(selection)
-                            Button("删除「\(selection.displayName)」分组", role: .destructive) { deleteGroup(selection) }
-                        }
-                    } label: {
-                        NevenActionIcon.more.image(Int(size(17).rounded()))
-                            .frame(width: menuWidth, height: max(28, size(24)))
-                            .background(selection == nil ? .clear : ShelfColor.activeControl,
-                                        in: RoundedRectangle(cornerRadius: size(5)))
                     }
-                    .workspaceIconMenu()
-                    .frame(width: menuWidth)
-                    .accessibilityLabel("更多分组")
-                    .accessibilityIdentifier("clipboardGroupOverflow")
-                    .help(selection.map { "当前分组：" + $0.displayName } ?? "更多分组")
-                    .overlay {
-                        if inboxDrop.entryID != nil {
-                            ClipboardGroupDropTarget(drop: inboxDrop, reveal: { showGroupTargets = true })
-                        }
+                    if let selection {
+                        Divider()
+                        groupActions(selection)
+                        Button("删除「\(selection.displayName)」分组", role: .destructive) { deleteGroup(selection) }
                     }
-                }
-                Button(action: beginNamingCollection) {
-                    NevenActionIcon.add.image(Int(size(17).rounded()))
-                        .foregroundStyle(ShelfColor.secondary)
+                } label: {
+                    NevenActionIcon.more.image(Int(size(17).rounded()))
                         .frame(width: menuWidth, height: max(28, size(24)))
-                        .contentShape(Rectangle())
+                        .background(selection == nil ? .clear : ShelfColor.activeControl,
+                                    in: RoundedRectangle(cornerRadius: size(5)))
                 }
-                .buttonStyle(.plain)
-                .accessibilityLabel("新建分组")
-                .help("新建分组")
+                .workspaceIconMenu()
+                .frame(width: menuWidth)
+                .accessibilityLabel("更多分组")
+                .accessibilityIdentifier("clipboardGroupOverflow")
+                .help(selection.map { "当前分组：" + $0.displayName } ?? "更多分组")
+                .overlay {
+                    if inboxDrop.entryID != nil {
+                        ClipboardGroupDropTarget(drop: inboxDrop, reveal: { showGroupTargets = true })
+                    }
+                }
             }
+            Button(action: beginNamingCollection) {
+                NevenActionIcon.add.image(Int(size(17).rounded()))
+                    .foregroundStyle(ShelfColor.secondary)
+                    .frame(width: menuWidth, height: max(28, size(24)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("新建分组")
+            .help("新建分组")
+            .disabled(isNamingCollection)
+        }
+    }
+
+    private func nameEditor(width: CGFloat) -> some View {
+        let gap = size(6)
+        let menuWidth = max(28, size(24))
+        return HStack(spacing: gap) {
+            TextField("名称", text: $collectionName, prompt: Text(namingHistory ? "历史名称" : "分组名称").foregroundColor(ShelfColor.secondary))
+                .textFieldStyle(.plain)
+                .font(ShelfType.body)
+                .padding(.horizontal, size(7))
+                .frame(width: max(0, min(size(150), width - menuWidth - gap)), height: max(28, size(24)))
+                .background(ShelfColor.field, in: RoundedRectangle(cornerRadius: size(5)))
+                .focused($focus, equals: .collectionName)
+                .onAppear { focus = .collectionName }
+                .onSubmit(createCollection)
+            Button(action: createCollection) {
+                NevenActionIcon.check.image(Int(size(16).rounded()))
+                    .foregroundStyle(ShelfColor.action)
+                    .frame(width: menuWidth, height: max(28, size(24)))
+                    .background(ShelfColor.selection.opacity(0.16), in: RoundedRectangle(cornerRadius: size(5)))
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .disabled(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            .accessibilityLabel(namingHistory ? "保存名称" : "保存分组")
+            .accessibilityIdentifier("clipboardSaveGroup")
+            .help("保存名称（回车）")
         }
     }
 
@@ -831,6 +843,7 @@ struct ClipboardShelfView: View {
     private func beginRename(_ group: ClipboardCollection) {
         editingEntry = nil
         namingHistory = false
+        focus = .collectionName
         renamingID = group.id
         collectionName = group.name
         isNamingCollection = true
