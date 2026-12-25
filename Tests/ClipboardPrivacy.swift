@@ -63,6 +63,12 @@ enum ClipboardPrivacy {
             try await Task.sleep(for: .milliseconds(50))
         }
         precondition(reads == 2 && store.entries.first?.text == "After resume")
+        let clip = store.entries[0]
+        precondition(store.renameEntry(clip.id, to: "  新名称  "))
+        precondition(store.register(clip))
+        precondition(store.entries.first?.displayAlias == "新名称" && store.entries.first?.text == "After resume")
+        precondition(store.renameEntry(clip.id, to: " "))
+        precondition(store.entries.first?.displayAlias == nil)
         let group = store.createCollection("Fixture")!
         store.toggleCollection(group.id, for: store.entries[0].id)
         let original = directory.appendingPathComponent("original.txt")

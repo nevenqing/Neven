@@ -14,6 +14,16 @@ private enum ShelfColor {
     static let notice = rgb(0x303949)
     static let checkerLight = rgb(0x29292b)
     static let checkerDark = rgb(0x202022)
+    static func swatch(_ color: Color) -> NSImage {
+        let image = NSImage(size: NSSize(width: 14, height: 14))
+        image.lockFocus()
+        NSColor(color).setFill()
+        NSBezierPath(ovalIn: NSRect(x: 2, y: 2, width: 10, height: 10)).fill()
+        image.unlockFocus()
+        image.isTemplate = false
+        return image
+    }
+
     static func label(_ color: ClipboardCollection.LabelColor) -> (name: String, dot: Color) {
         switch color {
         case .pink: ("粉红", rgb(0xff5071))
@@ -108,6 +118,7 @@ struct ClipboardShelfView: View {
     private enum Focus: Hashable {
         case search
         case cards
+        case entryName
         case collectionName
     }
 
@@ -117,6 +128,10 @@ struct ClipboardShelfView: View {
     @State private var kind: ClipboardKind?
     @State private var query = ""
     @State private var selectedID: UUID?
+    @AppStorage("clipboard.historyTitle") private var historyTitle = "全部"
+    @State private var namingHistory = false
+    @State private var editingEntry: UUID?
+    @State private var entryName = ""
     @State private var isNamingCollection = false
     @State private var renamingID: UUID?
     @State private var collectionName = ""
@@ -141,6 +156,7 @@ struct ClipboardShelfView: View {
             }
 
             return search.isEmpty
+                || entry.displayAlias?.localizedStandardContains(search) == true
                 || entry.text?.localizedStandardContains(search) == true
                 || entry.linkURL?.absoluteString.localizedStandardContains(search) == true
                 || entry.displaySourceName?.localizedStandardContains(search) == true
@@ -204,7 +220,7 @@ struct ClipboardShelfView: View {
             showGroupTargets = false
             if id != nil { groupFeedback = nil }
         }
-        .onChange(of: scope) { recentGroupID = nil }
+        .onChange(of: scope) { recentGroupID = nil; editingEntry = nil }
         .task(id: openToken) {
             scope = .history
             kind = nil
@@ -213,6 +229,8 @@ struct ClipboardShelfView: View {
             inboxDrop.end()
             recentGroupID = nil
             groupFeedback = nil
+            editingEntry = nil
+            namingHistory = false
             isNamingCollection = false
             renamingID = nil
             confirmClear = false
@@ -222,6 +240,7 @@ struct ClipboardShelfView: View {
             if !Task.isCancelled { focus = .cards }
         }
         .onChange(of: records.map(\.id)) { _, ids in
+            if let editingEntry, !ids.contains(editingEntry) { self.editingEntry = nil }
             if selectedID.map(ids.contains) != true { selectedID = ids.first }
         }
         .confirmationDialog("清除未分组的历史记录？", isPresented: $confirmClear, titleVisibility: .visible) {
@@ -285,7 +304,7 @@ struct ClipboardShelfView: View {
 
     private func groupNavigation(width: CGFloat) -> some View {
         let gap = size(6)
-        let historyWidth = max(66, size(50))
+        let historyWidth = max(66, size(min(112, 38 + CGFloat(historyTitle.count) * 14)))
         let menuWidth = max(28, size(24))
         let groups = store.collections
         let budget = width - historyWidth - menuWidth - gap
@@ -313,12 +332,17 @@ struct ClipboardShelfView: View {
         }
         let tabLimit = visibleIndices.count == groups.count ? max(0, budget - gap) : maximumTabWidth
         return HStack(spacing: gap) {
-            scopeButton(.history, title: "全部", icon: "clock.arrow.circlepath")
+            scopeButton(.history, title: historyTitle, icon: "clock.arrow.circlepath")
                 .frame(width: historyWidth)
-                .contextMenu { historyOptions }
+                .simultaneousGesture(TapGesture(count: 2).onEnded { renameHistory() })
+                .help("双击重命名")
+                .contextMenu {
+                    Button("重命名") { renameHistory() }
+                    historyOptions
+                }
 
             if isNamingCollection {
-                TextField("分组名称", text: $collectionName, prompt: Text("分组名称").foregroundColor(ShelfColor.secondary))
+                TextField("名称", text: $collectionName, prompt: Text(namingHistory ? "历史名称" : "分组名称").foregroundColor(ShelfColor.secondary))
                     .textFieldStyle(.plain)
                     .font(ShelfType.body)
                     .padding(.horizontal, size(7))
@@ -336,9 +360,9 @@ struct ClipboardShelfView: View {
                 }
                 .buttonStyle(.plain)
                 .disabled(collectionName.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                .accessibilityLabel("保存分组")
+                .accessibilityLabel(namingHistory ? "保存名称" : "保存分组")
                 .accessibilityIdentifier("clipboardSaveGroup")
-                .help("保存分组（回车）")
+                .help("保存名称（回车）")
             } else {
                 ForEach(visibleIndices, id: \.self) { index in
                     let group = groups[index]
@@ -418,7 +442,7 @@ struct ClipboardShelfView: View {
                 ForEach(ClipboardCollection.LabelColor.allCases, id: \.self) { color in
                     let label = ShelfColor.label(color)
                     Label { Text(label.name) } icon: {
-                        Image(systemName: "circle.fill").foregroundStyle(label.dot)
+                        Image(nsImage: ShelfColor.swatch(label.dot)).renderingMode(.original)
                     }.tag(color)
                 }
             }
@@ -454,6 +478,7 @@ struct ClipboardShelfView: View {
                     Circle().fill(dot).frame(width: size(9), height: size(9))
                 }
                 Text(title)
+                    .foregroundStyle(dot ?? ShelfColor.text)
                     .font(ShelfType.label)
                     .lineLimit(1)
             }
@@ -617,15 +642,33 @@ struct ClipboardShelfView: View {
     private func entryCard(_ entry: ClipboardEntry, selected: Bool, height: CGFloat) -> some View {
         ShelfCard(entry: entry, selected: selected, height: height, scale: scale, openToken: openToken, loadImage: store.imageThumbnail(for:maxPixels:))
             .overlay {
-                ClipboardCardDragSurface(entry: entry, drop: inboxDrop) {
+                ClipboardCardDragSurface(entry: entry, drop: inboxDrop, headerHeight: max(36, size(32)),
+                                         rename: { startEntryRename(entry) }) {
                     selectedID = entry.id
                     onUse(entry.id)
                 }
                 .accessibilityHidden(true)
             }
-            .help("点击粘贴，按空格预览，拖到分组或 括号清单 归类")
-            .accessibilityElement(children: .ignore)
-            .accessibilityLabel([entry.kind.label, entry.title == entry.kind.label ? nil : String(entry.title.prefix(90)), entry.displaySourceName]
+            .overlay(alignment: .top) {
+                if editingEntry == entry.id {
+                    HStack(spacing: 4) {
+                        TextField(entry.kind.label, text: $entryName)
+                            .textFieldStyle(.plain)
+                            .focused($focus, equals: .entryName)
+                            .onAppear { focus = .entryName }
+                            .onSubmit { finishEntryRename(entry.id) }
+                        Button { finishEntryRename(entry.id) } label: {
+                            Image(systemName: "checkmark")
+                        }.buttonStyle(.plain).accessibilityLabel("保存名称")
+                    }
+                    .padding(.horizontal, 8)
+                    .frame(height: max(36, size(32)))
+                    .background(ShelfColor.surface, in: RoundedRectangle(cornerRadius: 8))
+                }
+            }
+            .help("双击卡片顶部重命名，点击正文粘贴，按空格预览")
+            .accessibilityElement(children: editingEntry == entry.id ? .contain : .ignore)
+            .accessibilityLabel([entry.displayAlias, entry.kind.label, entry.title == entry.kind.label ? nil : String(entry.title.prefix(90)), entry.displaySourceName]
                 .compactMap { $0 }.joined(separator: "，"))
             .accessibilityValue([entry.isInInbox ? "已存入 括号清单" : nil, entry.kind == .image || entry.kind == .file ? entry.detail : nil]
                 .compactMap { $0 }.joined(separator: "，"))
@@ -637,10 +680,25 @@ struct ClipboardShelfView: View {
             .accessibilityAction(named: Text("只复制")) { onCopy(entry.id) }
             .accessibilityAction(named: Text("存入 括号清单")) { saveToInbox(entry.id) }
             .accessibilityActions {
+                Button("重命名") { startEntryRename(entry) }
                 Button("预览") { onPreview(entry.id, query) }
             }
             .recordContextMenu(id: entry.id, entryMenuActions(entry), deleteTitle: "从历史删除",
                                onOpen: { selectedID = $0 }, onDelete: store.delete)
+    }
+
+    private func startEntryRename(_ entry: ClipboardEntry) {
+        cancelCollection()
+        selectedID = entry.id
+        entryName = entry.displayAlias ?? ""
+        editingEntry = entry.id
+        focus = .entryName
+    }
+
+    private func finishEntryRename(_ id: UUID) {
+        guard editingEntry == id, store.renameEntry(id, to: entryName) else { return }
+        editingEntry = nil
+        focus = .cards
     }
 
     private func entryMenuActions(_ entry: ClipboardEntry) -> [RecordMenuAction] {
@@ -648,6 +706,7 @@ struct ClipboardShelfView: View {
         var actions = [RecordMenuAction("粘贴到原应用", symbol: "clipboard") { onUse(entryID) }]
         actions.append(RecordMenuAction("预览", symbol: "arrow.up.left.and.arrow.down.right") { onPreview(entryID, query) })
 
+        actions.append(RecordMenuAction("重命名", symbol: "pencil") { startEntryRename(entry) })
         let customGroups = store.collections.map { collection in
             let symbol = entry.collectionIDs.contains(collection.id) ? "checkmark" : "folder"
             return RecordMenuAction(collection.displayName, symbol: symbol) {
@@ -740,7 +799,7 @@ struct ClipboardShelfView: View {
                 ForEach(store.collections) { group in
                     HStack(spacing: 5) {
                         Circle().fill(ShelfColor.label(group.labelColor ?? .pink).dot).frame(width: 8, height: 8)
-                        Text(group.displayName).font(ShelfType.label).lineLimit(1)
+                        Text(group.displayName).foregroundStyle(ShelfColor.label(group.labelColor ?? .pink).dot).font(ShelfType.label).lineLimit(1)
                     }
                     .padding(.horizontal, 7)
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -754,7 +813,15 @@ struct ClipboardShelfView: View {
         .padding(.horizontal, size(12))
     }
 
+    private func renameHistory() {
+        beginNamingCollection()
+        namingHistory = true
+        collectionName = historyTitle
+    }
+
     private func beginNamingCollection() {
+        editingEntry = nil
+        namingHistory = false
         renamingID = nil
         collectionName = ""
         isNamingCollection = true
@@ -762,12 +829,15 @@ struct ClipboardShelfView: View {
     }
 
     private func beginRename(_ group: ClipboardCollection) {
+        editingEntry = nil
+        namingHistory = false
         renamingID = group.id
         collectionName = group.name
         isNamingCollection = true
     }
 
     private func cancelCollection() {
+        namingHistory = false
         renamingID = nil
         isNamingCollection = false
         collectionName = ""
@@ -775,6 +845,13 @@ struct ClipboardShelfView: View {
     }
 
     private func createCollection() {
+        if namingHistory {
+            let name = collectionName.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !name.isEmpty else { return }
+            historyTitle = String(name.prefix(40))
+            cancelCollection()
+            return
+        }
         if let id = renamingID {
             if store.renameCollection(id, to: collectionName) { cancelCollection() }
             else { focus = .collectionName }
@@ -790,6 +867,7 @@ struct ClipboardShelfView: View {
     }
 
     private func escape() {
+        if editingEntry != nil { editingEntry = nil; focus = .cards; return }
         if isNamingCollection {
             cancelCollection()
         } else if focus == .search && !query.isEmpty {
@@ -888,7 +966,8 @@ private struct ShelfCard: View {
     private var header: some View {
         HStack(spacing: 0) {
             VStack(alignment: .leading, spacing: size(2)) {
-                Text(entry.kind.label)
+                Text(entry.displayAlias ?? entry.kind.label)
+                    .lineLimit(1)
                     .font(ShelfType.label)
                 TimelineView(.periodic(from: .now, by: 30)) { clock in
                     Text(abs(clock.date.timeIntervalSince(entry.createdAt)) < 60

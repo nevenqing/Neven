@@ -70,6 +70,7 @@ struct ClipboardEntry: Codable, Identifiable, Equatable {
     var sourceBundleID: String?
     var imageDigest: Data?
     var imageByteCount: Int?
+    var displayAlias: String?
 
     var title: String {
         switch kind {
@@ -469,6 +470,7 @@ final class ClipboardStore: ObservableObject {
             entry.collectionIDs.removeAll { !groupIDs.contains($0) }
             if let index = next.entries.firstIndex(where: { $0.matchesPayload(of: entry) }) {
                 var copy = next.entries[index]
+                if copy.displayAlias == nil { copy.displayAlias = entry.displayAlias }
                 let additionalGroups = entry.collectionIDs.filter { !copy.collectionIDs.contains($0) }
                 copy.collectionIDs += additionalGroups
                 if copy.inboxCaptureID == nil || (!copy.isInInbox && entry.isInInbox) {
@@ -506,6 +508,18 @@ final class ClipboardStore: ObservableObject {
         let collection = ClipboardCollection(name: trimmed, labelColor: .initial(collections.count))
         next.collections.append(collection)
         return commit(next) ? collection : nil
+    }
+
+    func renameEntry(_ id: UUID, to name: String) -> Bool {
+        guard let index = archive.entries.firstIndex(where: { $0.id == id }) else { return false }
+        let value = name.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard value.count <= 40 else {
+            errorMessage = "名称不能超过 40 个字符。"
+            return false
+        }
+        var next = archive
+        next.entries[index].displayAlias = value.isEmpty ? nil : value
+        return commit(next)
     }
 
     func renameCollection(_ id: UUID, to name: String) -> Bool {
@@ -599,6 +613,7 @@ final class ClipboardStore: ObservableObject {
         if let duplicate = next.entries.firstIndex(where: { $0.matchesPayload(of: updated) }) {
             let saved = next.entries.remove(at: duplicate)
             updated.id = saved.id
+            updated.displayAlias = saved.displayAlias
             updated.collectionIDs = saved.collectionIDs
             updated.inboxCaptureID = saved.inboxCaptureID
             updated.savedToInbox = saved.savedToInbox

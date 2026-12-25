@@ -176,7 +176,7 @@ final class ClipboardDropButton: NSButton {
     init(category: CaptureCategory?) {
         self.category = category
         super.init(frame: .zero)
-        title = category?.label ?? SuishouBrand.name
+        title = category?.label ?? "拖入括号清单"
         isBordered = false
         wantsLayer = true
         setButtonType(.momentaryPushIn)
@@ -208,7 +208,7 @@ final class ClipboardDropButton: NSButton {
             icon.widthAnchor.constraint(equalToConstant: side),
             icon.heightAnchor.constraint(equalToConstant: side)
         ])
-        setAccessibilityLabel(category?.label ?? "存入 括号清单")
+        setAccessibilityLabel(title)
         setAccessibilityIdentifier(category.map { "clipboardInboxDrop-" + $0.rawValue } ?? "clipboardInboxDrop")
         registerForDraggedTypes([ClipboardInboxDrop.entryType])
         if category == nil {
@@ -236,7 +236,7 @@ final class ClipboardDropButton: NSButton {
             NSBezierPath(roundedRect: bounds.insetBy(dx: 3, dy: 4), xRadius: 6, yRadius: 6).fill()
             return
         }
-        let width = dragging ? bounds.width - 2 : min(92, bounds.width - 2)
+        let width = dragging ? bounds.width - 2 : min(128, bounds.width - 2)
         let height = dragging ? bounds.height - 2 : min(28, bounds.height - 2)
         guard width > 0, height > 0 else { return }
         let face = NSRect(x: bounds.midX - width / 2, y: bounds.midY - height / 2, width: width, height: height)
@@ -335,12 +335,16 @@ struct ClipboardInboxDropAnchor: NSViewRepresentable {
 struct ClipboardCardDragSurface: NSViewRepresentable {
     let entry: ClipboardEntry
     let drop: ClipboardInboxDrop
+    let headerHeight: CGFloat
+    let rename: () -> Void
     let use: () -> Void
 
     func makeNSView(context: Context) -> ClipboardCardDragView { ClipboardCardDragView() }
     func updateNSView(_ view: ClipboardCardDragView, context: Context) {
         view.entryID = entry.id
-        view.title = entry.title
+        view.title = entry.displayAlias ?? entry.title
+        view.headerHeight = headerHeight
+        view.rename = rename
         view.drop = drop
         view.use = use
     }
@@ -351,6 +355,8 @@ final class ClipboardCardDragView: NSView, NSDraggingSource {
     var entryID: UUID?
     var title = ""
     var use: (() -> Void)?
+    var headerHeight: CGFloat = 0
+    var rename: (() -> Void)?
     private var pressedAt: NSPoint?
 
     override func acceptsFirstMouse(for event: NSEvent?) -> Bool { true }
@@ -361,7 +367,13 @@ final class ClipboardCardDragView: NSView, NSDraggingSource {
 
     override func mouseUp(with event: NSEvent) {
         defer { pressedAt = nil }
-        if pressedAt != nil, bounds.contains(convert(event.locationInWindow, from: nil)) { use?() }
+        let point = convert(event.locationInWindow, from: nil)
+        guard let pressedAt, bounds.contains(point) else { return }
+        if convert(pressedAt, from: nil).y >= bounds.maxY - headerHeight {
+            if event.clickCount == 2 { rename?() }
+        } else {
+            use?()
+        }
     }
 
     override func mouseDragged(with event: NSEvent) {
