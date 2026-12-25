@@ -30,7 +30,7 @@ enum ClipboardKind: String, CaseIterable, Codable, Identifiable {
 
 struct ClipboardCollection: Codable, Identifiable, Equatable {
     enum LabelColor: String, Codable, CaseIterable {
-        case pink, green, orange, blue, purple, neutral
+        case neutral, pink, green, orange, blue, purple
 
         static func initial(_ index: Int) -> Self {
             let palette: [Self] = [.pink, .green, .orange, .blue, .purple]
