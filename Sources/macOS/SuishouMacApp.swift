@@ -142,7 +142,7 @@ struct SuishouMacApp: App {
                 weekRequest: $weekRequest,
                 inboxRequest: $inboxRequest,
                 folderSync: folderSync,
-                onDockModuleChange: reopenHandler.launchMotion.select
+                onDockModuleChange: reopenHandler.dockController.select
             )
                 .frame(minWidth: 490, minHeight: 460)
                 .modifier(InboxWindowActions(
@@ -258,7 +258,7 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     var openInbox: (() -> Void)?
     var menuBar: MenuBarInboxController?
     weak var inboxWindow: NSWindow?
-    let launchMotion = InboxLaunchMotion()
+    let dockController = InboxDockController()
 
     func applicationDidFinishLaunching(_ notification: Notification) {
         if CGDisplayIsAsleep(CGMainDisplayID()) == 0 { SnipController.shared.prepareRecognition() }
@@ -301,7 +301,6 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     }
 
     func applicationShouldHandleReopen(_ sender: NSApplication, hasVisibleWindows: Bool) -> Bool {
-        launchMotion.reopen()
         menuBar?.close()
         dismissShelf?()
         if restoreMinimizedInbox() { return false }
@@ -399,7 +398,7 @@ private struct InboxWindowControls: NSViewRepresentable {
             guard let window, let closeButton = window.standardWindowButton(.closeButton) else { return }
             if handler?.inboxWindow !== window {
                 handler?.inboxWindow = window
-                handler?.launchMotion.attach(to: window)
+                handler?.dockController.attach(to: window)
             }
             closeButton.target = window
             closeButton.action = #selector(NSWindow.miniaturize(_:))
