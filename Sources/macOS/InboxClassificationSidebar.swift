@@ -129,6 +129,15 @@ private struct SidebarSelection: View {
 }
 
 struct InboxClassificationSidebar: View {
+    // SwiftUI's destructive role alone can render as ordinary text in a Mac context menu.
+    @MainActor
+    static func styleDeletion(in menu: NSMenu) {
+        guard let item = menu.items.last,
+              ["删除分类…", "删除分区…"].contains(item.title),
+              menu.item(withTitle: item.title.replacingOccurrences(of: "删除", with: "重命名")) != nil else { return }
+        item.attributedTitle = NSAttributedString(string: item.title, attributes: [.foregroundColor: NSColor.systemRed])
+    }
+
     @ObservedObject var model: InboxClassificationStore
     let feedback: InboxDetailSession.Feedback
     let category: CaptureCategory
@@ -194,6 +203,9 @@ struct InboxClassificationSidebar: View {
             }
             .padding(.leading, 14).padding(.trailing, 12)
             .frame(height: 44)
+            .onReceive(NotificationCenter.default.publisher(for: NSMenu.didBeginTrackingNotification)) { note in
+                if let menu = note.object as? NSMenu { Self.styleDeletion(in: menu) }
+            }
 
             ScrollViewReader { proxy in
                 ScrollView {
