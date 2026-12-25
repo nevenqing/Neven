@@ -420,6 +420,28 @@ private struct TestEditor: View {
         try await wait("Undo table lost edits") { text == withRow }
         try await js("check(document.execCommand('undo'), 'undo insertion')")
         try await flush(wide)
+        try await js(#"""
+            function enter() {
+                const event = new InputEvent("beforeinput", {
+                    inputType:"insertParagraph", bubbles:true, cancelable:true
+                });
+                if (note.dispatchEvent(event)) document.execCommand("insertParagraph");
+            }
+            setMarkdown("标题\n\n- [x] 甲", memo, -1);
+            note.focus();
+            getSelection().collapse(note.querySelector("li").lastChild, note.querySelector("li").lastChild.length);
+            enter();
+            document.execCommand("insertText", false, "乙");
+            check(note.querySelectorAll("li input").length === 2, "lost checklist");
+            enter();
+            enter();
+            document.execCommand("insertText", false, "丙");
+            enter();
+            enter();
+            document.execCommand("insertText", false, "丁");
+            check(currentMarkdown().endsWith("- [x] 甲\n- [ ] 乙\n\n丙\n\n\n丁"), "return: " + currentMarkdown());
+            """#)
+        try await flush(try await js("return currentMarkdown()"))
         return "PASS \(mode) \(size), tables, deletion, links, edit, undo/redo, copy, source, flush and resize"
     }
 }

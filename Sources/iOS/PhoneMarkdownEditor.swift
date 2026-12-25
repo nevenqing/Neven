@@ -789,7 +789,8 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     window.addEventListener("resize", reportCaret);
     rawInput.addEventListener("input", measurePhone);
     noteInput.addEventListener("beforeinput", event => {
-      if (event.inputType !== "insertParagraph" || event.isComposing || !event.cancelable) return;
+      if (event.inputType !== "insertParagraph" || event.defaultPrevented || !event.cancelable ||
+          event.isComposing || composing.active || editingCheck || !rawInput.hidden) return;
       if (tableKey({key:"Enter"}, currentNoteSelection())) {
         event.preventDefault();
         publishMarkdown();
