@@ -472,7 +472,7 @@ enum InboxSnapshots {
         case "undated": (point, text, category) = (.init(x: 369, y: 77), "汇总明天到场的人数", .task)
         case "notes-narrow": (point, text, category) = (.init(x: 140, y: 81), "春日计划", .idea)
         case "collection": (point, text, category) = (.init(x: 350, y: 76), "明天的收藏", .collection)
-        case "journal-light": (point, text, category) = (.init(x: 749, y: 174), "傍晚出门散步。", nil)
+        case "journal-light": (point, text, category) = (.init(x: 695, y: 74), "傍晚出门散步。", nil)
         default: return
         }
         func click(_ point: NSPoint) async throws {
@@ -1341,8 +1341,9 @@ enum InboxSnapshots {
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
             ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
         ]
-        for (name,width,dark,record) in cases {
-            if name.hasPrefix("journal") { UserDefaults.standard.set(name == "journal-calendar", forKey: "snapshot.diaryCalendar") }
+        let diaryOnly = ProcessInfo.processInfo.environment["DIARY_SNAPSHOTS_ONLY"] == "1"
+        for (name,width,dark,record) in cases where !diaryOnly || name.hasPrefix("journal") {
+            if name.hasPrefix("journal") { UserDefaults.standard.set(name != "journal-calendar", forKey: "snapshot.diarySidebar") }
             let frame = NSRect(x: 0, y: 0, width: width, height: name == "minimum" ? 460 : 620)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
             window.isReleasedWhenClosed = false
@@ -1366,13 +1367,14 @@ enum InboxSnapshots {
             try await Task.sleep(for: .milliseconds(name == "light" ? 1800 : 580))
             try writeSnapshot(host, name: name)
             if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
-            try await inspectInline(name, window: window, store: store, global: quick, journalDay: firstDay)
+            try await inspectInline(name, window: window, store: store, global: quick, journalDay: DiaryBrowser.key(.now))
             if name == "light" {
                 try await rapidTaskSwitch(window, store: store, session: detail)
                 try await inspect(window)
             }
             window.close()
         }
+        if diaryOnly { return }
         let raw = "明天下午三点 和客户讨论产品方案"
         quick.prepareDraft(category: .task, date: nil)
         quick.draft = raw

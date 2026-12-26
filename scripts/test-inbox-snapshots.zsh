@@ -22,7 +22,7 @@ sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sources=("${(@)sources:#*/InboxView.swift}")
 cp "${sources[@]}" "$work/"
 cat Tests/WorkspaceActionFlow.swift >> "$work/WorkspaceAIChat.swift"
-sed -i '' 's/@SceneStorage("journal.calendarMode") private var calendarMode = false/@State private var calendarMode = UserDefaults.standard.bool(forKey: "snapshot.diaryCalendar")/' "$work/WeChatJournalView.swift"
+sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = true/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
 mkdir -p "$work/Brand"
 cp macOS/Brand/*.png "$work/Brand/"
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 5 -target "$(uname -m)-apple-macosx14.0" \

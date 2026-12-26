@@ -199,6 +199,28 @@ struct DiarySummaryText: View {
     }
 }
 
+struct DiaryRecap: View {
+    let lines: [DiaryBrowser.Line]
+    let source: String
+
+    var body: some View {
+        let places = lines.compactMap(\.visit?.place).reduce(into: [String]()) { route, name in
+            if !name.isEmpty, route.last != name { route.append(name) }
+        }
+        let events = lines.filter { $0.visit == nil }
+        DiarySummaryText(lines: events.isEmpty ? lines : events)
+            .font(.callout).lineSpacing(3).lineLimit(2)
+            .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        Group {
+            if !places.isEmpty {
+                Label(places.joined(separator: " → "), systemImage: "mappin")
+            } else {
+                Text(DiaryBrowser.breakdown(lines, source: source))
+            }
+        }.font(.caption).foregroundStyle(.secondary).lineLimit(1)
+    }
+}
+
 struct DiaryMonthView: View {
     @Binding var month: Date
     let dates: Set<String>
@@ -356,5 +378,162 @@ enum DayRecordingDigest {
                                  sentence: line, source: DiaryActivity.ambient.rawValue, suggestedTask: task ? true : nil))
         }
         return results
+    }
+}
+
+/// Only explicit navigation issues a scroll request. Reading across midnight
+/// updates the selection without expanding a recap or moving the viewport.
+struct DiaryReading {
+    struct Jump: Identifiable {
+        let day: String
+        let id = UUID()
+    }
+    private(set) var expanded: Set<String> = []
+    private(set) var jump: Jump?
+    private(set) var selected = ""
+
+    mutating func open(_ day: String) {
+        selected = day
+        expanded.insert(day)
+        jump = Jump(day: day)
+    }
+
+    mutating func follow(_ day: String) { selected = day }
+    mutating func collapse(_ day: String) { expanded.remove(day) }
+
+    static func days(_ dates: Set<String>, today: String, selected: String, includeEmpty: Bool) -> [String] {
+        var visible = dates
+        if includeEmpty {
+            visible.insert(today)
+            if !selected.isEmpty, selected <= today { visible.insert(selected) }
+        }
+        return visible.sorted(by: >)
+    }
+
+    static func monthStarts(_ dates: [String], before cutoff: String) -> Set<String> {
+        var previous: Substring?
+        var headers = Set<String>()
+        for day in dates where day < cutoff {
+            let month = day.prefix(7)
+            if month != previous { headers.insert(day); previous = month }
+        }
+        return headers
+    }
+
+    static func week(of day: Date) -> [Date] {
+        let calendar = DiaryBrowser.calendar
+        guard let start = calendar.dateInterval(of: .weekOfYear, for: day)?.start else { return [] }
+        return (0..<7).compactMap { calendar.date(byAdding: .day, value: $0, to: start) }
+    }
+}
+
+private struct DiaryTopDay: PreferenceKey {
+    static var defaultValue: String? { nil }
+    static func reduce(value: inout String?, nextValue: () -> String?) {
+        if let next = nextValue() { value = next }
+    }
+}
+
+struct DiaryStream<Detail: View, Recap: View>: View {
+    let days: [String]
+    let now: Date
+    @Binding var reading: DiaryReading
+    @ViewBuilder let detail: (String, ScrollViewProxy) -> Detail
+    @ViewBuilder let recap: (String) -> Recap
+    @Namespace private var viewport
+    @State private var navigating: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        let today = DiaryBrowser.key(now)
+        let cutoff = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -6, to: now) ?? now)
+        let yesterday = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: now) ?? now)
+        let months = DiaryReading.monthStarts(days, before: cutoff)
+        GeometryReader { bounds in
+            ScrollViewReader { proxy in
+                ScrollView {
+                    LazyVStack(alignment: .leading, spacing: 0) {
+                        ForEach(days, id: \.self) { day in
+                            VStack(alignment: .leading, spacing: 10) {
+                                if months.contains(day) {
+                                    Text(String(day.prefix(4)) + "年" + String(Int(day.dropFirst(5).prefix(2)) ?? 0) + "月")
+                                        .font(.headline).foregroundStyle(.secondary).padding(.top, 12)
+                                }
+                                daySection(day, proxy: proxy, relative: day == today ? "今天" : day == yesterday ? "昨天" : nil)
+                            }
+                            .padding(.top, 10).padding(.bottom, 6)
+                            .frame(maxWidth: 700, alignment: .leading)
+                            .padding(.horizontal, bounds.size.width < 500 ? 16 : 28)
+                            .frame(maxWidth: .infinity, minHeight: day == days.last ? bounds.size.height : 0, alignment: .top)
+                            .background {
+                                GeometryReader { box in
+                                    let rect = box.frame(in: .named(viewport))
+                                    Color.clear.preference(key: DiaryTopDay.self,
+                                        value: rect.minY <= 40 && rect.maxY > 40 ? day : nil)
+                                }
+                            }
+                            .id(day)
+                        }
+                    }.padding(.bottom, 80)
+                }
+                .coordinateSpace(name: viewport)
+                .accessibilityIdentifier("journalTimeline")
+                .onPreferenceChange(DiaryTopDay.self) { day in
+                    guard navigating == nil, let day, day != reading.selected, days.contains(day) else { return }
+                    reading.follow(day)
+                }
+                .task(id: reading.jump?.id) {
+                    guard let request = reading.jump else { return }
+                    navigating = request.id
+                    defer { if navigating == request.id { navigating = nil } }
+                    // Let the expanded section acquire its real height before positioning.
+                    await Task.yield()
+                    guard !Task.isCancelled, days.contains(request.day) else { return }
+                    proxy.scrollTo(request.day, anchor: .top)
+                    // A long jump across a lazy stack initially uses estimated heights.
+                    do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
+                    proxy.scrollTo(request.day, anchor: .top)
+                    reading.follow(request.day)
+                }
+            }
+        }
+    }
+
+    private func daySection(_ day: String, proxy: ScrollViewProxy, relative: String?) -> some View {
+        let expanded = reading.expanded.contains(day)
+        let title = DiaryBrowser.title(day, now: now)
+        return VStack(alignment: .leading, spacing: 0) {
+            Button {
+                if expanded {
+                    withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { reading.collapse(day) }
+                } else { reading.open(day) }
+            } label: {
+                VStack(alignment: .leading, spacing: 6) {
+                    HStack(spacing: 10) {
+                        Text(relative ?? title).font(expanded ? .title3.bold() : .headline)
+                        if relative != nil {
+                            Text(title).font(.subheadline).foregroundStyle(.secondary)
+                        }
+                        Spacer(minLength: 2)
+                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                            .foregroundStyle(.secondary).rotationEffect(.degrees(expanded ? 90 : 0))
+                    }.frame(minHeight: 28)
+                    if !expanded { recap(day) }
+                }
+                .multilineTextAlignment(.leading).padding(.vertical, 9)
+                .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(expanded ? "已展开" : "已收起")
+            .accessibilityIdentifier("diarySection-" + day)
+            if expanded { detail(day, proxy).padding(.bottom, 12) }
+        }
+        .padding(.horizontal, 16)
+        .padding(.vertical, 5)
+        #if os(iOS)
+        .background(Color(uiColor: .secondarySystemGroupedBackground), in: RoundedRectangle(cornerRadius: 18))
+        #else
+        .overlay(alignment: .bottom) { Divider() }
+        #endif
     }
 }

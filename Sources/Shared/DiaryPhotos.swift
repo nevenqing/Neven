@@ -10,6 +10,7 @@ struct DiaryPhoto: Identifiable, Sendable {
     let id: String
     let minute: Int
     var illustration: String? = nil
+    var screenshot = false
     var time: String { String(format: "%02d:%02d", minute / 60, minute % 60) }
 
     // A photo captured during a visit isn't proof of its GPS location.
@@ -29,7 +30,8 @@ struct DiaryPhoto: Identifiable, Sendable {
         var items = [DiaryPhoto]()
         assets.enumerateObjects { asset, _, _ in
             guard let time = asset.creationDate, !asset.isHidden else { return }
-            items.append(.init(id: asset.localIdentifier, minute: DiaryActivity.minute(time)))
+            items.append(.init(id: asset.localIdentifier, minute: DiaryActivity.minute(time),
+                               screenshot: asset.mediaSubtypes.contains(.photoScreenshot)))
         }
         return items
     }
@@ -59,47 +61,10 @@ struct DiaryPhotoAccess<Content: View>: View {
     @StateObject private var changes = PhotoChanges()
     @State private var loaded: (day: String, photos: [DiaryPhoto])?
     @State private var status: PHAuthorizationStatus = .notDetermined
-    @State private var explaining = false
 
     private var allowed: Bool { status == .authorized || status == .limited }
     var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            content(enabled && allowed && loaded?.day == day ? (loaded?.photos ?? []) : [])
-            #if os(macOS)
-            if !day.isEmpty {
-                Divider()
-                HStack {
-                    Label("当天照片", systemImage: "photo.on.rectangle.angled").font(.callout.weight(.medium))
-                    Spacer()
-                    Button(enabled ? "停止关联" : "关联相册") {
-                        if enabled { enabled = false; loaded = nil }
-                        else { explaining = true }
-                    }.buttonStyle(.borderless).frame(minHeight: 38)
-                }
-                if status == .denied || status == .restricted {
-                    Text("未获得照片访问权限。可在系统设置的隐私与安全性中允许访问照片。")
-                        .font(.caption).foregroundStyle(.secondary)
-                } else if enabled && allowed {
-                    Text((status == .limited ? "仅可见已选照片。 " : "") +
-                         (loaded?.day == day && loaded?.photos.isEmpty == true ? "当天没有可显示的照片。" : "按拍摄时间关联，仅在此设备显示。"))
-                        .font(.caption).foregroundStyle(.secondary)
-                }
-            }
-            #endif
-        }
-        #if os(macOS)
-        .confirmationDialog("关联日记与照片", isPresented: $explaining, titleVisibility: .visible) {
-            Button("继续") {
-                Task {
-                    status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
-                    enabled = allowed
-                }
-            }
-            Button("取消", role: .cancel) {}
-        } message: {
-            Text("打开日记时，按拍摄时间展示当天可访问的照片和截图。停留时段仅作参考，照片不会写入日记或发给 AI。可随时停止关联。")
-        }
-        #endif
+        content(enabled && allowed && loaded?.day == day ? (loaded?.photos ?? []) : [])
         .task(id: "\(day)-\(enabled)-\(phase == .active)-\(changes.revision)") {
             guard enabled, !day.isEmpty, phase == .active else { loaded = nil; return }
             status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -115,23 +80,64 @@ struct DiaryPhotoAccess<Content: View>: View {
     }
 }
 
+#if os(macOS)
+struct DiaryPhotoSettings: View {
+    @AppStorage("diary.showLocalPhotos") private var enabled = false
+    @State private var explaining = false
+    @State private var status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            Button {
+                if enabled { enabled = false }
+                else { explaining = true }
+            } label: {
+                HStack {
+                    Label("本机照片", systemImage: "photo.on.rectangle.angled")
+                    Spacer()
+                    Text(enabled ? "停止关联" : "关联").foregroundStyle(Color.accentColor)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).frame(minHeight: 32)
+            if status == .denied || status == .restricted {
+                Text("请在系统设置中允许访问照片。").font(.caption).foregroundStyle(.secondary)
+            } else if enabled {
+                Text(status == .limited ? "仅显示已选照片" : "仅在此 Mac 显示").font(.caption).foregroundStyle(.secondary)
+            }
+        }
+        .confirmationDialog("关联日记与照片", isPresented: $explaining, titleVisibility: .visible) {
+            Button("继续") {
+                Task {
+                    status = await PHPhotoLibrary.requestAuthorization(for: .readWrite)
+                    enabled = status == .authorized || status == .limited
+                }
+            }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("打开日记时，按拍摄时间展示当天可访问的照片和截图。停留时段仅作参考，照片不会写入日记或发给 AI。可随时停止关联。")
+        }
+    }
+}
+#endif
+
 struct DiaryPhotoStrip: View {
     let photos: [DiaryPhoto]
     @State private var preview: DiaryPhoto?
     var body: some View {
         if !photos.isEmpty {
+            let feature = photos.count == 1 && photos.first?.screenshot == false
+            let height: CGFloat = feature ? 154 : 100
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
                     ForEach(photos) { item in
                         Button { preview = item } label: {
                             DiaryPhotoImage(item: item, expanded: false)
-                                .frame(width: 136, height: 100)
+                                .frame(width: feature ? 220 : (item.screenshot ? 76 : 136), height: height)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(item.time + " 的照片")
                     }
                 }
-            }.frame(height: 100).scrollIndicators(.hidden)
+            }.frame(height: height).scrollIndicators(.hidden)
             .sheet(item: $preview) { item in
                 VStack {
                     HStack {
@@ -175,7 +181,7 @@ private struct DiaryPhotoImage: View {
                     Text(item.time + " · 示意图").font(.caption2)
                 }.foregroundStyle(.white)
             } else if let image {
-                image.resizable().aspectRatio(contentMode: expanded ? .fit : .fill)
+                image.resizable().aspectRatio(contentMode: expanded || item.screenshot ? .fit : .fill)
             } else if unavailable {
                 Image(systemName: "icloud.slash")
             } else { ProgressView() }
@@ -195,7 +201,7 @@ private struct DiaryPhotoImage: View {
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = expanded
             options.resizeMode = .fast
-            let size: CGFloat = expanded ? 1800 : 408
+            let size: CGFloat = expanded ? 1800 : 660
             request = PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: size, height: size),
                                                              contentMode: expanded ? .aspectFit : .aspectFill,
                                                              options: options) { result, info in

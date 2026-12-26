@@ -328,6 +328,7 @@ struct DiaryJourneyView<Rows: View>: View {
     let journey: DiaryJourney
     let photoDay: String
     var examples: [DiaryPhoto] = []
+    var emptyHint: String? = nil
     var matchingLines: [UUID: DiaryBrowser.Line] = [:]
     let jump: (UUID) -> Void
     let showChat: () -> Void
@@ -345,6 +346,9 @@ struct DiaryJourneyView<Rows: View>: View {
 
     private func presentation(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
         return VStack(alignment: .leading, spacing: 14) {
+            if let emptyHint, photos.isEmpty && journey.stops.isEmpty {
+                Text(emptyHint).font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 4)
+            }
             if journey.highlights.count > 1 && !journey.stops.isEmpty {
                 DiarySummaryText(lines: journey.highlights)
                     .font(.headline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
@@ -367,6 +371,18 @@ struct DiaryJourneyView<Rows: View>: View {
                 }.buttonStyle(.borderless).font(.callout).frame(minHeight: 36)
                 if showMap && !journey.stops.isEmpty {
                     JourneyMap(stops: journey.stops, jump: jump)
+                } else if journey.stops.count > 1 {
+                    ScrollView(.horizontal) {
+                        HStack(spacing: 8) {
+                            ForEach(journey.stops) { stop in
+                                if stop.number > 1 {
+                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                }
+                                Button(stop.place) { jump(stop.id) }
+                                    .buttonStyle(.plain).frame(minHeight: 30)
+                            }
+                        }.font(.subheadline.weight(.medium)).foregroundStyle(.secondary)
+                    }.scrollIndicators(.hidden)
                 }
             }
             timeline(story, photos: photos)
@@ -381,7 +397,7 @@ struct DiaryJourneyView<Rows: View>: View {
                     }
                 } label: {
                     HStack {
-                        Label("今天的想法", systemImage: "lightbulb").font(.headline)
+                        Label(photoDay.isEmpty || photoDay == DiaryBrowser.key(.now) ? "今天的想法" : "当天的想法", systemImage: "lightbulb").font(.headline)
                         Text(String(story.ideas.count)).foregroundStyle(.secondary)
                     }.frame(minHeight: 36)
                 }.padding(12).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
@@ -421,7 +437,7 @@ struct DiaryJourneyView<Rows: View>: View {
                             if let place = moment.place {
                                 Text(place).font(.caption).foregroundStyle(.secondary)
                             } else {
-                                Text("照片 · 未关联地点").font(.caption).foregroundStyle(.secondary)
+                                Text("照片").font(.caption).foregroundStyle(.secondary)
                             }
                             DiaryPhotoStrip(photos: moment.images)
                         }
@@ -490,5 +506,32 @@ private struct DiaryEventView<Rows: View>: View {
             if open { rows(event.originals) }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 3)
+    }
+}
+
+struct DiaryLensMenu: View {
+    @Binding var selection: DiaryLens
+    var body: some View {
+        Menu {
+            Picker("日记内容", selection: $selection) {
+                ForEach(DiaryLens.allCases, id: \.self) { mode in
+                    Text(mode == .day ? "全部内容" : mode.rawValue).tag(mode)
+                }
+            }.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 4) {
+                Image(systemName: selection == .day ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                #if os(macOS)
+                Text(selection == .day ? "筛选" : selection.rawValue)
+                #endif
+            }
+        }
+        #if os(macOS)
+        .menuStyle(.borderlessButton)
+        #endif
+        .fixedSize()
+        .accessibilityLabel("筛选日记内容")
+        .accessibilityValue(selection == .day ? "全部内容" : selection.rawValue)
+        .accessibilityIdentifier("diaryLens")
     }
 }

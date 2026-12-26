@@ -1187,16 +1187,15 @@ import XCTest
 
   func testDiary() {
     start("journal")
-    for label in ["日历视图", "列表视图"] {
-      openTitleMenu("全部日记")
-      // Some system menu presentations keep the title but omit the identifier.
-      touch(node("phoneDiaryToggle").exists ? "phoneDiaryToggle" : label)
-    }
+    touch("phoneDiaryToggle")
+    verify("回到今天")
+    touch("回到今天")
     touch("日记分类")
     touch("工作")
     touch("phoneContextInsight")
-    verify("阶段回顾")
-    touch("关闭")
+    verify("contextChatPreview")
+    verify("全部日记 · 工作")
+    touch("关闭对话")
     touch("补记日记")
     verify("phoneSaveNewRecord")
     tapOutsideEntry()
@@ -1515,11 +1514,11 @@ import XCTest
 
   func testDiaryTask() {
     start("journalDetail")
-    XCTAssertFalse(node("phoneTab-journal").exists)
+    verify("phoneTab-journal")
     verify("diaryLens")
     XCTAssertFalse(node("phoneDiaryTask").exists)
     XCTAssertFalse(node("建议设为任务").exists)
-    app.segmentedControls.buttons["聊天"].firstMatch.tap()
+    menuAction("聊天", "聊天", via: .button("diaryLens"))
     touch("phoneDiaryTask")
     verify("phoneSaveNewRecord")
     Thread.sleep(forTimeInterval: 1.0)
@@ -1534,6 +1533,41 @@ import XCTest
     link.tap()
     XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
+  func testDiaryNavigation() {
+    start("journal")
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.timeZone = TimeZone(identifier: "Asia/Shanghai")
+    format.dateFormat = "yyyy-MM-dd"
+    func date(_ offset: Int) -> String { format.string(from: Date().addingTimeInterval(86400 * Double(offset))) }
+    let today = date(0), yesterday = date(-1)
+    verify("diarySection-" + today)
+    XCTAssertTrue(node("diaryWeek-" + today).isSelected, app.debugDescription)
+    node("diaryWeek").swipeRight()
+    XCTAssertTrue(node("diaryWeek-" + date(-7)).isHittable)
+    node("diaryWeek").swipeLeft()
+    XCTAssertTrue(node("diaryWeek-" + today).isHittable)
+    touch("phoneDiaryToggle")
+    if !node("diaryDay-" + yesterday).exists { touch("上个月") }
+    touch("diaryDay-" + yesterday)
+    verify("diaryToday")
+    XCTAssertEqual(node("diarySection-" + yesterday).value as? String, "已展开")
+    XCTAssertTrue(node("diaryWeek-" + yesterday).isSelected)
+    node("journalTimeline").swipeUp()
+    Thread.sleep(forTimeInterval: 0.45)
+    XCTAssertFalse(node("diaryWeek-" + yesterday).isSelected, app.debugDescription)
+    touch("diaryToday")
+    XCTAssertTrue(node("diaryWeek-" + today).isSelected)
+    touch("phoneDiaryToggle")
+    touch("上个月")
+    let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'diaryDay-'")).firstMatch
+    let key = String(previous.identifier.suffix(10))
+    previous.tap()
+    verify("diarySection-" + key)
+    XCTAssertTrue(node("diaryWeek-" + key).isSelected)
+    touch("diaryToday")
+    XCTAssertTrue(node("diaryWeek-" + today).isSelected)
+  }
   func testDiarySearch() {
     start("journal")
     touch("phoneDiarySearch")
@@ -1541,6 +1575,7 @@ import XCTest
     let input = node("phoneJournalQuery")
     input.tap()
     input.typeText("09:30")
+    Thread.sleep(forTimeInterval: 0.45)
     XCTAssertTrue(app.debugDescription.contains("飞书 1"))
     XCTAssertFalse(app.debugDescription.contains("微信 1"))
     input.typeText("xyz")

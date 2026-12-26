@@ -48,8 +48,6 @@ cp ThirdParty/markdown-it/markdown-it.min.js macOS/MarkdownDocument.js "$app/"
 {
     sed '/^            guard !didRestoreWorkspace else { return }/a\
             Task { await showSnapshot() }
-/^            month = DiaryBrowser.date(keys.contains(lastDay)/a\
-            showDiarySnapshot(keys)
 ' Sources/iOS/PhoneInboxView.swift
     sed -n '/^extension Capture {/,/^}/p' Sources/iOS/SuishouPhoneApp.swift
     sed -n '/^struct PhoneVoiceDraft {/,/^}/p' Sources/iOS/PhoneVoiceCapture.swift

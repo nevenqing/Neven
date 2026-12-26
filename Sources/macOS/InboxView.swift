@@ -285,9 +285,9 @@ struct InboxView: View {
 
     private var canOpenChat: Bool { WorkspaceIntelligence.provider != nil }
     @StateObject private var journalDocuments = JournalDocumentStore.shared
-    @SceneStorage("journal.selectedDay") private var journalDay = ""
-    @SceneStorage("journal.sourceFilter") private var journalSourceFilter = ""
-    @SceneStorage("journal.categoryFilter") private var journalCategoryFilter = ""
+    @State private var journalDay = ""
+    @State private var journalSourceFilter = ""
+    @State private var journalCategoryFilter = ""
     @State private var selections: [CaptureCategory: String] = [:]
     @State private var selectedID: UUID?
     @State private var noteSelection: Set<UUID> = []
@@ -900,7 +900,7 @@ struct InboxView: View {
                     return store.add(title, id: draft.suggestedID ?? UUID(), kindOverride: .task, inferDueDate: false, fallbackDueDate: date,
                                      formattedBody: (title, draft.markdown), topicID: category, origin: .journalTask)?.id
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
-                   categoryFilter: $journalCategoryFilter, scrollMemory: scrollMemory,
+                   categoryFilter: $journalCategoryFilter,
                    presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
                    draftDirectory: store.localDirectory)
                     .padding(.top, 12).background(SuishouTheme.paper)

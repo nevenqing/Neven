@@ -144,10 +144,10 @@ struct JournalItemRow: View {
                 DiaryMarker(symbol: DiaryMarker.symbol(for: entry.sources))
                     .padding(.trailing, 10)
             }
-            if compact {
+            if compact && !embedded {
                 VStack(alignment: .leading, spacing: 4) {
                     HStack(spacing: 6) {
-                        if !embedded && entry.timeLabel != nil { time }
+                        if entry.timeLabel != nil { time }
                         if needsSourceIcons { sourceIcons }
                         Spacer(minLength: 0)
                         actions

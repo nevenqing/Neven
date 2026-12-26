@@ -78,7 +78,8 @@ struct WeChatJournalView: View {
     @State private var matchingLines: [UUID: DiaryBrowser.Line] = [:]
     @State private var revealItem: UUID?
     @State private var entryFocus: UUID?
-    @State private var hoveredDay: String?
+    @State private var reading = DiaryReading()
+    @State private var composingDay: String?
     @State private var showsCalendar = false
     @Environment(\.openSettings) private var openSettings
     private static let calendar: Calendar = {
@@ -90,15 +91,12 @@ struct WeChatJournalView: View {
     private var selectedDay: Date { JournalInput.date(from: dayKey) ?? Date() }
     private var today: String { WeChatJournalStore.dayKey(for: .now) }
     private var yesterday: String { WeChatJournalStore.dayKey(for: Self.calendar.date(byAdding: .day, value: -1, to: .now) ?? .now) }
-    private var dayKey: String { JournalInput.validDay(selectedDayKey) ? selectedDayKey : yesterday }
-    private var page: JournalDay { documents.days[dayKey] ?? JournalDay() }
+    private var dayKey: String { JournalInput.validDay(selectedDayKey) ? selectedDayKey : today }
     private var activeCategory: JournalSection? { JournalSection(rawValue: categoryFilter) }
-    @SceneStorage("journal.timeWindow") private var windowFilter = HistoryWindow.all
-    let scrollMemory: InboxScrollMemory
+    @State private var windowFilter = HistoryWindow.all
     let presentInsight: (ContextInsightRequest) -> Void
     let createRequest: UUID?
     let draftDirectory: URL
-    @State private var foldedDates = Set<QuickMemoPeriod>()
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
     @State private var showsJournalChat = false
@@ -126,11 +124,11 @@ struct WeChatJournalView: View {
         let keys = documents.days.compactMap { day, page -> String? in
             let hasLine = [page.timelineItems, page.pending, page.otherRecords ?? []].contains { records in
                 records.contains {
-                    guard let entry = visibleEntry($0, day: day, terms: terms) else { return false }
+                    guard let entry = visibleEntry($0, day: day, terms: terms), lens.accepts(entry.sources) else { return false }
                     return !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
             }
-            let showStatus = terms.isEmpty && categoryFilter.isEmpty && sourceFilter.isEmpty && page.visibleStatus != nil
+            let showStatus = lens == .day && terms.isEmpty && categoryFilter.isEmpty && sourceFilter.isEmpty && page.visibleStatus != nil
             return hasLine || showStatus ? day : nil
         }
         return DiaryBrowser.groups(keys, range: windowFilter, now: clock)
@@ -140,9 +138,9 @@ struct WeChatJournalView: View {
         guard let document = documents.days[day] else { return [] }
         func lines(_ items: [JournalItem], supplemental: Bool) -> [DiaryBrowser.Line] {
             filteredTimeline(items, day: day).compactMap { entry in
-                guard !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                guard lens.accepts(entry.sources), !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 return .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
-                             sentence: entry.sentence, sources: entry.sources, supplemental: supplemental)
+                             sentence: entry.sentence, sources: entry.sources, supplemental: supplemental, visit: entry.item.visit)
             }
         }
         return lines(document.timelineItems, supplemental: false) + lines(document.pending, supplemental: true)
@@ -206,10 +204,8 @@ struct WeChatJournalView: View {
         }
     }
 
-    @SceneStorage("journal.calendarMode") private var calendarMode = false
     @SceneStorage("journal.filtersVisible") private var showFilters = true
     @State private var filterPopover = false
-    @State private var showCompactDetail = false
     @State private var month = Date()
     @State private var clock = Date()
 
@@ -221,129 +217,124 @@ struct WeChatJournalView: View {
         editedMatch = nil
     }
 
+    private var allowsEmpty: Bool {
+        windowFilter == .all && categoryFilter.isEmpty && sourceFilter.isEmpty && searchTerms.isEmpty && lens == .day
+    }
+
     private func selectDate(_ day: String) {
         selectedDayKey = day
-        if let date = DiaryBrowser.date(day) { month = date }
-        if let group = dateGroups.first(where: { $0.days.contains(day) }) { foldedDates.remove(group.id) }
-        showCompactDetail = true
+        reading.open(day)
+        month = DiaryBrowser.date(day) ?? clock
+        filterPopover = false
+        showsCalendar = false
     }
 
     private func resetSelection() {
         filterPopover = false
-        foldedDates.removeAll()
-        let days = dateGroups.flatMap(\.days)
-        if !days.contains(selectedDayKey) {
-            switch windowFilter {
-            case .today: selectedDayKey = today
-            case .yesterday: selectedDayKey = yesterday
-            default: selectedDayKey = days.first ?? today
-            }
-        }
-        month = selectedDay
-        showCompactDetail = false
+        let dates = dateGroups.flatMap(\.days)
+        if !dates.contains(dayKey) && !(allowsEmpty && dayKey == today) {
+            selectDate(dates.first ?? (windowFilter == .yesterday ? yesterday : today))
+        } else { selectDate(dayKey) }
+    }
+
+    private func returnToday() {
+        closeSearch()
+        categoryFilter = ""
+        sourceFilter = ""
+        windowFilter = .all
+        selectLens(.day)
+        selectDate(today)
     }
 
     private func workspace(width: CGFloat) -> some View {
-        let inline = width >= 754 && showFilters
-        let narrow = width < 576
-        let filterWidth: CGFloat = width >= 918 ? 198 : 174
-        let available = width - (inline ? filterWidth + 1 : 0)
-        let listWidth = min(max(242, available * 0.38), min(345, available - 306))
+        let inline = width >= 675 && showFilters
+        let sideWidth: CGFloat = width >= 920 ? 260 : 232
+        let compact = width - (inline ? sideWidth : 0) < 500
+        let dates = Set(dateGroups.flatMap(\.days))
+        let days = DiaryReading.days(dates, today: today, selected: reading.jump?.day ?? "", includeEmpty: allowsEmpty)
         return HStack(spacing: 0) {
             if inline {
-                filterPanel.frame(width: filterWidth)
+                filterPanel(dates).frame(width: sideWidth)
                 Divider()
             }
-            if !narrow || !showCompactDetail {
-                VStack(spacing: 0) {
-                    HStack(spacing: NevenActionIcon.spacing) {
-                        Button {
-                            if width >= 754 { showFilters.toggle() } else { filterPopover.toggle() }
-                        } label: {
-                            NevenActionIcon.sidebar.control()
-                                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        }
-                        .help("日记筛选").accessibilityLabel("日记筛选")
-                        .popover(isPresented: $filterPopover) { filterPanel.frame(width: 200, height: 460) }
-                        Text(windowFilter.rawValue).font(.system(size: 16, weight: .semibold)).lineLimit(1)
-                        Spacer(minLength: 0)
-                        Button {
-                            month = selectedDay
-                            calendarMode.toggle()
-                        } label: {
-                            (calendarMode ? NevenActionIcon.list : .calendar).control()
-                                .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        }
-                        .help(calendarMode ? "列表视图" : "日历视图")
-                        .accessibilityLabel(calendarMode ? "列表视图" : "日历视图")
-                        .accessibilityIdentifier("journalViewToggle")
-                        WorkspaceSearchButton(label: "搜索日记", active: showsSearch) {
-                            showsSearch = true
-                            searchFocused = true
-                        }
-                        .accessibilityIdentifier("journalSearch")
-                    }
-                    .buttonStyle(WorkspaceControlStyle()).font(.system(size: 14))
-                    .padding(.horizontal, 12).frame(height: 44)
-                    if showsSearch {
-                        HStack(spacing: 6) {
-                            TextField("搜索日记", text: $searchText)
-                                .textFieldStyle(.plain).focused($searchFocused)
-                                .accessibilityIdentifier("journalSearchField")
-                                .onAppear { searchFocused = true }
-                                .onChange(of: searchText) { _, _ in editedMatch = nil; resetSelection() }
-                                .onExitCommand(perform: closeSearch)
-                            Button(action: closeSearch) {
-                                NevenActionIcon.clear.image(15).foregroundStyle(.secondary)
-                                    .frame(width: 22, height: 24)
-                            }.buttonStyle(WorkspaceControlStyle()).accessibilityLabel("退出日记搜索")
-                        }
-                        .padding(.leading, 10).padding(.trailing, 4).frame(minHeight: 30)
-                        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
-                        .padding(.horizontal, 12).padding(.bottom, 8)
-                    }
-                    if !inline && (!categoryFilter.isEmpty || !sourceFilter.isEmpty) {
-                        Button { categoryFilter = ""; sourceFilter = ""; resetSelection() } label: {
-                            NevenActionIcon.clear.label([categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · "))
-                        }.buttonStyle(.plain).font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        .accessibilityHint("清除类型和来源筛选")
-                        .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
-                    }
-                    if narrow {
-                        scheduleButton.buttonStyle(.plain)
-                            .frame(maxWidth: .infinity, alignment: .trailing)
-                            .padding(.horizontal, 16).padding(.bottom, 8)
-                        entryBar.padding(.horizontal, 12).padding(.bottom, 12)
-                    }
-                    Divider()
-                    dateSidebar
+            VStack(spacing: 0) {
+                header(width: width, dates: dates)
+                if showsSearch { searchBar }
+                if windowFilter != .all || !sourceFilter.isEmpty || !categoryFilter.isEmpty {
+                    Button {
+                        categoryFilter = ""
+                        sourceFilter = ""
+                        windowFilter = .all
+                    } label: {
+                        NevenActionIcon.clear.label([windowFilter == .all ? "" : windowFilter.rawValue, categoryFilter,
+                            DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · "))
+                    }.buttonStyle(.plain).font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    .accessibilityHint("清除筛选")
+                    .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
                 }
-                .frame(width: narrow ? nil : listWidth)
-            }
-            if !narrow || showCompactDetail {
-                if !narrow { Divider() }
-                VStack(spacing: 0) {
-                    HStack(spacing: 6) {
-                        if narrow {
-                            Button { showCompactDetail = false } label: {
-                                NevenActionIcon.back.control()
-                            }.accessibilityLabel("返回日记列表")
-                        }
-                        DiaryLensPicker(selection: Binding(get: { lens }, set: { selectLens($0) }))
-                            .frame(maxWidth: 240)
-                        Spacer(minLength: 0)
-                        scheduleButton
+                Divider()
+                entryBar.frame(maxWidth: 668).padding(.horizontal, compact ? 18 : 36).padding(.top, 12).padding(.bottom, 4)
+                if days.isEmpty {
+                    ContentUnavailableView {
+                        Text(searchTerms.isEmpty ? "没有符合筛选的日记" : "没有找到相关日记")
+                    } actions: {
+                        Button("显示全部日记", action: returnToday)
                     }
-                    .buttonStyle(WorkspaceControlStyle()).font(.system(size: 14))
-                    .padding(.horizontal, 12).frame(height: 44)
-                    Divider()
-                    timelineView(compact: !narrow && available - listWidth < 408)
-                }.frame(maxWidth: .infinity, maxHeight: .infinity)
-            }
+                } else {
+                    DiaryStream(days: days, now: clock, reading: $reading) { day, scroll in
+                        timelineDay(day, compact: compact)
+                            .task(id: revealItem) {
+                                guard day == dayKey, let id = revealItem else { return }
+                                do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                                guard revealItem == id else { return }
+                                scroll.scrollTo(id, anchor: .center)
+                                revealItem = nil
+                            }
+                    } recap: { day in
+                        let lines = previewLines(day)
+                        if !lines.isEmpty {
+                            DiaryRecap(lines: lines, source: sourceFilter)
+                        } else {
+                            Text(documents.days[day]?.visibleStatus?.detail ?? "展开查看当天记录")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
-            if !JournalInput.validDay(selectedDayKey) { resetSelection() }
-            else { month = selectedDay }
+            if !JournalInput.validDay(selectedDayKey) { selectDate(days.first ?? today) }
+            else {
+                if !windowFilter.contains(selectedDay, now: clock, calendar: Self.calendar) { windowFilter = .all }
+                selectDate(selectedDayKey)
+            }
+        }
+        .onChange(of: days) { _, new in
+            if !new.contains(dayKey), let first = new.first, editedMatch == nil { selectDate(first) }
+        }
+        .onChange(of: reading.selected) { _, day in
+            guard !day.isEmpty else { return }
+            if selectedDayKey != day { selectedDayKey = day }
+            month = DiaryBrowser.date(day) ?? clock
+        }
+        .onChange(of: selectedDayKey) { _, day in
+            if day != reading.selected, JournalInput.validDay(day) {
+                closeSearch()
+                windowFilter = .all
+                selectLens(.day)
+                selectDate(day)
+            }
+        }
+        .onChange(of: [categoryFilter, sourceFilter, lens.rawValue, windowFilter.rawValue, searchText]) { _, _ in
+            matchingLines.removeAll()
+            editedMatch = nil
+            resetSelection()
+        }
+        .onChange(of: categoryFilter) { _, _ in entryFocus = nil; composingDay = nil }
+        .onChange(of: entryFocus) { _, focus in
+            // Scrolling must never rebind a text draft to a different date.
+            if focus == nil { composingDay = nil }
+            else if composingDay == nil { composingDay = dayKey }
         }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
         .onChange(of: sourceFilter, initial: true) { _, source in
@@ -354,19 +345,11 @@ struct WeChatJournalView: View {
             closeSearch()
             entryFocus = request
         }
-        .onChange(of: [dayKey, categoryFilter, sourceFilter]) { _, _ in
-            entryFocus = nil
-            matchingLines.removeAll()
-            editedMatch = nil
-        }
         .onReceive(NotificationCenter.default.publisher(for: .NSCalendarDayChanged)) { _ in
+            let atToday = dayKey == DiaryBrowser.key(clock)
             clock = .now
-            if windowFilter == .today || windowFilter == .yesterday { resetSelection() }
-        }
-        .onChange(of: dayKey) { _, newDay in
-            guard let date = DiaryBrowser.date(newDay) else { return }
-            month = date
-            if !windowFilter.contains(date, now: clock, calendar: Self.calendar) { windowFilter = .all }
+            if atToday && allowsEmpty { selectDate(today) }
+            else if windowFilter != .all { resetSelection() }
         }
         .overlay(alignment: .bottom) {
             if let createdTask {
@@ -409,18 +392,74 @@ struct WeChatJournalView: View {
         }
     }
 
-    private var filterPanel: some View {
+    private func header(width: CGFloat, dates: Set<String>) -> some View {
+        HStack(spacing: 8) {
+            Button {
+                if width >= 675 { showFilters.toggle() } else { filterPopover.toggle() }
+            } label: {
+                NevenActionIcon.sidebar.control().foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            }.help("日历与筛选").accessibilityLabel("日历与筛选")
+                .popover(isPresented: $filterPopover) { filterPanel(dates).frame(width: 254, height: 500) }
+            Button { showsCalendar.toggle() } label: {
+                HStack(spacing: 5) {
+                    Text(DiaryBrowser.title(dayKey)).font(.system(size: 15, weight: .semibold))
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                    NevenActionIcon.down.image(12).foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityLabel("选择日记日期").accessibilityValue(dayKey)
+            .popover(isPresented: $showsCalendar) {
+                DiaryMonthView(month: $month, dates: dates, selected: dayKey, now: clock, allowsEmpty: allowsEmpty, select: selectDate)
+                    .frame(width: 246).padding(12)
+            }
+            if dayKey != today {
+                Button("今天", action: returnToday).foregroundStyle(SuishouTheme.accent).fixedSize()
+            }
+            Spacer(minLength: 0)
+            DiaryLensMenu(selection: Binding(get: { lens }, set: { selectLens($0) }))
+            WorkspaceSearchButton(label: "搜索日记", active: showsSearch) {
+                showsSearch = true
+                searchFocused = true
+            }.accessibilityIdentifier("journalSearch")
+            scheduleButton.labelStyle(.iconOnly)
+        }
+        .buttonStyle(WorkspaceControlStyle()).font(.system(size: 14))
+        .padding(.horizontal, 12).frame(height: 44)
+    }
+
+    private var searchBar: some View {
+        HStack(spacing: 6) {
+            TextField("搜索日记", text: $searchText)
+                .textFieldStyle(.plain).focused($searchFocused)
+                .accessibilityIdentifier("journalSearchField")
+                .onAppear { searchFocused = true }
+                .onExitCommand(perform: closeSearch)
+            Button(action: closeSearch) {
+                NevenActionIcon.clear.image(15).foregroundStyle(.secondary).frame(width: 22, height: 24)
+            }.buttonStyle(WorkspaceControlStyle()).accessibilityLabel("退出日记搜索")
+        }
+        .padding(.leading, 10).padding(.trailing, 4).frame(minHeight: 30)
+        .background(.secondary.opacity(0.1), in: RoundedRectangle(cornerRadius: 8))
+        .padding(.horizontal, 12).padding(.bottom, 8)
+    }
+
+    private func filterPanel(_ dates: Set<String>) -> some View {
         VStack(alignment: .leading, spacing: 0) {
             Text("日记").font(.system(size: 16, weight: .semibold)).padding(.horizontal, 16).frame(height: 44)
                 .accessibilityAddTraits(.isHeader)
             ScrollView {
                 VStack(alignment: .leading, spacing: 2) {
+                    DiaryMonthView(month: $month, dates: dates, selected: dayKey, now: clock,
+                                   allowsEmpty: allowsEmpty, select: selectDate)
+                        .padding(.horizontal, 4).padding(.bottom, 12)
+                    Divider().padding(.horizontal, 6)
                     filterHeading("速览")
                     ForEach(HistoryWindow.allCases, id: \.self) { range in
                         let active = windowFilter == range
                         Button {
-                            windowFilter = range
-                            resetSelection()
+                            if range == .today && allowsEmpty { selectDate(today) }
+                            else if range == .yesterday && allowsEmpty { selectDate(yesterday) }
+                            else { windowFilter = range; resetSelection() }
                         } label: {
                             SidebarItemLabel(item: .init(id: range.glyphFilter.rawValue, name: range.rawValue),
                                              active: active,
@@ -435,6 +474,7 @@ struct WeChatJournalView: View {
                     filterRow("工作", value: "工作", icon: "briefcase", filter: $categoryFilter)
                     filterRow("生活", value: "生活", icon: "cup.and.saucer", filter: $categoryFilter)
                     filterHeading("来源")
+                    DiaryPhotoSettings().padding(.horizontal, 9).padding(.bottom, 4)
                     filterRow("全部来源", value: "", icon: "square.stack", filter: $sourceFilter)
                     ForEach(sourceOptions, id: \.self) { source in
                         filterRow(DiaryBrowser.sourceLabel(source.rawValue), value: source.rawValue,
@@ -456,7 +496,7 @@ struct WeChatJournalView: View {
         let active = filter.wrappedValue == value
         return Button {
             filter.wrappedValue = value
-            resetSelection()
+            filterPopover = false
         } label: {
             HStack(spacing: 9) {
                 SidebarIcon.symbol(icon).glyph(17, selected: false).frame(width: 18)
@@ -473,167 +513,7 @@ struct WeChatJournalView: View {
         .buttonStyle(WorkspaceControlStyle()).accessibilityLabel(label).accessibilityAddTraits(active ? .isSelected : [])
     }
 
-    private var dateSidebar: some View {
-        let groups = dateGroups
-        let keys = groups.flatMap(\.days)
-        let currentMonth = keys.filter { $0.hasPrefix(DiaryBrowser.key(month).prefix(7)) }
-        return ScrollViewReader { scroll in
-            ScrollView {
-                LazyVStack(alignment: .leading, spacing: 3) {
-                    if calendarMode {
-                        DiaryMonthView(month: $month, dates: Set(keys), selected: dayKey, now: clock,
-                                       allowsEmpty: windowFilter == .all && sourceFilter.isEmpty && categoryFilter.isEmpty && searchTerms.isEmpty,
-                                       select: selectDate)
-                            .padding(.horizontal, 4).id("diaryCalendarTop")
-                        Divider().padding(.vertical, 6)
-                        ForEach(currentMonth, id: \.self) { day in dateRow(day).id(day) }
-                    } else {
-                        ForEach(groups) { group in
-                            dateGroupHeader(group)
-                            if !foldedDates.contains(group.id) {
-                                ForEach(group.days, id: \.self) { day in dateRow(day).id(day).transition(.opacity) }
-                            }
-                        }
-                    }
-                    if calendarMode ? currentMonth.isEmpty : keys.isEmpty {
-                        emptyDates
-                    }
-                }.padding(9).padding(.bottom, 58)
-            }
-            .onChange(of: dayKey, initial: true) { _, day in
-                if !calendarMode { scroll.scrollTo(day) }
-            }
-            .onChange(of: calendarMode) { _, enabled in
-                if enabled { scroll.scrollTo("diaryCalendarTop", anchor: .top) }
-                else { scroll.scrollTo(dayKey) }
-            }
-        }
-        .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .accessibilityIdentifier("journalDateSidebar")
-    }
-
-    private func dateGroupHeader(_ group: HistoryWindow.DayGroup) -> some View {
-        let expanded = !foldedDates.contains(group.id)
-        return Button {
-            withAnimation(foldAnimation) {
-                if !foldedDates.insert(group.id).inserted { foldedDates.remove(group.id) }
-            }
-        } label: {
-            HStack(spacing: 6) {
-                NevenActionIcon.forward.image(14)
-                    .rotationEffect(.degrees(expanded ? 90 : 0)).frame(width: 12)
-                    .foregroundStyle(SuishouTheme.muted).accessibilityHidden(true)
-                Text(group.id.title).font(.system(size: 13, weight: .semibold))
-                Spacer()
-                Text(String(group.days.count)).font(.caption).monospacedDigit().foregroundStyle(SuishouTheme.muted)
-            }
-            .padding(.horizontal, 7).frame(minHeight: 30).contentShape(Rectangle())
-        }
-        .buttonStyle(WorkspaceControlStyle()).padding(.top, 4)
-        .accessibilityValue(expanded ? "已展开" : "已折叠")
-    }
-
-    private var emptyDates: some View {
-        let filtered = windowFilter != .all || !categoryFilter.isEmpty || !sourceFilter.isEmpty || !searchTerms.isEmpty
-        return VStack(spacing: 10) {
-            if searchTerms.isEmpty {
-                NevenModule.diary.glyph(30)
-            } else {
-                NevenActionIcon.search.image(31).accessibilityHidden(true)
-            }
-            Text(filtered ? "没有符合条件的日记" : (calendarMode ? "本月没有日记" : "暂无日记"))
-                .font(.system(size: 13, weight: .medium))
-            if filtered {
-                Button("查看全部日记") {
-                    closeSearch()
-                    categoryFilter = ""
-                    sourceFilter = ""
-                    windowFilter = .all
-                    calendarMode = false
-                    resetSelection()
-                }.buttonStyle(.link)
-            } else if calendarMode {
-                Button("查看列表") { calendarMode = false }.buttonStyle(.link)
-            }
-        }
-        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-        .frame(maxWidth: .infinity).padding(.vertical, 30)
-    }
-
-    private func dateRow(_ day: String) -> some View {
-        let lines = previewLines(day)
-        let selected = day == dayKey
-        return Button { selectDate(day) } label: {
-            VStack(alignment: .leading, spacing: 5) {
-                Text(DiaryBrowser.title(day, now: clock))
-                    .font(.system(size: 14, weight: .semibold))
-                if !lines.isEmpty {
-                    DiarySummaryText(lines: lines)
-                        .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                        .lineLimit(2).multilineTextAlignment(.leading).fixedSize(horizontal: false, vertical: true)
-                } else if let other = documents.days[day]?.otherRecords {
-                    let count = filteredTimeline(other, day: day).count
-                    if count > 0 {
-                        Text("其他记录 · \(count)").font(.callout).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    }
-                }
-                let hint = categoryFilter.isEmpty && sourceFilter.isEmpty && searchTerms.isEmpty ? documents.days[day]?.visibleStatus?.label : nil
-                let metadata = [DiaryBrowser.breakdown(lines, source: sourceFilter), hint].compactMap { $0 }.filter { !$0.isEmpty }
-                if !metadata.isEmpty {
-                    Text(metadata.joined(separator: "  ·  "))
-                        .font(.system(size: 12)).foregroundStyle(SuishouTheme.muted).monospacedDigit().lineLimit(1)
-                }
-            }
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .padding(.horizontal, 12).padding(.vertical, 10)
-            .background(selected ? SuishouTheme.accentWash : hoveredDay == day ? SuishouTheme.workspaceHover : .clear,
-                        in: RoundedRectangle(cornerRadius: 8))
-            .contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .onHover { inside in
-            if inside { hoveredDay = day }
-            else if hoveredDay == day { hoveredDay = nil }
-        }
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityIdentifier("journalDay-" + day)
-    }
-
-    private func timelineView(compact: Bool) -> some View {
-        let inset: CGFloat = compact ? 14 : 36
-        let maxWidth: CGFloat = 676
-        return VStack(spacing: 0) {
-            VStack(alignment: .leading, spacing: 14) {
-                datePickerButton
-                entryBar
-            }
-            .frame(maxWidth: maxWidth, alignment: .leading)
-            .padding(.horizontal, inset).padding(.top, 18).padding(.bottom, 8)
-            .frame(maxWidth: .infinity)
-            ScrollViewReader { scroll in
-                ScrollView {
-                    timelineDay(compact: compact)
-                        .background(InboxScrollAnchor(memory: scrollMemory, section: "journal/" + dayKey + "/" + sourceFilter + "/" + categoryFilter + "/" + lens.rawValue))
-                        .frame(maxWidth: maxWidth, alignment: .leading)
-                        .padding(.horizontal, inset).padding(.bottom, 72)
-                        .frame(maxWidth: .infinity)
-                }
-                .id([dayKey, sourceFilter, categoryFilter, lens.rawValue])
-                .accessibilityIdentifier("journalTimeline")
-                .task(id: revealItem) {
-                    guard let id = revealItem else { return }
-                    // A source change restores the previous scroll position on the next turn.
-                    await Task.yield()
-                    guard !Task.isCancelled, revealItem == id else { return }
-                    scroll.scrollTo(id, anchor: .center)
-                    revealItem = nil
-                }
-            }
-        }
-        .onChange(of: dayKey) { _, _ in revealItem = nil }
-    }
-
-    private var emptyTimelineLabel: String {
+    private func emptyTimelineLabel(_ page: JournalDay) -> String {
         if !searchTerms.isEmpty { return "当前日期没有匹配的记录" }
         if page.items.isEmpty && page.pending.isEmpty && (page.otherRecords ?? []).isEmpty {
             return "这一天还没有日记"
@@ -644,8 +524,8 @@ struct WeChatJournalView: View {
         return "当天没有\(category)记录"
     }
 
-    private func timelineDay(compact: Bool) -> some View {
-        let day = dayKey
+    private func timelineDay(_ day: String, compact: Bool) -> some View {
+        let page = documents.days[day] ?? JournalDay()
         func selected(_ items: [JournalItem]) -> [JournalVisibleEntry] {
             filteredTimeline(items, day: day).filter { lens.accepts($0.sources) }
         }
@@ -667,9 +547,9 @@ struct WeChatJournalView: View {
                             .font(.caption).foregroundStyle(.secondary)
                     }
                 }.font(.callout).padding(.top, 8)
-            } else if items.isEmpty && pending.isEmpty && others.isEmpty {
+            } else if items.isEmpty && pending.isEmpty && others.isEmpty && lens != .day {
                 HStack(spacing: 10) {
-                    Text(emptyTimelineLabel)
+                    Text(emptyTimelineLabel(page))
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     if !searchTerms.isEmpty {
                         Button("清除搜索", action: closeSearch).buttonStyle(.link)
@@ -681,12 +561,10 @@ struct WeChatJournalView: View {
                 .font(.callout)
                 .padding(.top, 8)
             }
-            if !items.isEmpty {
-                if lens == .day {
-                    journeyView(items, day: day, compact: compact)
-                } else {
-                    timelineRows(items, day: day, compact: compact)
-                }
+            if lens == .day {
+                journeyView(items, day: day, compact: compact, emptyHint: items.isEmpty && pending.isEmpty && others.isEmpty && page.visibleStatus == nil ? emptyTimelineLabel(page) : nil)
+            } else if !items.isEmpty {
+                timelineRows(items, day: day, compact: compact)
             }
             if !pending.isEmpty {
                 DisclosureGroup(isExpanded: Binding(
@@ -714,7 +592,7 @@ struct WeChatJournalView: View {
         .padding(.top, 4)
     }
 
-    private func journeyView(_ items: [JournalVisibleEntry], day: String, compact: Bool) -> some View {
+    private func journeyView(_ items: [JournalVisibleEntry], day: String, compact: Bool, emptyHint: String?) -> some View {
         func line(_ entry: JournalVisibleEntry) -> DiaryBrowser.Line {
             .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
                   sentence: entry.sentence, sources: entry.sources, supplemental: false, visit: entry.item.visit)
@@ -729,7 +607,7 @@ struct WeChatJournalView: View {
         } : []
         let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: searchTerms.isEmpty && sourceFilter.isEmpty)
         let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", matchingLines: matchingLines, jump: { revealItem = $0 }, showChat: { selectLens(.chat) }) { group, embedded in
+        return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", emptyHint: emptyHint, matchingLines: matchingLines, jump: { revealItem = $0 }, showChat: { selectLens(.chat); selectDate(day) }) { group, embedded in
             timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact, embedded: embedded)
         }
     }
@@ -781,7 +659,7 @@ struct WeChatJournalView: View {
     }
 
     private var entryBar: some View {
-        let day = dayKey
+        let day = composingDay ?? dayKey
         return JournalInlineEntry(day: day, section: activeCategory, directory: draftDirectory,
                                   documents: documents, focus: $entryFocus) { item in
             closeSearch()
@@ -792,42 +670,6 @@ struct WeChatJournalView: View {
             revealItem = item.id
         }
         .id([day, categoryFilter])
-    }
-
-    private var datePickerButton: some View {
-        Button { showsCalendar.toggle() } label: {
-            HStack(spacing: 4) {
-                VStack(alignment:.leading,spacing:7) {
-                    HStack(spacing:8) {
-                        Circle().fill(SuishouTheme.accent).frame(width:7,height:7)
-                        Text(String(dayKey.prefix(4))+" 年  ·  "+selectedDay.formatted(.dateTime.weekday(.wide).locale(Locale(identifier:"zh_CN"))))
-                        NevenActionIcon.down.image(13)
-                    }.font(.system(size:12,weight:.medium)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
-                    Text(String(Self.calendar.component(.month,from:selectedDay))+"月"+String(Self.calendar.component(.day,from:selectedDay))+"日")
-                        .font(.custom("Songti SC Bold",fixedSize:32)).foregroundStyle(SuishouTheme.ink)
-                }
-            }.frame(minHeight: 28)
-        }
-        .buttonStyle(.plain)
-        .help("跳到日期")
-        .accessibilityLabel("选择日记日期")
-        .accessibilityValue(dayKey)
-        .popover(isPresented: $showsCalendar, arrowEdge: .bottom) {
-            DatePicker("选择日期", selection: Binding(
-                get: { selectedDay },
-                set: {
-                    let day = WeChatJournalStore.dayKey(for: $0)
-                    selectDate(day)
-                    showsCalendar = false
-                }
-            ), in: ...Date(), displayedComponents: .date)
-            .datePickerStyle(.graphical)
-            .labelsHidden()
-            .environment(\.locale, Locale(identifier: "zh_CN"))
-            .environment(\.calendar, Self.calendar)
-            .environment(\.timeZone, Self.calendar.timeZone)
-            .padding(8)
-        }
     }
 
     private var scheduleButton: some View {

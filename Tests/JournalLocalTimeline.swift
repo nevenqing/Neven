@@ -54,7 +54,30 @@ struct JournalLocalTimelineTest {
         precondition(returned.browseCatalog?.calendarChoice == apple)
     }
 
+    private static func continuousDiary() {
+        let today = "2027-01-01"
+        let yesterday = "2026-12-31"
+        let dates: Set<String> = [yesterday, "2026-12-22", "2026-12-10", "2026-11-02"]
+        let all = DiaryReading.days(dates, today: today, selected: "2026-12-30", includeEmpty: true)
+        precondition(all == [today, yesterday, "2026-12-30", "2026-12-22", "2026-12-10", "2026-11-02"])
+        precondition(DiaryReading.monthStarts(all, before: "2026-12-26") == ["2026-12-22", "2026-11-02"])
+        precondition(DiaryReading.days(dates, today: today, selected: today, includeEmpty: false) == dates.sorted(by: >))
+        let week = DiaryReading.week(of: DiaryBrowser.date(today)!).map(DiaryBrowser.key)
+        precondition(week.count == 7 && week.first == "2026-12-28" && week.last == "2027-01-03")
+        var reading = DiaryReading()
+        reading.open(today)
+        let id = reading.jump?.id
+        reading.follow(yesterday)
+        precondition(reading.selected == yesterday && reading.jump?.id == id && reading.expanded == [today])
+        reading.open(yesterday)
+        precondition(reading.jump?.id != id && reading.expanded == [today, yesterday])
+        reading.collapse(today)
+        precondition(reading.expanded == [yesterday])
+        print("PASS continuous diary selection, no scroll feedback, empty dates, week and year boundaries")
+    }
+
     static func main() async throws {
+        continuousDiary()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: dir) }
         let day = "2025-04-15"
