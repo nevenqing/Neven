@@ -573,6 +573,10 @@ private extension PhoneInboxView {
         if scene == "filing" || scene == "chat" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
         if scene == "recap" { selections = [.idea: InboxSmartFilter.memoWeek.rawValue] }
         if scene == "priority" { selections = [.task: InboxSmartFilter.taskToday.rawValue] }
+        if scene == "filteredProject" {
+            selections = [.task: "reading"]
+            timeByScope[scope.key] = .taskUndated
+        }
         try? await Task.sleep(for: .milliseconds(250))
         // Seed only the simulator's local pasteboard. The UI test must still
         // long-press and use the system Paste menu on the empty editor.

@@ -26,6 +26,17 @@ private enum PhonePage: String, Codable, Identifiable {
 
 private typealias PhoneListGroup = RecordTimeGroup
 
+private extension View {
+    // Leave the full toolbar available even when a project has an active time filter.
+    @ViewBuilder func phoneListTitle(_ title: String, filter: String?) -> some View {
+        if #available(iOS 26.0, *) {
+            navigationTitle(title).navigationSubtitle(filter ?? "")
+        } else {
+            navigationTitle(title + (filter.map { " · " + $0 } ?? ""))
+        }
+    }
+}
+
 private struct PhoneBrowseScope: Equatable {
     let page: PhonePage
     let catalog: CaptureBrowseCatalog?
@@ -844,40 +855,41 @@ struct PhoneInboxView: View {
 
     @ViewBuilder private func viewControls(_ scope: PhoneBrowseScope, mode: BrowseMode) -> some View {
         let filter = scope.item?.smart
-        let types: [InboxSmartFilter] = [.collectionAll, .collectionWeb, .collectionImage, .collectionFile]
-        VStack(spacing: 0) {
-            switch page {
-            case .task:
-                BrowseSwitcher(modes: [.list, .week, .month], current: mode) { next in
-                    let anchor = scope.key + "/" + (scope.time?.rawValue ?? "")
-                    if mode == .list && planAnchor != anchor {
-                        if let day = scope.entryTarget.fallbackDay { planDay = day }
-                        planAnchor = anchor
-                    }
-                    taskLayout = next
+        switch page {
+        case .task:
+            BrowseSwitcher(modes: [.list, .week, .month], current: mode) { next in
+                let anchor = scope.key + "/" + (scope.time?.rawValue ?? "")
+                if mode == .list && planAnchor != anchor {
+                    if let day = scope.entryTarget.fallbackDay { planDay = day }
+                    planAnchor = anchor
                 }
-            case .idea:
-                BrowseSwitcher(modes: [.list, .cards], current: mode) { noteCards = $0 == .cards }
-            case .collection:
-                BrowseSwitcher(modes: [.list, .gallery], current: mode) { collectionLayout[filter] = $0 }
-                if let filter, types.contains(filter) {
-                    HStack(spacing: 0) {
-                        ForEach(types, id: \.self) { type in
-                            Button(type == .collectionAll ? "全部" : type.title) { selectCategory(type.rawValue) }
-                                .font(.footnote.weight(type == filter ? .semibold : .regular))
-                                .foregroundStyle(type == filter ? PhonePalette.accent : PhonePalette.secondaryText)
-                                .lineLimit(1).minimumScaleFactor(0.8)
-                                .frame(maxWidth: .infinity, minHeight: 40)
-                                .accessibilityAddTraits(type == filter ? .isSelected : [])
-                                .accessibilityIdentifier("phoneMedia-" + type.rawValue)
-                        }
-                    }
-                }
-            default: EmptyView()
+                taskLayout = next
             }
+        case .idea:
+            BrowseSwitcher(modes: [.list, .cards], current: mode) { noteCards = $0 == .cards }
+        case .collection:
+            BrowseSwitcher(modes: [.list, .gallery], current: mode) { collectionLayout[filter] = $0 }
+        default: EmptyView()
         }
-        .padding(.horizontal, 16)
-        .background(PhonePalette.canvas)
+    }
+
+    @ViewBuilder private func mediaFilters(_ scope: PhoneBrowseScope) -> some View {
+        let types: [InboxSmartFilter] = [.collectionAll, .collectionWeb, .collectionImage, .collectionFile]
+        if let filter = scope.item?.smart, types.contains(filter) {
+            HStack(spacing: 0) {
+                ForEach(types, id: \.self) { type in
+                    Button(type == .collectionAll ? "全部" : type.title) { selectCategory(type.rawValue) }
+                        .font(.footnote.weight(type == filter ? .semibold : .regular))
+                        .foregroundStyle(type == filter ? PhonePalette.accent : PhonePalette.secondaryText)
+                        .lineLimit(1).minimumScaleFactor(0.8)
+                        .frame(maxWidth: .infinity, minHeight: 40)
+                        .accessibilityAddTraits(type == filter ? .isSelected : [])
+                        .accessibilityIdentifier("phoneMedia-" + type.rawValue)
+                }
+            }
+            .padding(.horizontal, 16)
+            .background(PhonePalette.canvas)
+        }
     }
 
     private var recordsNavigation: some View {
@@ -952,10 +964,11 @@ struct PhoneInboxView: View {
             }
             .safeAreaInset(edge: .top, spacing: 0) {
                 if searching { searchBar }
-                else { viewControls(scope, mode: mode) }
+                else if page == .collection { mediaFilters(scope) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
-            .navigationTitle(showingPlan ? planningScope.title : searching && searchType != .all ? "搜索" : scope.displayTitle)
+            .phoneListTitle(showingPlan ? planningScope.title : searching && searchType != .all ? "搜索" : scope.title,
+                            filter: showingPlan ? nil : scope.time?.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
                 if let notice, !notice.actions.isEmpty {
@@ -980,15 +993,22 @@ struct PhoneInboxView: View {
                         .accessibilityIdentifier("phoneBrowseCategories")
                     }
                 }
-                ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !searching && page.category != nil {
-                        PhoneInsightButton { openConversation(showingPlan ? planningScope : scope, terms: terms) }
+                // Keep the view and search controls together. With independent items,
+                // a long project + filter title can push both into the overflow menu.
+                ToolbarItem(placement: .topBarTrailing) {
+                    HStack(spacing: NevenActionIcon.spacing) {
+                        if !searching && page.category != nil {
+                            PhoneInsightButton { openConversation(showingPlan ? planningScope : scope, terms: terms) }
+                            viewControls(scope, mode: mode).tint(PhonePalette.ink)
+                        }
+                        Button(action: toggleSearch) {
+                            (searching ? NevenActionIcon.close : .search).control()
+                        }
+                        .tint(searching ? PhonePalette.accent : PhonePalette.ink)
+                        .accessibilityLabel(searching ? "关闭搜索" : "搜索")
+                        .accessibilityIdentifier("phoneSearch")
                     }
-                    Button(action: toggleSearch) {
-                        (searching ? NevenActionIcon.close : .search).label(searching ? "关闭搜索" : "搜索", size: 22)
-                    }
-                    .tint(searching ? PhonePalette.accent : PhonePalette.ink)
-                    .accessibilityIdentifier("phoneSearch")
+                    .fixedSize()
                 }
             }
             .navigationDestination(for: UUID.self) { id in
@@ -4408,7 +4428,11 @@ private struct PhoneInsightButton: View {
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) { AIEyeGlyph(size: 22) }
+        Button(action: action) {
+            AIEyeGlyph(size: 22)
+                .frame(width: NevenActionIcon.target, height: NevenActionIcon.target)
+                .contentShape(Rectangle())
+        }
             .tint(PhonePalette.accent)
             .accessibilityLabel("打开 括号清单 AI 对话")
             .accessibilityIdentifier("phoneContextInsight")
@@ -4700,13 +4724,16 @@ private struct PhoneDiary: View {
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
 
     private var filters: [String] { [category, DiaryBrowser.sourceLabel(source)].filter { !$0.isEmpty } }
-    private var calendarTitle: String {
-        if !calendarMode, let day = DiaryBrowser.date(reading.selected),
-           !DiaryBrowser.calendar.isDate(day, equalTo: month, toGranularity: .weekOfYear) {
-            let parts = DiaryBrowser.calendar.dateComponents([.month, .day], from: day)
-            return "\(parts.month!)月\(parts.day!)日"
+    private func calendarTitle(_ selected: String, compact: Bool = false) -> String {
+        let calendar = DiaryBrowser.calendar
+        let day = DiaryBrowser.date(selected) ?? month
+        if !calendar.isDate(day, equalTo: month, toGranularity: .weekOfYear) {
+            return "\(calendar.component(.month, from: day))月\(calendar.component(.day, from: day))日"
         }
-        return "\(String(DiaryBrowser.calendar.component(.year, from: month)))年\(DiaryBrowser.calendar.component(.month, from: month))月"
+        let year = calendar.component(.year, from: month)
+        let number = calendar.component(.month, from: month)
+        if compact { return year == calendar.component(.year, from: now) ? "\(number)月" : "\(year).\(number)" }
+        return "\(year)年\(number)月"
     }
     private var pages: [String: [DiaryBrowser.Line]] {
         var days = sync.browseCatalog?.diary ?? [:]
@@ -4873,16 +4900,6 @@ private struct PhoneDiary: View {
                 .padding(.horizontal, 16).padding(.vertical, 6)
                 .onAppear { queryFocused = true }
             }
-            if !searching {
-                BrowseSwitcher(modes: [.timeline, .month], current: calendarMode ? .month : .timeline) { next in
-                    withAnimation(foldAnimation) {
-                        if next == .month {
-                            month = DiaryBrowser.date(selected) ?? now
-                            calendarMode = true
-                        } else { open(selected) }
-                    }
-                }.padding(.horizontal, 16)
-            }
             if !queryFocused && !calendarMode {
                 PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
                     .padding(.horizontal, 12).padding(.top, 4)
@@ -4955,9 +4972,13 @@ private struct PhoneDiary: View {
         .navigationBarTitleDisplayMode(.inline)
         .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
         .toolbar {
-            ToolbarItem(placement: .topBarLeading) {
+            ToolbarItemGroup(placement: .topBarLeading) {
                 Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
+                DiaryLensMenu(selection: Binding(get: { lens }, set: { next in
+                    if !source.isEmpty && !next.accepts([source]) { source = "" }
+                    lens = next
+                })).tint(lens == .day ? PhonePalette.ink : PhonePalette.accent)
             }
             ToolbarItem(placement: .principal) {
                 calendarHeader(selected: selected)
@@ -4973,10 +4994,16 @@ private struct PhoneDiary: View {
                         review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue)
                     }.disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
                 }
-                DiaryLensMenu(selection: Binding(get: { lens }, set: { next in
-                    if !source.isEmpty && !next.accepts([source]) { source = "" }
-                    lens = next
-                })).tint(lens == .day ? PhonePalette.ink : PhonePalette.accent)
+                if !searching {
+                    BrowseSwitcher(modes: [.timeline, .month], current: calendarMode ? .month : .timeline) { next in
+                        withAnimation(foldAnimation) {
+                            if next == .month {
+                                month = DiaryBrowser.date(selected) ?? now
+                                calendarMode = true
+                            } else { open(selected) }
+                        }
+                    }.tint(PhonePalette.ink)
+                }
                 Button {
                     calendarMode = false
                     searching = true
@@ -5033,8 +5060,10 @@ private struct PhoneDiary: View {
                 Text("日记").font(.headline)
             } else {
                 ViewThatFits(in: .horizontal) {
-                    Text(calendarTitle).fixedSize()
-                    Text(DiaryBrowser.title(selected)).lineLimit(1)
+                    Text(calendarTitle(selected)).fixedSize()
+                    Text(calendarTitle(selected, compact: true))
+                        .lineLimit(1).minimumScaleFactor(0.78)
+                        .accessibilityLabel(DiaryBrowser.title(selected))
                 }.font(.subheadline.weight(.semibold))
             }
             if showToday {

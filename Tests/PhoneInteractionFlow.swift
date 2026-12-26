@@ -497,7 +497,7 @@ import XCTest
       } else {
         app.buttons.matching(NSPredicate(format: "label == %@ AND NOT (identifier BEGINSWITH 'phoneGroup-')", name)).firstMatch.tap()
       }
-      XCTAssertTrue(app.navigationBars["待分类 · " + name].waitForExistence(timeout: 5))
+      verifyFilteredTitle("待分类", name)
     }
     filter("明天")
     _ = openEntryFromCenter()
@@ -596,22 +596,68 @@ import XCTest
     touch("完成")
   }
 
+  private func verifyBrowse(_ mode: String, diary: Bool = false, file: StaticString = #filePath, line: UInt = #line) {
+    let menu = node("phoneBrowseMenu")
+    let search = node(diary ? "phoneDiarySearch" : "phoneSearch")
+    XCTAssertTrue(menu.wait(for: \.isHittable, toEqual: true, timeout: 4), file: file, line: line)
+    XCTAssertTrue(search.isHittable, file: file, line: line)
+    XCTAssertEqual(menu.label, "切换视图，当前为" + mode, file: file, line: line)
+    XCTAssertEqual(menu.frame.midY, search.frame.midY, accuracy: 2, file: file, line: line)
+    XCTAssertLessThanOrEqual(menu.frame.maxX, search.frame.minX + 1, file: file, line: line)
+    XCTAssertLessThan(search.frame.minX - menu.frame.maxX, 24, file: file, line: line)
+  }
+
+  private func switchBrowse(_ mode: String, file: StaticString = #filePath, line: UInt = #line) {
+    let id: String
+    switch mode {
+    case "周度": id = "phoneWeekPlan"
+    case "月度": id = "phoneBrowse-月历"
+    case "月历": id = "phoneDiaryToggle"
+    default: id = "phoneBrowse-" + mode
+    }
+    menuAction(id, mode, via: .button("phoneBrowseMenu"), file: file, line: line)
+    verifyBrowse(mode, diary: mode == "月历" || mode == "时间线", file: file, line: line)
+  }
+
+  private func verifyFilteredTitle(_ category: String, _ filter: String, file: StaticString = #filePath, line: UInt = #line) {
+    let bar = app.navigationBars.firstMatch
+    let matched = NSPredicate { _, _ in
+      guard bar.exists else { return false }
+      let description = bar.debugDescription
+      return description.contains(category) && description.contains(filter)
+    }
+    XCTAssertEqual(XCTWaiter.wait(for: [XCTNSPredicateExpectation(predicate: matched, object: bar)], timeout: 5),
+                   .completed, bar.debugDescription, file: file, line: line)
+  }
+
+  func testFilteredProjectToolbar() {
+    start("filteredProject")
+    verifyFilteredTitle("阅读清单", "无日期")
+    verifyBrowse("列表")
+    XCTAssertTrue(node("phoneContextInsight").isHittable)
+    switchBrowse("月度")
+    switchBrowse("列表")
+    touch("phoneSearch")
+    verify("phoneSearchInput")
+    touch("phoneSearch")
+    verifyBrowse("列表")
+  }
+
   func testTaskProjectTitleMenu() throws {
     start("tasks")
     func choose(_ title: String, _ label: String, _ id: String) {
       menuAction("phoneProject-" + id, label, via: .title(title))
       XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 4), app.debugDescription)
     }
-    XCTAssertEqual(node("phoneWeekPlan").label, "周度")
-    XCTAssertEqual(node("phoneBrowse-月历").label, "月度")
+    verifyBrowse("列表")
     choose("全部待办", "阅读清单", "reading")
     _ = verifyRow("设计心理学")
     XCTAssertFalse(row(containing: "产品评审记录").exists)
-    touch("phoneWeekPlan")
+    switchBrowse("周度")
     choose("阅读清单", "👨🏻‍💻 工作", "work")
     verify("weekAdd-周一")
     XCTAssertFalse(row(containing: "设计心理学").exists)
-    touch("phoneBrowse-月历")
+    switchBrowse("月度")
     touch("下个月")
     // Wait for the destination month rather than reading the outgoing
     // selected cell during the crossfade.
@@ -628,18 +674,18 @@ import XCTest
     XCTAssertTrue(node(selected).isSelected)
     choose("全部待办", "阅读清单", "reading")
     menuAction("phoneTime-task.undated", "无日期", via: .title("阅读清单"))
-    XCTAssertTrue(app.navigationBars["阅读清单 · 无日期"].waitForExistence(timeout: 4))
+    verifyFilteredTitle("阅读清单", "无日期")
     _ = verifyRow("设计心理学")
-    touch("phoneBrowse-月历")
+    switchBrowse("月度")
     choose("阅读清单", "全部待办", "task.all")
     verify("phoneMonthAdd")
-    touch("phoneBrowse-列表")
+    switchBrowse("列表")
     _ = verifyRow("产品评审记录")
   }
 
   func testTaskBrowseModes() throws {
     start("tasks")
-    touch("phoneBrowse-月历")
+    switchBrowse("月度")
     // Exercise a deliberate selection away from today, including a month change.
     let format = DateFormatter()
     format.locale = Locale(identifier: "en_US_POSIX")
@@ -654,47 +700,47 @@ import XCTest
     touch("下个月")
     XCTAssertTrue(node(day).waitForExistence(timeout: 4), app.debugDescription)
     XCTAssertTrue(node(day).isSelected, app.debugDescription)
-    touch("phoneWeekPlan")
+    switchBrowse("周度")
     verify("weekAdd-周一")
-    touch("phoneBrowse-月历")
+    switchBrowse("月度")
     XCTAssertTrue(node(day).waitForExistence(timeout: 4), app.debugDescription)
     XCTAssertTrue(node(day).isSelected, app.debugDescription)
     touch("phoneMonthAdd")
     typeInEntry("CalendarAdd")
     touch("phoneSaveNewRecord")
     _ = verifyRow("CalendarAdd")
-    touch("phoneBrowse-列表")
-    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
+    switchBrowse("列表")
   }
 
   func testNoteBrowseModes() {
     start("notes")
-    touch("phoneBrowse-卡片")
+    verifyBrowse("列表")
+    switchBrowse("卡片")
     let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'phoneTile-'"))
     XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 4))
     XCTAssertEqual(tiles.count, 3)
     if app.frame.width >= 350 {
       XCTAssertEqual(tiles.element(boundBy: 0).frame.minY, tiles.element(boundBy: 1).frame.minY, accuracy: 1)
     }
-    touch("phoneBrowse-列表")
+    switchBrowse("列表")
     _ = verifyRow("设计走查")
   }
 
   func testCollectionBrowseModes() {
     start("collection")
     touch("phoneMedia-collection.image")
-    XCTAssertTrue(node("phoneBrowse-画廊").isSelected)
-    touch("phoneBrowse-列表")
+    verifyBrowse("画廊")
+    switchBrowse("列表")
     touch("phoneMedia-collection.file")
-    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
+    verifyBrowse("列表")
     touch("phoneMedia-collection.image")
-    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
-    touch("phoneBrowse-画廊")
+    verifyBrowse("列表")
+    switchBrowse("画廊")
   }
 
   func testWeekPlanDrag() {
     start("tasks")
-    touch("phoneWeekPlan")
+    switchBrowse("周度")
     let backlog = verifyRow("设计心理学")
     XCTAssertFalse(node("phoneNewRecord").frame.intersects(backlog.frame))
     touch("weekAdd-周一")
@@ -1390,7 +1436,10 @@ import XCTest
 
   func testDiary() {
     start("journal")
-    touch("phoneDiaryToggle")
+    verifyBrowse("时间线", diary: true)
+    switchBrowse("月历")
+    switchBrowse("时间线")
+    switchBrowse("月历")
     verify("回到今天")
     touch("回到今天")
     touch("日记分类")
@@ -1802,7 +1851,7 @@ import XCTest
     XCTAssertTrue(node("diaryWeek-" + date(-7)).wait(for: \.isHittable, toEqual: true, timeout: 3))
     node("diaryWeek").swipeLeft()
     XCTAssertTrue(node("diaryWeek-" + today).wait(for: \.isHittable, toEqual: true, timeout: 3))
-    touch("phoneDiaryToggle")
+    switchBrowse("月历")
     if !node("diaryDay-" + yesterday).exists { touch("上个月") }
     touch("diaryDay-" + yesterday)
     verify("diaryToday")
@@ -1822,7 +1871,7 @@ import XCTest
     XCTAssertTrue(node("diarySection-" + date(-44)).isHittable)
     touch("diaryToday")
     XCTAssertTrue(node("diaryWeek-" + today).isSelected)
-    touch("phoneDiaryToggle")
+    switchBrowse("月历")
     touch("上个月")
     let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'diaryDay-'")).firstMatch
     let key = String(previous.identifier.suffix(10))
@@ -1836,6 +1885,7 @@ import XCTest
     start("journal")
     touch("phoneDiarySearch")
     verify("phoneJournalQuery")
+    XCTAssertFalse(node("phoneBrowseMenu").exists)
     let input = node("phoneJournalQuery")
     input.tap()
     input.typeText("09:30")

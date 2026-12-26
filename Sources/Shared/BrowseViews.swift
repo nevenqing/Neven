@@ -100,11 +100,15 @@ struct CollectionLayout: DynamicProperty {
 struct BrowseSwitcher: View {
     let modes: [BrowseMode]
     let current: BrowseMode
+    #if os(macOS)
     var compact = false
+    #endif
     let select: (BrowseMode) -> Void
+    #if os(macOS)
     @Namespace private var pill
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
+    #endif
 
     // Keep persisted layout values and test identifiers stable. The journal
     // uses the same month mode, but calls its calendar 月历.
@@ -128,6 +132,26 @@ struct BrowseSwitcher: View {
     }
 
     var body: some View {
+        #if os(iOS)
+        let label = "切换视图，当前为" + title(current)
+        Menu {
+            Picker("切换视图", selection: Binding(get: { current }, set: { next in
+                if next != current { select(next) }
+            })) {
+                ForEach(modes, id: \.self) { mode in
+                    mode.icon.label(title(mode))
+                        .accessibilityIdentifier(identifier(mode))
+                        .tag(mode)
+                }
+            }
+            .pickerStyle(.inline)
+            .labelsHidden()
+        } label: {
+            current.icon.control()
+        }
+        .accessibilityIdentifier("phoneBrowseMenu")
+        .accessibilityLabel(label)
+        #else
         HStack(spacing: 0) {
             ForEach(modes, id: \.self) { mode in
                 let active = current == mode
@@ -142,13 +166,8 @@ struct BrowseSwitcher: View {
                                 .padding(.horizontal, 8)
                         }
                     }
-                    #if os(iOS)
-                    .font(.subheadline.weight(active ? .semibold : .medium))
-                    .frame(maxWidth: .infinity, minHeight: 32)
-                    #else
                     .font(.system(size: 12, weight: .medium))
                     .frame(minWidth: compact ? 29 : 46, minHeight: 24)
-                    #endif
                     .foregroundStyle(active ? Color.primary : Color.secondary)
                     .background {
                         if active {
@@ -169,8 +188,6 @@ struct BrowseSwitcher: View {
         .padding(3)
         .background(.primary.opacity(0.065), in: Capsule())
         .animation(reduced ? nil : .snappy(duration: 0.23, extraBounce: 0.025), value: current)
-        #if os(iOS)
-        .frame(minHeight: 44)
         #endif
     }
 }
