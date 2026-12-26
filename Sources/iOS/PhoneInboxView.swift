@@ -4127,28 +4127,44 @@ private struct PhoneDiaryWeek: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @GestureState private var drag: CGFloat = 0
 
+    private var turn: Animation? { reduceMotion ? nil : .snappy(duration: 0.24) }
+
     private func move(_ weeks: Int) {
         let calendar = DiaryBrowser.calendar
         guard let date = calendar.date(byAdding: .weekOfYear, value: weeks, to: month),
               let first = DiaryReading.week(of: date).first, first <= now else { return }
-        withAnimation(reduceMotion ? nil : .snappy(duration: 0.24)) { month = min(date, now) }
+        withAnimation(turn) { month = min(date, now) }
     }
 
     var body: some View {
         GeometryReader { geometry in
             let width = geometry.size.width
+            let calendar = DiaryBrowser.calendar
+            let current = calendar.dateInterval(of: .weekOfYear, for: month)!.start
+            let weeks = (-1...1).compactMap { calendar.date(byAdding: .weekOfYear, value: $0, to: current) }
             HStack(spacing: 0) {
-                ForEach(-1...1, id: \.self) { delta in
-                    let date = DiaryBrowser.calendar.date(byAdding: .weekOfYear, value: delta, to: month) ?? month
+                ForEach(weeks, id: \.self) { date in
+                    let week = DiaryReading.week(of: date)
                     HStack(spacing: 0) {
-                        ForEach(DiaryReading.week(of: date), id: \.self) { day in dayButton(day) }
+                        ForEach(week, id: \.self) { day in dayButton(day) }
                     }
                     .frame(width: width)
-                    .accessibilityHidden(delta != 0)
+                    .background(alignment: .leading) {
+                        if let index = week.firstIndex(where: { DiaryBrowser.key($0) == selected }) {
+                            Circle().fill(PhonePalette.accent).frame(width: 31, height: 31)
+                                .offset(x: width * (CGFloat(index) + 0.5) / 7 - 15.5, y: 5)
+                                .animation(turn, value: index)
+                                .allowsHitTesting(false)
+                        }
+                    }
+                    .accessibilityHidden(date != current)
+                    .allowsHitTesting(date == current)
+                    .transition(.identity)
                 }
             }
             .frame(height: 62)
             .offset(x: -width + (reduceMotion ? 0 : drag))
+            .animation(turn, value: current)
             .gesture(DragGesture(minimumDistance: 12)
                 .updating($drag) { value, offset, _ in
                     if abs(value.translation.width) > abs(value.translation.height) {
@@ -4160,7 +4176,7 @@ private struct PhoneDiaryWeek: View {
                     if abs(x) > max(58, abs(value.translation.height)) { move(x < 0 ? 1 : -1) }
                 })
         }
-        .frame(height: 62).clipped()
+        .frame(height: 62).clipped().contentShape(Rectangle())
         .accessibilityElement(children: .contain)
         .accessibilityIdentifier("diaryWeek")
         .accessibilityAction(named: "上一周") { move(-1) }
@@ -4180,7 +4196,6 @@ private struct PhoneDiaryWeek: View {
                 Text(String(parts.day!)).font(.body.monospacedDigit().weight(active || today ? .semibold : .regular))
                     .foregroundStyle(active ? .white : today ? PhonePalette.accent : PhonePalette.ink)
                     .frame(width: 31, height: 31)
-                    .background(active ? PhonePalette.accent : Color.clear, in: Circle())
                 Circle().fill(marked ? PhonePalette.accent : Color.clear).frame(width: 4, height: 4)
             }.frame(maxWidth: .infinity, minHeight: 56).contentShape(Rectangle())
         }
@@ -4237,6 +4252,7 @@ private struct PhoneDiary: View {
     @Binding var range: HistoryWindow
     @State private var requestedSync = false
     @State private var calendarMode = false
+    @State private var browsingTimeline = false
     @State private var month = Date()
     @State private var adding: String?
     @State private var needsSync = false
@@ -4247,7 +4263,12 @@ private struct PhoneDiary: View {
 
     private var filters: [String] { [category, DiaryBrowser.sourceLabel(source)].filter { !$0.isEmpty } }
     private var calendarTitle: String {
-        "\(String(DiaryBrowser.calendar.component(.year, from: month)))年\(DiaryBrowser.calendar.component(.month, from: month))月"
+        if !calendarMode, let day = DiaryBrowser.date(reading.selected),
+           !DiaryBrowser.calendar.isDate(day, equalTo: month, toGranularity: .weekOfYear) {
+            let parts = DiaryBrowser.calendar.dateComponents([.month, .day], from: day)
+            return "\(parts.month!)月\(parts.day!)日"
+        }
+        return "\(String(DiaryBrowser.calendar.component(.year, from: month)))年\(DiaryBrowser.calendar.component(.month, from: month))月"
     }
     private var pages: [String: [DiaryBrowser.Line]] {
         var days = sync.browseCatalog?.diary ?? [:]
@@ -4425,7 +4446,15 @@ private struct PhoneDiary: View {
                     Button("显示全部日记") { resetToday() }
                 }.frame(maxHeight: .infinity)
             } else {
-                DiaryStream(days: visible, now: now, reading: $reading) { day, proxy in
+                DiaryStream(days: visible, now: now, reading: $reading,
+                            firstRecord: allowsEmpty ? days.keys.filter { days[$0]?.isEmpty == false }.min() : nil,
+                            summaryLines: { days[$0] ?? [] }, scrolling: { active in
+                    browsingTimeline = active
+                    if active && !calendarMode, let date = DiaryBrowser.date(reading.selected),
+                       !DiaryBrowser.calendar.isDate(date, equalTo: month, toGranularity: .weekOfYear) {
+                        withAnimation(foldAnimation) { month = date }
+                    }
+                }) { day, proxy in
                     timeline(day, days: days, proxy: proxy)
                 } recap: { day in
                     let lines = days[day] ?? []
@@ -4449,16 +4478,7 @@ private struct PhoneDiary: View {
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
             }
             ToolbarItem(placement: .principal) {
-                Button {
-                    queryFocused = false
-                    withAnimation(foldAnimation) { calendarMode.toggle() }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(calendarTitle).font(.subheadline.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.75)
-                        Image(systemName: "chevron.down").font(.caption2.weight(.bold))
-                            .rotationEffect(.degrees(calendarMode ? 180 : 0))
-                    }.frame(minHeight: 40)
-                }.tint(PhonePalette.ink).accessibilityIdentifier("phoneDiaryToggle")
+                calendarHeader(selected: selected)
             }
             ToolbarItemGroup(placement: .topBarTrailing) {
                 if let addedTask {
@@ -4491,21 +4511,18 @@ private struct PhoneDiary: View {
                 })
         }
         .overlay(alignment: .bottomTrailing) {
-            if !queryFocused {
-                HStack {
-                    if selected != DiaryBrowser.key(now) || !DiaryBrowser.calendar.isDate(month, equalTo: now, toGranularity: .weekOfYear) {
-                        Button("今天", action: resetToday)
-                            .font(.callout.weight(.medium)).padding(.horizontal, 15).frame(height: 44)
-                            .background(.regularMaterial, in: Capsule()).accessibilityIdentifier("diaryToday")
-                    }
-                    Spacer()
-                    Button { add(selected) } label: {
-                        NevenActionIcon.add.image(30)
-                            .frame(width: 60, height: 60).foregroundStyle(.white)
-                            .background(PhonePalette.action, in: Circle())
-                            .shadow(color: PhonePalette.action.opacity(0.2), radius: 8, y: 4)
-                    }.accessibilityLabel("补记日记")
-                }.padding(.horizontal, 20).padding(.bottom, 18)
+            if !queryFocused && !calendarMode {
+                Button { add(selected) } label: {
+                    NevenActionIcon.add.image(30)
+                        .frame(width: 60, height: 60).foregroundStyle(.white)
+                        .background(PhonePalette.action, in: Circle())
+                        .shadow(color: PhonePalette.action.opacity(0.2), radius: 8, y: 4)
+                        .scaleEffect(browsingTimeline && !reduceMotion ? 0.76 : 1, anchor: .bottomTrailing)
+                        .opacity(browsingTimeline ? 0.74 : 1)
+                        .animation(foldAnimation, value: browsingTimeline)
+                        .contentShape(Circle())
+                }.accessibilityLabel("补记日记")
+                    .padding(.trailing, 20).padding(.bottom, 18)
             }
         }
         .overlay(alignment: .top) {
@@ -4559,6 +4576,37 @@ private struct PhoneDiary: View {
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
     }
 
+    private func calendarHeader(selected: String) -> some View {
+        let showToday = !calendarMode && !queryFocused && (selected != DiaryBrowser.key(now)
+            || !DiaryBrowser.calendar.isDate(month, equalTo: now, toGranularity: .weekOfYear))
+        return HStack(spacing: 3) {
+            Button {
+                queryFocused = false
+                withAnimation(foldAnimation) {
+                    calendarMode.toggle()
+                    if !calendarMode { month = DiaryBrowser.date(selected) ?? now }
+                }
+            } label: {
+                HStack(spacing: 3) {
+                    ViewThatFits(in: .horizontal) {
+                        Text(calendarTitle).fixedSize()
+                        Text("\(DiaryBrowser.calendar.component(.month, from: month))月")
+                    }.font(.subheadline.weight(.semibold)).lineLimit(1)
+                    Image(systemName: "chevron.down").font(.caption2.weight(.bold))
+                        .rotationEffect(.degrees(calendarMode ? 180 : 0))
+                }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+            }.tint(PhonePalette.ink).accessibilityIdentifier("phoneDiaryToggle")
+            if showToday {
+                Button(action: resetToday) {
+                    Text("今天").font(.callout.weight(.medium)).lineLimit(1)
+                        .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
+                }
+                .tint(PhonePalette.accent).fixedSize()
+                .accessibilityIdentifier("diaryToday")
+            }
+        }
+    }
+
     private func resetToday() {
         queryFocused = false
         searching = false
@@ -4588,7 +4636,7 @@ private struct PhoneDiary: View {
         let empty = normal.isEmpty && pending.isEmpty
         return VStack(alignment: .leading, spacing: 12) {
             if lens != .records, filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], empty || status.incomplete {
-                (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
+                (status.incomplete ? NevenActionIcon.clock : .done).label(status.readingStatus(hasRecords: !empty))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if lens == .day {
@@ -4596,7 +4644,7 @@ private struct PhoneDiary: View {
                 let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
                 let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
                 DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", emptyHint: empty && sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil, jump: jump, showChat: { lens = .chat; open(day) }) { group, embedded in
-                    lineList(group, day: day, embedded: embedded)
+                    lineList(group, day: day, embedded: embedded, inGroup: !embedded)
                 }
             } else {
                 lineList(normal, day: day)
@@ -4614,12 +4662,13 @@ private struct PhoneDiary: View {
         }
     }
 
-    @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String, embedded: Bool = false) -> some View {
+    @ViewBuilder private func lineList(_ lines: [DiaryBrowser.Line], day: String, embedded: Bool = false, inGroup: Bool = false) -> some View {
+        let stacked = inGroup || typeSize.isAccessibilitySize
         if !lines.isEmpty {
             LazyVStack(alignment: .leading, spacing: 0) {
                 ForEach(lines) { line in
                     HStack(alignment: .top, spacing: 8) {
-                        if !embedded && !typeSize.isAccessibilitySize {
+                        if !embedded && !stacked {
                             Text(line.time ?? "").font(.footnote.monospacedDigit())
                                 .foregroundStyle(PhonePalette.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 46, alignment: .trailing).padding(.top, 3)
@@ -4628,7 +4677,7 @@ private struct PhoneDiary: View {
                         let suggestedID = lens != .day && line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
                         let handled = suggestedID.map { store.hasProcessed($0) } ?? false
                         VStack(alignment: .leading, spacing: 7) {
-                            if !embedded && typeSize.isAccessibilitySize, let time = line.time {
+                            if !embedded && stacked, let time = line.time {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(PhonePalette.secondaryText)
                             }
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
@@ -4665,10 +4714,10 @@ private struct PhoneDiary: View {
                             .padding(.top, -11).padding(.trailing, -10)
                         }
                     }
-                    .padding(.vertical, embedded ? 3 : 13)
+                    .padding(.vertical, embedded ? 3 : (inGroup ? 9 : 13))
                     .background(alignment: .topLeading) {
                         if !embedded {
-                            if typeSize.isAccessibilitySize {
+                            if stacked {
                                 if line.id != lines.first?.id { Divider() }
                             } else {
                                 DiaryRail(first: line.id == lines.first?.id, last: line.id == lines.last?.id, center: 24)
@@ -4677,7 +4726,7 @@ private struct PhoneDiary: View {
                         }
                     }
                 }
-            }.padding(.vertical, embedded ? 0 : 6).padding(.leading, embedded ? 0 : (typeSize.isAccessibilitySize ? 16 : 10)).padding(.trailing, embedded ? 6 : 16)
+            }.padding(.vertical, embedded || inGroup ? 0 : 6).padding(.leading, embedded || inGroup ? 0 : (stacked ? 16 : 10)).padding(.trailing, embedded || inGroup ? 6 : 16)
                 .background(embedded ? Color.clear : PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
         }
     }

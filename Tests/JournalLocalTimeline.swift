@@ -60,7 +60,14 @@ struct JournalLocalTimelineTest {
         let dates: Set<String> = [yesterday, "2026-12-22", "2026-12-10", "2026-11-02"]
         let all = DiaryReading.days(dates, today: today, selected: "2026-12-30", includeEmpty: true)
         precondition(all == [today, yesterday, "2026-12-30", "2026-12-22", "2026-12-10", "2026-11-02"])
-        precondition(DiaryReading.monthStarts(all, before: "2026-12-26") == ["2026-12-22", "2026-11-02"])
+        precondition(DiaryReading.monthStarts(all) == [yesterday, "2026-11-02"])
+        precondition(DiaryReading.monthStarts(["2026-12-20", "2026-12-19"]).isEmpty)
+        var partial = CaptureBrowseCatalog.DiaryStatus(waitingForWeChat: false, waitingForFeishu: false,
+                                                     latestWeChatDay: nil, waitingForLocal: true)
+        precondition(partial.readingStatus(hasRecords: true) == "部分来源待补全")
+        precondition(partial.readingStatus(hasRecords: false) == "本机日记待生成")
+        partial.requiresFeishuLogin = true
+        precondition(partial.readingStatus(hasRecords: true).contains("飞书需重新授权"))
         precondition(DiaryReading.days(dates, today: today, selected: today, includeEmpty: false) == dates.sorted(by: >))
         let week = DiaryReading.week(of: DiaryBrowser.date(today)!).map(DiaryBrowser.key)
         precondition(week.count == 7 && week.first == "2026-12-28" && week.last == "2027-01-03")
@@ -287,6 +294,31 @@ struct JournalLocalTimelineTest {
         precondition(DiaryMarker.symbol(for: []) == "square.and.pencil")
         precondition(scheduled.chats.isEmpty && scheduledMoments[1].event?.provenance == "1 条日程")
         let first = item("10:03", "全天记录", "讨论了青竹试点的报价")
+        let nearby = item("10:05", "全天记录", "打算先挑两家门店做验证")
+        let following = item("10:09", "全天记录", "先不扩大范围")
+        let later = item("10:16", "全天记录", "准备出门了")
+        let sample = [decoded, first, nearby, following, later, chat]
+        let visits = DiaryJourney(lines: sample)
+        let groups = DiaryStory(visits).groups[decoded.id]!
+        precondition(groups.count == 2 && groups[0].recordingInterval == "10:03 – 10:09")
+        precondition(groups[0].byTime && groups[0].summary == first.sentence)
+        precondition(groups[0].originals == [first, nearby, following])
+        precondition(groups[1].originals == [later])
+        precondition(DiaryDigest.input(visits.summaryLines) == [first, nearby, following, later, chat].map(\.sentence))
+        for original in [[first, nearby], [decoded, first, unknown],
+                         [decoded, voice, item("10:01", "手表录音", "随手记下"), nearby]] {
+            let runs = DiaryStory(DiaryJourney(lines: original)).groups.values.flatMap { $0 }
+            precondition(runs.allSatisfy { $0.recordingInterval == nil })
+        }
+        let interrupted = item("10:04", "飞书日历", "例行同步")
+        let apart = DiaryJourney(lines: [decoded, first, interrupted, nearby])
+        precondition(DiaryStory(apart).groups.values.flatMap { $0 }.count == 3)
+        let many = (0..<18).map { item(String(format: "10:%02d", $0), "全天记录", "录音片段 \($0)") }
+        let bounded = DiaryStory(DiaryJourney(lines: [decoded] + many)).groups[decoded.id]!
+        precondition(bounded.allSatisfy { $0.clips.count <= 8 } && bounded.flatMap(\.members) == many)
+        let unbundled = DiaryStory(DiaryJourney(lines: sample, foldChats: false))
+        precondition(unbundled.groups.values.flatMap { $0 }.allSatisfy { $0.originals.count == 1 })
+        print("PASS bounded ambient groups, visit and calendar boundaries, original identity and unfiltered summary")
         let combinedFlight = DiaryStory(DiaryJourney(lines: [decoded, flight, first]))
         precondition(combinedFlight.groups.values.flatMap { $0 }.first?.originals.map(\.id) == [flight.id, first.id])
         let second = item("10:24", "全天记录", "青竹试点决定先在两家门店上线")

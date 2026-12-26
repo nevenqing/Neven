@@ -281,7 +281,11 @@ struct WeChatJournalView: View {
                         Button("显示全部日记", action: returnToday)
                     }
                 } else {
-                    DiaryStream(days: days, now: clock, reading: $reading) { day, scroll in
+                    DiaryStream(days: days, now: clock, reading: $reading,
+                                firstRecord: allowsEmpty ? dates.min() : nil, summaryLines: previewLines,
+                                scrolling: { active in
+                                    if active && !showsCalendar { month = DiaryBrowser.date(dayKey) ?? clock }
+                                }) { day, scroll in
                         timelineDay(day, compact: compact)
                             .task(id: revealItem) {
                                 guard day == dayKey, let id = revealItem else { return }
@@ -540,7 +544,8 @@ struct WeChatJournalView: View {
             }
             if lens != .records, let status = page.visibleStatus, categoryFilter.isEmpty, sourceFilter.isEmpty, searchTerms.isEmpty {
                 VStack(alignment: .leading, spacing: 6) {
-                    (status.incomplete ? NevenActionIcon.clock : .done).label(status.detail)
+                    (status.incomplete ? NevenActionIcon.clock : .done)
+                        .label(status.readingStatus(hasRecords: !items.isEmpty || !pending.isEmpty || !others.isEmpty))
                         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                     if status.incomplete, let retry = schedule.retryDate(for: day) {
                         Text(retry > .now ? "下次重试约 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")

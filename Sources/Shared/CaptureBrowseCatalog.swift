@@ -292,6 +292,14 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
             guard waitingForWeChat, wechatStage == nil, let latestWeChatDay else { return label }
             return label + " · 微信记录截至 " + latestWeChatDay
         }
+
+        func readingStatus(hasRecords: Bool) -> String {
+            guard hasRecords && waitingForLocal == true else { return detail }
+            var remaining = self
+            remaining.waitingForLocal = false
+            return remaining.incomplete || requiresFeishuLogin == true
+                ? "部分来源待补全 · " + remaining.detail : "部分来源待补全"
+        }
     }
     var calendarChoice: DiaryCalendarChoice?
     var calendarBooks: [DiaryCalendarChoice.Book]?

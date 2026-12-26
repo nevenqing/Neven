@@ -8,7 +8,15 @@ struct DiaryStory {
         let anchor: Line
         var members: [Line]
         var related: [Line] = []
+        // Temporal neighbours are a reading group, not evidence of a common topic.
+        var byTime = false
         var id: UUID { anchor.id }
+        var clips: [Line] { members.filter { $0.sources.contains(DiaryActivity.ambient.rawValue) } }
+        var recordingInterval: String? {
+            let lines = clips
+            guard lines.count > 1, let start = lines.first?.time, let end = lines.last?.time else { return nil }
+            return start == end ? start : start + " – " + end
+        }
         var originals: [Line] {
             (members + related).sorted { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
         }
@@ -40,7 +48,8 @@ struct DiaryStory {
 
         // Keep the original wording, including negation, task status and uncertainty.
         var summary: String {
-            let clips = members.filter { $0.sources.contains(DiaryActivity.ambient.rawValue) }
+            let clips = self.clips
+            if clips.count > 1 { return DiaryStory.excerpt(clips) }
             var excerpts = [String]()
             for line in (clips.isEmpty ? members : clips) {
                 let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -54,6 +63,52 @@ struct DiaryStory {
 
     let groups: [UUID: [Event]]
     let ideas: [Line]
+
+    /// Select a complete, concrete utterance locally. Do not splice unrelated
+    /// speech into a single sentence or remove an uncertain/negative qualifier.
+    private static func excerpt(_ lines: [Line]) -> String {
+        var best = "", highest = Int.min
+        for line in lines {
+            let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+            guard !text.isEmpty else { continue }
+            let size = text.count
+            var score = min(size, 20) - max(0, size - 45) / 3
+            for cue in ["确认了", "决定", "约好", "讨论了", "敲定", "谈妥", "负责", "达成一致", "完成了"] where text.contains(cue) {
+                score += 8
+            }
+            for filler in ["然后", "那个", "就是", "的话", "这个", "嗯", "啊"] where text.contains(filler) {
+                score -= 3
+            }
+            if score > highest { highest = score; best = text }
+        }
+        return best
+    }
+
+    // A stop is a unique visit ID, not a place name. Keep plans, deliberate
+    // captures, linked evidence, ambiguous visits and untimed fragments apart.
+    private static func batches(_ events: [Event]) -> [Event] {
+        var output = [Event]()
+        func ambientOnly(_ event: Event) -> Bool {
+            event.related.isEmpty && event.members.allSatisfy {
+                !$0.supplemental && $0.sources == [DiaryActivity.ambient.rawValue] && DiaryJourney.minute($0.time) != nil
+            }
+        }
+        for item in events {
+            guard let last = output.last, ambientOnly(item), ambientOnly(last),
+                  last.members.count + item.members.count <= 8,
+                  let first = DiaryJourney.minute(last.anchor.time),
+                  let previous = DiaryJourney.minute(last.members.last?.time),
+                  let next = DiaryJourney.minute(item.anchor.time),
+                  let end = DiaryJourney.minute(item.members.last?.time),
+                  (0...5).contains(next - previous), end - first <= 12 else {
+                output.append(item)
+                continue
+            }
+            output[output.count - 1].members += item.members
+            output[output.count - 1].byTime = true
+        }
+        return output
+    }
 
     static func body(_ line: Line) -> String {
         let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
@@ -87,7 +142,7 @@ struct DiaryStory {
             guard !line.supplemental, let minute = DiaryJourney.minute(line.time) else { return nil }
             self.minute = minute
             var text = String(DiaryStory.body(line).prefix(360)).lowercased()
-            for word in ["讨论了","确认了","已经","今天","明天","下周","我们","决定","确定了","完成了","达成一致","产品","项目","客户","安排","会议","需要","一下","我负责","可以","方案","关于","记得"] {
+            for word in ["讨论了","确认了","已经","今天","明天","下周","我们","决定","确定了","完成了","达成一致","产品","项目","客户","安排","会议","需要","一下","我负责","可以","方案","关于","记得","就是说","然后","这个","那个","的话","就是","什么","我觉得","对不对"] {
                 text = text.replacingOccurrences(of: word, with: " ")
             }
             var pieces = Set<String>(), names = Set<String>()
@@ -129,6 +184,10 @@ struct DiaryStory {
                 for i in events.indices.reversed() {
                     guard let candidate = topics[events[i].id] else { continue }
                     if topic.minute - candidate.minute > 90 { break }
+                    if line.sources.contains(DiaryActivity.ambient.rawValue), !events[i].clips.isEmpty {
+                        guard block.stop != nil, topic.minute - candidate.minute <= 25,
+                              i == events.count - 1, events[i].members.count < 8 else { continue }
+                    }
                     let score = candidate.score(topic)
                     if score > high { high = score; best = i }
                     else if score == high { best = nil }
@@ -158,14 +217,17 @@ struct DiaryStory {
                 linked.insert(line.id)
             }
         }
-        groups = result.mapValues { events in
-            events.compactMap { item in
+        let visited = Set(journey.blocks.filter { $0.stop != nil }.map(\.id))
+        for (key, events) in result {
+            let visible = events.compactMap { item -> Event? in
                 guard !linked.contains(item.id) else { return nil }
                 var event = item
                 event.related = related[event.id] ?? []
                 return event
             }
+            result[key] = journey.combine && visited.contains(key) ? Self.batches(visible) : visible
         }
+        groups = result
     }
 }
 

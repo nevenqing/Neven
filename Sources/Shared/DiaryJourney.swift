@@ -112,6 +112,7 @@ struct DiaryJourney {
     let stops: [Stop]
     let chats: [Line]
     let highlights: [Line]
+    let summaryLines: [Line]
     let combine: Bool
 
     static func minute(_ label: String?) -> Int? {
@@ -158,6 +159,7 @@ struct DiaryJourney {
                 && !line.sources.contains(DiaryActivity.feishuCalendar.rawValue)
         }
         chats = sorted.filter(folded)
+        summaryLines = sorted
         let events = sorted.filter { !folded($0) }
         highlights = events.filter { !$0.sources.contains(DiaryActivity.visit.rawValue) }
         var locations = carry + events.compactMap { Stop($0) }
@@ -350,8 +352,8 @@ struct DiaryJourneyView<Rows: View>: View {
                 Text(emptyHint).font(.subheadline).foregroundStyle(.secondary).padding(.vertical, 4)
             }
             if journey.highlights.count > 1 && !journey.stops.isEmpty {
-                DiarySummaryText(lines: journey.highlights)
-                    .font(.headline).lineSpacing(3).fixedSize(horizontal: false, vertical: true)
+                DiarySummaryText(lines: journey.summaryLines)
+                    .font(.headline).lineSpacing(3)
             }
             if !journey.stops.isEmpty || !journey.chats.isEmpty {
                 HStack {
@@ -490,20 +492,34 @@ private struct DiaryEventView<Rows: View>: View {
     let event: DiaryStory.Event
     let rows: ([DiaryBrowser.Line]) -> Rows
     @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 6) {
-            Text(event.summary).font(.callout).lineSpacing(4).lineLimit(open ? nil : 4)
+        let interval = event.recordingInterval
+        VStack(alignment: .leading, spacing: 4) {
+            if let interval {
+                Text((event.byTime ? "时段摘录" : "录音摘录") + " · " + interval)
+                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .frame(minHeight: 22)
+            }
+            // The disclosure stays under the finger when originals appear.
+            Text(event.summary).font(.callout).lineSpacing(4).lineLimit(interval == nil ? 4 : 3)
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
-            Button { open.toggle() } label: {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { open.toggle() }
+            } label: {
                 HStack(spacing: 6) {
-                    Image(systemName: "square.stack")
-                    Text(event.provenance).multilineTextAlignment(.leading)
-                    Image(systemName: open ? "chevron.up" : "chevron.down")
+                    if interval == nil { Image(systemName: "square.stack") }
+                    Text(event.provenance + (interval == nil ? "" : (open ? " · 收起原文" : " · 展开原文")))
+                        .multilineTextAlignment(.leading)
+                    Image(systemName: "chevron.down").font(.caption.weight(.medium))
+                        .rotationEffect(.degrees(open ? 180 : 0))
                 }.font(.footnote).foregroundStyle(Color.accentColor)
-                    .frame(minHeight: 36).contentShape(Rectangle())
+                    .frame(minHeight: 44).contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityHint(open ? "收起来源" : "查看原文")
-            if open { rows(event.originals) }
+                .accessibilityIdentifier(interval == nil ? "journalEvidence" : "journalRecordings")
+                .accessibilityValue(open ? "已展开" : "已收起")
+            if open { rows(event.originals).transition(.opacity) }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 3)
     }

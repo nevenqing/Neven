@@ -1583,6 +1583,17 @@ import XCTest
     link.tap()
     XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
+  func testDiaryRecordingGroup() {
+    start("journalDetail")
+    verify("journalRecordings")
+    XCTAssertEqual(node("journalRecordings").value as? String, "已收起")
+    touch("journalRecordings")
+    XCTAssertEqual(node("journalRecordings").value as? String, "已展开")
+    XCTAssertTrue(app.debugDescription.contains("按下按钮时增加一次轻微振动"))
+    XCTAssertTrue(app.debugDescription.contains("讨论了手表录音的交互细节"))
+    touch("journalRecordings")
+    XCTAssertEqual(node("journalRecordings").value as? String, "已收起")
+  }
   func testDiaryNavigation() {
     start("journal")
     let format = DateFormatter()
@@ -1601,11 +1612,17 @@ import XCTest
     if !node("diaryDay-" + yesterday).exists { touch("上个月") }
     touch("diaryDay-" + yesterday)
     verify("diaryToday")
+    XCTAssertLessThan(node("diaryToday").frame.midY, node("diaryWeek").frame.minY)
     XCTAssertEqual(node("diarySection-" + yesterday).value as? String, "已展开")
     XCTAssertTrue(node("diaryWeek-" + yesterday).isSelected)
     node("journalTimeline").swipeUp()
     Thread.sleep(forTimeInterval: 0.45)
-    XCTAssertFalse(node("diaryWeek-" + yesterday).isSelected, app.debugDescription)
+    // A fast flick can move the whole visible week out of the accessibility tree.
+    let selected = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'diaryWeek-' AND selected == true"))
+    XCTAssertEqual(selected.count, 1, app.debugDescription)
+    let afterSwipe = String(selected.firstMatch.identifier.suffix(10))
+    XCTAssertLessThan(afterSwipe, yesterday)
+    XCTAssertTrue(node("diarySection-" + afterSwipe).exists)
     touch("diaryToday")
     XCTAssertTrue(node("diaryWeek-" + today).isSelected)
     touch("phoneDiaryToggle")

@@ -253,6 +253,8 @@ struct PhoneInboxSnapshots: App {
                               visit: .init(place: "人民公园", minutes: 80, cell: .init(latitudeHundredths: 3066, longitudeHundredths: 10406))),
                         .init(id: UUID(), time: "09:18", section: "工作", sentence: "讨论了手表录音的交互细节。",
                               sources: ["全天记录"], supplemental: false),
+                        .init(id: UUID(), time: "09:20", section: "工作", sentence: "按下按钮时增加一次轻微振动。",
+                              sources: ["全天记录"], supplemental: false),
                         .init(id: UUID(), time: "09:42", section: "工作", sentence: "我下午把新的设计方案发给同事。",
                               sources: ["全天记录"], supplemental: false, suggestedTask: true),
                         .init(id: UUID(), time: "10:05", section: "工作", sentence: "用手表记录「给录音增加暂停按钮」",
