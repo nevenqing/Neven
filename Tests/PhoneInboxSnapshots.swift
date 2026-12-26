@@ -410,7 +410,8 @@ struct PhoneInboxSnapshots: App {
                 }
                 live?.receive(.init(session: id, start: start, elapsed: 500, phase: phase, limited: false, markID: phase == .marked ? UUID() : nil))
             }
-            live.link(true)
+            // Simulate a watch on the face: controls still work over a callback.
+            live.link(scene != "journalLive")
             live.receive(.init(session: id, start: start, elapsed: 500, phase: .recording, limited: false))
             for index in 0..<10 {
                 live.complete(.init(startedAt: start.addingTimeInterval(Double(index * 48)), isAmbient: true),

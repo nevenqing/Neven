@@ -440,15 +440,47 @@ private final class PreviewDictation: DayLocalSpeech {
         precondition(live.lines.map(\.id) == [early.id, later.id] && live.lines.allSatisfy(\.final))
         live.setWatching(false)
         precondition(!live.accept(previewPacket) && WatchDayRequest.decode(wc.messages.last!)?.action == .leave)
+        func ask(_ message: [String: Any]) async -> [String: Any] {
+            await withCheckedContinuation { continuation in
+                afterDay.session(wc, didReceiveMessage: message) { continuation.resume(returning: $0) }
+            }
+        }
+        wc.isReachable = false
         live.link(false)
+        let sent = wc.messages.count
         live.control(.stop)
-        precondition(live.pending == nil && live.state?.phase == .recording)
-        live.link(true)
+        let abandoned = live.pendingControl!
+        let firstInvitation = WatchDayInvitation.decode(wc.applicationContext)!
+        precondition(live.pending == .stop && live.state?.phase == .recording)
+        precondition(firstInvitation == abandoned.invitation)
+        // The last preview unsubscribe coexists with a ticket, never a stop action.
+        precondition(WatchDayRequest.decode(wc.applicationContext)?.action == .leave)
+        live.commandFailed(abandoned)
+        precondition(live.issue != nil && live.pending == nil && live.state?.phase == .recording)
+        live.setWatching(true, panel: true)
         live.control(.pause)
+        let oldReply = await ask(firstInvitation.metadata)
+        precondition(oldReply.isEmpty)
+        let packetReply = await ask(previewPacket.metadata)
+        precondition(WatchDayRequest.decode(packetReply)?.action == .pause)
+        let pause = live.pendingControl!
+        live.commandFailed(abandoned)
         precondition(live.pending == .pause && live.state?.phase == .recording)
         live.receive(.init(session: running.session, start: start, elapsed: 121, phase: .paused, limited: false))
         precondition(live.pending == nil && live.state?.phase == .paused)
+        let afterPause = await ask(pause.invitation!.metadata)
+        precondition(afterPause.isEmpty)
+        live.control(.resume)
+        let resumeInvitation = WatchDayInvitation.decode(wc.applicationContext)!
+        let resumeReply = await ask(resumeInvitation.metadata)
+        precondition(WatchDayRequest.decode(resumeReply)?.action == .resume && live.state?.phase == .paused)
+        precondition(wc.messages.count == sent)
+        live.setWatching(false, panel: true)
+        wc.isReachable = true
+        live.link(true)
+        precondition(WatchDayRequest.decode(wc.messages.last!)?.invitation == resumeInvitation)
         live.setWatching(true)
+        print("PASS phone: unreachable controls via audio reply and silent wake, old ticket discarded, link recovery reuses ID")
         let beforeLimited = wc.messages.count
         live.renew()
         live.receive(.init(session: running.session, start: start, elapsed: 122, phase: .recording, limited: true))

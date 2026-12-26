@@ -290,8 +290,8 @@ final class PhoneRecordingActivity {
         live = source
         self.sync = sync
         observers.removeAll()
-        source.$state.combineLatest(source.$reachable)
-            .sink { [weak self] _, _ in Task { @MainActor in await self?.refresh() } }
+        source.$state
+            .sink { [weak self] _ in Task { @MainActor in await self?.refresh() } }
             .store(in: &observers)
         NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
             .sink { [weak self] _ in Task { @MainActor in await self?.refresh() } }
@@ -328,7 +328,7 @@ final class PhoneRecordingActivity {
                 continue
             }
             let value = WatchRecordingAttributes.ContentState(phase: mode, updated: report.updated,
-                seconds: Int(min(report.elapsed, 3_600_000)), controlsAvailable: live.reachable, markID: state.markID)
+                seconds: Int(min(report.elapsed, 3_600_000)), controlsAvailable: state.phaseID != nil || live.reachable, markID: state.markID)
             let content = ActivityContent(state: value, staleDate: report.updated.addingTimeInterval(150), relevanceScore: 0.98)
             if let current {
                 requested = report.session
@@ -348,18 +348,18 @@ final class PhoneRecordingActivity {
 
     func perform(token: String, action: String, mark: String) async throws {
         guard let live, let state = live.state, state.active, state.session.uuidString == token,
-              state.updated.timeIntervalSinceNow > -150, live.reachable, live.pending == nil,
+              state.updated.timeIntervalSinceNow > -150, live.pending == nil,
               let command = WatchDayRequest.Action(rawValue: action),
               [.pause, .resume, .beginMark, .saveMark].contains(command),
               command != .saveMark || state.markID?.uuidString == mark,
               WatchDayRequest(session: state.session, action: command, markID: state.markID)
                 .accepts(state, after: .distantPast, now: .now) else { throw PhoneTodayActivity.CommandError.changed }
         live.control(command)
-        // Keep this intent alive for the watch acknowledgement. No retries
-        // of controls and no optimistic phase changes.
+        // Wait for the actual transition even if the app is on the watch face.
         for _ in 0..<60 where live.pending == command { try await Task.sleep(for: .milliseconds(100)) }
         await refresh()
+        let target: WatchDayState.Phase = command == .pause ? .paused : command == .beginMark ? .marked : .recording
         guard live.pending == nil, live.issue == nil, live.state?.session == state.session,
-              live.state?.phase != state.phase else { throw PhoneTodayActivity.CommandError.changed }
+              live.state?.phase == target else { throw PhoneTodayActivity.CommandError.changed }
     }
 }

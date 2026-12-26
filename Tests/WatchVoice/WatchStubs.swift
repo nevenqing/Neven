@@ -67,7 +67,8 @@ final class WKInterfaceDevice {
 }
 struct WKApplication {
     enum Mode { case active, background }
-    var applicationState = Mode.active
+    static var mode = Mode.active
+    var applicationState: Mode { Self.mode }
     static func shared() -> Self { Self() }
     func scheduleBackgroundRefresh(
         withPreferredDate: Date, userInfo: [String: Any]?, completion: @escaping (Error?) -> Void

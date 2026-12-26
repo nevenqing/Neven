@@ -34,23 +34,49 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     let dayLive = PhoneDayLive()
     private var subscription: WatchDayRequest?
 
+    private var invited: UUID?
+
+    // The watch may be streaming to us while iOS reports it unreachable.
+    // Prefer a direct message or an existing packet's reply. If neither works,
+    // request one short-lived callback, including while paused or marking.
     private func requestDay(_ request: WatchDayRequest) {
         guard connection.activationState == .activated else { dayLive.commandFailed(request); return }
         if request.action.subscription {
             let changed = subscription?.action != request.action || subscription?.session != request.session ||
                 subscription?.previewID != request.previewID
             subscription = request
-            // The companion may be recording in the background and not
-            // interactively reachable from iOS. Carry the short lease beside
-            // the most recent receipts. Never enqueue remote controls.
-            if changed || !connection.isReachable {
-                publishFeedback(force: true)
+            if changed || !connection.isReachable { publishFeedback(force: true) }
+        } else if let ticket = request.invitation {
+            guard ticket.expires > Date(), dayLive.pendingControl?.commandID == ticket.id else { return }
+            let streaming = (dayLive.lastPacket?.timeIntervalSinceNow ?? -10) > -1.5
+            if !connection.isReachable && !streaming {
+                inviteWatch(ticket)
+            } else {
+                Task { [weak self] in
+                    try? await Task.sleep(for: .milliseconds(850))
+                    self?.inviteWatch(ticket)
+                }
             }
         }
-        guard connection.isReachable else { dayLive.commandFailed(request); return }
+        guard connection.isReachable else { return }
         connection.sendMessage(request.metadata, replyHandler: nil) { [weak self] _ in
-            Task { @MainActor in self?.dayLive.commandFailed(request) }
+            guard let ticket = request.invitation else { return }
+            Task { @MainActor in self?.inviteWatch(ticket) }
         }
+    }
+
+    private func inviteWatch(_ ticket: WatchDayInvitation) {
+        guard ticket.id != invited, ticket.expires > Date(),
+              dayLive.pendingControl?.invitation == ticket else { return }
+        invited = ticket.id
+        publishFeedback(force: true)
+    }
+
+    private func controlReply(for session: UUID, ticket: WatchDayInvitation? = nil) -> [String: Any] {
+        guard let command = dayLive.pendingControl, let state = dayLive.state,
+              session == command.session, ticket == nil || command.invitation == ticket,
+              command.accepts(state, after: .distantPast, now: Date()) else { return [:] }
+        return command.metadata
     }
 
     func checkLink() {
@@ -526,6 +552,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         if let subscription, subscription.expires > Date() {
             payload.merge(subscription.metadata) { _, new in new }
         }
+        if let ticket = dayLive.pendingControl?.invitation, invited == ticket.id, ticket.expires > Date() {
+            payload.merge(ticket.metadata) { _, new in new }
+        }
         do {
             try connection.updateApplicationContext(payload)
             lastFeedback = feedback
@@ -797,9 +826,17 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
                              replyHandler: @escaping ([String: Any]) -> Void) {
+        if let invitation = WatchDayInvitation.decode(message) {
+            Task { @MainActor [weak self] in
+                replyHandler(self?.controlReply(for: invitation.session, ticket: invitation) ?? [:])
+            }
+            return
+        }
         guard let packet = WatchDayPacket.decode(message) else { replyHandler(["watching": false]); return }
         Task { @MainActor [weak self] in
-            replyHandler(["watching": self?.dayLive.accept(packet) == true])
+            var reply = self?.controlReply(for: packet.session) ?? [:]
+            reply["watching"] = self?.dayLive.accept(packet) == true
+            replyHandler(reply)
         }
     }
 

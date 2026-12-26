@@ -84,7 +84,12 @@ final class PhoneDayLive: ObservableObject {
     @Published private(set) var lines = [Line]()
     @Published private(set) var reachable = false
     @Published private(set) var lastPacket: Date?
-    @Published private(set) var pending: WatchDayRequest.Action?
+    @Published private(set) var pendingControl: WatchDayRequest?
+    var pending: WatchDayRequest.Action? { pendingControl?.action }
+    var controlHint: String? {
+        guard pending != nil else { return issue }
+        return reachable || (lastPacket?.timeIntervalSinceNow ?? -10) > -2 ? "等待手表确认…" : "正在连接手表…"
+    }
     @Published private(set) var issue: String?
     @Published private(set) var unavailable = false
     @Published private(set) var watching = false
@@ -211,7 +216,6 @@ final class PhoneDayLive: ObservableObject {
 
     var send: ((WatchDayRequest) -> Void)?
     private var commandTimeout: Task<Void, Never>?
-    private var requestedAt = Date.distantPast
     private var leaseEnd = Date.distantPast
     private var current: (clip: UUID, start: Date, offset: Int)?
     private var confirmed = [UUID: Date]()
@@ -221,11 +225,9 @@ final class PhoneDayLive: ObservableObject {
         guard available != reachable else { return }
         reachable = available
         if available {
-            if watching { renew() }
+            if let pendingControl, pendingControl.expires > Date() { send?(pendingControl) }
+            else if watching { renew() }
             else if let state, state.active { send?(.init(session: state.session, action: .status)) }
-        } else {
-            // Watch-to-phone audio can still arrive while iOS cannot initiate controls.
-            if pending != nil { commandFailed() }
         }
     }
 
@@ -241,14 +243,17 @@ final class PhoneDayLive: ObservableObject {
             lines.removeAll { $0.start < next.start }
             confirmed = confirmed.filter { $0.value >= next.start }
         }
+        let transitioned = changedSession || state?.phase != next.phase || state?.phaseID != next.phaseID
         state = next
-        if let pending, changedSession || next.phase == .ended ||
-            (pending == .beginMark && next.phase == .marked) || (pending == .saveMark && next.phase == .recording) ||
-            (pending == .pause && next.phase == .paused) || (pending == .resume && next.phase == .recording) {
-            self.pending = nil
-            commandTimeout?.cancel()
+        if transitioned {
+            if let request = pendingControl {
+                let ms = Int(Date().timeIntervalSince(request.sent) * 1000)
+                log.notice("Control \(request.action.rawValue, privacy: .public) → \(next.phase.rawValue, privacy: .public) in \(ms, privacy: .public) ms")
+                pendingControl = nil
+                commandTimeout?.cancel()
+            }
+            issue = nil
         }
-        if changedPhase || changedSession { issue = nil }
         if !next.active {
             leaseEnd = .distantPast
             if !watching { clearText() }
@@ -312,24 +317,26 @@ final class PhoneDayLive: ObservableObject {
     }
 
     func control(_ action: WatchDayRequest.Action) {
-        guard let state, reachable, pending == nil, !action.subscription,
+        guard let state, pending == nil, !action.subscription, action != .status,
               state.active else { return }
-        let request = WatchDayRequest(session: state.session, action: action, markID: state.markID)
+        let request = WatchDayRequest(session: state.session, action: action, markID: state.markID,
+                                      phaseID: state.phaseID, commandID: UUID())
         guard request.accepts(state, after: .distantPast, now: .now) else { return }
-        pending = action
-        requestedAt = request.sent
+        pendingControl = request
         issue = nil
         commandTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(6)) } catch { return }
-            self?.commandFailed()
+            self?.commandFailed(request)
         }
         send?(request)
     }
 
-    func commandFailed(_ request: WatchDayRequest? = nil) {
-        guard pending != nil, request == nil || request?.sent == requestedAt else { return }
-        pending = nil
-        issue = "手表未确认，请在手表上查看"
+    func commandFailed(_ request: WatchDayRequest) {
+        guard let id = request.commandID, pendingControl?.commandID == id else { return }
+        pendingControl = nil
+        issue = !reachable && (lastPacket?.timeIntervalSinceNow ?? -10) < -5
+            ? "暂时连不上手表，请抬腕后重试" : "手表未确认，请核对录音状态后重试"
+        log.notice("Control timed out: \(request.action.rawValue, privacy: .public)")
         commandTimeout?.cancel()
     }
 
@@ -739,7 +746,7 @@ private struct DayQuickPanel: View {
                     }
                     HStack(spacing: 4) {
                         TimelineView(.periodic(from: .now, by: 1)) { tick in
-                            Text(live.issue ?? live.hint(at: tick.date))
+                            Text(live.controlHint ?? live.hint(at: tick.date))
                                 .foregroundStyle(.secondary).multilineTextAlignment(.leading)
                         }
                         Spacer(minLength: 2)
@@ -748,10 +755,7 @@ private struct DayQuickPanel: View {
                     }.font(.footnote)
                 }.contentShape(Rectangle())
             }.buttonStyle(.plain).accessibilityIdentifier("dayPanelRead")
-            if !live.reachable {
-                Text("暂时无法遥控，请在手表上操作").font(.footnote).foregroundStyle(.secondary)
-            }
-            controls
+            DayRecordingControls(live: live, session: session, prefix: "dayPanel") { confirmEnd = true }
         }
         .padding(.horizontal, 18).padding(.vertical, 16)
         .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
@@ -787,7 +791,17 @@ private struct DayQuickPanel: View {
         return label
     }
 
-    private var controls: some View {
+}
+
+private struct DayRecordingControls: View {
+    @ObservedObject var live: PhoneDayLive
+    let session: UUID
+    let prefix: String
+    let confirm: () -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    private var valid: Bool { live.state?.session == session && live.state?.active == true }
+
+    var body: some View {
         let paused = live.state?.phase == .paused
         let marked = live.state?.phase == .marked
         return HStack(spacing: 8) {
@@ -796,15 +810,15 @@ private struct DayQuickPanel: View {
                     live.control(paused ? .resume : .pause)
                 }
             }
-            if !paused {
+            if !paused && (!marked || live.state?.markID != nil) {
                 action(marked ? "保存这一条" : "记一条", marked ? .done : .microphone, PhonePalette.accent, "Mark") {
                     live.control(marked ? .saveMark : .beginMark)
                 }
             }
-            if !marked { action("结束", .stop, .red, "Stop") { confirmEnd = true } }
+            if !marked { action("结束", .stop, .red, "Stop", perform: confirm) }
         }
-        .disabled(!valid || !live.reachable || live.pending != nil)
-        .opacity(!valid || !live.reachable || live.pending != nil ? 0.5 : 1)
+        .disabled(!valid || live.pending != nil)
+        .opacity(!valid || live.pending != nil ? 0.5 : 1)
         .animation(reduce ? nil : .spring(duration: 0.26, bounce: 0), value: live.state?.phase)
     }
 
@@ -821,7 +835,7 @@ private struct DayQuickPanel: View {
             .frame(maxWidth: .infinity, minHeight: 46)
             .background(tint.opacity(primary ? 1 : 0.11), in: Capsule())
             .contentShape(Capsule())
-        }.buttonStyle(.plain).accessibilityIdentifier("dayPanel" + id)
+        }.buttonStyle(.plain).accessibilityIdentifier(prefix + id)
     }
 }
 
@@ -1045,41 +1059,18 @@ struct DayTranscriptView: View {
                 Text(footerText(tick.date)).font(.footnote).foregroundStyle(.secondary)
                     .multilineTextAlignment(.center)
             }
-            if let state = live.state, state.active && state.phase != .marked {
-                HStack(spacing: 16) {
-                    let paused = state.phase == .paused
-                    Button { live.control(paused ? .resume : .pause) } label: {
-                        (paused ? NevenActionIcon.play : .pause).label(paused ? "继续" : "暂停")
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .foregroundStyle(Color.blue)
-                            .background(Color.blue.opacity(0.12), in: Capsule())
-                            .contentShape(Capsule())
-                    }.accessibilityIdentifier("dayLivePause")
-                    Button(role: .destructive) { endingSession = state.session; confirmEnd = true } label: {
-                        NevenActionIcon.stop.label("结束")
-                            .frame(maxWidth: .infinity, minHeight: 46)
-                            .foregroundStyle(Color.red)
-                            .background(Color.red.opacity(0.12), in: Capsule())
-                            .contentShape(Capsule())
-                    }.accessibilityIdentifier("dayLiveStop")
+            if let state = live.state, state.active {
+                DayRecordingControls(live: live, session: state.session, prefix: "dayLive") {
+                    endingSession = state.session
+                    confirmEnd = true
                 }
-                .buttonStyle(.plain).font(.body.weight(.medium))
-                .opacity(!live.reachable || live.pending != nil ? 0.55 : 1)
-                .disabled(!live.reachable || live.pending != nil)
             }
         }
         .padding(.horizontal, 22).padding(.vertical, 12)
     }
 
     private func footerText(_ now: Date) -> String {
-        if let feedback { return feedback }
-        if let issue = live.issue { return issue }
-        if live.pending != nil { return "等待手表确认…" }
-        let hint = live.hint(at: now)
-        if live.state?.active == true && live.state?.phase != .marked && !live.reachable {
-            return hint + " · 请在手表上控制录音"
-        }
-        return hint
+        live.controlHint ?? feedback ?? live.hint(at: now)
     }
 }
 

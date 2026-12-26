@@ -201,6 +201,8 @@ struct WatchDayState: Codable, Equatable, Sendable {
     var updated = Date()
     var previewUnavailable: Bool? = nil
     var markID: UUID? = nil
+    // A pause/resume or mark/save cycle invalidates controls for the old phase.
+    var phaseID: UUID? = nil
 
     var active: Bool { phase != .ended }
     func duration(at now: Date) -> TimeInterval {
@@ -216,6 +218,23 @@ struct WatchDayState: Codable, Equatable, Sendable {
     }
 }
 
+// A replaceable context may invite a callback, but never carries an action.
+// The phone must still be waiting when the watch actually calls back.
+struct WatchDayInvitation: Codable, Equatable, Sendable {
+    let session: UUID
+    let id: UUID
+    let sent: Date
+    var expires: Date { sent.addingTimeInterval(6) }
+    var metadata: [String: Any] { ["dot.day.invite": (try? JSONEncoder().encode(self)) ?? Data()] }
+
+    static func decode(_ payload: [String: Any], now: Date = .now) -> Self? {
+        guard let data = payload["dot.day.invite"] as? Data, data.count < 512,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.sent.timeIntervalSince(now) < 5, value.expires > now else { return nil }
+        return value
+    }
+}
+
 struct WatchDayRequest: Codable, Sendable {
     enum Action: String, Codable {
         case listen, leave, pause, resume, stop, status, beginMark, saveMark
@@ -226,6 +245,12 @@ struct WatchDayRequest: Codable, Sendable {
     var sent = Date()
     var previewID: UUID? = nil
     var markID: UUID? = nil
+    var phaseID: UUID? = nil
+    var commandID: UUID? = nil
+    var invitation: WatchDayInvitation? {
+        guard let commandID, !action.subscription, action != .status else { return nil }
+        return .init(session: session, id: commandID, sent: sent)
+    }
     var expires: Date { sent.addingTimeInterval(action.subscription ? 18 : 6) }
     var metadata: [String: Any] { ["dot.day.request": (try? JSONEncoder().encode(self)) ?? Data()] }
     static func decode(_ payload: [String: Any]) -> Self? {
@@ -235,6 +260,7 @@ struct WatchDayRequest: Codable, Sendable {
     }
     func accepts(_ state: WatchDayState, after latest: Date, now: Date) -> Bool {
         guard state.active, state.session == session, sent > latest,
+              phaseID == nil || phaseID == state.phaseID,
               sent.timeIntervalSince(now) < 5, expires > now else { return false }
         switch action {
         case .pause, .beginMark: return state.phase == .recording

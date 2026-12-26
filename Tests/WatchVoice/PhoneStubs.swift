@@ -73,8 +73,10 @@ class WCSession {
     var outstandingUserInfoTransfers = [WCSessionUserInfoTransfer]()
     var messages = [[String: Any]]()
     var updates = [WatchVoiceFeedback]()
+    var applicationContext: [String: Any] = [:]
     func activate() {}
     func updateApplicationContext(_ context: [String: Any]) throws {
+        applicationContext = context
         updates.append(WatchVoiceFeedback(metadata: context)!)
     }
     func transferUserInfo(_ payload: [String: Any]) {

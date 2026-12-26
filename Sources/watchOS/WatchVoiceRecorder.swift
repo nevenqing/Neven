@@ -71,6 +71,9 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     // State is independent of both the quick-capture progress and terminal
     // receipts. An interactive command can only target this exact session.
     private var lastDay: WatchDayState?
+    private var phaseID = UUID()
+    private var lastInvitation: UUID?
+    private var fetching: WatchDayInvitation?
     private var lastControl = Date.distantPast
     private var lastSubscription = Date.distantPast
     private var listeningUntil = Date.distantPast
@@ -89,7 +92,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard let sessionID, let dayStartedAt else { return lastDay }
         return .init(session: sessionID, start: dayStartedAt, elapsed: dayElapsed,
                      phase: ended ? .ended : dayPaused ? .paused : markedClip == nil ? .recording : .marked,
-                     limited: limited, previewUnavailable: failedSession == sessionID, markID: markedClip?.id)
+                     limited: limited, previewUnavailable: failedSession == sessionID, markID: markedClip?.id,
+                     phaseID: phaseID)
     }
 
     private func publishDay(ended: Bool = false, interactiveOnly: Bool = false) {
@@ -115,9 +119,35 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         }
         if !connection.isReachable { leavePreview() }
         if dayStartedAt != nil || lastDay != nil { publishDay() }
-        if let request = WatchDayRequest.decode(connection.receivedApplicationContext), request.action.subscription {
+        handleDayContext(connection.receivedApplicationContext)
+    }
+
+    private func handleDayContext(_ context: [String: Any]) {
+        if let request = WatchDayRequest.decode(context), request.action.subscription {
             handleDay(request)
         }
+        // No stored control is executed. Ask the phone for the exact pending
+        // request once, without starting a microphone stream or a polling loop.
+        guard let invitation = WatchDayInvitation.decode(context),
+              sessionID == invitation.session, dayStartedAt != nil,
+              connection.isReachable, lastInvitation != invitation.id,
+              invitation.sent > lastControl else { return }
+        lastInvitation = invitation.id
+        fetching = invitation
+        connection.sendMessage(invitation.metadata, replyHandler: { [weak self] reply in
+            let request = WatchDayRequest.decode(reply)
+            Task { @MainActor [weak self] in
+                guard let self, self.fetching == invitation else { return }
+                self.fetching = nil
+                guard let request, request.invitation == invitation else { return }
+                self.handleDay(request)
+            }
+        }, errorHandler: { [weak self] _ in
+            Task { @MainActor [weak self] in
+                guard let self, self.fetching == invitation else { return }
+                self.fetching = nil
+            }
+        })
     }
 
     private func leavePreview() {
@@ -131,14 +161,19 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     private func handleDay(_ request: WatchDayRequest) {
         guard let current = state(), current.session == request.session else { return }
-        guard request.accepts(current, after: request.action.subscription ? lastSubscription : lastControl, now: Date()) else {
-            if !request.action.subscription { publishDay(interactiveOnly: true) }
+        let latest = request.action.subscription ? lastSubscription : lastControl
+        guard request.accepts(current, after: latest, now: Date()) else {
+            if !request.action.subscription && request.sent > latest { publishDay(interactiveOnly: true) }
             return
         }
         // Allow a still-valid context to be picked up when reachability returns.
         if request.action == .listen && !connection.isReachable { leavePreview(); return }
         if request.action.subscription { lastSubscription = request.sent }
-        else { lastControl = request.sent }
+        else if request.action != .status {
+            lastControl = request.sent
+            let foreground = WKApplication.shared().applicationState == .active
+            previewLog.notice("Control \(request.action.rawValue, privacy: .public) foreground=\(foreground, privacy: .public)")
+        }
         switch request.action {
         case .pause, .resume: toggleDayPause()
         case .beginMark, .saveMark: toggleMark()
@@ -194,9 +229,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         flights[id] = time
         connection.sendMessage(packet.metadata, replyHandler: { [weak self] reply in
             let watching = reply["watching"] as? Bool == true
+            let control = WatchDayRequest.decode(reply)
             Task { @MainActor in
                 guard let self, self.flights.removeValue(forKey: id) != nil else { return }
                 self.sendFailures = 0
+                if let control, control.session == packet.session, control.invitation != nil {
+                    self.handleDay(control)
+                }
                 if !watching && self.lastSubscription <= time { self.leavePreview() }
             }
         }, errorHandler: { [weak self] _ in
@@ -298,6 +337,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         recording = nil
         startedAt = nil
         dayStartedAt = start
+        phaseID = UUID()
         WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
         publishDay()
     }
@@ -327,6 +367,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     func toggleMark() {
         guard let stream, dayStartedAt != nil else { return }
         if let clip = markedClip {
+            phaseID = UUID()
             markedClip = nil
             stream.mark(nil)
             awaitTransfer(clip)
@@ -338,6 +379,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             latestStoppedID = nil
             status = .ready
             stream.mark(clip)
+            phaseID = UUID()
             markedClip = clip
             publishDay()
             signal(.began, clip)
@@ -358,6 +400,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     func toggleDayPause() {
         guard let stream, dayStartedAt != nil, markedClip == nil else { return }
+        phaseID = UUID()
         if dayPaused {
             do {
                 try AVAudioSession.sharedInstance().setActive(true)
@@ -423,6 +466,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     private func finishSession(discarding: Bool = false) {
         monitor?.cancel()
+        fetching = nil
         sessionID = nil
         if dayStartedAt != nil { WKInterfaceDevice.current().isBatteryMonitoringEnabled = false }
         stream?.stop(discarding: discarding)
@@ -641,7 +685,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         if connection.activationState != .activated { connection.activate() }
         // SwiftUI must keep the wake alive while WatchConnectivity delivers its callbacks.
         for _ in 0..<60 {
-            if connection.activationState == .activated, !connection.hasContentPending { break }
+            if connection.activationState == .activated, !connection.hasContentPending {
+                handleDayContext(connection.receivedApplicationContext)
+                if fetching?.expires ?? .distantPast <= Date() { break }
+            }
             do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
         }
         deliverPending()
@@ -685,9 +732,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
-        if let request = WatchDayRequest.decode(applicationContext), request.action.subscription {
-            Task { @MainActor [weak self] in self?.handleDay(request) }
-        }
+        Task { @MainActor [weak self] in self?.handleDayContext(applicationContext) }
         self.session(session, didReceiveUserInfo: applicationContext)
     }
 

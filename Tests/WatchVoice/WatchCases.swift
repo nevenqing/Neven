@@ -731,12 +731,38 @@ struct Cases {
         try await send(.pause, via: .context) // Never replay a queued control.
         try await send(.stop, Date(timeIntervalSinceNow: -30))
         precondition(!recorder.dayPaused && engine.isRecording)
-        try await send(.pause)
-        precondition(recorder.dayPaused && WatchDayState.decode(session.applicationContext)?.phase == .paused)
-        try await send(.pause)
+        WKApplication.mode = .background
+        let stale = WatchDayRequest(session: active.session, action: .stop, sent: Date(timeIntervalSinceNow: 1),
+                                     phaseID: active.phaseID, commandID: UUID())
+        let pause = WatchDayRequest(session: active.session, action: .pause, phaseID: active.phaseID, commandID: UUID())
+        session.reply = pause.metadata.merging(["watching": true]) { old, _ in old }
+        engine.sink?(WatchVoiceRecording(isAmbient: true), 0, Data(repeating: 0, count: 34))
+        try await Task.sleep(for: .milliseconds(25))
+        precondition(recorder.dayPaused && engine.sink == nil && WatchDayState.decode(session.applicationContext)?.phase == .paused)
+        try await deliver(pause.metadata, via: .message)
         precondition(recorder.dayPaused)
-        try await send(.resume)
-        precondition(!recorder.dayPaused && engine.isRecording)
+        func fetch(_ action: WatchDayRequest.Action) async throws {
+            let state = WatchDayState.decode(session.applicationContext)!
+            let request = WatchDayRequest(session: active.session, action: action, markID: state.markID,
+                                          phaseID: state.phaseID, commandID: UUID())
+            session.reply = request.metadata
+            let ticket = request.invitation!
+            try await deliver(ticket.metadata)
+            try await deliver(ticket.metadata)
+            let callbacks = session.messages.filter { WatchDayInvitation.decode($0) == ticket }
+            precondition(callbacks.count == 1)
+            session.reply = nil
+        }
+        try await fetch(.resume)
+        precondition(!recorder.dayPaused && engine.isRecording && engine.sink == nil)
+        try await deliver(stale.metadata, via: .message)
+        precondition(engine.isRecording)
+        try await fetch(.beginMark)
+        precondition(recorder.markedClip != nil && engine.sink == nil)
+        try await fetch(.saveMark)
+        precondition(recorder.markedClip == nil && engine.isRecording && engine.sink == nil)
+        print("PASS watch face: audio reply pauses, on-demand callback resumes, marks and saves, old phase rejected")
+        WKApplication.mode = .active
         try await send(.beginMark)
         let markID = recorder.markedClip!.id
         try await send(.beginMark)
@@ -770,8 +796,14 @@ struct Cases {
         precondition(engine.sink == nil && engine.isRecording)
         precondition(WatchDayState.decode(session.applicationContext)?.previewUnavailable == true)
         print("PASS one preview failure blocks repeated encoding without interrupting the archive")
-        try await send(.stop)
+        WKApplication.mode = .background
+        let expired = WatchDayInvitation(session: active.session, id: UUID(), sent: Date(timeIntervalSinceNow: -12))
+        let count = session.messages.count
+        try await deliver(expired.metadata)
+        precondition(session.messages.count == count && engine.isRecording)
+        try await fetch(.stop)
         precondition(!engine.isRecording && WatchDayState.decode(session.applicationContext)?.phase == .ended)
+        WKApplication.mode = .active
         recorder.beginDay()
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         try await send(.stop)
