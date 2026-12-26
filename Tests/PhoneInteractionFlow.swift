@@ -641,6 +641,8 @@ import XCTest
     undo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
     XCTAssertEqual(verifyRow("WeekMove").frame.midY, originalY, accuracy: 3)
+    source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    verify("phoneEditTaskDate")
   }
 
   func testEntryDestination() {

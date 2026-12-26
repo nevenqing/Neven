@@ -1028,6 +1028,7 @@ struct CaptureSyncFlow {
         try await Task.sleep(for: .milliseconds(450))
         await receiver.flushPendingChanges()
         precondition(mac.store.records.first?.id == task.id)
+        precondition(!receiver.transfer.pending && receiver.transfer.peerModified != nil)
         func deliver(_ expected: Date?) async throws {
             let data = try JSONEncoder().encode(CaptureSyncSnapshot(phone.document))
             try data.write(to: phone.snapshot, options: .atomic)
@@ -1075,6 +1076,6 @@ struct CaptureSyncFlow {
         precondition(a.store.records.first { $0.id == first.id }?.completed == false)
         precondition(sync.hasPeerSnapshot == true)
         sync.disconnect()
-        precondition(sync.hasPeerSnapshot == nil)
+        precondition(sync.hasPeerSnapshot == nil && sync.transfer == CaptureTransfer())
     }
 }

@@ -155,7 +155,7 @@ struct WeekPlanView: View {
                 .accessibilityHint("恢复这次移动前的日期")
             }
         }
-        .transition(.opacity)
+        .transition(.identity)
     }
 
     #if os(iOS)
@@ -165,6 +165,7 @@ struct WeekPlanView: View {
             if message.isEmpty {
                 Text("\(dayText(start)) – \(dayText(end))")
                     .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+                    .transition(.identity)
             } else {
                 notice
             }
@@ -267,10 +268,11 @@ struct WeekPlanView: View {
             let item = topic(task)
             let tint = item?.appearance?.tint ?? Color.secondary
             let title = task.taskDisplayTitle
-            let button = Button {
+            let show = {
                 if let day = slot.day { selectedDay = day }
                 open(task)
-            } label: {
+            }
+            let button = Button(action: show) {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.callout.weight(.medium)).multilineTextAlignment(.leading)
                         .lineLimit(2).strikethrough(task.completed)
@@ -302,14 +304,7 @@ struct WeekPlanView: View {
                 button
             } else {
                 let drag = WeekTaskDrag(id: task.id, revision: task.updatedAt)
-                // The row owns the only copy of the title, including during lift and return.
-                button.draggable(drag) {
-                    Image(systemName: "calendar.badge.clock")
-                        .font(.title2.weight(.medium)).foregroundStyle(.white)
-                        .frame(width: 48, height: 48)
-                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 13))
-                }
-                .modifier(WeekMoveSource())
+                button.modifier(WeekMoveSource(drag: drag, show: show))
                 .transition(.identity)
                 .accessibilityHint("拖动到另一天改期")
                 .accessibilityAction(named: "推迟一天") {
@@ -389,15 +384,94 @@ private struct WeekDropSurface<Content: View>: View {
 }
 
 private struct WeekMoveSource: ViewModifier {
+    let drag: WeekTaskDrag
+    let show: () -> Void
+
     @ViewBuilder func body(content: Content) -> some View {
-        if #available(iOS 27, macOS 26, *) {
-            content.dragConfiguration(.init(operationsWithinApp: .init(allowMove: true),
-                                            operationsOutsideApp: .init(allowCopy: false)))
+        #if os(iOS)
+        content.overlay {
+            WeekDragHandle(drag: drag, show: show).accessibilityHidden(true)
+        }
+        #else
+        let source = content.draggable(drag) {
+            Image(systemName: "calendar.badge.clock")
+                .font(.title2.weight(.medium)).foregroundStyle(.white)
+                .frame(width: 48, height: 48)
+                .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 13))
+        }
+        if #available(macOS 26, *) {
+            source.dragConfiguration(.init(operationsWithinApp: .init(allowCopy: false, allowMove: true),
+                                           operationsOutsideApp: .init(allowCopy: false)))
         } else {
-            content
+            source
+        }
+        #endif
+    }
+}
+
+#if os(iOS)
+// SwiftUI takes a snapshot of the entire row *before* switching to the drag
+// preview. Supply the same glyph at lift and in flight so no text is duplicated.
+private struct WeekDragHandle: UIViewRepresentable {
+    let drag: WeekTaskDrag
+    let show: () -> Void
+
+    func makeUIView(context: Context) -> Handle {
+        let view = Handle()
+        view.isAccessibilityElement = false
+        let interaction = UIDragInteraction(delegate: view)
+        interaction.isEnabled = true
+        view.addInteraction(interaction)
+        view.addGestureRecognizer(UITapGestureRecognizer(target: view, action: #selector(Handle.tapped)))
+        return view
+    }
+
+    func updateUIView(_ view: Handle, context: Context) {
+        view.item = drag
+        view.show = show
+    }
+
+    final class Handle: UIView, UIDragInteractionDelegate {
+        var item: WeekTaskDrag?
+        var show: (() -> Void)?
+
+        @objc func tapped() { show?() }
+
+        func dragInteraction(_ interaction: UIDragInteraction, itemsForBeginning session: UIDragSession) -> [UIDragItem] {
+            guard let item, let data = try? JSONEncoder().encode(item) else { return [] }
+            let provider = NSItemProvider()
+            provider.registerDataRepresentation(for: WeekTaskDrag.type, visibility: .ownProcess) { completion in
+                completion(data, nil)
+                return nil
+            }
+            let value = UIDragItem(itemProvider: provider)
+            value.previewProvider = { Self.preview() }
+            return [value]
+        }
+
+        func dragInteraction(_ interaction: UIDragInteraction, sessionIsRestrictedToDraggingApplication session: UIDragSession) -> Bool { true }
+
+        func dragInteraction(_ interaction: UIDragInteraction, previewForLifting item: UIDragItem,
+                             session: UIDragSession) -> UITargetedDragPreview? {
+            let preview = Self.preview()
+            let target = UIDragPreviewTarget(container: self, center: session.location(in: self))
+            return UITargetedDragPreview(view: preview.view, parameters: preview.parameters, target: target)
+        }
+
+        private static func preview() -> UIDragPreview {
+            let icon = UIImageView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
+            icon.image = UIImage(systemName: "calendar.badge.clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium))
+            icon.contentMode = .center
+            icon.tintColor = .white
+            icon.backgroundColor = .systemBlue
+            icon.layer.cornerRadius = 13
+            let params = UIDragPreviewParameters()
+            params.visiblePath = UIBezierPath(roundedRect: icon.bounds, cornerRadius: 13)
+            return UIDragPreview(view: icon, parameters: params)
         }
     }
 }
+#endif
 
 // Always propose a move. The default copy badge is misleading for a reschedule.
 private struct WeekMoveDestination: DropDelegate {

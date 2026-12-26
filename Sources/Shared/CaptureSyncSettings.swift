@@ -28,6 +28,26 @@ struct CaptureSyncSettings: View {
         return otherDevice + "请勿选自动生成的「随手记同步数据」子文件夹。"
     }
 
+    @ViewBuilder private var transferStatus: some View {
+        switch sync.transfer.phase {
+        case .uploadError:
+            Text("本机已保存，iCloud 暂时无法上传").foregroundStyle(.orange)
+        case .downloadError:
+            Text("iCloud 暂时无法下载其他设备的更新").foregroundStyle(.orange)
+        case .uploading:
+            NevenActionIcon.clock.label("本机已保存，等待 iCloud 上传").foregroundStyle(.secondary)
+        case .downloading:
+            NevenActionIcon.clock.label("正在下载其他设备的更新").foregroundStyle(.secondary)
+        case .idle:
+            if let date = sync.transfer.peerModified {
+                LabeledContent("其他设备的同步文件", value: date.formatted(date: .abbreviated, time: .shortened))
+            } else if let seen = sync.hasPeerSnapshot {
+                (seen ? NevenActionIcon.done : .clock).label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件")
+                    .foregroundStyle(.secondary)
+            }
+        }
+    }
+
     var body: some View {
         Form {
             Section {
@@ -49,10 +69,7 @@ struct CaptureSyncSettings: View {
                     }
                 case .finished(let date):
                     LabeledContent("本机最近检查", value: date.formatted(date: .omitted, time: .shortened))
-                    if let seen = sync.hasPeerSnapshot {
-                        (seen ? NevenActionIcon.done : .clock).label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件")
-                            .foregroundStyle(.secondary)
-                    }
+                    transferStatus
                 case .failed(let message):
                     Text(message).foregroundStyle(.red)
                 }
