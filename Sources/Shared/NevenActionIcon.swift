@@ -29,6 +29,18 @@ enum NevenActionIcon: String, CaseIterable {
     case rowRemove = "rectangle.badge.minus", columnRemove = "rectangle.portrait.badge.minus", cut = "scissors"
     case numbered = "list.number", lock, documentSearch = "doc.text.magnifyingglass"
 
+    case cloudOffline = "icloud.slash"
+    case phone = "iphone", desktop = "desktopcomputer", info = "info.circle", location = "mappin.and.ellipse"
+    case map, idea = "lightbulb", web = "globe", priority = "flag.fill", palette = "paintpalette"
+    case week = "calendar.day.timeline.left", schedule = "calendar.badge.clock", grip = "circle.grid.2x2.fill"
+    case record = "record.circle", play = "play.fill", pause = "pause.fill", stop = "stop.fill"
+    case refresh = "arrow.clockwise", sun = "sun.max", checked = "checkmark.circle.fill", empty = "circle"
+    case boxEmpty = "square", boxDone = "checkmark.square", boxChecked = "checkmark.square.fill"
+    case tap = "hand.tap", meal = "fork.knife", moon, skip = "forward.end", replay = "arrow.counterclockwise"
+    case cloudWarning = "exclamationmark.icloud"
+    case screenshot = "viewfinder", share = "square.and.arrow.up", command, drag = "cursorarrow"
+    case quote = "text.quote", person, group = "person.2", meeting = "video"
+
     #if os(macOS)
     typealias Template = NSImage
     static let side = 18
@@ -108,7 +120,14 @@ enum NevenActionIcon: String, CaseIterable {
         switch name {
         case "doc.text", "doc.richtext": .document
         case "doc.on.clipboard": .clipboard
-        case "photo.on.rectangle": .photo
+        case "photo.on.rectangle", "photo.on.rectangle.angled": .photo
+        case "mappin": .location
+        case "cloud": .cloud
+        case "bubble.left.fill": .message
+        case "bubble.left.and.bubble.right.fill": .messages
+        case "paperplane.fill": .plane
+        case "flag": .flag
+        case "quote.opening": .quote
         case "chevron.backward": .back
         case "chevron.forward": .forward
         default: Self(rawValue: name)
@@ -179,6 +198,232 @@ enum NevenActionIcon: String, CaseIterable {
             c.fillEllipse(in: .init(x: x - radius, y: y - radius, width: 2 * radius, height: 2 * radius))
         }
         switch self {
+        case .screenshot, .command:
+            for _ in 0..<4 {
+                if self == .screenshot {
+                    c.move(to: .init(x: 3, y: 8))
+                    c.addArc(tangent1End: .init(x: 3, y: 3), tangent2End: .init(x: 8, y: 3), radius: 3)
+                    c.addLine(to: .init(x: 8, y: 3))
+                } else {
+                    c.move(to: .init(x: 9, y: 15))
+                    c.addArc(center: .init(x: 6, y: 6), radius: 3, startAngle: 0, endAngle: -1.5 * .pi, clockwise: true)
+                    c.addLine(to: .init(x: 9, y: 9))
+                }
+                c.strokePath()
+                c.translateBy(x: 24, y: 0)
+                c.rotate(by: .pi / 2)
+            }
+            if self == .screenshot { c.strokeEllipse(in: .init(x: 8.5, y: 8.5, width: 7, height: 7)) }
+        case .share:
+            corner(8.2, 6.4, 12, 2.5, 15.8, 6.4)
+            line(12, 2.5, 12, 14.5)
+            c.move(to: .init(x: 7.3, y: 10))
+            c.addArc(tangent1End: .init(x: 4, y: 10), tangent2End: .init(x: 4, y: 21), radius: 2.6)
+            c.addArc(tangent1End: .init(x: 4, y: 21), tangent2End: .init(x: 20, y: 21), radius: 2.6)
+            c.addArc(tangent1End: .init(x: 20, y: 21), tangent2End: .init(x: 20, y: 10), radius: 2.6)
+            c.addArc(tangent1End: .init(x: 20, y: 10), tangent2End: .init(x: 16.7, y: 10), radius: 2.6)
+            c.addLine(to: .init(x: 16.7, y: 10))
+            c.strokePath()
+        case .drag:
+            c.addLines(between: [.init(x: 4, y: 2.8), .init(x: 20, y: 12), .init(x: 13.3, y: 13.2),
+                                 .init(x: 17.1, y: 19.2), .init(x: 13.5, y: 21.3), .init(x: 10, y: 15.1),
+                                 .init(x: 5.5, y: 20)])
+            c.closePath()
+            c.strokePath()
+        case .quote:
+            for x: CGFloat in [5, 10] {
+                dot(x, 5, 1.65)
+                line(x + 1, 6, x - 0.5, 8.5)
+            }
+            line(15.5, 6, 21, 6)
+            line(3, 13, 21, 13)
+            line(3, 19, 16, 19)
+        case .person, .group:
+            let center: CGFloat = self == .person ? 12 : 9
+            c.strokeEllipse(in: .init(x: center - 3.9, y: 3, width: 7.8, height: 7.8))
+            c.move(to: .init(x: center - 6.8, y: 20.5))
+            c.addCurve(to: .init(x: center + 6.8, y: 20.5), control1: .init(x: center - 6.8, y: 12.1),
+                       control2: .init(x: center + 6.8, y: 12.1))
+            c.closePath()
+            c.strokePath()
+            if self == .group {
+                c.move(to: .init(x: 16.4, y: 4.3))
+                c.addCurve(to: .init(x: 16.4, y: 10.5), control1: .init(x: 20.2, y: 4.3), control2: .init(x: 20.2, y: 10.5))
+                c.move(to: .init(x: 17.5, y: 14))
+                c.addQuadCurve(to: .init(x: 21.6, y: 19.5), control: .init(x: 21.6, y: 15))
+                c.addLine(to: .init(x: 19.5, y: 19.5))
+                c.strokePath()
+            }
+        case .meeting:
+            box(2.5, 5.3, 12, 13.4, 3)
+            c.addLines(between: [.init(x: 14.5, y: 10.5), .init(x: 21.5, y: 6.4),
+                                 .init(x: 21.5, y: 17.6), .init(x: 14.5, y: 13.5)])
+            c.strokePath()
+        case .cloudOffline:
+            drawSettingsCloudSlash(in: c, ink: ink)
+        case .cloudWarning:
+            Self.cloud.drawSettings(in: c)
+            line(12, 9, 12, 12.2)
+            dot(12, 15.3, 1.05)
+        case .tap:
+            // Single outline keeps the palm legible down to menu size.
+            c.setLineWidth(1.8)
+            c.addArc(center: .init(x: 9.5, y: 7.1), radius: 5, startAngle: 0.83 * .pi, endAngle: 1.97 * .pi, clockwise: false)
+            c.strokePath()
+            c.move(to: .init(x: 7.7, y: 14.3))
+            c.addArc(center: .init(x: 9.5, y: 7.5), radius: 1.8, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+            c.addLine(to: .init(x: 11.3, y: 10))
+            c.addLine(to: .init(x: 17.8, y: 11.5))
+            c.addQuadCurve(to: .init(x: 20, y: 14.3), control: .init(x: 20, y: 12))
+            c.addLine(to: .init(x: 19.4, y: 19.1))
+            c.addQuadCurve(to: .init(x: 16.8, y: 21.5), control: .init(x: 19.1, y: 21.5))
+            c.addLine(to: .init(x: 11, y: 21.5))
+            c.addQuadCurve(to: .init(x: 8.3, y: 20.3), control: .init(x: 9.4, y: 21.5))
+            c.addLine(to: .init(x: 4.3, y: 15.6))
+            c.addCurve(to: .init(x: 6.6, y: 13.3), control1: .init(x: 2.7, y: 13.7), control2: .init(x: 5, y: 11.8))
+            c.closePath()
+            c.strokePath()
+        case .meal:
+            c.move(to: .init(x: 3.6, y: 3))
+            c.addArc(center: .init(x: 7, y: 8), radius: 3.4, startAngle: .pi, endAngle: 0, clockwise: true)
+            c.addLine(to: .init(x: 10.4, y: 3))
+            c.strokePath()
+            line(7, 3, 7, 21)
+            c.move(to: .init(x: 19.5, y: 21))
+            c.addLine(to: .init(x: 19.5, y: 3))
+            c.addQuadCurve(to: .init(x: 14.5, y: 14), control: .init(x: 14.5, y: 5.2))
+            c.addLine(to: .init(x: 19.5, y: 14))
+            c.strokePath()
+        case .moon:
+            c.move(to: .init(x: 10, y: 3))
+            c.addCurve(to: .init(x: 21, y: 14), control1: .init(x: 7.6, y: 10), control2: .init(x: 14, y: 16.4))
+            c.addCurve(to: .init(x: 10, y: 3), control1: .init(x: 16.9, y: 28.3), control2: .init(x: -4.3, y: 7.1))
+            c.closePath()
+            c.strokePath()
+        case .skip:
+            c.addLines(between: [.init(x: 4, y: 5), .init(x: 15, y: 12), .init(x: 4, y: 19)])
+            c.closePath()
+            c.drawPath(using: .fillStroke)
+            line(19, 4.5, 19, 19.5)
+        case .empty:
+            c.strokeEllipse(in: .init(x: 2.8, y: 2.8, width: 18.4, height: 18.4))
+        case .boxEmpty, .boxDone, .boxChecked, .checked:
+            if self == .boxEmpty || self == .boxDone {
+                box(3, 3, 18, 18, 4.5)
+                if self == .boxEmpty { return }
+            } else {
+                if self == .checked { dot(12, 12, 10) }
+                else { c.addPath(CGPath(roundedRect: .init(x: 2, y: 2, width: 20, height: 20),
+                                        cornerWidth: 5.5, cornerHeight: 5.5, transform: nil)); c.fillPath() }
+                c.setBlendMode(.clear)
+                c.setLineWidth(2.2)
+            }
+            corner(7.2, 12, 10.5, 15.3, 17, 8.6)
+        case .info:
+            c.strokeEllipse(in: .init(x: 2.8, y: 2.8, width: 18.4, height: 18.4))
+            dot(12, 7.7, 1.2)
+            line(12, 11.3, 12, 16.3)
+        case .location:
+            c.move(to: .init(x: 12, y: 18))
+            c.addCurve(to: .init(x: 5.4, y: 9), control1: .init(x: 10, y: 16.2), control2: .init(x: 5.4, y: 12.9))
+            c.addArc(center: .init(x: 12, y: 9), radius: 6.6, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+            c.addCurve(to: .init(x: 12, y: 18), control1: .init(x: 18.6, y: 12.9), control2: .init(x: 14, y: 16.2))
+            c.closePath()
+            c.strokePath()
+            dot(12, 9, 2.1)
+            line(7.8, 21.5, 16.2, 21.5)
+        case .map:
+            c.addLines(between: [.init(x: 2.5, y: 5), .init(x: 9, y: 3), .init(x: 15, y: 5.5),
+                                 .init(x: 21.5, y: 3.5), .init(x: 21.5, y: 19), .init(x: 15, y: 21),
+                                 .init(x: 9, y: 18.5), .init(x: 2.5, y: 20.5)])
+            c.closePath()
+            c.strokePath()
+            line(9, 3.8, 9, 18)
+            line(15, 6.5, 15, 20)
+        case .idea:
+            c.move(to: .init(x: 9, y: 17.6))
+            c.addCurve(to: .init(x: 5, y: 9.6), control1: .init(x: 9, y: 15), control2: .init(x: 5, y: 14))
+            c.addArc(center: .init(x: 12, y: 9.6), radius: 7, startAngle: .pi, endAngle: 2 * .pi, clockwise: false)
+            c.addCurve(to: .init(x: 15, y: 17.6), control1: .init(x: 19, y: 14), control2: .init(x: 15, y: 15))
+            c.closePath()
+            c.strokePath()
+            line(10, 21.2, 14, 21.2)
+        case .web:
+            c.strokeEllipse(in: .init(x: 2.7, y: 2.7, width: 18.6, height: 18.6))
+            c.setLineWidth(1.65)
+            c.strokeEllipse(in: .init(x: 8.2, y: 2.7, width: 7.6, height: 18.6))
+            line(3, 12, 21, 12)
+        case .phone:
+            box(5.7, 2, 12.6, 20, 3.4)
+            line(10.4, 5.1, 13.6, 5.1)
+            line(10.1, 18.9, 13.9, 18.9)
+        case .desktop:
+            box(2, 3.5, 20, 13, 3.1)
+            line(12, 16.6, 12, 20.5)
+            line(8.5, 20.5, 15.5, 20.5)
+        case .priority:
+            line(5, 3.2, 5, 21.3)
+            c.move(to: .init(x: 5, y: 4))
+            c.addCurve(to: .init(x: 20, y: 4), control1: .init(x: 11, y: -0.6), control2: .init(x: 13, y: 8.6))
+            c.addLine(to: .init(x: 20, y: 14.5))
+            c.addCurve(to: .init(x: 5, y: 14.5), control1: .init(x: 13, y: 19.1), control2: .init(x: 11, y: 9.9))
+            c.closePath()
+            c.fillPath()
+        case .week, .schedule:
+            box(3, 3, 18, 18, 4.5)
+            line(3.5, 7.5, 20.5, 7.5)
+            if self == .week {
+                line(7.5, 11.3, 7.5, 17.2)
+                line(12, 11.3, 12, 14.2)
+                line(16.5, 13.8, 16.5, 17.2)
+            } else {
+                c.setBlendMode(.clear)
+                dot(16.3, 16.2, 8)
+                c.setBlendMode(.normal)
+                c.setLineWidth(1.75)
+                c.strokeEllipse(in: .init(x: 10.7, y: 10.6, width: 11.2, height: 11.2))
+                corner(16.3, 13.5, 16.3, 16.2, 18.1, 17.5)
+            }
+        case .palette:
+            c.move(to: .init(x: 21.5, y: 11))
+            c.addCurve(to: .init(x: 12, y: 2.6), control1: .init(x: 21.5, y: 6), control2: .init(x: 17, y: 2.6))
+            c.addArc(center: .init(x: 12, y: 12), radius: 9.4, startAngle: -.pi/2, endAngle: -1.5 * .pi, clockwise: true)
+            c.addCurve(to: .init(x: 14, y: 17.7), control1: .init(x: 14.7, y: 21.4), control2: .init(x: 14.8, y: 20))
+            c.addCurve(to: .init(x: 17, y: 14.6), control1: .init(x: 13, y: 15.6), control2: .init(x: 14, y: 14.6))
+            c.addQuadCurve(to: .init(x: 21.5, y: 11), control: .init(x: 21.5, y: 14.6))
+            c.strokePath()
+            dot(7.2, 14.1, 1.4)
+            dot(7.9, 9, 1.4)
+            dot(12.5, 7, 1.4)
+            dot(16.9, 9.5, 1.4)
+        case .grip:
+            for y: CGFloat in [8, 16] { for x: CGFloat in [8, 16] { dot(x, y, 2) } }
+        case .record:
+            c.strokeEllipse(in: .init(x: 2.8, y: 2.8, width: 18.4, height: 18.4))
+            dot(12, 12, 5.1)
+        case .stop, .pause:
+            let bars: [CGFloat] = self == .pause ? [5, 14.4] : [4]
+            for x in bars {
+                c.addPath(CGPath(roundedRect: .init(x: x, y: 4, width: self == .pause ? 4.6 : 16, height: 16),
+                                 cornerWidth: 2, cornerHeight: 2, transform: nil))
+                c.fillPath()
+            }
+        case .play:
+            c.addLines(between: [.init(x: 6, y: 4.3), .init(x: 19.5, y: 12), .init(x: 6, y: 19.7)])
+            c.closePath()
+            c.drawPath(using: .fillStroke)
+        case .refresh, .replay:
+            if self == .replay { c.translateBy(x: 24, y: 0); c.scaleBy(x: -1, y: 1) }
+            c.addArc(center: .init(x: 12, y: 12), radius: 8.7, startAngle: -0.03, endAngle: 1.79 * .pi, clockwise: false)
+            c.strokePath()
+            corner(18.9, 2.3, 18.9, 7.5, 13.7, 7.5)
+        case .sun:
+            c.strokeEllipse(in: .init(x: 6.7, y: 6.7, width: 10.6, height: 10.6))
+            c.translateBy(x: 12, y: 12)
+            for _ in 0..<8 {
+                line(0, -10.2, 0, -8.5)
+                c.rotate(by: .pi / 4)
+            }
         case .format:
             corner(1.5, 18.5, 6.6, 5.5, 11.7, 18.5)
             line(3.3, 14.2, 9.9, 14.2)
@@ -552,6 +797,18 @@ enum NevenActionIcon: String, CaseIterable {
             line(7.5, 7.5, 7.5, 10)
             line(16.5, 7.5, 16.5, 10)
             line(12, 14.5, 12, 16.5)
+        }
+    }
+
+    private func drawSettingsCloudSlash(in c: CGContext, ink: CGColor) {
+        Self.cloud.drawSettings(in: c)
+        for pass in 0...1 {
+            c.setBlendMode(pass == 0 ? .clear : .normal)
+            c.setStrokeColor(ink)
+            c.setLineWidth(pass == 0 ? 5 : 1.95)
+            c.move(to: .init(x: 4, y: 3))
+            c.addLine(to: .init(x: 20, y: 21))
+            c.strokePath()
         }
     }
 

@@ -475,8 +475,7 @@ private struct AttachmentMediaTile: View {
                         .foregroundStyle(SuishouTheme.muted)
                 }
                 if source.isVideo {
-                    Image(systemName: "play.fill")
-                        .font(.system(size: 17, weight: .semibold))
+                    NevenActionIcon.play.image(22)
                         .foregroundStyle(.white)
                         .frame(width: 42, height: 42)
                         .background(.black.opacity(0.62), in: Circle())
@@ -521,7 +520,7 @@ private struct AttachmentAudioControls: View {
         VStack(alignment: .leading, spacing: 4) {
             HStack(spacing: 6) {
                 Button(action: togglePlayback) {
-                    Image(systemName: isPlaying ? "pause.fill" : "play.fill")
+                    (isPlaying ? NevenActionIcon.pause : .play).image(16)
                         .frame(width: 22, height: 20)
                         .foregroundStyle(SuishouTheme.accent)
                 }

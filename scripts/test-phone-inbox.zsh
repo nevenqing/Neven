@@ -16,7 +16,8 @@ xcrun --sdk iphonesimulator swiftc -parse-as-library -swift-version 5 -j 6 -D PH
     "$out/PhoneInboxView.swift" "$out/PhoneWatchVoiceInbox.swift" -o "$app/InboxSnapshots"
 # SwiftUI resolves named module glyphs from the compiled catalog on recent iOS.
 xcrun --sdk iphonesimulator actool --platform iphonesimulator --minimum-deployment-target 17.0 \
-    --target-device iphone --compile "$app" iOS/NevenSymbols.xcassets iOS/Assets.xcassets
+    --target-device iphone --compile "${app:A}" "$PWD/iOS/NevenSymbols.xcassets" "$PWD/iOS/Assets.xcassets"
+[[ -s "$app/Assets.car" ]] || { print -u2 "FAIL missing compiled icon catalog"; exit 1; }
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
 trap 'xcrun simctl uninstall "$device" "$bundle"' EXIT

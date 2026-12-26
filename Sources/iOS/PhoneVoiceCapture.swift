@@ -768,15 +768,14 @@ struct PhoneVoiceCapture: View {
                 PhoneVoiceLevel(levels: mic.levels).opacity(mic.phase == .paused ? 0.35 : 1)
                 HStack(spacing: 30) {
                     Button(action: mic.togglePause) {
-                        Image(systemName: mic.phase == .paused ? "play.fill" : "pause.fill")
-                            .font(.title3).frame(width: 52, height: 52)
+                        (mic.phase == .paused ? NevenActionIcon.play : .pause).control(24, target: 52)
                             .background(.quaternary, in: Circle())
                     }
                     .accessibilityLabel(mic.phase == .paused ? "继续录音" : "暂停录音")
                     .accessibilityIdentifier("phoneVoicePause")
                     Button(action: save) {
-                        Image(systemName: "stop.fill").font(.title2).foregroundStyle(.white)
-                            .frame(width: 60, height: 60).background(.red, in: Circle())
+                        NevenActionIcon.stop.control(28, target: 60)
+                            .foregroundStyle(.white).background(.red, in: Circle())
                     }.accessibilityLabel("停止录音并转写").accessibilityIdentifier("phoneVoiceStop")
                 }
                 Text(mic.message.isEmpty ? (mic.phase == .paused ? "已暂停，点播放继续" :

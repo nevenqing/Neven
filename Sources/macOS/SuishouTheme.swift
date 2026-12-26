@@ -8,22 +8,21 @@ enum SuishouBrand {
         Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand")
             .flatMap(NSImage.init(contentsOf:))
     }
-    static let mark: NSImage = {
-        // Native menus and the clipboard panel require a single NSImage.
-        let image = NSImage(size: NSSize(width: 22, height: 22), flipped: false) { rect in
+    static let mark = image(side: 22, template: false)
+    static let menuMark = image(side: 18, template: true)
+
+    private static func image(side: CGFloat, template: Bool) -> NSImage {
+        let image = NSImage(size: NSSize(width: side, height: side), flipped: true) { rect in
             guard let context = NSGraphicsContext.current?.cgContext else { return false }
             let dark = NSAppearance.currentDrawing().bestMatch(from: [.aqua, .darkAqua]) == .darkAqua
-            context.addPath(BrandMarkArt.path(in: rect))
-            context.setFillColor(NSColor.labelColor.cgColor)
-            context.fillPath()
-            let inset = rect.width * (1 - BrandMarkArt.dotRatio) / 2
-            context.setFillColor(NSColor(BrandMarkArt.dot(dark: dark)).cgColor)
-            context.fillEllipse(in: rect.insetBy(dx: inset, dy: inset))
+            BrandMarkArt.draw(in: context, rect: rect, dark: dark, template: template)
             return true
         }
         image.cacheMode = .never
+        image.isTemplate = template
+        image.accessibilityDescription = name
         return image
-    }()
+    }
 }
 
 enum SuishouTheme {

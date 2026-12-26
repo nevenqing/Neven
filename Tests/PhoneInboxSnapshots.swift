@@ -561,6 +561,12 @@ private extension PhoneNewEntry {
 private extension PhoneInboxView {
     func showSnapshot() async {
         let scene = PhoneInboxSnapshots.scene
+        for module in NevenModule.allCases {
+            for selected in [false, true] {
+                let name = module.asset(selected: selected)
+                precondition(UIImage(named: name) != nil, "Missing module icon: " + name)
+            }
+        }
         if ["today", "large", "drawer", "new", "schedule", "hold", "holdDemo", "tip"].contains(scene) {
             selections = [.task: InboxSmartFilter.taskToday.rawValue]
         }

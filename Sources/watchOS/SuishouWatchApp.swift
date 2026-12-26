@@ -9,12 +9,15 @@ struct SuishouWatchApp: App {
     @Environment(\.scenePhase) private var scenePhase
 
     init() {
-        // Refresh static faces on upgrade so cached direct-record links are replaced.
+        // The complication timeline never expires. Refresh once per build so an
+        // artwork-only update reaches existing watch faces without re-adding them.
         let key = "watch.modePicker.complicationDisplayName"
         let name = Bundle.main.object(forInfoDictionaryKey: "CFBundleDisplayName") as? String ?? "括号清单"
-        if UserDefaults.standard.string(forKey: key) != name {
+        let build = Bundle.main.object(forInfoDictionaryKey: "CFBundleVersion") as? String ?? ""
+        let presentation = name + "." + build
+        if UserDefaults.standard.string(forKey: key) != presentation {
             WidgetCenter.shared.reloadTimelines(ofKind: "suishou.watch.record")
-            UserDefaults.standard.set(name, forKey: key)
+            UserDefaults.standard.set(presentation, forKey: key)
         }
     }
 
@@ -104,7 +107,7 @@ private struct WatchVoiceView: View {
                                 HStack(spacing: 5) {
                                     Circle().fill(WatchPalette.recording).frame(width: 6, height: 6)
                                     Text("全天录音中")
-                                    Image(systemName: "chevron.right").font(.caption2.bold()).foregroundStyle(.secondary)
+                                    NevenActionIcon.forward.image(13).foregroundStyle(.secondary).accessibilityHidden(true)
                                 }.font(.footnote.weight(.medium))
                                 DayClock(recorder: recorder, padded: true)
                                     .font(.system(size: min(26, height * 0.5), weight: .medium))
@@ -118,14 +121,14 @@ private struct WatchVoiceView: View {
                     Button {
                         if recordingDay { recorder.toggleMark() } else { recorder.begin() }
                     } label: {
-                        modeLabel(recordingDay ? "记一条" : "单次录音", symbol: "mic.fill",
+                        modeLabel(recordingDay ? "记一条" : "单次录音", symbol: .microphone,
                                   fill: WatchPalette.action, height: height)
                     }
                     .modifier(RecordingGesture(enabled: phase == .active && !confirmDay && !recorder.isStarting))
                     .accessibilityIdentifier("voiceToggle")
                     if !recordingDay {
                         Button { confirmDay = true } label: {
-                            modeLabel("全天录音", symbol: "sun.max.fill", fill: Color(white: 0.16), height: height)
+                            modeLabel("全天录音", symbol: .sun, fill: Color(white: 0.16), height: height)
                         }
                         .accessibilityIdentifier("dayStart")
                         .accessibilityHint("确认后开始全天录音")
@@ -148,9 +151,9 @@ private struct WatchVoiceView: View {
         }
     }
 
-    private func modeLabel(_ title: String, symbol: String, fill: Color, height: CGFloat) -> some View {
+    private func modeLabel(_ title: String, symbol: NevenActionIcon, fill: Color, height: CGFloat) -> some View {
         HStack(spacing: 7) {
-            Image(systemName: symbol).frame(width: 20).accessibilityHidden(true)
+            symbol.image(20).accessibilityHidden(true)
             Text(title)
         }
         .font(.body.weight(.semibold))
@@ -181,7 +184,7 @@ private struct PromoteToDayButton: View {
     var body: some View {
         Button(action: action) {
             HStack(spacing: 3) {
-                Image(systemName: "sun.max.fill")
+                NevenActionIcon.sun.image(15).accessibilityHidden(true)
                 Text("全天")
             }
             .font(.system(size: 12, weight: .semibold))
@@ -233,7 +236,7 @@ private struct RecordingPanel: View {
                 let landed = arrived || dimmed || reduceMotion || paused || phase != .active
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(landed ? (paused ? WatchPalette.glow : WatchPalette.recording) : WatchPalette.action)
+                        .fill(landed ? (paused ? Color.orange : WatchPalette.recording) : WatchPalette.action)
                         .frame(width: 6, height: 6)
                         .scaleEffect(landed ? 1 : 3.1)
                         .offset(x: landed ? 0 : width * 0.5 - (statusX - width * 0.18 + 3),
@@ -282,7 +285,7 @@ private struct RecordingPanel: View {
                         recorder.pause()
                         confirmDiscard = true
                     } label: {
-                        control("xmark", color: .white, width: width)
+                        control(.close, color: .white, width: width)
                     }
                     .accessibilityLabel("关闭录音")
                     .accessibilityHint("先暂停，确认后放弃本次录音")
@@ -294,9 +297,8 @@ private struct RecordingPanel: View {
                         VoiceDisc(primary: true)
                             .frame(width: diameter, height: diameter)
                             .overlay {
-                                Image(systemName: paused ? "play.fill" : "pause.fill")
-                                    .font(.system(size: diameter * 0.38, weight: .medium))
-                                    .offset(x: paused ? diameter * 0.02 : 0)
+                                (paused ? NevenActionIcon.play : .pause).image(Int((diameter * 0.52).rounded()))
+                                    .accessibilityHidden(true)
                             }
                             .contentShape(Circle())
                     }
@@ -305,7 +307,7 @@ private struct RecordingPanel: View {
                     .accessibilityHint(paused ? "继续本次录音" : "暂停后仍可继续或保存")
                     Spacer(minLength: 0)
                     Button { recorder.stop() } label: {
-                        control("stop.fill", color: WatchPalette.recording, width: width)
+                        control(.stop, color: WatchPalette.recording, width: width)
                     }
                     .modifier(RecordingGesture(enabled: !confirmDay && !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
@@ -351,13 +353,12 @@ private struct RecordingPanel: View {
         return Text(time).accessibilityLabel("录音时长").accessibilityValue(time)
     }
 
-    private func control(_ symbol: String, color: Color, width: CGFloat) -> some View {
+    private func control(_ symbol: NevenActionIcon, color: Color, width: CGFloat) -> some View {
         let size = min(40, max(32, width * 0.195))
         return ZStack {
             VoiceDisc().frame(width: size, height: size)
-            Image(systemName: symbol)
-                .foregroundStyle(color)
-                .font(.system(size: size * 0.43, weight: .bold))
+            symbol.image(Int((size * 0.57).rounded()))
+                .foregroundStyle(color).accessibilityHidden(true)
         }
         .frame(width: 44, height: 44)
         .contentShape(Circle())
@@ -399,7 +400,7 @@ private struct CaptureHint: View {
             } else if let notice {
                 HStack(spacing: 4) {
                     if notice == .note || notice == .task {
-                        Image(systemName: "checkmark.circle.fill").foregroundStyle(.green)
+                        NevenActionIcon.done.image(16).foregroundStyle(.green)
                             .accessibilityHidden(true)
                     }
                     Text(notice.rawValue).foregroundStyle(.white)
@@ -488,8 +489,9 @@ private struct DayPanel: View {
                                diameter: side, ambient: !marking, marking: marking)
                         .frame(height: side)
                     Button { recorder.toggleMark() } label: {
-                        Image(systemName: marking ? "checkmark" : "mic.fill")
-                            .font(.system(size: side * 0.43, weight: .semibold))
+                        (marking ? NevenActionIcon.check : .microphone)
+                            .image(Int((side * 0.53).rounded()))
+                            .foregroundStyle(.white)
                             .frame(width: side, height: side)
                             .background(marking ? WatchPalette.recording : WatchPalette.action, in: Circle())
                     }
@@ -514,11 +516,11 @@ private struct DayPanel: View {
                 Spacer(minLength: 1)
                 HStack(spacing: 10) {
                     Button { recorder.toggleDayPause() } label: {
-                        Image(systemName: paused ? "play.fill" : "pause.fill")
+                        (paused ? NevenActionIcon.play : .pause).image(18)
                             .frame(maxWidth: .infinity)
                     }.accessibilityLabel(paused ? "恢复全天记录" : "暂停全天记录")
                     Button { confirmStop = true } label: {
-                        Image(systemName: "stop.fill").foregroundStyle(WatchPalette.recording)
+                        NevenActionIcon.stop.image(18).foregroundStyle(WatchPalette.recording)
                             .frame(maxWidth: .infinity)
                     }.accessibilityLabel("结束全天记录")
                 }
@@ -645,6 +647,6 @@ struct WatchRecordingShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
         AppShortcut(intent: ToggleWatchRecording(),
                     phrases: ["切换\(.applicationName)录音"],
-                    shortTitle: "速记开关", systemImageName: "waveform.circle")
+                    shortTitle: "速记开关", systemImageName: "mic.fill")
     }
 }

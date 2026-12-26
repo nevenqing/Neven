@@ -223,6 +223,16 @@ struct DiaryRail: View {
     }
 }
 
+extension DiaryActivity {
+    var sidebarIcon: SidebarIcon {
+        switch self {
+        case .createdTask: .action(.boxEmpty)
+        case .task: .action(.boxDone)
+        default: .activity(symbol)
+        }
+    }
+}
+
 struct DiaryMarker: View {
     let symbol: String
 
@@ -240,8 +250,7 @@ struct DiaryMarker: View {
     }
 
     var body: some View {
-        Image(systemName: symbol)
-            .font(.system(size: 14, weight: .medium))
+        SidebarIcon.activity(symbol).glyph(17, selected: false)
             .foregroundStyle(Color.accentColor)
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
@@ -297,7 +306,7 @@ private struct JourneyMap: View {
                     Button {
                         withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.2)) { expanded.toggle() }
                     } label: {
-                        Image(systemName: expanded ? "arrow.down.right.and.arrow.up.left" : "arrow.up.left.and.arrow.down.right")
+                        (expanded ? NevenActionIcon.collapse : .expand).image(17)
                             .frame(width: 32, height: 32).background(.regularMaterial, in: Circle()).padding(6)
                     }.buttonStyle(.plain).accessibilityLabel(expanded ? "收起地图" : "展开地图")
                 }
@@ -309,7 +318,7 @@ private struct JourneyMap: View {
                     HStack(spacing: 6) {
                         ForEach(stops) { stop in
                             if stop.number > 1 {
-                                Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                NevenActionIcon.forward.image(12).foregroundStyle(.tertiary)
                             }
                             Button { jump(stop.id) } label: {
                                 HStack(spacing: 6) {
@@ -359,15 +368,15 @@ struct DiaryJourneyView<Rows: View>: View {
                 HStack {
                     if !journey.stops.isEmpty {
                         Button { showMap.toggle() } label: {
-                            Label("\(journey.stops.count) 处停留", systemImage: "map")
-                            Image(systemName: showMap ? "chevron.up" : "chevron.down").font(.caption2)
+                            NevenActionIcon.map.label("\(journey.stops.count) 处停留")
+                            (showMap ? NevenActionIcon.up : .down).image(13)
                         }
                     }
                     Spacer()
                     if !journey.chats.isEmpty {
                         Button(action: showChat) {
-                            Label("\(journey.chats.count) 条聊天", systemImage: "bubble.left.and.bubble.right")
-                            Image(systemName: "chevron.right").font(.caption2)
+                            NevenActionIcon.messages.label("\(journey.chats.count) 条聊天")
+                            NevenActionIcon.forward.image(12)
                         }
                     }
                 }.buttonStyle(.borderless).font(.callout).frame(minHeight: 36)
@@ -378,7 +387,7 @@ struct DiaryJourneyView<Rows: View>: View {
                         HStack(spacing: 8) {
                             ForEach(journey.stops) { stop in
                                 if stop.number > 1 {
-                                    Image(systemName: "chevron.right").font(.caption2).foregroundStyle(.tertiary)
+                                    NevenActionIcon.forward.image(12).foregroundStyle(.tertiary)
                                 }
                                 Button(stop.place) { jump(stop.id) }
                                     .buttonStyle(.plain).frame(minHeight: 30)
@@ -399,7 +408,7 @@ struct DiaryJourneyView<Rows: View>: View {
                     }
                 } label: {
                     HStack {
-                        Label(photoDay.isEmpty || photoDay == DiaryBrowser.key(.now) ? "今天的想法" : "当天的想法", systemImage: "lightbulb").font(.headline)
+                        NevenActionIcon.idea.label(photoDay.isEmpty || photoDay == DiaryBrowser.key(.now) ? "今天的想法" : "当天的想法").font(.headline)
                         Text(String(story.ideas.count)).foregroundStyle(.secondary)
                     }.frame(minHeight: 36)
                 }.padding(12).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
@@ -427,7 +436,7 @@ struct DiaryJourneyView<Rows: View>: View {
                             stopHeader(stop, count: moment.recordings)
                         } else if let event = moment.event {
                             if let place = moment.place {
-                                Label("同期停留 · " + place, systemImage: "mappin")
+                                NevenActionIcon.location.label("同期停留 · " + place)
                                     .font(.caption).foregroundStyle(.secondary)
                             }
                             if event.members.count > 1 || !event.related.isEmpty {
@@ -463,7 +472,7 @@ struct DiaryJourneyView<Rows: View>: View {
                 Text(stop.place).font(.headline)
                 Spacer()
                 if stop.start >= 0 {
-                    Image(systemName: visible ? "chevron.up" : "chevron.down").font(.caption).foregroundStyle(.secondary)
+                    (visible ? NevenActionIcon.up : .down).image(13).foregroundStyle(.secondary)
                 }
             }.frame(minHeight: 28)
             ViewThatFits(in: .horizontal) {
@@ -484,7 +493,7 @@ struct DiaryJourneyView<Rows: View>: View {
 
     @ViewBuilder private func details(_ stop: DiaryJourney.Stop, count: Int) -> some View {
         Text(stop.start < 0 || typeSize.isAccessibilitySize ? stop.interval : "停留至 " + stop.interval.suffix(5)).monospacedDigit()
-        if count > 0 { Label("\(count) 条录音摘录", systemImage: "waveform") }
+        if count > 0 { NevenActionIcon.waveform.label("\(count) 条录音摘录") }
     }
 }
 
@@ -509,10 +518,10 @@ private struct DiaryEventView<Rows: View>: View {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { open.toggle() }
             } label: {
                 HStack(spacing: 6) {
-                    if interval == nil { Image(systemName: "square.stack") }
+                    if interval == nil { NevenActionIcon.stack.image(15) }
                     Text(event.provenance + (interval == nil ? "" : (open ? " · 收起原文" : " · 展开原文")))
                         .multilineTextAlignment(.leading)
-                    Image(systemName: "chevron.down").font(.caption.weight(.medium))
+                    NevenActionIcon.down.image(13)
                         .rotationEffect(.degrees(open ? 180 : 0))
                 }.font(.footnote).foregroundStyle(Color.accentColor)
                     .frame(minHeight: 44).contentShape(Rectangle())
@@ -536,7 +545,8 @@ struct DiaryLensMenu: View {
             }.pickerStyle(.inline)
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: selection == .day ? "line.3.horizontal.decrease.circle" : "line.3.horizontal.decrease.circle.fill")
+                NevenActionIcon.filter.image()
+                    .foregroundStyle(selection == .day ? Color.primary : Color.accentColor)
                 #if os(macOS)
                 Text(selection == .day ? "筛选" : selection.rawValue)
                 #endif

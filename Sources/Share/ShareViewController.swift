@@ -177,8 +177,8 @@ private struct ShareCompose: View {
         let size = CGSize(width: 20, height: 20)
         return UIGraphicsImageRenderer(size: size).image { renderer in
             AIEyeArt.draw(in: renderer.cgContext, rect: CGRect(origin: .zero, size: size),
-                           ink: UIColor(white: dark ? 0.96 : 0.11, alpha: 1).cgColor,
-                           blue: UIColor(BrandMarkArt.dot(dark: dark)).cgColor)
+                           ink: UIColor(BrandMarkArt.ink(dark: dark)).cgColor,
+                           blue: UIColor(BrandMarkArt.blues(dark: dark)[0]).cgColor)
         }.withRenderingMode(.alwaysOriginal)
     }
 
@@ -222,8 +222,8 @@ private struct ShareCompose: View {
             if let issue = session.failure { Text(issue).foregroundStyle(.red).font(.callout) }
             if session.ready {
                 HStack(alignment:.top,spacing:12) {
-                    NevenActionIcon.named(session.draft.link != nil ? "link" : session.draft.filenames.isEmpty ? "text.quote" : "paperclip")
-                        .font(.title3).foregroundStyle(accent).frame(width:36,height:36)
+                    (session.draft.link != nil ? NevenActionIcon.link : session.draft.filenames.isEmpty ? .document : .attachment)
+                        .image().foregroundStyle(accent).frame(width: 36, height: 36)
                         .background(accent.opacity(0.09),in:.rect(cornerRadius:10))
                     VStack(alignment:.leading,spacing:5) {
                         Text(session.draft.fragments.first ?? session.draft.link?.absoluteString ?? session.draft.filenames.joined(separator:"、"))

@@ -343,7 +343,7 @@ struct PhoneTodaySettings: View {
                             Text("今天没有未完成的待办").foregroundStyle(.secondary)
                         } else {
                             HStack {
-                                NevenActionIcon.done.image(19).foregroundStyle(.blue)
+                                NevenModule.task.glyph(19).foregroundStyle(PhonePalette.accent)
                                 Text(state.current?.title ?? "今日待办")
                                     .lineLimit(2).contentTransition(.opacity)
                                 Spacer()

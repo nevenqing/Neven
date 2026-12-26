@@ -67,7 +67,7 @@ struct SidebarItemLabel: View {
         HStack(spacing: 9) {
             Group {
                 if item.smart == nil && module == nil && item.symbol != "folder" {
-                    Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
+                    SidebarIcon.topic(item.symbol).glyph(17, selected: active)
                 } else if let emoji {
                     Text(String(emoji)).font(.system(size: 14))
                 } else {
@@ -418,7 +418,7 @@ struct InboxClassificationSidebar: View {
             .contextMenu {
                 if item.smart == nil {
                     NevenActionIcon.compose.button("重命名分类…") { edit = .renameItem(item.id, item.name) }
-                    Button("图标与颜色…", systemImage: "paintpalette") { editingLook = item }
+                    NevenActionIcon.palette.button("图标与颜色…") { editingLook = item }
                 }
                 if !section.isUnfiledSection, let i = section.items.firstIndex(where: { $0.id == item.id }) {
                     NevenActionIcon.up.button("上移分类") { model.moveItem(item.id, to: section.id, before: section.items[i - 1].id, in: category) }

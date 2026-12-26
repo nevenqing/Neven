@@ -39,10 +39,6 @@ cat > "$app/Info.plist" <<PLIST
     <key>UILaunchScreen</key><dict/>
 </dict></plist>
 PLIST
-for asset in iOS/NevenSymbols.xcassets/Neven*.imageset; do
-    [[ -f "$asset/glyph.png" ]] || continue
-    cp "$asset/glyph.png" "$app/${asset:t:r}.png"
-done
 cp ThirdParty/markdown-it/markdown-it.min.js macOS/MarkdownDocument.js "$app/"
 # Compile the real production SwiftUI views, substituting only launch state and data.
 {

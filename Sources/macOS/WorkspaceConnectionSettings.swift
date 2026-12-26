@@ -109,8 +109,8 @@ struct WorkspaceConnectionSettings: View {
                         action: @escaping () -> Void) -> some View {
         Button(action: action) {
             HStack(spacing: 12) {
-                Image(systemName: selected ? "checkmark.circle.fill" : "circle")
-                    .font(.system(size: 17)).foregroundStyle(selected ? Color.accentColor : .secondary)
+                (selected ? NevenActionIcon.checked : .empty).image(19)
+                    .foregroundStyle(selected ? Color.accentColor : .secondary)
                     .accessibilityHidden(true)
                 Text(title).font(.system(size: 13, weight: .medium))
                 Spacer(minLength: 4)

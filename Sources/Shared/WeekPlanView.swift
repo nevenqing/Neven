@@ -170,10 +170,10 @@ struct WeekPlanView: View {
                 notice
             }
             Spacer(minLength: 2)
-            Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+            Button { step(-1) } label: { NevenActionIcon.back.control() }
                 .accessibilityLabel("上一周")
             Button("本周") { withAnimation(motion) { selectedDay = Date() } }.frame(minHeight: 44)
-            Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+            Button { step(1) } label: { NevenActionIcon.forward.control() }
                 .accessibilityLabel("下一周")
         }
         .padding(.leading, 16).padding(.trailing, 6).background(PhonePalette.canvas)
@@ -218,7 +218,7 @@ struct WeekPlanView: View {
                         .accessibilityLabel(dayText(day) + slot.name)
                         .accessibilityAddTraits(selected ? .isSelected : [])
                         Button { create(day) } label: {
-                            Image(systemName: "plus").foregroundStyle(Color.accentColor)
+                            NevenActionIcon.add.image(NevenActionIcon.menuSide).foregroundStyle(Color.accentColor)
                             #if os(iOS)
                                 .frame(width: 44, height: 44)
                             #else
@@ -231,7 +231,8 @@ struct WeekPlanView: View {
                     } else {
                         Text(slot.name)
                         Spacer()
-                        Image(systemName: "tray").foregroundStyle(.secondary)
+                        SidebarIcon.undated.glyph(CGFloat(NevenActionIcon.menuSide), selected: false)
+                            .foregroundStyle(.secondary)
                     }
                 }
                 .font(.subheadline.weight(.semibold)).buttonStyle(.plain)
@@ -278,9 +279,11 @@ struct WeekPlanView: View {
                         .lineLimit(2).strikethrough(task.completed)
                     HStack(spacing: 4) {
                         if let item, item.appearance?.isDefault == false {
-                            Image(systemName: item.symbol).foregroundStyle(tint)
+                            SidebarIcon.topic(item.symbol).glyph(14, selected: false).foregroundStyle(tint)
                         }
-                        if task.taskRecurrence != nil { Image(systemName: "repeat") }
+                        if task.taskRecurrence != nil {
+                            NevenActionIcon.recurrence.image(14).accessibilityLabel("重复任务")
+                        }
                         let clock = task.deadlineSuffix.trimmingCharacters(in: .whitespaces)
                         if !clock.isEmpty { Text(clock).monospacedDigit().layoutPriority(1) }
                         if let item { Text(item.name).lineLimit(1) }
@@ -394,8 +397,7 @@ private struct WeekMoveSource: ViewModifier {
         }
         #else
         let source = content.draggable(drag) {
-            Image(systemName: "calendar.badge.clock")
-                .font(.title2.weight(.medium)).foregroundStyle(.white)
+            NevenActionIcon.schedule.image(26).foregroundStyle(.white)
                 .frame(width: 48, height: 48)
                 .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 13))
         }
@@ -460,10 +462,10 @@ private struct WeekDragHandle: UIViewRepresentable {
 
         private static func preview() -> UIDragPreview {
             let icon = UIImageView(frame: CGRect(x: 0, y: 0, width: 48, height: 48))
-            icon.image = UIImage(systemName: "calendar.badge.clock", withConfiguration: UIImage.SymbolConfiguration(pointSize: 22, weight: .medium))
+            icon.image = NevenActionIcon.schedule.template(26)
             icon.contentMode = .center
             icon.tintColor = .white
-            icon.backgroundColor = .systemBlue
+            icon.backgroundColor = UIColor(PhonePalette.accent)
             icon.layer.cornerRadius = 13
             let params = UIDragPreviewParameters()
             params.visiblePath = UIBezierPath(roundedRect: icon.bounds, cornerRadius: 13)

@@ -365,9 +365,9 @@ private struct DayRecordingLabel: View {
             let status = live.status(at: context.date)
             let running = status == "正在记录" || status == "实时转写中"
             HStack(spacing: 9) {
-                Image(systemName: live.state?.phase == .paused ? "pause.circle" : "waveform")
-                    .font(.body.weight(.semibold))
-                    .symbolEffect(.pulse, options: .repeating, isActive: running && !reduceMotion)
+                (live.state?.phase == .paused ? NevenActionIcon.pause : .waveform).image(20)
+                    .opacity(running && !reduceMotion && Int(context.date.timeIntervalSinceReferenceDate).isMultiple(of: 2) ? 0.6 : 1)
+                    .animation(reduceMotion ? nil : .easeInOut(duration: 0.8), value: context.date)
                     .foregroundStyle(running ? PhonePalette.accent : PhonePalette.icon)
                     .accessibilityHidden(true)
                 Text(status).font(.subheadline.weight(.semibold))
@@ -402,7 +402,7 @@ struct DayRecordingCard: View {
                             .privacySensitive()
                     }
                     HStack(spacing: 5) {
-                        Image(systemName: "applewatch")
+                        NevenActionIcon.watch.image(16).accessibilityHidden(true)
                         Text("Apple Watch")
                         if let last = live.lines.last {
                             Text("·")
@@ -410,7 +410,7 @@ struct DayRecordingCard: View {
                         }
                         Spacer()
                         Text("查看转写").foregroundStyle(PhonePalette.accent)
-                        Image(systemName: "chevron.right").font(.caption2.weight(.semibold))
+                        NevenActionIcon.forward.image(14).accessibilityHidden(true)
                     }
                     .font(.footnote).foregroundStyle(.secondary)
                 }
@@ -462,14 +462,14 @@ struct DayTranscriptView: View {
                             Button {
                                 liveApproval = ""
                                 live.refreshService()
-                            } label: { Label("本机转写", systemImage: live.cloud == nil ? "checkmark" : "iphone") }
+                            } label: { (live.cloud == nil ? NevenActionIcon.check : .phone).label("本机转写") }
                             Button {
                                 if live.cloud == nil { confirmCloud = true }
-                            } label: { Label("DeepSeek 实时转写", systemImage: live.cloud != nil ? "checkmark" : "waveform") }
+                            } label: { (live.cloud != nil ? NevenActionIcon.check : .cloud).label("DeepSeek 实时转写") }
                         } label: {
                             HStack(spacing: 4) {
                                 Text(live.cloud == nil ? "本机" : "DeepSeek")
-                                Image(systemName: "chevron.down").font(.caption2)
+                                NevenActionIcon.down.image(14)
                             }.font(.subheadline)
                         }
                         .accessibilityIdentifier("dayLiveService")
@@ -545,8 +545,11 @@ struct DayTranscriptView: View {
             }
             .overlay {
                 if live.lines.isEmpty {
-                    ContentUnavailableView("等待转写", systemImage: "waveform",
-                        description: Text("说话后会在这里显示文字。\n实时文字为初稿，整段到达后以本机转写为准。"))
+                    ContentUnavailableView {
+                        NevenActionIcon.waveform.label("等待转写", size: 42)
+                    } description: {
+                        Text("说话后会在这里显示文字。\n实时文字为初稿，整段到达后以本机转写为准。")
+                    }
                 }
             }
             .overlay(alignment: .bottom) {
@@ -555,7 +558,8 @@ struct DayTranscriptView: View {
                         following = true
                         withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) { proxy.scrollTo("tail", anchor: .bottom) }
                     } label: {
-                        Label("回到最新", systemImage: "arrow.down").font(.subheadline.weight(.medium))
+                        Label { Text("回到最新") } icon: { NevenActionIcon.send.image(17).rotationEffect(.degrees(180)) }
+                            .font(.subheadline.weight(.medium))
                             .padding(.horizontal, 14).frame(minHeight: 44).background(.regularMaterial, in: Capsule())
                     }
                     .accessibilityIdentifier("dayLiveFollow").padding(.bottom, 8)
@@ -574,11 +578,11 @@ struct DayTranscriptView: View {
                 HStack(spacing: 16) {
                     let paused = state.phase == .paused
                     Button { live.control(paused ? .resume : .pause) } label: {
-                        Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                        (paused ? NevenActionIcon.play : .pause).label(paused ? "继续" : "暂停")
                             .frame(maxWidth: .infinity, minHeight: 34)
                     }.accessibilityIdentifier("dayLivePause")
                     Button(role: .destructive) { endingSession = state.session; confirmEnd = true } label: {
-                        Label("结束", systemImage: "stop.fill").frame(maxWidth: .infinity, minHeight: 34)
+                        NevenActionIcon.stop.label("结束").frame(maxWidth: .infinity, minHeight: 34)
                     }.accessibilityIdentifier("dayLiveStop")
                 }
                 .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -622,7 +626,7 @@ private struct TranscriptParagraph: UIViewRepresentable {
             guard !excerpt.isEmpty else { return nil }
             let actions = [false, true].map { task in
                 UIAction(title: task ? "存为任务" : "存为笔记",
-                         image: UIImage(systemName: task ? "checkmark.circle" : "note.text")) { [weak self] _ in
+                         image: (task ? NevenModule.task : .note).menuImage()) { [weak self] _ in
                     self?.parent.save(excerpt, task)
                 }
             }

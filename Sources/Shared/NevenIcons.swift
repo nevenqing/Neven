@@ -39,6 +39,11 @@ enum NevenModule: String, CaseIterable {
     @MainActor func menuImage(selected: Bool = false) -> NSImage {
         Self.images[asset(selected: selected)] ?? NSImage(systemSymbolName: fallback, accessibilityDescription: nil) ?? NSImage()
     }
+    #else
+    @MainActor func menuImage(size: CGFloat = 19) -> UIImage? {
+        guard let cg = UIImage(named: asset())?.cgImage else { return UIImage(systemName: fallback) }
+        return UIImage(cgImage: cg, scale: CGFloat(cg.width) / size, orientation: .up).withRenderingMode(.alwaysTemplate)
+    }
     #endif
 
     @MainActor func image(selected: Bool = false) -> Image {
@@ -67,9 +72,8 @@ enum NevenModule: String, CaseIterable {
         icon.size = CGSize(width: side, height: side)
         return Image(nsImage: icon).renderingMode(.template)
         #else
-        guard let cg = UIImage(named: asset())?.cgImage else { return Image(systemName: fallback) }
-        let icon = UIImage(cgImage: cg, scale: CGFloat(cg.width) / side, orientation: .up)
-        return Image(uiImage: icon.withRenderingMode(.alwaysTemplate))
+        guard let icon = menuImage(size: side) else { return Image(systemName: fallback) }
+        return Image(uiImage: icon)
         #endif
     }
 }
@@ -88,7 +92,25 @@ extension CaptureCategory {
 enum SidebarIcon: Hashable {
     case module(NevenModule), today, yesterday, sunrise, week(forward: Bool), month, undated
     case completed, overdue, tray, folder, web, photo, file
-    case symbol(String)
+    case action(NevenActionIcon), symbol(String)
+
+    /// A category keeps the same silhouette in the sidebar, picker and editor.
+    static func topic(_ symbol: String) -> SidebarIcon {
+        switch symbol {
+        case "folder": .folder
+        case "tray": .tray
+        default: .symbol(symbol)
+        }
+    }
+
+    static func activity(_ symbol: String) -> SidebarIcon {
+        switch symbol {
+        case "note.text": .module(.note)
+        case "bookmark": .module(.bookmark)
+        case "plus.circle", "checkmark.circle": .module(.task)
+        default: .symbol(symbol)
+        }
+    }
 
     static func media(_ symbol: String) -> SidebarIcon {
         switch symbol {
@@ -104,6 +126,8 @@ enum SidebarIcon: Hashable {
         switch self {
         case .module(let module):
             module.glyph(side, selected: selected)
+        case .action(let icon):
+            icon.image(Int(side.rounded())).accessibilityHidden(true)
         case .symbol(let name):
             if let icon = NevenActionIcon.resolve(name) {
                 icon.image(Int(side.rounded())).accessibilityHidden(true)
@@ -176,7 +200,7 @@ enum SidebarIcon: Hashable {
             }
             let circle = Path(ellipseIn: CGRect(x: 3, y: 3, width: 18, height: 18))
             switch self {
-            case .module, .symbol: break
+            case .module, .action, .symbol: break
             case .today, .week, .month, .undated:
                 outline(box())
                 line(.init(x: 4, y: 7.5), .init(x: 20, y: 7.5))

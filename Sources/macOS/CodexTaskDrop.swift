@@ -248,13 +248,12 @@ struct CodexThreadPanel: View {
             }
             HStack(spacing: 7) {
                 if request.target == .workBuddy {
-                    Image(systemName: "plus.circle")
-                    Text(selected == BuddyDesktop.newChat ? "松手写入新对话" : "新建对话")
+                    NevenActionIcon.add.label(selected == BuddyDesktop.newChat ? "松手写入新对话" : "新建对话")
                 } else {
-                    Label(selected?.threadID == nil && selected != nil ? "加入新草稿" : "新建对话", systemImage: "plus.circle")
+                    NevenActionIcon.add.label(selected?.threadID == nil && selected != nil ? "加入新草稿" : "新建对话")
                         .frame(maxWidth: .infinity).foregroundStyle(selected != nil && selected?.threadID == nil ? blue : SuishouTheme.workspaceSecondaryText)
                     Divider().frame(height: 14)
-                    Label("更多对话", systemImage: "magnifyingglass").frame(maxWidth: .infinity)
+                    NevenActionIcon.search.label("更多对话").frame(maxWidth: .infinity)
                 }
             }
             .font(.system(size: 12, weight: .medium))
@@ -291,7 +290,7 @@ struct CodexThreadPanel: View {
             URL(fileURLWithPath: $0.directory).lastPathComponent == folder }
         let subtitle = duplicate ? folder + " · " + (item.threadID ?? "").suffix(6) : folder
         return HStack(spacing: 10) {
-            (active ? NevenActionIcon.send : .message).image(16)
+            (active ? NevenActionIcon.compose : .message).image(16)
                 .foregroundStyle(active ? Color.white : SuishouTheme.workspaceSecondaryText)
                 .frame(width: 28, height: 28)
                 .background(active ? blue : SuishouTheme.workspaceHover, in: Circle())
@@ -338,7 +337,7 @@ struct AgentDraftPanel: View {
         if let item = handoff.draft {
             if handoff.minimized {
                 Button { handoff.minimized = false } label: {
-                    Label("草稿 · " + item.title, systemImage: "square.and.pencil")
+                    NevenActionIcon.compose.label("草稿 · " + item.title)
                         .lineLimit(1).frame(maxWidth: 220).padding(10)
                         .background(.regularMaterial, in: Capsule())
                 }.buttonStyle(.plain).shadow(color: .black.opacity(0.12), radius: 8, y: 4)
@@ -364,16 +363,16 @@ struct AgentDraftPanel: View {
                     ForEach(handoff.otherDrafts) { other in
                         Button(other.title) { handoff.restoreDraft(other) }
                     }
-                    Button("丢弃草稿", role: .destructive) { discard = true }
-                } label: { Image(systemName: "ellipsis") }
-                .menuIndicator(.hidden).menuStyle(.borderlessButton).fixedSize()
+                    NevenActionIcon.trash.button("丢弃草稿", role: .destructive) { discard = true }
+                } label: { NevenActionIcon.more.control() }
+                .workspaceIconMenu().accessibilityLabel("草稿选项").help("草稿选项")
                 .confirmationDialog("丢弃这份草稿？原记录不受影响。", isPresented: $discard) {
                     Button("丢弃草稿", role: .destructive) { handoff.discardDraft() }
                     Button("取消", role: .cancel) {}
                 }
                 Button { handoff.minimized = true } label: {
-                    Image(systemName: "chevron.down").frame(width: 20, height: 20)
-                }.buttonStyle(.plain).help("收起草稿")
+                    NevenActionIcon.down.control().foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                }.buttonStyle(WorkspaceControlStyle()).accessibilityLabel("收起草稿").help("收起草稿")
             }
             Divider()
             TextEditor(text: Binding(get: { handoff.draft?.text ?? "" }, set: { value in
@@ -389,13 +388,14 @@ struct AgentDraftPanel: View {
                     HStack {
                         ForEach(item.files, id: \.self) { path in
                             HStack(spacing: 5) {
-                                Image(systemName: "paperclip")
+                                NevenActionIcon.attachment.image(14).accessibilityHidden(true)
                                 Text(URL(fileURLWithPath: path).lastPathComponent)
                                     .lineLimit(1).truncationMode(.middle).frame(maxWidth: 156)
                                 Button { handoff.draft?.files.removeAll { $0 == path } } label: {
-                                    Image(systemName: "xmark.circle.fill")
-                                }.buttonStyle(.plain).help("从草稿移除")
-                            }.font(.caption).padding(.horizontal, 9).padding(.vertical, 6)
+                                    NevenActionIcon.clear.control(15, target: 20)
+                                }.buttonStyle(.plain).accessibilityLabel("从草稿移除 " + URL(fileURLWithPath: path).lastPathComponent)
+                                    .help("从草稿移除")
+                            }.font(.caption).padding(.horizontal, 9).padding(.vertical, 3)
                                 .background(.quaternary, in: Capsule()).help("本机路径 · " + path)
                         }
                     }

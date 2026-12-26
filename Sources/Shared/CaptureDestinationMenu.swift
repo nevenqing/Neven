@@ -50,10 +50,12 @@ struct CaptureDestinationMenu: View {
             if compact { toggle() } else { choose(item) }
         } label: {
             HStack(spacing: 4) {
-                Image(systemName: item?.symbol ?? "tray").foregroundStyle(tint)
+                SidebarIcon.topic(item?.symbol ?? "tray")
+                    .glyph(CGFloat(NevenActionIcon.menuSide), selected: selected)
+                    .foregroundStyle(tint)
                 Text(name).lineLimit(1).truncationMode(.tail).frame(maxWidth: 88)
                     .foregroundStyle(compact || selected ? tint : .primary)
-                if selected && !compact { Image(systemName: "checkmark").font(.caption.bold()) }
+                if selected && !compact { NevenActionIcon.check.image(14).accessibilityHidden(true) }
             }
             .font(.system(size: 13, weight: .medium))
             .padding(.horizontal, compact ? 5 : 8)
@@ -80,19 +82,25 @@ struct CaptureDestinationMenu: View {
             if expanded {
                 HStack(spacing: 3) {
                     Button(action: toggle) {
-                        Image(systemName: "chevron.backward").font(.body.weight(.medium))
-                            .frame(width: height, height: height).contentShape(Rectangle())
+                        NevenActionIcon.back.control(target: height)
                     }.accessibilityLabel("收起分类")
                     Menu {
-                        Button { choose(nil) } label: { Label("待分类", systemImage: current == nil ? "checkmark" : "tray") }
+                        Button { choose(nil) } label: { (current == nil ? NevenActionIcon.check : .tray).label("待分类") }
                         ForEach(topics) { item in
                             Button { choose(item) } label: {
-                                Label(item.name, systemImage: current?.id == item.id ? "checkmark" : item.symbol)
+                                Label {
+                                    Text(item.name)
+                                } icon: {
+                                    if current?.id == item.id {
+                                        NevenActionIcon.check.image(NevenActionIcon.menuSide)
+                                    } else {
+                                        NevenActionIcon.named(item.symbol, size: NevenActionIcon.menuSide)
+                                    }
+                                }
                             }
                         }
                     } label: {
-                        Label("全部", systemImage: "chevron.down").labelStyle(.titleOnly)
-                            .font(.callout).frame(minWidth: height, minHeight: height)
+                        Text("全部").font(.callout).frame(minWidth: height, minHeight: height)
                     }
                     #if os(macOS)
                     .menuStyle(.borderlessButton).fixedSize()

@@ -184,15 +184,15 @@ struct JournalItemRow: View {
             .frame(maxWidth: .infinity, alignment: .leading)
             .help(entry.sources.map(DiaryBrowser.sourceLabel).joined(separator: " · "))
             if let openOriginal {
-                Button(action: openOriginal) { Label("查看原记录", systemImage: "arrow.up.right") }
+                Button(action: openOriginal) { NevenActionIcon.external.label("查看原记录", size: 13) }
                     .buttonStyle(.link).font(.caption)
             }
             if let makeTask, entry.item.suggestedTask == true {
                 if suggestionHandled {
-                    Label("已处理", systemImage: "checkmark").font(.caption).foregroundStyle(.secondary)
+                    NevenActionIcon.check.label("已处理", size: 13).font(.caption).foregroundStyle(.secondary)
                 } else {
                     Button { makeTask(sentence) } label: {
-                        Label("建议设为任务", systemImage: "plus.circle").font(.callout)
+                        NevenModule.task.label("建议设为任务", size: 15).font(.callout)
                     }
                     .buttonStyle(.plain).foregroundStyle(SuishouTheme.accent)
                     .help("来自全天记录，核对说话人和日期后再创建")
@@ -380,6 +380,18 @@ struct JournalOtherRecords: View {
     }
 }
 
+extension JournalSource {
+    /// Keep timeline evidence and the source filter aligned, even on Macs
+    /// without the original chat app installed.
+    var sidebarIcon: SidebarIcon {
+        switch self {
+        case .wechat: .action(.messages)
+        case .feishu: .action(.plane)
+        default: DiaryActivity(rawValue: rawValue)?.sidebarIcon ?? .action(.link)
+        }
+    }
+}
+
 @MainActor
 private struct JournalSourceIcon: View {
     let source: JournalSource
@@ -408,9 +420,7 @@ private struct JournalSourceIcon: View {
             if let icon {
                 Image(nsImage: icon).resizable().scaledToFit()
             } else {
-                Image(systemName: source == .wechat ? "bubble.left.and.bubble.right.fill" :
-                    source == .feishu ? "paperplane.fill" : (DiaryActivity(rawValue: source.rawValue)?.symbol ?? "link"))
-                    .font(.system(size: 11, weight: .medium))
+                source.sidebarIcon.glyph(15, selected: false)
                     .foregroundStyle(source == .wechat ? Color.green : SuishouTheme.workspaceUpcoming)
             }
         }

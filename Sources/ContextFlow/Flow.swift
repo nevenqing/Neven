@@ -6,8 +6,8 @@ let flowPeriods = ["今天", "近 7 天", "近 30 天", "全部"]
 struct FlowMethod: Sendable {
     let origin: CaptureOrigin
     let title: String
-    let icon: String
-    init(_ origin: CaptureOrigin, _ title: String, _ icon: String) {
+    let icon: NevenActionIcon
+    init(_ origin: CaptureOrigin, _ title: String, _ icon: NevenActionIcon) {
         self.origin = origin
         self.title = title
         self.icon = icon
@@ -21,17 +21,17 @@ enum FlowSource: Int, CaseIterable, Identifiable, Sendable {
     var methods: [FlowMethod] { Self.groups[rawValue] }
     // A clipboard is a capture method on its originating device, never a separate source.
     private static let groups: [[FlowMethod]] = [
-        [.init(.watchVoice, "语音录入", "waveform")],
-        [.init(.phoneInput, "直接输入", "keyboard"), .init(.phoneVoice, "语音", "mic"),
-         .init(.phoneScreenshot, "截图", "viewfinder"), .init(.phoneShare, "系统分享", "square.and.arrow.up"),
-         .init(.phoneClipboard, "剪贴板", "doc.on.clipboard")],
-        [.init(.macQuick, "快捷输入", "command"), .init(.macClipboard, "剪贴板", "doc.on.clipboard"),
-         .init(.macDrop, "拖拽收集", "cursorarrow"),
-         .init(.macSelection, "划词", "text.quote"), .init(.macMemo, "笔记输入", "square.and.pencil")],
-        [.init(.wechatDirect, "单聊", "person"), .init(.wechatGroup, "群聊", "person.2"),
-         .init(.wechatChat, "其他聊天", "bubble.left.and.bubble.right")],
-        [.init(.feishuMessage, "消息", "bubble.left"), .init(.feishuMeeting, "会议", "video"),
-         .init(.feishuCalendar, "日程", "calendar"), .init(.feishuJournal, "其他记录", "doc.text")]
+        [.init(.watchVoice, "语音录入", .waveform)],
+        [.init(.phoneInput, "直接输入", .shortcuts), .init(.phoneVoice, "语音", .microphone),
+         .init(.phoneScreenshot, "截图", .screenshot), .init(.phoneShare, "系统分享", .share),
+         .init(.phoneClipboard, "剪贴板", .clipboard)],
+        [.init(.macQuick, "快捷输入", .command), .init(.macClipboard, "剪贴板", .clipboard),
+         .init(.macDrop, "拖拽收集", .drag),
+         .init(.macSelection, "划词", .quote), .init(.macMemo, "笔记输入", .compose)],
+        [.init(.wechatDirect, "单聊", .person), .init(.wechatGroup, "群聊", .group),
+         .init(.wechatChat, "其他聊天", .messages)],
+        [.init(.feishuMessage, "消息", .message), .init(.feishuMeeting, "会议", .meeting),
+         .init(.feishuCalendar, "日程", .calendar), .init(.feishuJournal, "其他记录", .document)]
     ]
     static let byOrigin = Dictionary(uniqueKeysWithValues: allCases.flatMap { source in
         source.methods.map { ($0.origin, source) }

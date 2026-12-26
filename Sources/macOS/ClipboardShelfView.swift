@@ -56,7 +56,7 @@ private enum ShelfType {
 
 private struct ClipboardSavedMark: View {
     var body: some View {
-        BrandMark(ink: .primary).frame(width: 18, height: 18)
+        BrandMark().frame(width: 18, height: 18)
     }
 }
 
@@ -192,7 +192,7 @@ struct ClipboardShelfView: View {
                     if showGroupTargets, inboxDrop.entryID != nil {
                         groupTargets
                     } else if let groupFeedback, inboxDrop.entryID == nil {
-                        Label(groupFeedback, systemImage: "checkmark.circle.fill")
+                        NevenActionIcon.done.label(groupFeedback, size: Int(size(16).rounded()))
                             .font(ShelfType.status)
                             .foregroundStyle(ShelfColor.action)
                             .lineLimit(1)
@@ -670,7 +670,9 @@ struct ClipboardShelfView: View {
                             .onAppear { focus = .entryName }
                             .onSubmit { finishEntryRename(entry.id) }
                         Button { finishEntryRename(entry.id) } label: {
-                            Image(systemName: "checkmark")
+                            NevenActionIcon.check.image(Int(size(16).rounded()))
+                                .frame(width: max(24, size(22)), height: max(24, size(22)))
+                                .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel("保存名称")
                     }
                     .padding(.horizontal, 8)
@@ -718,7 +720,7 @@ struct ClipboardShelfView: View {
         var actions = [RecordMenuAction("粘贴到原应用", symbol: "clipboard") { onUse(entryID) }]
         actions.append(RecordMenuAction("预览", symbol: "arrow.up.left.and.arrow.down.right") { onPreview(entryID, query) })
 
-        actions.append(RecordMenuAction("重命名", symbol: "pencil") { startEntryRename(entry) })
+        actions.append(RecordMenuAction("重命名", symbol: NevenActionIcon.compose.rawValue) { startEntryRename(entry) })
         let customGroups = store.collections.map { collection in
             let symbol = entry.collectionIDs.contains(collection.id) ? "checkmark" : "folder"
             return RecordMenuAction(collection.displayName, symbol: symbol) {

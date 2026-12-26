@@ -93,7 +93,7 @@ struct DiaryPhotoSettings: View {
                 else { explaining = true }
             } label: {
                 HStack {
-                    Label("本机照片", systemImage: "photo.on.rectangle.angled")
+                    NevenActionIcon.photo.label("本机照片")
                     Spacer()
                     Text(enabled ? "停止关联" : "关联").foregroundStyle(Color.accentColor)
                 }.contentShape(Rectangle())
@@ -167,23 +167,23 @@ private struct DiaryPhotoImage: View {
             Color.secondary.opacity(0.1)
             if let illustration = item.illustration {
                 let theme: (String, Color) = {
-                    if illustration.contains("咖啡") { return ("cup.and.saucer.fill", .brown) }
-                    if illustration.contains("白板") { return ("chart.xyaxis.line", .teal) }
+                    if illustration.contains("咖啡") { return ("cup.and.saucer", .brown) }
+                    if illustration.contains("白板") { return ("chart.bar", .teal) }
                     if illustration.contains("餐") { return ("fork.knife", .orange) }
                     if illustration.contains("手表") { return ("applewatch", .indigo) }
-                    return ("rectangle.on.rectangle", .blue)
+                    return ("square.stack", .blue)
                 }()
                 LinearGradient(colors: [theme.1, theme.1.opacity(0.8)], startPoint: .topLeading, endPoint: .bottomTrailing)
                 Color.black.opacity(0.17)
                 VStack(spacing: 6) {
-                    Image(systemName: theme.0).font(expanded ? .largeTitle : .title2)
+                    NevenActionIcon.named(theme.0, size: expanded ? 36 : 24).font(expanded ? .largeTitle : .title2)
                     Text(illustration).font(expanded ? .headline : .caption.bold())
                     Text(item.time + " · 示意图").font(.caption2)
                 }.foregroundStyle(.white)
             } else if let image {
                 image.resizable().aspectRatio(contentMode: expanded || item.screenshot ? .fit : .fill)
             } else if unavailable {
-                Image(systemName: "icloud.slash")
+                NevenActionIcon.cloudOffline.image()
             } else { ProgressView() }
         }
         .overlay(alignment: .bottomLeading) {

@@ -179,41 +179,45 @@ struct PhoneProfileSheet: View {
                     NavigationLink {
                         CaptureModelSettingsView()
                     } label: {
-                        row("AI 服务", symbol: "sparkles",
-                            value: CaptureModelSettingsView.serviceSummary(model, approval: approval, issue: modelIssue))
+                        row("AI 服务", value: CaptureModelSettingsView.serviceSummary(model, approval: approval, issue: modelIssue)) {
+                            AIEyeGlyph(size: 22)
+                        }
                     }.accessibilityIdentifier("phoneCaptureModelSettings")
                     NavigationLink {
                         PhoneDiarySources(sync: sync)
                     } label: {
-                        row("日记来源", symbol: "book.closed", value: "照片、日历、定位服务")
+                        row("日记来源", value: "照片、日历、定位服务") { NevenModule.diary.glyph(22) }
                     }.accessibilityIdentifier("phoneDiarySources")
                     NavigationLink {
                         PhoneTodaySettings(activity: today, records: store.records)
                     } label: {
-                        row("今日灵动岛", symbol: "capsule", value: today.mode.rawValue)
+                        row("今日灵动岛", value: today.mode.rawValue) { NevenActionIcon.island.image() }
                     }.accessibilityIdentifier("phoneIslandSettings")
                     NavigationLink {
                         PhoneTrashView(store: store)
                     } label: {
-                        row("最近删除", symbol: "trash", value: store.recentlyDeleted.isEmpty ? "" : "\(store.recentlyDeleted.count)")
+                        row("最近删除", value: store.recentlyDeleted.isEmpty ? "" : "\(store.recentlyDeleted.count)") {
+                            NevenActionIcon.trash.image()
+                        }
                     }.accessibilityIdentifier("phoneTrash")
                 }.listRowBackground(PhonePalette.surface)
                 Section("同步与设备") {
                     NavigationLink {
                         CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
                     } label: {
-                        row("同步", symbol: "icloud", value: sync.profileStatus)
+                        row("同步", value: sync.profileStatus) { NevenActionIcon.cloud.image() }
                     }.accessibilityIdentifier("phoneSync")
                     NavigationLink {
                         PhoneWatchVoiceList(inbox: watch)
                     } label: {
-                        row("手表录音", symbol: "applewatch",
-                            value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "无待处理" : "\(watch.pendingItems.count) 条待处理")
+                        row("手表录音", value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "无待处理" : "\(watch.pendingItems.count) 条待处理") {
+                            NevenActionIcon.watch.image()
+                        }
                     }.accessibilityIdentifier("phoneWatchVoice")
                     NavigationLink {
                         BackTapGuide()
                     } label: {
-                        row("轻点背面", symbol: "hand.tap", value: "")
+                        row("轻点背面", value: "") { NevenActionIcon.tap.image() }
                     }.accessibilityIdentifier("phoneBackTap")
                 }.listRowBackground(PhonePalette.surface)
             }
@@ -238,15 +242,15 @@ struct PhoneProfileSheet: View {
         .fullScreenCover(isPresented: $showingFlow) { PhoneContextFlow(store: store, sync: sync) }
     }
 
-    private func row(_ title: String, symbol: String, value: String) -> some View {
+    private func row(_ title: String, value: String, @ViewBuilder icon: () -> some View) -> some View {
         LabeledContent {
             if !value.isEmpty { Text(value).font(.subheadline).foregroundStyle(PhonePalette.secondaryText) }
         } label: {
             Label {
                 Text(title).foregroundStyle(PhonePalette.ink)
             } icon: {
-                NevenActionIcon.named(symbol).font(.body.weight(.medium))
-                    .frame(width: 24, height: 24).foregroundStyle(PhonePalette.icon)
+                icon().frame(width: 24, height: 24).foregroundStyle(PhonePalette.icon)
+                    .accessibilityHidden(true)
             }
         }
         .frame(minHeight: 32)
@@ -264,7 +268,7 @@ private struct ProfileWeek: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 14) {
             HStack(spacing: 8) {
-                BrandMark(ink: PhonePalette.icon).frame(width: 22, height: 22)
+                BrandMark().frame(width: 22, height: 22)
                 Text(flowTitle).font(.headline)
                 Spacer()
                 NevenActionIcon.forward.image(16).foregroundStyle(.tertiary)

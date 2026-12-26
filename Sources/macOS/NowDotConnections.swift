@@ -68,11 +68,13 @@ struct NowDotConnections: View {
                     Button("完成") { history = false }.keyboardShortcut(.defaultAction)
                 }
                 if bridge.events.isEmpty {
-                    ContentUnavailableView("还没有访问记录", systemImage: "clock")
+                    ContentUnavailableView {
+                        NevenActionIcon.history.label("还没有访问记录", size: 36)
+                    }
                 } else {
                     List(bridge.events) { event in
                         HStack {
-                            Image(systemName: event.success ? "checkmark.circle" : "exclamationmark.circle")
+                            (event.success ? NevenActionIcon.done : .warning).image(16)
                                 .foregroundStyle(event.success ? Color.green : Color.orange)
                                 .accessibilityLabel(event.success ? "成功" : "未完成")
                             Text(event.client.rawValue).frame(width: 96, alignment: .leading)
@@ -128,7 +130,7 @@ private struct NowDotPermissions: View {
                 if let error {
                     Text(error).foregroundStyle(.orange)
                 } else if bridge.seen.contains(client) && bridge.configured.contains(client) {
-                    Label("已在本机建立连接", systemImage: "checkmark.circle.fill").foregroundStyle(.green)
+                    NevenActionIcon.done.label("已在本机建立连接").foregroundStyle(.green)
                 } else {
                     Text(client == .codex ? "请在 Codex 新建对话。若未显示 NowDot，请重启客户端。" : "请在 WorkBuddy 新建任务，点输入框的「+」启用 nowdot 连接器。")
                         .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)

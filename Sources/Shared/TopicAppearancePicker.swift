@@ -28,7 +28,11 @@ struct TopicAppearancePicker: View {
     var body: some View {
         VStack(alignment: .leading, spacing: 12) {
             HStack {
-                Label("图标与颜色", systemImage: look.icon).foregroundStyle(look.tint ?? Color.primary)
+                Label {
+                    Text("图标与颜色")
+                } icon: {
+                    SidebarIcon.topic(look.icon).glyph(CGFloat(NevenActionIcon.side), selected: true)
+                }.foregroundStyle(look.tint ?? Color.primary)
                 Spacer()
                 Button("恢复默认") { look = .init() }.disabled(look.isDefault)
                     .buttonStyle(.borderless)
@@ -39,7 +43,7 @@ struct TopicAppearancePicker: View {
                         Circle().fill(choice.tint).frame(width: size * 0.58, height: size * 0.58)
                             .overlay {
                                 if choice.key == "default" {
-                                    Image(systemName: "minus").foregroundStyle(.white).font(.caption.bold())
+                                    Capsule().fill(.white).frame(width: size * 0.3, height: 2)
                                 }
                             }
                             .padding(3).overlay(Circle().stroke(choice.tint, lineWidth: look.color == choice.key ? 2 : 0))
@@ -53,8 +57,7 @@ struct TopicAppearancePicker: View {
             LazyVGrid(columns: [GridItem(.adaptive(minimum: size), spacing: 2)], spacing: 3) {
                 ForEach(TopicAppearance.symbols, id: \.0) { symbol, name in
                     Button { look.icon = symbol } label: {
-                        Image(systemName: symbol)
-                            .font(.system(size: size * 0.47, weight: .medium))
+                        SidebarIcon.topic(symbol).glyph(CGFloat(NevenActionIcon.side), selected: look.icon == symbol)
                             .foregroundStyle(look.tint ?? Color.primary)
                             .frame(width: size, height: size)
                             .background((look.tint ?? .accentColor).opacity(look.icon == symbol ? 0.16 : 0),

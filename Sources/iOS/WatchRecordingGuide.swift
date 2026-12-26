@@ -10,7 +10,7 @@ struct WatchRecordingEntries: View {
                     WatchRecordingGuide(inbox: inbox, method: method)
                 } label: {
                     HStack(spacing: 13) {
-                        Image(systemName: method.symbol).font(.title3).foregroundStyle(PhonePalette.accent)
+                        method.icon.glyph(22, selected: false).foregroundStyle(PhonePalette.accent)
                             .frame(width: 34, height: 34)
                             .background(PhonePalette.selection, in: RoundedRectangle(cornerRadius: 10))
                         VStack(alignment: .leading, spacing: 4) {
@@ -25,7 +25,7 @@ struct WatchRecordingEntries: View {
             HStack {
                 Text("快捷录入")
                 Spacer()
-                Label(inbox.watchLink.rawValue, systemImage: "applewatch")
+                NevenActionIcon.watch.label(inbox.watchLink.rawValue, size: 16)
                     .foregroundStyle(inbox.watchLink.ready ? Color.green : .secondary)
             }
         } footer: {
@@ -48,11 +48,11 @@ private enum RecordingMethod: String, CaseIterable {
         case .siri: "Siri 录音"
         }
     }
-    var symbol: String {
+    var icon: SidebarIcon {
         switch self {
-        case .face: "applewatch"
-        case .fingers: "hand.tap.fill"
-        case .siri: "waveform"
+        case .face: .action(.watch)
+        case .fingers: .action(.tap)
+        case .siri: .action(.waveform)
         }
     }
     var summary: String {
@@ -170,13 +170,13 @@ private struct WatchRecordingGuide: View {
         let pulses = [first, 0.87, last, 3.85]
         let pulse = reduceMotion ? 0 : max(0, 1 - (pulses.map { abs(t - $0) }.min() ?? 1) / 0.17)
         return HStack(spacing: 24) {
-            Image(systemName: t > 3.1 && method == .face ? "hand.tap.fill" : method.symbol)
-                .font(.system(size: 30, weight: .medium))
+            (t > 3.1 && method == .face ? RecordingMethod.fingers.icon : method.icon)
+                .glyph(34, selected: false)
                 .scaleEffect(1 - pulse * 0.19)
                 .frame(width: 56, height: 56).background(PhonePalette.selection, in: Circle())
                 .overlay(Circle().stroke(PhonePalette.accent.opacity(pulse), lineWidth: 2).scaleEffect(1 + pulse * 0.17))
                 .foregroundStyle(PhonePalette.accent)
-            Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+            NevenActionIcon.forward.image(16).foregroundStyle(.tertiary)
             ZStack {
                 RoundedRectangle(cornerRadius: 21).fill(Color(white: 0.10))
                 if recording {
@@ -195,8 +195,8 @@ private struct WatchRecordingGuide: View {
                         }
                     }
                 } else {
-                    Image(systemName: t >= 3.85 ? "checkmark" : "mic.fill")
-                        .foregroundStyle(.white).font(.title2)
+                    (t >= 3.85 ? NevenActionIcon.check : .microphone).image(25)
+                        .foregroundStyle(.white)
                 }
             }.frame(width: 64, height: 74)
         }.frame(height: 86).accessibilityHidden(true)
@@ -253,8 +253,9 @@ private struct RecordingTrial: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    Image(systemName: saved ? "checkmark.circle.fill" : ended || expired ? "info.circle" : "waveform")
-                        .font(.system(size: 38)).foregroundStyle(saved ? Color.green : PhonePalette.accent)
+                    (saved ? NevenActionIcon.checked : ended || expired ? .info : .waveform).image(44)
+                        .foregroundStyle(saved ? Color.green : PhonePalette.accent)
+                        .accessibilityHidden(true)
                     Text(title).font(.title3.bold()).accessibilityIdentifier("watchTestResult")
                     Text(help).foregroundStyle(.secondary).font(.callout)
                 }.multilineTextAlignment(.center).frame(maxWidth: .infinity).padding(.vertical, 14)
@@ -317,7 +318,7 @@ private struct RecordingTrial: View {
         case .transferring, .transcribing, .retry, .empty: 2
         case .savedNote, .savedTask: 4
         }
-        return Label(label, systemImage: n <= count ? "checkmark.circle.fill" : "circle")
+        return (n <= count ? NevenActionIcon.checked : .empty).label(label, size: 22)
             .foregroundStyle(n <= count ? .primary : .secondary)
             .accessibilityValue(n <= count ? "已完成" : "未完成")
     }

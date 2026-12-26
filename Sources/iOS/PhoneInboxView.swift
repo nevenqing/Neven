@@ -1393,8 +1393,8 @@ struct PhoneInboxView: View {
 
     private func voiceConfirmation(_ receipt: VoiceReceipt) -> some View {
         HStack(spacing: 8) {
-            Image(systemName: receipt.records.isEmpty ? "mic.slash" : "checkmark.circle.fill")
-                .foregroundStyle(PhonePalette.accent)
+            (receipt.records.isEmpty ? NevenActionIcon.warning : .done).image(19)
+                .foregroundStyle(PhonePalette.accent).accessibilityHidden(true)
             Text(receipt.title).lineLimit(2).minimumScaleFactor(0.86)
             if !receipt.records.isEmpty {
                 Button("撤销") {
@@ -1655,10 +1655,10 @@ private struct PhoneHeldVoiceIndicator: View {
         let tasks = mic.preview?.intent.items ?? []
         let kind: CaptureCategory = tasks.isEmpty ? category : .task
         return HStack(spacing: 9) {
-            Label(tasks.count > 1 ? "\(tasks.count) 项任务" : kind.label, systemImage: kind.symbol)
+            kind.moduleGlyph.label(tasks.count > 1 ? "\(tasks.count) 项任务" : kind.label, size: 17)
             if let task = tasks.last, let date = task.date {
                 Divider().frame(height: 12)
-                Label(Capture.deadlineLabel(for: date) + task.precision.suffix(for: date), systemImage: "calendar")
+                NevenActionIcon.calendar.label(Capture.deadlineLabel(for: date) + task.precision.suffix(for: date), size: 17)
                     .foregroundStyle(PhonePalette.accent)
             }
         }
@@ -1672,14 +1672,17 @@ private struct PhoneHeldVoiceIndicator: View {
     private func direction(_ intent: PhoneVoiceRelease) -> some View {
         let active = action == intent
         let tint: Color = intent == .cancel ? .red : PhonePalette.action
-        return Label(intent == .cancel ? "左滑取消" : "上滑编辑",
-                     systemImage: intent == .cancel ? "arrow.left" : "arrow.up")
-            .font(.subheadline.weight(.medium))
-            .lineLimit(1).minimumScaleFactor(0.8)
-            .foregroundStyle(active ? Color.white : Color.secondary)
-            .padding(.horizontal, 13).frame(height: 38)
-            .background(active ? tint : Color.secondary.opacity(0.09), in: Capsule())
-            .scaleEffect(active && !reduceMotion ? 1.05 : 1)
+        return Label {
+            Text(intent == .cancel ? "左滑取消" : "上滑编辑")
+        } icon: {
+            NevenActionIcon.send.image(17).rotationEffect(.degrees(intent == .cancel ? -90 : 0))
+        }
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .foregroundStyle(active ? Color.white : Color.secondary)
+        .padding(.horizontal, 13).frame(height: 38)
+        .background(active ? tint : Color.secondary.opacity(0.09), in: Capsule())
+        .scaleEffect(active && !reduceMotion ? 1.05 : 1)
     }
 
     var body: some View {
@@ -2109,9 +2112,7 @@ private final class PhoneBrowseMemory {
 // Only offer creation if the new record can actually appear in this list.
 private struct PhoneEmptyState {
     enum Action { case create, clearTime, showAll, clearQuery, endSearch }
-    let symbol: String
-    private var module: NevenModule?
-    private var filterIcon: SidebarIcon?
+    private let icon: SidebarIcon
     let title: String
     let label: String
     let action: Action
@@ -2119,19 +2120,18 @@ private struct PhoneEmptyState {
     init(scope: PhoneBrowseScope, searching: Bool, hasQuery: Bool) {
         let smart = scope.item?.smart
         if searching {
-            symbol = "magnifyingglass"
+            icon = .action(.search)
             title = hasQuery ? "没有匹配的记录" : "还没有记录"
             label = hasQuery ? "清除搜索" : "返回列表"
             action = hasQuery ? .clearQuery : .endSearch
         } else if let time = scope.time {
-            symbol = "calendar"
+            icon = .action(.calendar)
             title = time.title + "没有匹配的记录"
             label = "清除时间筛选"
             action = .clearTime
         } else if let smart, [.taskCompleted, .taskOverdue, .taskNextSeven, .ideaYesterday, .collectionYesterday,
                               .collectionWeb, .collectionImage, .collectionFile].contains(smart) {
-            symbol = smart.symbol
-            filterIcon = smart.sidebarIcon
+            icon = smart.sidebarIcon
             switch smart {
             case .taskCompleted: title = "还没有已完成的任务"
             case .taskOverdue: title = "没有逾期任务"
@@ -2144,18 +2144,15 @@ private struct PhoneEmptyState {
             action = .showAll
         } else {
             action = .create
-            module = scope.page.module
+            icon = scope.page.module.map(SidebarIcon.module) ?? .tray
             switch scope.page {
             case .task:
-                symbol = "checkmark.circle"
                 title = smart == .taskToday ? "今天没有待办" : smart == .taskTomorrow ? "明天没有待办" : "这里还没有待办"
                 label = "添加任务"
             case .collection:
-                symbol = "bookmark"
                 title = "这里还没有收藏"
                 label = "添加收藏"
             default:
-                symbol = "square.and.pencil"
                 title = "这里还没有笔记"
                 label = "写笔记"
             }
@@ -2164,11 +2161,7 @@ private struct PhoneEmptyState {
 
     @MainActor func view(perform: @escaping (Action) -> Void) -> some View {
         VStack(spacing: 10) {
-            Group {
-                if let module { module.glyph(32) }
-                else if let filterIcon { filterIcon.glyph(32, selected: false) }
-                else { NevenActionIcon.named(symbol, size: 32).font(.title.weight(.regular)) }
-            }
+            icon.glyph(32, selected: false)
                 .foregroundStyle(PhonePalette.icon)
                 .accessibilityHidden(true)
             Text(title).font(.headline).foregroundStyle(PhonePalette.ink)
@@ -2522,7 +2515,7 @@ private struct PhoneRecordRow: View {
     private func topicLabel(_ value: InboxClassificationItem) -> some View {
         HStack(spacing: 4) {
             if let look = value.appearance, !look.isDefault {
-                Image(systemName: value.symbol).foregroundStyle(look.tint ?? PhonePalette.tertiaryText)
+                value.phoneCategoryIcon.glyph(15, selected: false).foregroundStyle(look.tint ?? PhonePalette.tertiaryText)
             }
             Text(value.name)
         }
@@ -2567,7 +2560,7 @@ private struct PhoneRecordRow: View {
                             if record.kind == .task && (record.taskPriorityLabel != nil || record.taskTags?.isEmpty == false) {
                                 HStack(spacing: 8) {
                                     if let priority = record.taskPriorityLabel {
-                                        Label(priority, systemImage: "flag.fill")
+                                        NevenActionIcon.priority.label(priority, size: 15)
                                             .foregroundStyle(record.taskPriority == 3 ? PhonePalette.overdue : PhonePalette.accent)
                                     }
                                     if let tags = record.taskTags {
@@ -2938,7 +2931,7 @@ struct PhoneMoveSheet: View {
             if selected || save(id) { dismiss() } else { failed = true }
         } label: {
             HStack(spacing: 10) {
-                PhoneCategoryLabel(name: name, symbol: item?.symbol ?? "tray", active: selected, tint: item?.appearance?.tint)
+                PhoneCategoryLabel(name: name, icon: item?.phoneCategoryIcon ?? .tray, active: selected, tint: item?.appearance?.tint)
                 Spacer(minLength: 4)
                 if selected {
                     NevenActionIcon.check.image(17)
@@ -2956,18 +2949,22 @@ struct PhoneMoveSheet: View {
     }
 }
 
+private extension InboxClassificationItem {
+    var phoneCategoryIcon: SidebarIcon {
+        smart?.sidebarIcon ?? .topic(symbol)
+    }
+}
+
 // The drawer and move sheet share the same icon column, including imported emoji names.
 private struct PhoneCategoryLabel: View {
     let name: String
-    let symbol: String
+    let icon: SidebarIcon
     let active: Bool
-    var filter: InboxSmartFilter? = nil
-    var module: NevenModule? = nil
     var tint: Color? = nil
     @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 20
 
     private var leadingEmoji: Character? {
-        guard filter == nil, let first = name.first,
+        guard icon == .folder, let first = name.first,
               first.unicodeScalars.contains(where: {
                   $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3
               }) else { return nil }
@@ -2979,14 +2976,10 @@ private struct PhoneCategoryLabel: View {
         let title = emoji == nil ? name : String(name.dropFirst()).trimmingCharacters(in: .whitespaces)
         HStack(spacing: 11) {
             Group {
-                if let emoji, symbol == "folder" {
+                if let emoji {
                     Text(String(emoji)).font(.system(size: glyphSize))
-                } else if let icon = module.map(SidebarIcon.module) ?? filter?.sidebarIcon {
-                    icon.glyph(glyphSize, selected: active)
-                } else if symbol == "folder" || symbol == "tray" {
-                    (symbol == "folder" ? SidebarIcon.folder : .tray).glyph(glyphSize, selected: active)
                 } else {
-                    SidebarIcon.symbol(symbol).glyph(glyphSize, selected: active)
+                    icon.glyph(glyphSize, selected: active)
                 }
             }
             .foregroundStyle(tint ?? (active ? PhonePalette.accent : PhonePalette.icon))
@@ -3060,10 +3053,12 @@ private struct PhoneSidebarNameSheet: View {
                         sectionPicker
                         Button { focused = false; editingLook = true } label: {
                             HStack {
-                                Label("图标与颜色", systemImage: look.icon)
-                                    .foregroundStyle(look.tint ?? PhonePalette.ink)
+                                Label { Text("图标与颜色") } icon: {
+                                    SidebarIcon.topic(look.icon).glyph(22, selected: false)
+                                }
+                                .foregroundStyle(look.tint ?? PhonePalette.ink)
                                 Spacer()
-                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                                NevenActionIcon.forward.image(16).foregroundStyle(.secondary)
                             }
                         }
                     }
@@ -3415,7 +3410,7 @@ private struct PhoneCategoryList: View {
             select(item.id)
         } label: {
             HStack(spacing: 8) {
-                PhoneCategoryLabel(name: item.name, symbol: item.symbol, active: active, filter: item.smart, tint: item.appearance?.tint)
+                PhoneCategoryLabel(name: item.name, icon: item.phoneCategoryIcon, active: active, tint: item.appearance?.tint)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Spacer(minLength: 4)
                 if count > 0, item.smart?.isUnsorted != true {
@@ -3439,7 +3434,7 @@ private struct PhoneCategoryList: View {
         .accessibilityIdentifier("phoneCategory-" + item.id)
         .contextMenu {
             if item.smart == nil {
-                Button("图标与颜色", systemImage: "paintpalette") { editingTopic = item }
+                NevenActionIcon.palette.button("图标与颜色") { editingTopic = item }
             }
         }
     }
@@ -3627,7 +3622,7 @@ struct PhoneWatchVoiceList: View {
         Button {
             preview.stop()
             deletion = item
-        } label: { Label("删除", systemImage: "trash") }
+        } label: { NevenActionIcon.trash.label("删除") }
         .disabled(inbox.activeID == item.id)
     }
 
@@ -3647,8 +3642,9 @@ struct PhoneWatchVoiceList: View {
             guard !busy else { return }
             preview.toggle(id, url: inbox.audioURL(for: id))
         } label: {
-            Image(systemName: playing ? "stop.circle.fill" : "play.circle.fill")
-                .font(.title)
+            (playing ? NevenActionIcon.stop : .play).image(19)
+                .foregroundStyle(.white)
+                .frame(width: 30, height: 30).background(PhonePalette.action, in: Circle())
                 .frame(minWidth: 44, minHeight: 44)
                 .contentShape(Rectangle())
         }
@@ -4430,23 +4426,23 @@ private struct PhoneDiaryFilters: View {
             VStack(alignment: .leading, spacing: 2) {
                 filterHeading("速览")
                 ForEach(HistoryWindow.allCases, id: \.self) { option in
-                    filterButton(option.rawValue, icon: option.glyphFilter.symbol, active: range == option, primary: true,
-                                 glyph: option == .all ? nil : option.glyphFilter, module: option == .all ? .diary : nil) { range = option }
+                    filterButton(option.rawValue, icon: option == .all ? .module(.diary) : option.glyphFilter.sidebarIcon,
+                                 active: range == option, primary: true) { range = option }
                 }
                 filterHeading("类型")
-                filterButton("全部类型", icon: "square.grid.2x2", active: category.isEmpty) { category = "" }
-                filterButton("工作", icon: "briefcase", active: category == "工作") { category = "工作" }
-                filterButton("生活", icon: "cup.and.saucer", active: category == "生活") { category = "生活" }
+                filterButton("全部类型", icon: .action(.grid), active: category.isEmpty) { category = "" }
+                filterButton("工作", icon: .action(.work), active: category == "工作") { category = "工作" }
+                filterButton("生活", icon: .action(.life), active: category == "生活") { category = "生活" }
                 filterHeading("来源")
-                filterButton("全部来源", icon: "square.stack", active: source.isEmpty) { source = "" }
-                filterButton("微信", icon: "bubble.left.and.bubble.right", active: source == "微信") { source = "微信" }
-                filterButton("飞书", icon: "paperplane", active: source == "飞书") { source = "飞书" }
+                filterButton("全部来源", icon: .action(.stack), active: source.isEmpty) { source = "" }
+                filterButton("微信", icon: .action(.messages), active: source == "微信") { source = "微信" }
+                filterButton("飞书", icon: .action(.plane), active: source == "飞书") { source = "飞书" }
                 ForEach(DiaryActivity.allCases, id: \.rawValue) { activity in
-                    filterButton(activity.rawValue, icon: activity.symbol, active: source == activity.rawValue) {
+                    filterButton(activity.rawValue, icon: activity.sidebarIcon, active: source == activity.rawValue) {
                         source = activity.rawValue
                     }
                 }
-                filterButton(DiaryBrowser.manual, icon: "square.and.pencil", active: source == DiaryBrowser.manual) {
+                filterButton(DiaryBrowser.manual, icon: .action(.compose), active: source == DiaryBrowser.manual) {
                     source = DiaryBrowser.manual
                 }
             }.padding(.horizontal, 16).padding(.bottom, 12)
@@ -4458,14 +4454,14 @@ private struct PhoneDiaryFilters: View {
             .padding(.horizontal, 12).frame(minHeight: 36).accessibilityAddTraits(.isHeader)
     }
 
-    private func filterButton(_ name: String, icon: String, active: Bool, primary: Bool = false, glyph: InboxSmartFilter? = nil, module: NevenModule? = nil,
+    private func filterButton(_ name: String, icon: SidebarIcon, active: Bool, primary: Bool = false,
                               change: @escaping () -> Void) -> some View {
         Button {
             change()
             close()
         } label: {
             HStack(spacing: 8) {
-                PhoneCategoryLabel(name: name, symbol: icon, active: primary && active, filter: glyph, module: module)
+                PhoneCategoryLabel(name: name, icon: icon, active: primary && active)
                 Spacer(minLength: 0)
                 if !primary && active {
                     NevenActionIcon.check.image(17)
@@ -4970,7 +4966,7 @@ private struct PhoneDiary: View {
                 if let addedTask {
                     Menu {
                         PhoneIslandNotice.saved(addedTask, view: { viewRecord(addedTask.recordID) }).menu
-                    } label: { NevenActionIcon.done.label("已添加的任务") }
+                    } label: { NevenModule.task.label("已添加的任务") }
                     .accessibilityIdentifier("phoneJournalTaskMenu")
                 } else {
                     PhoneInsightButton {
@@ -5136,12 +5132,12 @@ private struct PhoneDiary: View {
                                         viewRecord(id)
                                     } else { missingOriginal = true }
                                 } label: {
-                                    Label("查看原记录", systemImage: "arrow.up.right").font(.footnote.weight(.medium))
+                                    NevenActionIcon.external.label("查看原记录", size: 15).font(.footnote.weight(.medium))
                                 }.tint(PhonePalette.accent).frame(minHeight: 32)
                             }
                             if let suggestedID {
                                 if handled {
-                                    Label("已处理", systemImage: "checkmark").foregroundStyle(.secondary).font(.footnote)
+                                    NevenActionIcon.check.label("已处理", size: 15).foregroundStyle(.secondary).font(.footnote)
                                 } else {
                                     Button("建议设为任务") {
                                         taskDraft = .init(day: day, quotation: line.sentence, suggestedID: suggestedID)
@@ -5365,7 +5361,7 @@ private struct PhoneTaskMonth: View {
                         .font(.headline)
                     Spacer()
                     Button { create(selected) } label: {
-                        Image(systemName: "plus").frame(width: 44, height: 44).contentShape(Rectangle())
+                        NevenActionIcon.add.control()
                     }.accessibilityLabel("添加当天任务").accessibilityIdentifier("phoneMonthAdd")
                 }
                 if tasks.isEmpty {
@@ -5404,7 +5400,7 @@ private struct PhoneTaskMonth: View {
                     .background(active ? PhonePalette.accent : Color.clear, in: Circle())
                 HStack(spacing: 2) {
                     if !tasks.isEmpty && pending.isEmpty {
-                        Image(systemName: "checkmark").font(.system(size: 8, weight: .bold)).foregroundStyle(.secondary)
+                        NevenActionIcon.check.image(10).foregroundStyle(.secondary)
                     }
                     ForEach(pending.prefix(3)) { record in
                         Circle().fill(topic(record)?.appearance?.tint ?? PhonePalette.accent).frame(width: 4, height: 4)

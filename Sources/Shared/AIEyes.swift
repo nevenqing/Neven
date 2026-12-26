@@ -21,12 +21,8 @@ struct AIEyePose: Equatable {
 }
 
 enum AIEyeArt {
-    private static let pair = BrandMarkArt.bracketPair(spread: 9)
-
     static func brackets(_ side: CGFloat) -> CGPath {
-        let unit = side / 282
-        var transform = CGAffineTransform(scaleX: unit, y: unit).translatedBy(x: -19, y: -19)
-        return pair.copy(using: &transform)!
+        BrandMarkArt.path(in: CGRect(x: -side * 0.055, y: -side * 0.055, width: side * 1.11, height: side * 1.11))
     }
 
     static func eyes(_ side: CGFloat, pose: AIEyePose = .init()) -> CGPath {
@@ -39,6 +35,15 @@ enum AIEyeArt {
                                        width: 42 * unit, height: 2 * radiusY * unit))
         }
         return path
+    }
+
+    /// A single foreground mask keeps both the eyes and outline legible on
+    /// selected settings rows, colored tiles and high-contrast backgrounds.
+    static func template(_ size: CGFloat) -> some View {
+        ZStack {
+            Path(brackets(size)).fill(.foreground).stroke(.foreground, lineWidth: size / 141)
+            Path(eyes(size)).fill(.foreground)
+        }.frame(width: size, height: size).accessibilityHidden(true)
     }
 
     // Native menu images and the AppKit illustration share the SwiftUI geometry.
@@ -74,12 +79,12 @@ struct AIEyeGlyph: View, Animatable {
 
     var body: some View {
         let dark = scheme == .dark
-        let ink = reversed ? Color.white : dark ? Color(white: 0.96) : Color(red: 28/255, green: 29/255, blue: 33/255)
+        let ink = reversed ? Color.white : BrandMarkArt.ink(dark: dark)
         ZStack {
             Path(AIEyeArt.brackets(size)).fill(ink).stroke(ink, lineWidth: size / 141)
             Path(AIEyeArt.eyes(size, pose: pose))
                 .offsetBy(dx: pupilOffset.width, dy: pupilOffset.height)
-                .fill(reversed ? .white : BrandMarkArt.dot(dark: dark))
+                .fill(reversed ? .white : BrandMarkArt.blues(dark: dark)[0])
         }
         .frame(width: size, height: size)
         .accessibilityHidden(true)

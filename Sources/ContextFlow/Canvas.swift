@@ -84,16 +84,12 @@ extension FlowFrame {
         }
         let pulse: F = reduced ? 0 : scene != nil ? exp(-pow((progress-0.47)*14,2)) :
             (hover != nil ? exp(-pow((highlightTime-0.31)*14,2)) : 0)
-        flowCtx.addPath(BrandMarkArt.path(in: center(l.markCenter, side, side)))
-        flowCtx.setFillColor(pal.fg.cgColor)
-        flowCtx.fillPath()
         let dot = l.markDot
-        let size = BrandMarkArt.dotRatio * (1 + 0.25 * pulse) * side
         if pulse > 0.02 {
             bloom(dot,48*u,48*u,col(0x537eff,pulse*0.50))
             ellipse(dot,33*u,33*u,.clear,col(0x7295ff,pulse*0.52),1)
         }
-        ellipse(dot, size, size, rgb(C(BrandMarkArt.dot(dark: dark)), col(0xc3d7ff), 0.6 * pulse))
+        BrandMarkArt.draw(in: flowCtx, rect: center(l.markCenter, side, side), dark: dark, pulse: pulse)
         text(SuishouBrand.name, o.move(0, 88*u), 22*u, .bold, pal.fg, tracking: -0.65*u)
         text(headline, o.move(0, 116*u), l.width < 870 ? 12 : 13.5, .medium, pal.sub, mono: true)
         chrome()

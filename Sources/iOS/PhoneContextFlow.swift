@@ -101,7 +101,7 @@ struct PhoneContextFlow: View {
                 }
                 if !reduced {
                     ToolbarItem(placement: .topBarTrailing) {
-                        Button(paused ? "播放" : "暂停", systemImage: paused ? "play.fill" : "pause.fill") {
+                        (paused ? NevenActionIcon.play : .pause).button(paused ? "播放" : "暂停") {
                             if paused { epoch = Date() } else { elapsed += Date().timeIntervalSince(epoch) }
                             paused.toggle()
                         }
@@ -128,7 +128,7 @@ struct PhoneContextFlow: View {
                                 let method = feed.methods[i]
                                 LabeledContent {
                                     Text("\(stats.count(method.origin, period)) 条").monospacedDigit()
-                                } label: { Label { Text(method.title) } icon: { NevenActionIcon.named(method.icon, size: 20) } }
+                                } label: { method.icon.label(method.title) }
                             }
                         } footer: {
                             Text("普通记录按首次收集日期统计，删除后保留次数。微信和飞书按已同步的日记日期统计，每条内容在同一来源只计一次，待确认的补充不计入。")
@@ -159,7 +159,7 @@ struct PhoneContextFlow: View {
                 }
             }
         }
-        return BrandMark(ink: PhonePalette.ink, pulse: CGFloat(pulse))
+        return BrandMark(pulse: CGFloat(pulse))
             .frame(width: side, height: side)
             .position(x: size.width * 0.5, y: size.height * 0.52)
             .allowsHitTesting(false)

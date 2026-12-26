@@ -213,12 +213,7 @@ struct SuishouMacApp: App {
         NSApp.appearance = followsSystem ? nil : NSAppearance(named: .aqua)
     }
 
-    static let menuBarMark: NSImage = {
-        let image = SuishouBrand.asset("MenuMark") ?? NSImage(systemSymbolName: "square.and.pencil", accessibilityDescription: "括号清单") ?? NSImage()
-        image.size = NSSize(width: 18, height: 18)
-        image.isTemplate = true
-        return image
-    }()
+    static let menuBarMark = SuishouBrand.menuMark
 }
 
 private struct InboxNewRecordFocus: FocusedValueKey {

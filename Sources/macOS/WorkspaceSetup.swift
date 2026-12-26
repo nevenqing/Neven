@@ -19,17 +19,6 @@ enum WorkspaceSetup {
             case .schedule: "自动日记"
             }
         }
-
-        var symbol: String {
-            switch self {
-            case .general: "gearshape"
-            case .capture: "tray.and.arrow.down"
-            case .sync: "icloud"
-            case .ai: "sparkles"
-            case .tasks: "checkmark.circle"
-            case .schedule: "book.closed"
-            }
-        }
     }
 
     static func openJournal(in defaults: UserDefaults = .standard) {

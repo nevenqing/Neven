@@ -237,7 +237,7 @@ struct DiaryRecap: View {
             .font(.callout).lineSpacing(3).foregroundStyle(.secondary)
         Group {
             if !places.isEmpty {
-                Label(places.joined(separator: " → "), systemImage: "mappin")
+                NevenActionIcon.location.label(places.joined(separator: " → "))
             } else {
                 Text(DiaryBrowser.breakdown(lines, source: source))
             }
@@ -621,7 +621,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                             Text(title).font(.subheadline).foregroundStyle(.secondary)
                         }
                         Spacer(minLength: 2)
-                        Image(systemName: "chevron.right").font(.caption.weight(.semibold))
+                        NevenActionIcon.forward.image(13)
                             .foregroundStyle(.secondary).rotationEffect(.degrees(expanded ? 90 : 0))
                     }.frame(minHeight: 28)
                     if !expanded { recap(day).transition(.opacity) }

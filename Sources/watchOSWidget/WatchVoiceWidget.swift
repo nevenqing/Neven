@@ -32,13 +32,13 @@ private struct VoiceWidgetLabel: View {
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var rendering
 
-    // Tintable silhouette on single-color faces. Keep the blue dot on full-color faces.
+    // Use the blue stroke on full-color faces and the same silhouette for tinted faces.
     private func signature(_ width: CGFloat) -> some View {
         Group {
             if rendering == .fullColor {
-                Image("NevenSignature").renderingMode(.original).resizable()
+                Image("BracketSignature").renderingMode(.original).resizable()
             } else {
-                Image("NevenMonogram").renderingMode(.template).resizable().widgetAccentable()
+                Image("BracketMonogram").renderingMode(.template).resizable().widgetAccentable()
             }
         }
         .scaledToFit().frame(width: width, height: width)
@@ -48,7 +48,7 @@ private struct VoiceWidgetLabel: View {
     var body: some View {
         switch family {
         case .accessoryInline:
-            Label("括号清单 录音", image: "NevenMonogram")
+            Label("括号清单 录音", image: "BracketMonogram")
         case .accessoryRectangular:
             HStack(spacing: 8) {
                 signature(26)

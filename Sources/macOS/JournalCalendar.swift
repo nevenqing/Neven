@@ -162,7 +162,7 @@ struct DiaryActivitySettings: View {
                     Text(provider.rawValue).tag(provider)
                 }
             }
-        } label: { Label("日历", systemImage: "calendar") }
+        } label: { NevenActionIcon.calendar.label("日历") }
             .pickerStyle(.menu)
             .disabled(requesting)
             .onChange(of: enabled) { _, _ in message = ""; refresh() }
@@ -221,7 +221,7 @@ struct DiaryActivitySettings: View {
             calendarMenu
             LabeledContent {
                 Text("在 iPhone 头像 → 日记来源中开启停留和足迹地图").foregroundStyle(.secondary)
-            } label: { Label("定位服务", systemImage: "mappin.and.ellipse") }
+            } label: { NevenActionIcon.location.label("定位服务") }
             HStack {
                 Button(busy ? "正在补充…" : "补充昨天的记录") {
                     busy = true
@@ -253,7 +253,13 @@ struct DiaryActivitySettings: View {
             _on = AppStorage(wrappedValue: true, DiarySettings.key(activity))
         }
         var body: some View {
-            Toggle(isOn: $on) { Label(activity == .task ? "任务（新建与完成）" : activity.rawValue, systemImage: activity.symbol) }
+            Toggle(isOn: $on) {
+                Label {
+                    Text(activity == .task ? "任务（新建与完成）" : activity.rawValue)
+                } icon: {
+                    SidebarIcon.activity(activity.symbol).glyph(CGFloat(NevenActionIcon.menuSide), selected: false)
+                }
+            }
         }
     }
 }

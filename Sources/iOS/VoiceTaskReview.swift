@@ -5,7 +5,7 @@ struct VoiceAIModeButton: View {
 
     var body: some View {
         Button { enabled.toggle() } label: {
-            Label("AI 模式", systemImage: "sparkles")
+            Label { Text("AI 模式") } icon: { AIEyeGlyph(size: 18) }
                 .font(.subheadline.weight(.semibold))
                 .foregroundStyle(enabled ? PhonePalette.accent : PhonePalette.secondaryText)
                 .padding(.horizontal, 12).padding(.vertical, 8)
@@ -52,8 +52,7 @@ struct VoiceTaskReview: View {
         VStack(spacing: 0) {
             HStack {
                 Button { keep() } label: {
-                    Image(systemName: "xmark").font(.body.weight(.medium))
-                        .foregroundStyle(PhonePalette.icon).frame(width: 44, height: 44)
+                    NevenActionIcon.close.control().foregroundStyle(PhonePalette.icon)
                 }.accessibilityLabel("关闭并保留草稿")
                 Text("语音任务").font(.headline)
                 Spacer()
@@ -196,7 +195,7 @@ struct VoiceTaskReview: View {
                     Text(plan.transcript).font(.callout).foregroundStyle(PhonePalette.secondaryText)
                         .textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 6)
                 } label: {
-                    Label("转写原文", systemImage: "waveform").font(.subheadline)
+                    NevenActionIcon.waveform.label("转写原文").font(.subheadline)
                 }.padding(.horizontal, 6).padding(.top, 6)
             }
             .padding(16)
@@ -226,12 +225,12 @@ struct VoiceTaskReview: View {
                             request = nil
                             finished = true
                             recordAgain()
-                        } label: { Label("保留草稿并另录", systemImage: "mic") }
+                        } label: { NevenActionIcon.microphone.label("保留草稿并另录") }
                     }
                     Button(role: .destructive) { confirmDiscard = true } label: {
-                        Label("放弃这段录音", systemImage: "trash")
+                        NevenActionIcon.trash.label("放弃这段录音")
                     }
-                } label: { Image(systemName: "ellipsis.circle").frame(width: 40, height: 44) }
+                } label: { NevenActionIcon.more.control() }
                 .foregroundStyle(PhonePalette.secondaryText).accessibilityLabel("录音选项")
                 if plan.ai {
                     Menu {
@@ -243,22 +242,22 @@ struct VoiceTaskReview: View {
                             if !plan.edited { request = UUID() }
                             else { plan.provider = nil }
                         } label: {
-                            Label("仅在本机整理", systemImage: cloud ? "iphone" : "checkmark")
+                            (cloud ? NevenActionIcon.phone : .check).label("仅在本机整理")
                         }
                         if let service {
                             Button {
                                 if !cloud { approval = service }
                                 else if !plan.edited { request = UUID() }
                             } label: {
-                                Label("使用 " + service.provider.name, systemImage: cloud ? "checkmark" : "sparkles")
+                                (cloud ? NevenActionIcon.check : .cloud).label("使用 " + service.provider.name)
                             }.disabled(plan.edited || busy)
                         }
-                        Button("AI 服务设置") { settings = true }
+                        NevenActionIcon.settings.button("AI 服务设置") { settings = true }
                     } label: {
                         HStack(spacing: 5) {
                             if busy { ProgressView().controlSize(.small) }
                             Text(busy ? "整理中" : (plan.provider ?? "本机整理")).lineLimit(1)
-                            Image(systemName: "chevron.down").font(.caption2)
+                            NevenActionIcon.down.image(14)
                         }
                         .font(.subheadline).frame(minHeight: 44)
                     }.accessibilityIdentifier("voiceTaskService")
@@ -386,8 +385,7 @@ private struct VoiceTaskCard: View {
             HStack(alignment: .firstTextBaseline, spacing: 10) {
                 if removable || !included {
                     Button(action: toggle) {
-                        Image(systemName: included ? "checkmark.circle.fill" : "circle")
-                            .font(.title3)
+                        (included ? NevenActionIcon.checked : .empty).image(24)
                             .foregroundStyle(included ? PhonePalette.accent : PhonePalette.tertiaryText)
                             .padding(10).contentShape(Rectangle()).padding(-10)
                     }
@@ -409,7 +407,8 @@ private struct VoiceTaskCard: View {
                                                 : AnyLayout(HStackLayout(spacing: 4))
             layout {
                 Button { beginEditing(); scheduling = true } label: {
-                    Label(schedule.label ?? "日期", systemImage: item.recurrence == nil ? "calendar" : "repeat")
+                    (item.recurrence == nil ? NevenActionIcon.calendar : .recurrence)
+                        .label(schedule.label ?? "日期", size: 17)
                         .lineLimit(1).minimumScaleFactor(0.85)
                         .foregroundStyle(item.date == nil ? PhonePalette.secondaryText : PhonePalette.accent)
                         .frame(minHeight: 40)
@@ -417,12 +416,12 @@ private struct VoiceTaskCard: View {
                 Menu {
                     ForEach([3, 2, 1, 0], id: \.self) { level in
                         Button { item.priority = level } label: {
-                            Label(["无优先级", "低优先级", "中优先级", "高优先级"][level],
-                                  systemImage: level == item.priority ? "checkmark" : "flag")
+                            (level == item.priority ? NevenActionIcon.check : .flag)
+                                .label(["无优先级", "低优先级", "中优先级", "高优先级"][level])
                         }
                     }
                 } label: {
-                    Image(systemName: item.priority == 0 ? "flag" : "flag.fill")
+                    (item.priority == 0 ? NevenActionIcon.flag : .priority).image(19)
                         .foregroundStyle(item.priority == 3 ? Color.red : item.priority == 2 ? .orange :
                                          item.priority == 1 ? PhonePalette.accent : PhonePalette.secondaryText)
                         .frame(width: 40, height: 40)
@@ -432,14 +431,14 @@ private struct VoiceTaskCard: View {
                     topicOption(nil, name: "待分类")
                     ForEach(topics) { topic in topicOption(topic.id, name: topic.name) }
                 } label: {
-                    Label(item.topicID == nil ? "待分类" : topics.first { $0.id == item.topicID }?.name ?? "重选分类",
-                          systemImage: "folder")
+                    (item.topicID == nil ? NevenActionIcon.tray : .folder)
+                        .label(item.topicID == nil ? "待分类" : topics.first { $0.id == item.topicID }?.name ?? "重选分类", size: 17)
                         .lineLimit(1).frame(minHeight: 40)
                 }
                 .foregroundStyle(PhonePalette.secondaryText)
                 .accessibilityIdentifier("voiceTaskTopic")
                 Menu { actions } label: {
-                    Image(systemName: "ellipsis").frame(width: 38, height: 40)
+                    NevenActionIcon.more.image(19).frame(width: 38, height: 40).contentShape(Rectangle())
                 }.accessibilityLabel("更多操作").accessibilityIdentifier("voiceTaskMore")
             }
             .font(.subheadline)
@@ -468,9 +467,9 @@ private struct VoiceTaskCard: View {
     }
 
     @ViewBuilder private var actions: some View {
-        Button(action: editTags) { Label("编辑标签", systemImage: "tag") }
+        Button(action: editTags) { NevenActionIcon.tag.label("编辑标签") }
         if removable {
-            Button(role: .destructive, action: remove) { Label("移除这项", systemImage: "trash") }
+            Button(role: .destructive, action: remove) { NevenActionIcon.trash.label("移除这项") }
         }
     }
 
@@ -482,7 +481,7 @@ private struct VoiceTaskCard: View {
 
     private func topicOption(_ id: String?, name: String) -> some View {
         Button { item.topicID = id } label: {
-            Label(name, systemImage: id == item.topicID ? "checkmark" : "folder")
+            (id == item.topicID ? NevenActionIcon.check : id == nil ? .tray : .folder).label(name)
         }
     }
 }

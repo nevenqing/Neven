@@ -1196,9 +1196,9 @@ struct InboxView: View {
         return InboxHoverRow { hovered in
             Button { activateRecord(record, modifiers: NSEvent.modifierFlags) } label: {
                 CaptureTile(record: record, title: preview.title, summary: preview.summary)
-                    .background(SuishouTheme.paper, in: shape)
+                    .background(selected ? SuishouTheme.accentWash : SuishouTheme.paper, in: shape)
                     .overlay {
-                        shape.fill(selected ? SuishouTheme.accentWash : Color.primary.opacity(hovered ? 0.04 : 0))
+                        if hovered && !selected { shape.fill(Color.primary.opacity(0.04)) }
                         shape.strokeBorder(selected ? SuishouTheme.accent : SuishouTheme.line, lineWidth: selected ? 1.5 : 0.5)
                     }
             }
@@ -1577,7 +1577,7 @@ struct InboxView: View {
             Menu {
                 profileActions
             } label: {
-                BrandMark(ink: SuishouTheme.railIcon).frame(width: 24, height: 24)
+                BrandMark().frame(width: 24, height: 24)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
                     .overlay(alignment: .topTrailing) {
@@ -2940,7 +2940,7 @@ struct InboxView: View {
                         if record.kind == .task && (record.taskPriorityLabel != nil || record.taskTags?.isEmpty == false) {
                             HStack(spacing: 8) {
                                 if let priority = record.taskPriorityLabel {
-                                    Label(priority, systemImage: "flag.fill")
+                                    NevenActionIcon.priority.label(priority, size: 13)
                                         .foregroundStyle(record.taskPriority == 3 ? Color.red : SuishouTheme.accent)
                                 }
                                 if let tags = record.taskTags {
@@ -3002,7 +3002,8 @@ struct InboxView: View {
                     Spacer(minLength: 0)
                     HStack(spacing: 3) {
                         if let look = category.appearance, !look.isDefault {
-                            Image(systemName: category.symbol).foregroundStyle(look.tint ?? SuishouTheme.workspaceSecondaryText)
+                            SidebarIcon.topic(category.symbol).glyph(13, selected: false)
+                                .foregroundStyle(look.tint ?? SuishouTheme.workspaceSecondaryText)
                         }
                         Text(category.name)
                     }

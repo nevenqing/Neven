@@ -12,6 +12,23 @@
 | 只编译留存，暂不安装 | `python3 scripts/release.py update iphone watch --build-only` |
 | 推送中断后继续 | `python3 scripts/release.py retry` |
 
+## 图标设计与验收
+
+新功能从现有图标中选择。同一个功能在 Mac、iPhone、Apple Watch、分享扩展、小组件和菜单里采用相同的轮廓，选中时沿用该模块的选中版。历史文件名中的 Neven 保持兼容。
+
+| 用途 | 统一入口 | 设计要求 |
+| --- | --- | --- |
+| 品牌 | `BrandMark` / `BrandMarkArt` | 石墨色括号、蓝色笔触。深色背景提亮括号。菜单栏和单色表盘保留笔触轮廓。AI 专用 `AIEyeGlyph` 保留双眼。 |
+| 笔记、任务、收藏、日记 | `NevenModule` | 同步更新 Mac 与 iOS 的常态、选中态共八张模板。任务列表的勾选框表示完成状态，不能代替模块图标。 |
+| 速览、分类、日记来源 | `SidebarIcon` | 日期图标显示当天，复用同一套时间范围图标。保留用户自选符号、表情和颜色。 |
+| 工具栏、菜单与操作 | `NevenActionIcon` | 优先使用枚举的 `image`、`control`、`label`。扩充共享库时使用 24 × 24 坐标、约 2 单位留白、1.95 基准线宽、圆端圆角，颜色由控件决定。截图专有标注工具沿用 `SnipIcon`。 |
+
+Mac 常规图标 18 pt、菜单 16 pt、工具按钮热区 28 pt。iPhone 对应 22、19、44 pt。手表、紧凑菜单和状态栏按实际空间调整，保留可读的操作名称和辅助功能标签。系统强制指定符号名的快捷指令和控制中心、用户自选分类以及第三方来源标识按平台要求处理。不要在业务页面直接写 `Image(systemName:)` 或把固定图标名交给动态回退方法。
+
+- 预览共享图标用 `ICON_PREVIEW="$TMPDIR/bracket-icons.png" zsh scripts/test-icons.zsh`。检查明暗两套、不同尺寸、遮挡和光学居中。修改笔触后用 `zsh scripts/test-icons.zsh --write` 重新生成手表的两套三档资源，再运行普通检查。
+- 改动截图工具时用 `SNIP_ICON_PREVIEW="$TMPDIR/bracket-snip.png" zsh scripts/test-screen-snip.zsh`。再用对应平台的界面测试查看真实上下文，特别是深色、禁用、选中和窄窗口。
+- `release.py` 在发布前运行 `scripts/check_icons.py` 检查 Swift 调用、废弃资源和跨端模板。共享图标或品牌图形变动时自动加跑渲染测试。移动端构建后检查主应用、手表、分享、今日和表盘扩展中实际打包的图标。出现缺失、裁切或回退违规时先修正再发布。
+
 ## 发布流程
 
 1. 先检查本次差异，运行相关测试。工作区内其他人尚未完成的改动应先分开。发布脚本检查分支、远端、暂存区、文件范围及常见私密信息，并记录源码树。构建和提交之间出现其他修改时会停止。

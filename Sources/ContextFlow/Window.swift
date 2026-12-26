@@ -94,7 +94,7 @@ private struct FlowDetails: View {
                     ForEach(s.methods.indices, id: \.self) { i in
                         let m = s.methods[i]
                         Label { Text(m.title + "  " + num(rows.filter { $0.origins.contains(m.origin) }.count)) }
-                            icon: { NevenActionIcon.named(m.icon, size: 16) }.tag(i)
+                            icon: { m.icon.image(NevenActionIcon.menuSide) }.tag(i)
                     }
                 }.labelsHidden().frame(maxWidth: .infinity)
             }

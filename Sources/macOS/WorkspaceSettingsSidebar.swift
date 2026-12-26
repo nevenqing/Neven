@@ -90,17 +90,13 @@ struct WorkspaceSettingIcon: View {
 
     var body: some View {
         Group {
-            if page == .schedule {
-                NevenModule.diary.image().interpolation(.high).resizable().scaledToFit()
-            } else if page == .ai {
-                Canvas { context, size in
-                    let side = size.width * 22 / 24
-                    context.translateBy(x: size.width / 24, y: size.height / 24)
-                    context.fill(Path(AIEyeArt.brackets(side)), with: .foreground)
-                    context.fill(Path(AIEyeArt.eyes(side)), with: .foreground)
-                }
-            } else {
-                NevenActionIcon.named(page.symbol, size: 18)
+            switch page {
+            case .general: NevenActionIcon.settings.image()
+            case .capture: NevenActionIcon.sources.image()
+            case .sync: NevenActionIcon.cloud.image()
+            case .ai: AIEyeArt.template(18)
+            case .tasks: NevenModule.task.glyph(18)
+            case .schedule: NevenModule.diary.glyph(18)
             }
         }
         .frame(width: 18, height: 18)

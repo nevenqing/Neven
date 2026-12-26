@@ -12,6 +12,7 @@
 		E9C010000000000000000012 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
 		E9C020000000000000000012 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C020000000000000000013 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		E9C020000000000000000014 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
 		E9C010000000000000000022 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
 		E9C010000000000000000023 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
@@ -707,6 +708,7 @@
 				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
 				A13000000000000000000038 /* WatchDayAudio.swift in Sources */,
 				EAAC11000000000000000003 /* BrandMark.swift in Sources */,
+				E9C020000000000000000014 /* NevenActionIcon.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
 		};

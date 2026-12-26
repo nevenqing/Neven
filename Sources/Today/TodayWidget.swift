@@ -53,9 +53,7 @@ struct TodayWidget: Widget {
                 ViewThatFits(in: .horizontal) {
                     HStack(spacing: 3) {
                         if !context.isStale && context.attributes.countdown != true {
-                            Image("NevenTaskSelected").renderingMode(.template).resizable().scaledToFit().frame(width: 16, height: 16)
-                                .foregroundStyle(islandBlue)
-                                .accessibilityHidden(true)
+                            TodayTaskGlyph(size: 16).foregroundStyle(islandBlue)
                         }
                         CompactCount(context: context)
                     }
@@ -209,6 +207,16 @@ private struct ExpandedNotice: View {
 private let islandBlue = Color(red: 0.58, green: 0.68, blue: 1)
 private typealias TodayContext = ActivityViewContext<TodayAttributes>
 
+// This extension includes the module artwork without the app's capture model.
+private struct TodayTaskGlyph: View {
+    let size: CGFloat
+
+    var body: some View {
+        Image("NevenTaskSelected").renderingMode(.template).resizable().scaledToFit()
+            .frame(width: size, height: size).accessibilityHidden(true)
+    }
+}
+
 private struct TodayHeading: View {
     let countdown: Bool
     @Environment(\.colorScheme) private var scheme
@@ -220,7 +228,7 @@ private struct TodayHeading: View {
             if countdown {
                 NevenActionIcon.timer.image(17)
             } else {
-                Image("NevenTaskSelected").renderingMode(.template).resizable().scaledToFit().frame(width: 17, height: 17)
+                TodayTaskGlyph(size: 17)
             }
         }
             .font(.subheadline.weight(.semibold))
@@ -237,7 +245,7 @@ private struct CompactCount: View {
         if context.attributes.countdown == true {
             NevenActionIcon.timer.image(17).accessibilityLabel("任务倒计时")
         } else if context.isStale {
-            Image(systemName: "arrow.clockwise")
+            NevenActionIcon.refresh.image(17)
                 .accessibilityLabel("打开 括号清单 刷新")
         } else {
             let count = context.state.count
@@ -301,10 +309,10 @@ private struct TodayTask: View {
                 }.privacySensitive()
                 if !item.token.isEmpty && !redaction.contains(.privacy) {
                     HStack(spacing: 6) {
-                        command(.complete, "完成", "checkmark", item)
-                        command(.later, "稍后 10 分", "clock.arrow.circlepath", item)
+                        command(.complete, "完成", .check, item)
+                        command(.later, "稍后 10 分", .history, item)
                         if context.state.items.count > 1 {
-                            command(.next, "下一条", "chevron.right", item)
+                            command(.next, "下一条", .forward, item)
                         }
                     }
                     .buttonStyle(.bordered).buttonBorderShape(.capsule)
@@ -316,10 +324,10 @@ private struct TodayTask: View {
         .frame(maxWidth: .infinity, alignment: .leading)
     }
 
-    private func command(_ action: TodayCommand, _ title: String, _ symbol: String, _ item: TodayAttributes.Item) -> some View {
+    private func command(_ action: TodayCommand, _ title: String, _ symbol: NevenActionIcon, _ item: TodayAttributes.Item) -> some View {
         Button(intent: TodayTaskIntent(action, activity: context.activityID, token: item.token)) {
             HStack(spacing: 3) {
-                NevenActionIcon.named(symbol, size: 14)
+                symbol.image(14)
                 Text(title)
             }
             .font(.footnote.weight(.semibold)).lineLimit(1).minimumScaleFactor(0.78)
@@ -351,6 +359,8 @@ private extension NevenControl {
         case .clipboard: "收集剪贴板"
         }
     }
+    // Control Center renders symbols in the system template. Keep these in sync
+    // with the corresponding App Shortcuts instead of supplying raster images.
     private var symbol: String {
         switch target {
         case .note: "square.and.pencil"
@@ -379,13 +389,13 @@ private extension ActivityViewContext where Attributes == SessionAttributes {
         case .working: islandBlue
         }
     }
-    var icon: String {
+    var icon: NevenActionIcon {
         switch state.phase {
-        case .recording: "waveform"
-        case .paused: "pause.fill"
-        case .saved: "checkmark.circle.fill"
-        case .failed: "exclamationmark.circle.fill"
-        case .working: "text.bubble"
+        case .recording: .waveform
+        case .paused: .pause
+        case .saved: .done
+        case .failed: .warning
+        case .working: .message
         }
     }
     var abbreviated: String {
@@ -405,7 +415,7 @@ private struct SessionSymbol: View {
         if context.attributes.kind == .insights && context.state.phase == .working {
             AIEyeGlyph(size: 18)
         } else {
-            NevenActionIcon.named(context.icon, size: 17).foregroundStyle(context.color)
+            context.icon.image(17).foregroundStyle(context.color)
         }
     }
 }
@@ -445,11 +455,11 @@ private struct SessionPanel: View {
                 let paused = context.state.phase == .paused
                 HStack {
                     Button(intent: RecordingControlIntent(token: context.attributes.token, stop: false, resume: paused)) {
-                        Label(paused ? "继续" : "暂停", systemImage: paused ? "play.fill" : "pause.fill")
+                        (paused ? NevenActionIcon.play : .pause).label(paused ? "继续" : "暂停", size: 17)
                             .frame(maxWidth: .infinity, minHeight: 30)
                     }.tint(islandBlue)
                     Button(intent: RecordingControlIntent(token: context.attributes.token, stop: true, resume: false)) {
-                        Label("停止并保存", systemImage: "stop.fill")
+                        NevenActionIcon.stop.label("停止并保存", size: 17)
                             .frame(maxWidth: .infinity, minHeight: 30)
                     }.tint(.red)
                 }.font(.subheadline).buttonStyle(.bordered).buttonBorderShape(.capsule)

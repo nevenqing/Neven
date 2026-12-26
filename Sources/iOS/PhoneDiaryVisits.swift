@@ -213,7 +213,7 @@ struct PhoneDiarySources: View {
                 ForEach(DiaryCalendarChoice.Provider.allCases, id: \.self) { provider in
                     Text(provider.rawValue).tag(provider)
                 }
-            } label: { Label("日历", systemImage: "calendar") }
+            } label: { NevenActionIcon.calendar.label("日历", size: 22) }
                 .pickerStyle(.menu).disabled(askingCalendar)
             if choice.provider == .feishu {
                 DisclosureGroup("选择日历 · 已选 " + String(choice.ids.count), isExpanded: $expanded) {
@@ -257,7 +257,7 @@ struct PhoneDiarySources: View {
                     requesting = false
                 }
             })) {
-                Label("照片", systemImage: "photo.on.rectangle")
+                NevenActionIcon.photo.label("照片", size: 22)
             }.disabled(requesting || permission == .denied || permission == .restricted)
             if permission == .denied || permission == .restricted || permission == .limited {
                 Text(permission == .limited ? "仅可查看你选择的照片" : "未获得照片访问权限")
@@ -275,11 +275,11 @@ struct PhoneDiarySources: View {
             calendarSource
             Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
-                    Label("定位服务", systemImage: DiaryActivity.visit.symbol)
+                    NevenActionIcon.location.label("定位服务", size: 22)
                 }.disabled(sync.folderName == nil && !visits.enabled)
                 if visits.enabled {
                     if visits.authorization == .authorizedAlways {
-                        Label("已开启，离开后由系统提供停留记录", systemImage: "checkmark.circle.fill")
+                        NevenActionIcon.done.label("已开启，离开后由系统提供停留记录", size: 22)
                             .foregroundStyle(.green)
                     } else {
                         Text("需要「始终」允许定位，才能在后台收到停留记录。")
@@ -300,7 +300,7 @@ struct PhoneDiarySources: View {
                 Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。不持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
             }
             Section("在 Mac 管理") {
-                Label("笔记、任务、收藏和手表录音", systemImage: "book.closed")
+                NevenModule.diary.label("笔记、任务、收藏和手表录音", size: 22)
                 Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
                     .font(.footnote).foregroundStyle(.secondary)
             }

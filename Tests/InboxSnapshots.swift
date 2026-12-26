@@ -256,13 +256,18 @@ enum InboxSnapshots {
                 let rect = NSRect(x: 0, y: 0, width: 64, height: 64)
                 NSGraphicsContext.current!.cgContext.clear(rect)
                 SuishouBrand.mark.draw(in: rect)
-                for x in [2, 21, 43, 62] { precondition(bitmap.colorAt(x: x, y: 32)!.alphaComponent == 0) }
-                for x in [10, 53] {
+                for x in [2, 13, 51, 62] { precondition(bitmap.colorAt(x: x, y: 32)!.alphaComponent == 0) }
+                for x in [8, 55] {
                     let ink = bitmap.colorAt(x: x, y: 32)!
                     precondition(ink.alphaComponent > 0.7 && (ink.redComponent > 0.5) == dark)
                 }
-                let dot = bitmap.colorAt(x: 32, y: 32)!
-                precondition(dot.alphaComponent > 0.9 && dot.blueComponent > dot.redComponent + 0.3)
+                // Check both ends of the rising stroke. A dot or a vertically
+                // inverted AppKit drawing must not pass this test.
+                for (x, y) in [(16, 36), (25, 27), (34, 39), (46, 23)] {
+                    let blue = bitmap.colorAt(x: x, y: y)!
+                    precondition(blue.alphaComponent > 0.9 && blue.blueComponent > blue.redComponent + 0.3)
+                }
+                precondition(bitmap.colorAt(x: 46, y: 40)!.alphaComponent == 0)
             }
         }
         print("PASS transparent in-app mark in both appearances")
@@ -496,7 +501,8 @@ enum InboxSnapshots {
             try await click(point)
             for _ in 0..<80 {
                 if let editor = window.firstResponder as? NSTextView, editor.isEditable,
-                   editor.window === window, !editor.isFieldEditor { return editor }
+                   editor.window === window, !editor.isFieldEditor,
+                   editor.delegate is CaptureTextEditor.Coordinator { return editor }
                 try await Task.sleep(for: .milliseconds(25))
             }
             print("FAIL inline focus", name)
@@ -506,10 +512,16 @@ enum InboxSnapshots {
         let initial = try await open()
         initial.insertText(text, replacementRange: initial.selectedRange())
         initial.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
-        try await Task.sleep(for: .milliseconds(180))
-        guard initial.window == nil, store.records.count == count else { throw CocoaError(.validationMissingMandatoryProperty) }
+        for _ in 0..<80 where initial.window != nil { try await Task.sleep(for: .milliseconds(25)) }
+        guard initial.window == nil, store.records.count == count else {
+            print("FAIL inline Esc", name, type(of: initial), initial.window != nil, store.records.count - count)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
         let editor = try await open()
-        guard editor.string == text, !global.hasDraft else { throw CocoaError(.validationMissingMandatoryProperty) }
+        guard editor.string == text, !global.hasDraft else {
+            print("FAIL inline restoration", name, type(of: editor), editor.string.count, global.hasDraft)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
         if category == .idea {
             editor.setSelectedRange(.init(location: (text as NSString).length, length: 0))
             editor.doCommand(by: #selector(NSResponder.insertNewline(_:)))
@@ -925,6 +937,10 @@ enum InboxSnapshots {
         try await snapshot("target")
         precondition(dragClient.request == nil)
         try await mouse(.leftMouseUp, point)
+        // The drop commits after the detail editor has flushed its pending writes.
+        for _ in 0..<80 where dragClient.draft == nil {
+            try await Task.sleep(for: .milliseconds(25))
+        }
         precondition(dragClient.draft?.destination == destination)
         let message = dragClient.draft!.prompt
         precondition(message.contains(record.taskDisplayTitle) && message.contains(record.taskMarkdown!))
@@ -933,6 +949,9 @@ enum InboxSnapshots {
         precondition(dragClient.preview(record, classifications: models)?.prior == targets[0].key)
         precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("deliveries.jsonl").path))
         precondition(store.records == initial && models.topicID(for: record) == topic)
+        // The fixture shares its handoff with subsequent snapshot windows.
+        dragClient.discardDraft()
+        precondition(dragClient.draft == nil)
         print("PASS drag to editable draft with attachments")
     }
 

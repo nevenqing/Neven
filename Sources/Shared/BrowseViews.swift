@@ -56,14 +56,14 @@ func calendarText(_ day: Date, format: Date.FormatString) -> String {
 enum BrowseMode: String, Hashable {
     case list = "列表", week = "周计划", month = "月历", cards = "卡片", gallery = "画廊", timeline = "时间线"
 
-    var symbol: String {
+    var icon: NevenActionIcon {
         switch self {
-        case .list: "list.bullet"
-        case .week: "calendar.day.timeline.left"
-        case .month: "calendar"
-        case .cards: "square.grid.2x2"
-        case .gallery: "photo.on.rectangle"
-        case .timeline: "clock"
+        case .list: .list
+        case .week: .week
+        case .month: .calendar
+        case .cards: .grid
+        case .gallery: .photo
+        case .timeline: .clock
         }
     }
 }
@@ -136,7 +136,7 @@ struct BrowseSwitcher: View {
                 } label: {
                     Group {
                         if compact {
-                            Image(systemName: mode.symbol).frame(width: 29)
+                            mode.icon.image(NevenActionIcon.menuSide).frame(width: 29)
                         } else {
                             Text(title(mode)).lineLimit(1).minimumScaleFactor(0.8)
                                 .padding(.horizontal, 8)
@@ -262,19 +262,19 @@ struct CaptureTile: View {
                         if let image = media?.image {
                             Image(decorative: image, scale: 1).resizable().scaledToFill()
                         } else {
-                            Image(systemName: "photo").foregroundStyle(.secondary)
+                            NevenActionIcon.photo.image().foregroundStyle(.secondary)
                         }
                     }
                     .clipShape(RoundedRectangle(cornerRadius: 8))
                     .overlay(alignment: .bottomLeading) {
                         if kind == .video {
-                            Image(systemName: "play.fill").font(.caption).foregroundStyle(.white)
+                            NevenActionIcon.play.image(13).foregroundStyle(.white)
                                 .padding(6).background(.black.opacity(0.45), in: Circle()).padding(5)
                         }
                     }
             } else if kind != nil || record.link != nil {
                 HStack(spacing: 5) {
-                    Image(systemName: kind == .audio ? "waveform" : kind == nil ? "globe" : "doc")
+                    (kind == .audio ? NevenActionIcon.waveform : kind == nil ? .web : .document).image(15)
                     Text(media?.duration ?? record.link?.host ?? record.attachment?.title ?? "")
                         .lineLimit(1).truncationMode(.middle)
                 }.font(.caption).foregroundStyle(.secondary)

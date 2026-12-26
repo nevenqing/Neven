@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import check_icons
 import release_git as pub
 from release_devices import install_device
 from release_store import (APPS, BUILD, LATEST, PENDING, digest, directory, inspect,
@@ -54,6 +55,8 @@ def build(work, platforms):
             "COMPILER_INDEX_STORE_ENABLE=NO", "build"
         ], check=True)
     products = work / "Device/Build/Products"
+    if set(platforms) & {"iphone", "watch"}:
+        check_icons.check_mobile_build(products / "Release-iphoneos" / APPS["iphone"])
     paths = {"mac": work / "Mac", "iphone": products / "Release-iphoneos",
              "watch": products / "Release-watchos"}
     for key in platforms:
@@ -107,11 +110,12 @@ def release(args):
     base = pub.git("rev-parse", "HEAD")
     if base != pub.git("rev-parse", "origin/main"):
         raise RuntimeError("本地已有其他提交或远端跟踪分支发生变化，请先核对")
+    check_icons.check()
     tree = pub.snapshot()
+    actual = set(pub.git("diff", "--name-only", "--no-renames", "-z", base, tree).split("\0")) - {""}
     # Pin the entire reviewed delta before building. Subsequent snapshots
     # must still match this exact tree, including all files and contents.
     if getattr(args, "only", None) is not None:
-        actual = set(pub.git("diff", "--name-only", "--no-renames", "-z", base, tree).split("\0")) - {""}
         if not actual or actual != set(args.only):
             raise RuntimeError("发布清单与实际改动不一致，未构建或推送，请重新核对")
     if args.command == "check":
@@ -123,6 +127,9 @@ def release(args):
                 print(f"{key}: {data['version']} ({data['build']}) · {data['commit'][:12]}")
         print(f"待发布源码树 {tree[:12]}")
         return
+
+    if check_icons.needs_render(actual):
+        subprocess.run(["zsh", "scripts/test-icons.zsh"], check=True)
 
     try:
         remote = pub.remote_head()

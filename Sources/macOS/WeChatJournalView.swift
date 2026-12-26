@@ -480,17 +480,17 @@ struct WeChatJournalView: View {
                         }.buttonStyle(WorkspaceControlStyle()).accessibilityAddTraits(active ? .isSelected : [])
                     }
                     filterHeading("类型")
-                    filterRow("全部类型", value: "", icon: "square.grid.2x2", filter: $categoryFilter)
-                    filterRow("工作", value: "工作", icon: "briefcase", filter: $categoryFilter)
-                    filterRow("生活", value: "生活", icon: "cup.and.saucer", filter: $categoryFilter)
+                    filterRow("全部类型", value: "", icon: .action(.grid), filter: $categoryFilter)
+                    filterRow("工作", value: "工作", icon: .action(.work), filter: $categoryFilter)
+                    filterRow("生活", value: "生活", icon: .action(.life), filter: $categoryFilter)
                     filterHeading("来源")
                     DiaryPhotoSettings().padding(.horizontal, 9).padding(.bottom, 4)
-                    filterRow("全部来源", value: "", icon: "square.stack", filter: $sourceFilter)
+                    filterRow("全部来源", value: "", icon: .action(.stack), filter: $sourceFilter)
                     ForEach(sourceOptions, id: \.self) { source in
                         filterRow(DiaryBrowser.sourceLabel(source.rawValue), value: source.rawValue,
-                                  icon: source == .wechat ? "bubble.left.and.bubble.right" : source == .feishu ? "paperplane" : (DiaryActivity(rawValue: source.rawValue)?.symbol ?? "book.closed"), filter: $sourceFilter)
+                                  icon: source.sidebarIcon, filter: $sourceFilter)
                     }
-                    filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: "square.and.pencil", filter: $sourceFilter)
+                    filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: .action(.compose), filter: $sourceFilter)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
             }
         }.background(SuishouTheme.sidebar)
@@ -502,14 +502,14 @@ struct WeChatJournalView: View {
             .accessibilityAddTraits(.isHeader)
     }
 
-    private func filterRow(_ label: String, value: String, icon: String, filter: Binding<String>) -> some View {
+    private func filterRow(_ label: String, value: String, icon: SidebarIcon, filter: Binding<String>) -> some View {
         let active = filter.wrappedValue == value
         return Button {
             filter.wrappedValue = value
             filterPopover = false
         } label: {
             HStack(spacing: 9) {
-                SidebarIcon.symbol(icon).glyph(17, selected: false).frame(width: 18)
+                icon.glyph(17, selected: false).frame(width: 18)
                     .foregroundStyle(SuishouTheme.ink.opacity(0.78))
                 Text(label).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
                 Spacer(minLength: 0)

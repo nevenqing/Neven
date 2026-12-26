@@ -647,7 +647,7 @@ struct QuickCaptureView: View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
                 if !choosingTopic {
-                    BrandMark(ink: SuishouTheme.ink)
+                    BrandMark()
                     .frame(width: 26, height: 26)
                     Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
                     Spacer()

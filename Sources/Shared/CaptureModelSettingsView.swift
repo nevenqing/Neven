@@ -65,7 +65,7 @@ struct CaptureModelSettingsView: View {
                 let renewed = try await CaptureModelService.resumeSaved(config)
                 CaptureModelPreferences.select(renewed)
             } catch CaptureModelService.Failure.key {
-                switchIssue = "未找到可用的密钥。点服务右侧的 ⓘ 重新填写 API Key。"
+                switchIssue = "未找到可用的密钥。点服务右侧的详情按钮，重新填写 API Key。"
             } catch {
                 switchIssue = error.localizedDescription
             }
@@ -79,7 +79,7 @@ struct CaptureModelSettingsView: View {
         let hint = config.approvalID == nil ? "需更新授权" : "已保存 · 点按切换"
         return HStack(spacing: 8) {
             Button { resume(config) } label: {
-                option(provider.name, symbol: "cloud", selected: current,
+                option(provider.name, symbol: .cloud, selected: current,
                        detail: current ? model : hint + " · " + model)
             }
             .buttonStyle(.plain)
@@ -89,8 +89,7 @@ struct CaptureModelSettingsView: View {
                 ProgressView().frame(width: 44, height: 44)
             } else {
                 Button { editing = provider } label: {
-                    Image(systemName: "info.circle").font(.title3)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
+                    NevenActionIcon.info.control(target: 44)
                 }
                 .buttonStyle(.borderless)
                 .accessibilityLabel("管理" + provider.name + "连接")
@@ -101,10 +100,10 @@ struct CaptureModelSettingsView: View {
 
     #if os(macOS)
     private let deviceName = "Mac"
-    private let deviceSymbol = "desktopcomputer"
+    private let deviceSymbol = NevenActionIcon.desktop
     #else
     private let deviceName = "iPhone"
-    private let deviceSymbol = "iphone"
+    private let deviceSymbol = NevenActionIcon.phone
     #endif
 
     private var serviceChoices: some View {
@@ -137,10 +136,10 @@ struct CaptureModelSettingsView: View {
             if let first = available.first {
                 Button { editing = first } label: {
                     if saved.isEmpty {
-                        option("连接 API", symbol: "cloud", selected: false,
+                        option("连接 API", symbol: .cloud, selected: false,
                                detail: "DeepSeek、通义千问、智谱 GLM 等", opensEditor: true)
                     } else {
-                        Label("添加其他服务", systemImage: "plus").foregroundStyle(Color.accentColor)
+                        NevenActionIcon.add.label("添加其他服务").foregroundStyle(Color.accentColor)
                     }
                 }
                 .buttonStyle(.plain)
@@ -155,11 +154,11 @@ struct CaptureModelSettingsView: View {
             }
             #endif
             if legacy {
-                Text("当前授权仅用于整理。点右侧 ⓘ 重新验证后，可启用问答和摘要。")
+                Text("当前授权仅用于整理。点服务右侧的详情按钮重新验证后，可启用问答和摘要。")
             } else if current == nil && !selection.isEmpty {
                 Text("上次的连接需要重新验证，当前使用本机智能。")
             } else if current != nil && !lastIssue.isEmpty {
-                Label(lastIssue, systemImage: "exclamationmark.circle").foregroundStyle(.orange)
+                NevenActionIcon.warning.label(lastIssue).foregroundStyle(.orange)
             }
         }
     }
@@ -174,7 +173,9 @@ struct CaptureModelSettingsView: View {
             if let current {
                 Section {
                     if !legacy {
-                        feature("对话与回顾", "bubble.left.and.bubble.right", "点列表上方的星光，提问、梳理笔记或安排任务优先级。")
+                        feature("对话与回顾", "点列表上方的 AI 按钮，提问、梳理笔记或安排任务优先级。") {
+                            AIEyeGlyph(size: 22)
+                        }
                     }
                     Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
                     Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
@@ -195,13 +196,23 @@ struct CaptureModelSettingsView: View {
                 }
             } else {
                 Section("本机智能能做什么") {
-                    feature("查找与问答", "magnifyingglass", "点列表上方的星光，查找相关记录、统计任务数量。")
-                    feature("整理待分类内容", "folder", "根据已有分类推荐去向，确认后再移动。")
-                    feature("梳理与回顾", "text.alignleft", "梳理笔记、查看任务优先级和阶段回顾。")
+                    feature("查找与问答", "点列表上方的 AI 按钮，查找相关记录、统计任务数量。") {
+                        AIEyeGlyph(size: 22)
+                    }
+                    feature("整理待分类内容", "根据已有分类推荐去向，确认后再移动。") {
+                        NevenActionIcon.folder.image()
+                    }
+                    feature("梳理与回顾", "梳理笔记、查看任务优先级和阶段回顾。") {
+                        NevenActionIcon.paragraph.image()
+                    }
                 }
                 Section("连接 API 后") {
-                    feature("深入问答与整理", "sparkles", "让模型结合相关记录回答问题、推荐分类、提取任务。")
-                    feature("自动处理新笔记", "wand.and.stars", "可分别开启标题生成和转写文字优化。")
+                    feature("深入问答与整理", "让模型结合相关记录回答问题、推荐分类、提取任务。") {
+                        NevenActionIcon.messages.image()
+                    }
+                    feature("自动处理新笔记", "可分别开启标题生成和转写文字优化。") {
+                        NevenActionIcon.compose.image()
+                    }
                 }
             }
             Section {
@@ -222,10 +233,10 @@ struct CaptureModelSettingsView: View {
         .tint(PhonePalette.accent)
     }
 
-    private func option(_ name: String, symbol: String, selected: Bool, detail: String,
+    private func option(_ name: String, symbol: NevenActionIcon, selected: Bool, detail: String,
                         opensEditor: Bool = false) -> some View {
         HStack(spacing: 12) {
-            Image(systemName: symbol).font(.title3)
+            symbol.image()
                 .frame(width: 36, height: 36)
                 .foregroundStyle(selected ? PhonePalette.accent : PhonePalette.icon)
                 .background(selected ? PhonePalette.selection : PhonePalette.canvas, in: RoundedRectangle(cornerRadius: 10))
@@ -235,7 +246,7 @@ struct CaptureModelSettingsView: View {
                     Text(name).font(.body.weight(.medium))
                     if selected {
                         HStack(spacing: 3) {
-                            Image(systemName: "checkmark.circle.fill").accessibilityHidden(true)
+                            NevenActionIcon.checked.image(15).accessibilityHidden(true)
                             Text("使用中")
                         }
                         .font(.caption.weight(.medium)).foregroundStyle(PhonePalette.accent)
@@ -247,7 +258,7 @@ struct CaptureModelSettingsView: View {
             }
             Spacer(minLength: 0)
             if opensEditor {
-                Image(systemName: "chevron.right").font(.footnote.weight(.semibold)).foregroundStyle(.tertiary)
+                NevenActionIcon.forward.image(16).foregroundStyle(.tertiary)
                     .accessibilityHidden(true)
             }
         }
@@ -255,9 +266,9 @@ struct CaptureModelSettingsView: View {
         .alignmentGuide(.listRowSeparatorLeading) { _ in 48 }
     }
 
-    private func feature(_ name: String, _ symbol: String, _ detail: String) -> some View {
-        HStack(alignment: .firstTextBaseline, spacing: 12) {
-            Image(systemName: symbol).frame(width: 22).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+    private func feature(_ name: String, _ detail: String, @ViewBuilder icon: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            icon().frame(width: 22, height: 22).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
             VStack(alignment: .leading, spacing: 4) {
                 Text(name)
                 Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
@@ -265,11 +276,10 @@ struct CaptureModelSettingsView: View {
         }.padding(.vertical, 4).accessibilityElement(children: .combine)
     }
     #else
-    private func option(_ name: String, symbol: String, selected: Bool, detail: String,
+    private func option(_ name: String, symbol: NevenActionIcon, selected: Bool, detail: String,
                         opensEditor: Bool = false) -> some View {
         HStack(spacing: 10) {
-            Image(systemName: symbol)
-                .font(.system(size: 15, weight: .medium))
+            symbol.image()
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
                 .frame(width: 30, height: 30)
                 .background((selected ? Color.accentColor : .secondary).opacity(0.11),
@@ -281,10 +291,10 @@ struct CaptureModelSettingsView: View {
             }
             Spacer(minLength: 4)
             if selected {
-                Label("使用中", systemImage: "checkmark.circle.fill")
+                NevenActionIcon.checked.label("使用中", size: 14)
                     .labelStyle(.titleAndIcon).foregroundStyle(.tint).font(.callout).fixedSize()
             } else if opensEditor {
-                Image(systemName: "chevron.right").font(.caption.bold()).foregroundStyle(.tertiary)
+                NevenActionIcon.forward.image(13).foregroundStyle(.tertiary).accessibilityHidden(true)
             }
         }.padding(.vertical, 3).contentShape(Rectangle())
     }
@@ -312,7 +322,7 @@ struct CaptureModelSettingsView: View {
                     Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
                     Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
                     if !lastIssue.isEmpty {
-                        Label(lastIssue, systemImage: "exclamationmark.circle")
+                        NevenActionIcon.warning.label(lastIssue)
                             .font(.callout).foregroundStyle(.secondary)
                             .fixedSize(horizontal: false, vertical: true)
                     }
@@ -378,7 +388,7 @@ private struct CaptureModelEditor: View {
         VStack(spacing: 0) {
             #if os(macOS)
             HStack {
-                Button { close() } label: { Label("返回", systemImage: "chevron.left") }
+                Button { close() } label: { NevenActionIcon.back.label("返回") }
                     .buttonStyle(.borderless).disabled(committing)
                 Spacer()
             }
@@ -509,7 +519,7 @@ private struct CaptureModelEditor: View {
                 Text("登录服务商控制台，开通 API 并确认额度。在密钥管理中新建密钥，复制后粘贴到上方。")
                     .font(.callout).foregroundStyle(.secondary)
                 if let url = draft.provider.keyManagementURL {
-                    Link("打开\(draft.provider.name)控制台 ↗", destination: url)
+                    providerLink(url)
                 }
             }.font(.callout)
         } header: {
@@ -522,10 +532,10 @@ private struct CaptureModelEditor: View {
     private var phoneVerification: some View {
         Section {
             if let failure {
-                Label(failure, systemImage: "exclamationmark.circle")
+                NevenActionIcon.warning.label(failure)
                     .foregroundStyle(.red).accessibilityIdentifier("modelTestFailure").id("result")
             } else if let verified {
-                Label("连接成功", systemImage: "checkmark.circle.fill")
+                NevenActionIcon.done.label("连接成功")
                     .foregroundStyle(.green).accessibilityIdentifier("modelTestSuccess")
                 VStack(alignment: .leading, spacing: 6) {
                     Text(verbatim: [URL(string: verified.config.baseURL)?.host, verified.config.model]
@@ -534,7 +544,7 @@ private struct CaptureModelEditor: View {
                         .foregroundStyle(.secondary)
                 }.fixedSize(horizontal: false, vertical: true).id("result")
             } else {
-                Label("只发送一条测试指令，不发送个人记录。", systemImage: "checkmark.shield")
+                NevenActionIcon.lock.label("只发送一条测试指令，不发送个人记录。")
                     .foregroundStyle(.secondary)
             }
         } header: {
@@ -622,7 +632,7 @@ private struct CaptureModelEditor: View {
                 Text("在服务商控制台开通模型并确认额度，创建 API Key，复制到这里。请勿分享密钥。")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
                 if let url = draft.provider.keyManagementURL {
-                    Link("打开\(draft.provider.name)控制台 ↗", destination: url)
+                    providerLink(url)
                 }
             }
         } header: {
@@ -645,6 +655,15 @@ private struct CaptureModelEditor: View {
 
     #endif
 
+    private func providerLink(_ url: URL) -> some View {
+        Link(destination: url) {
+            HStack(spacing: 4) {
+                Text("打开\(draft.provider.name)控制台")
+                NevenActionIcon.external.image(14).accessibilityHidden(true)
+            }
+        }
+    }
+
     private var modelField: some View {
         TextField("模型名称", text: $draft.model, prompt: Text("模型 ID"))
             .accessibilityIdentifier("modelID")
@@ -654,11 +673,11 @@ private struct CaptureModelEditor: View {
     private var actions: some View {
         VStack(alignment: .leading, spacing: 8) {
             if let failure {
-                Label(failure, systemImage: "exclamationmark.circle")
+                NevenActionIcon.warning.label(failure)
                     .foregroundStyle(.red).font(.callout).fixedSize(horizontal: false, vertical: true)
             }
             if let verified {
-                Label("连接成功 · \(URL(string: verified.config.baseURL)?.host ?? verified.config.provider.name)", systemImage: "checkmark.circle.fill")
+                NevenActionIcon.done.label("连接成功 · \(URL(string: verified.config.baseURL)?.host ?? verified.config.provider.name)")
                     .foregroundStyle(.green).font(.callout).lineLimit(2).truncationMode(.middle)
                 Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)

@@ -3,16 +3,16 @@ import AppKit
 enum SnipTool: String, CaseIterable {
     case box = "矩形", oval = "椭圆", arrow = "箭头", pencil = "画笔", text = "文字"
     case number = "序号", mask = "马赛克", marker = "高亮"
-    var icon: String {
+    var icon: SnipIcon {
         switch self {
-        case .box: "rectangle"
-        case .oval: "oval"
-        case .arrow: "arrow.up.right"
-        case .pencil: "pencil.tip"
-        case .text: "t.square"
-        case .number: "1.circle"
-        case .mask: "checkerboard.rectangle"
-        case .marker: "highlighter"
+        case .box: .box
+        case .oval: .oval
+        case .arrow: .action(.external)
+        case .pencil: .pencil
+        case .text: .text
+        case .number: .number
+        case .mask: .mosaic
+        case .marker: .marker
         }
     }
 }

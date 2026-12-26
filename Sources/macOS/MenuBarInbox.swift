@@ -159,7 +159,7 @@ private struct MenuBarInboxView: View {
 
     private var header: some View {
         HStack(spacing: 8) {
-            BrandMark(ink: SuishouTheme.ink)
+            BrandMark()
                 .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(SuishouBrand.name).font(.system(size: 18, weight: .semibold))

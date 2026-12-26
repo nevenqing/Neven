@@ -323,7 +323,50 @@ struct ScreenSnipFlow {
         print("PASS model retry, isolated recovery, cancellation and empty text")
     }
 
+    @MainActor static func inspectIcons() throws {
+        let icons: [SnipIcon] = SnipTool.allCases.map(\.icon) + [
+            .action(.undo), .recognize, .action(.pin), .module(.task), .module(.bookmark), .module(.note),
+            .save, .action(.close), .action(.check), .action(.grip)
+        ] + SnipMode.allCases.map(\.icon) + [
+            .speaker, .speakerOff, .action(.microphone), .microphoneOff, .click, .pointer
+        ]
+        for icon in icons {
+            let renderer = ImageRenderer(content: icon.glyph(16).foregroundStyle(.black))
+            renderer.scale = 2
+            guard let image = renderer.cgImage else { throw SnipError("截图图标无法渲染") }
+            let bitmap = NSBitmapImageRep(cgImage: image)
+            var pixels = 0
+            for y in 0..<bitmap.pixelsHigh {
+                for x in 0..<bitmap.pixelsWide where bitmap.colorAt(x: x, y: y)!.alphaComponent > 0.15 { pixels += 1 }
+            }
+            try expect(pixels > 12, "空白截图图标 \(icon)")
+        }
+        print("PASS \(icons.count) capture toolbar icons")
+        guard let output = ProcessInfo.processInfo.environment["SNIP_ICON_PREVIEW"] else { return }
+        let renderer = ImageRenderer(content: VStack(spacing: 0) {
+            ForEach([false, true], id: \.self) { dark in
+                Grid(horizontalSpacing: 0, verticalSpacing: 0) {
+                    ForEach(0..<((icons.count + 8) / 9), id: \.self) { row in
+                        GridRow {
+                            ForEach(0..<9, id: \.self) { col in
+                                let i = 9 * row + col
+                                if i < icons.count { icons[i].glyph(24).frame(width: 54, height: 54) }
+                            }
+                        }
+                    }
+                }
+                .foregroundStyle(dark ? Color.white : Color.black)
+                .padding(9).background(dark ? Color(white: 0.12) : Color.white)
+            }
+        })
+        renderer.scale = 2
+        guard let image = renderer.cgImage else { throw SnipError("无法生成截图图标对照图") }
+        try NSBitmapImageRep(cgImage: image).representation(using: .png, properties: [:])!
+            .write(to: URL(fileURLWithPath: output))
+    }
+
     @MainActor static func testBars() throws {
+        try inspectIcons()
         let safe = CGRect(x: -1440, y: 40, width: 1440, height: 810)
         let panelSize = CGSize(width: 372, height: 397)
         for x in [-1400, -600] {

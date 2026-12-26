@@ -2,26 +2,18 @@ import SwiftUI
 
 enum SnipMode: String, CaseIterable {
     case still = "截图", scroll = "滚动截图", record = "录屏"
-    var symbol: String {
+    var icon: SnipIcon {
         switch self {
-        case .still: "viewfinder"
-        case .scroll: "arrow.up.and.down.text.horizontal"
-        case .record: "record.circle"
+        case .still: .action(.screenshot)
+        case .scroll: .scroll
+        case .record: .action(.record)
         }
     }
 }
 
 private struct SnipButton: View {
-    private var symbolSize: CGFloat {
-        switch icon {
-        case "rectangle", "oval", "checkerboard.rectangle": 16
-        case "bookmark", "pin", "pencil.tip", "checkmark": 18
-        default: 17
-        }
-    }
-
     let title: String
-    let icon: String
+    let icon: SnipIcon
     var active = false
     var tint: Color = .primary
     let action: () -> Void
@@ -29,13 +21,7 @@ private struct SnipButton: View {
 
     var body: some View {
         Button(action: action) {
-            Group {
-                if icon == SnipTool.text.icon {
-                    Text(verbatim: "T").font(.system(size: 20, weight: .medium))
-                } else {
-                    Image(systemName: icon).font(.system(size: symbolSize, weight: .regular))
-                }
-            }
+            icon.glyph()
                 .foregroundStyle(active ? Color.blue : tint)
                 .frame(width: 32, height: 32)
                 .background(active ? Color.blue.opacity(0.15) : hover ? Color.primary.opacity(0.09) : .clear,
@@ -46,6 +32,7 @@ private struct SnipButton: View {
         .buttonStyle(.plain)
         .snipHint(title)
         .accessibilityLabel(title)
+        .accessibilityAddTraits(active ? .isSelected : [])
         .onHover { hover = $0 }
     }
 }
@@ -133,7 +120,7 @@ struct SnipModesBar: View {
                 Button {
                     withAnimation(.easeOut(duration: 0.16)) { session.change(mode) }
                 } label: {
-                    Label(mode.rawValue, systemImage: mode.symbol)
+                    Label { Text(mode.rawValue) } icon: { mode.icon.glyph(16) }
                         .font(.system(size: 13, weight: .medium))
                         .padding(.horizontal, 13).frame(height: 30)
                         .foregroundStyle(session.mode == mode ? Color.white : Color.primary.opacity(0.90))
@@ -188,11 +175,11 @@ struct SnipFormat: View {
 
 enum SnipDestination: String, CaseIterable {
     case task = "任务", collection = "收藏", note = "笔记"
-    var symbol: String {
+    var module: NevenModule {
         switch self {
-        case .task: "checkmark.square"
-        case .collection: "bookmark"
-        case .note: "note.text"
+        case .task: .task
+        case .collection: .bookmark
+        case .note: .note
         }
     }
 }
@@ -225,20 +212,20 @@ struct SnipToolsBar: View {
                             session.refocus()
                         }
                     }
-                    SnipButton(title: "撤销 ⌘Z", icon: "arrow.uturn.backward") { session.canvas?.undo() }
+                    SnipButton(title: "撤销 ⌘Z", icon: .action(.undo)) { session.canvas?.undo() }
                     groupDivider
-                    SnipButton(title: "提取文字", icon: "text.viewfinder", action: session.ocr)
-                    SnipButton(title: "贴到屏幕", icon: "pin", action: session.pin)
+                    SnipButton(title: "提取文字", icon: .recognize, action: session.ocr)
+                    SnipButton(title: "贴到屏幕", icon: .action(.pin), action: session.pin)
                     groupDivider
                     ForEach(SnipDestination.allCases, id: \.self) { destination in
-                        SnipButton(title: "存入" + destination.rawValue, icon: destination.symbol) {
+                        SnipButton(title: "存入" + destination.rawValue, icon: .module(destination.module)) {
                             session.fileScreenshot(destination)
                         }
                     }
                     groupDivider
-                    SnipButton(title: "保存 ⌘S", icon: "arrow.down.to.line", action: session.save)
-                    SnipButton(title: "取消 Esc", icon: "xmark", action: session.cancel)
-                    SnipButton(title: "完成并复制 ↩", icon: "checkmark", tint: .blue, action: session.copy)
+                    SnipButton(title: "保存 ⌘S", icon: .save, action: session.save)
+                    SnipButton(title: "取消 Esc", icon: .action(.close), action: session.cancel)
+                    SnipButton(title: "完成并复制 ↩", icon: .action(.check), tint: .blue, action: session.copy)
                 }
                 .padding(5)
                 .opacity(session.recognizing ? 0 : 1)
@@ -261,13 +248,13 @@ struct SnipToolsBar: View {
                         .snipHint("在选区内向下滚动，回车完成")
                     Button("自动滚动") { session.startScroll(automatic: true) }.buttonStyle(.borderedProminent)
                         .snipHint("自动向下滚动并拼接长图")
-                    SnipButton(title: "取消", icon: "xmark", action: session.cancel)
+                    SnipButton(title: "取消", icon: .action(.close), action: session.cancel)
                 }
                 .padding(.horizontal, 10).padding(.vertical, 6)
             case .record:
                 VStack(spacing: 12) {
                     Button(action: session.record) {
-                        Label("开始录制", systemImage: "record.circle").font(.system(size: 14, weight: .semibold))
+                        NevenActionIcon.record.label("开始录制").font(.system(size: 14, weight: .semibold))
                             .foregroundStyle(.white).frame(maxWidth: .infinity).frame(height: 34)
                             .background(Color.blue, in: RoundedRectangle(cornerRadius: 8))
                     }.buttonStyle(.plain).snipHint("开始录制选区 ↩")
@@ -279,16 +266,16 @@ struct SnipToolsBar: View {
                     Divider()
                     HStack(spacing: 5) {
                         if !session.options.gif {
-                            toggle("系统声音", icon: "speaker.wave.2", muted: "speaker.slash", value: $session.options.systemAudio)
+                            toggle("系统声音", icon: .speaker, muted: .speakerOff, value: $session.options.systemAudio)
                             if #available(macOS 15, *) {
-                                toggle("麦克风", icon: "mic", muted: "mic.slash", value: $session.options.microphone)
+                                toggle("麦克风", icon: .action(.microphone), muted: .microphoneOff, value: $session.options.microphone)
                             }
                         }
                         if #available(macOS 15, *) {
-                            toggle("点击动效", icon: "cursorarrow.click.2", muted: "cursorarrow", value: $session.options.clicks)
+                            toggle("点击动效", icon: .click, muted: .pointer, value: $session.options.clicks)
                         }
                         Spacer(minLength: 0)
-                        SnipButton(title: "取消 Esc", icon: "xmark", action: session.cancel)
+                        SnipButton(title: "取消 Esc", icon: .action(.close), action: session.cancel)
                     }
                 }
                 .frame(width: 260)
@@ -297,10 +284,10 @@ struct SnipToolsBar: View {
         }
     }
 
-    private func toggle(_ title: String, icon: String, muted: String, value: Binding<Bool>) -> some View {
+    private func toggle(_ title: String, icon: SnipIcon, muted: SnipIcon, value: Binding<Bool>) -> some View {
         Button { value.wrappedValue.toggle() } label: {
             VStack(spacing: 5) {
-                Image(systemName: value.wrappedValue ? icon : muted).font(.system(size: 16))
+                (value.wrappedValue ? icon : muted).glyph()
                 Text(title).font(.system(size: 11))
             }
             .frame(width: 65, height: 42)
@@ -340,13 +327,13 @@ struct SnipRunningBar: View {
                     Text(session.busy ? (session.stopping ? "处理中" : "准备中") : String(format: "%02d:%02d", time/60, time%60))
                         .font(.system(size: 14, weight: .medium).monospacedDigit()).frame(minWidth: 54)
                 }
-                SnipButton(title: session.paused ? "继续" : "暂停", icon: session.paused ? "play.fill" : "pause.fill",
+                SnipButton(title: session.paused ? "继续" : "暂停", icon: .action(session.paused ? .play : .pause),
                            action: session.pause).disabled(session.busy)
-                SnipButton(title: "停止录制 ↩", icon: "stop.fill", tint: .red) { session.stopRecording(discard: false) }
+                SnipButton(title: "停止录制 ↩", icon: .action(.stop), tint: .red) { session.stopRecording(discard: false) }
                     .disabled(session.busy)
             }
             Divider().frame(height: 18)
-            SnipButton(title: "放弃本次采集", icon: "xmark", action: session.cancel)
+            SnipButton(title: "放弃本次采集", icon: .action(.close), action: session.cancel)
                 .disabled(session.stopping || (session.mode == .record && session.busy))
         }
         .padding(.horizontal, 8).padding(.vertical, 6).snipPlate()
@@ -394,7 +381,8 @@ struct SnipGrip: NSViewRepresentable {
 
     func makeNSView(context: Context) -> Handle {
         let view = Handle()
-        view.image = NSImage(systemSymbolName: "circle.grid.2x2.fill", accessibilityDescription: "拖动控制条")
+        view.image = NevenActionIcon.grip.template(15)
+        view.setAccessibilityLabel("拖动控制条")
         view.contentTintColor = .secondaryLabelColor
         view.onMove = onMove
         return view

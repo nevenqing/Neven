@@ -22,7 +22,7 @@ enum GestureShortcut: String {
 
     @MainActor var addButton: some View {
         Link(destination: URL(string: "https://www.icloud.com/shortcuts/" + linkID)!) {
-            Label(name, systemImage: "plus.circle.fill").font(.body.weight(.medium))
+            NevenActionIcon.add.label(name, size: 22).font(.body.weight(.medium))
                 .frame(maxWidth: .infinity, minHeight: 34, alignment: .leading)
         }
         .accessibilityLabel("添加" + name)
@@ -81,12 +81,12 @@ struct BackTapGuide: View {
         List {
             Section {
                 ForEach(BackTapGesture.allCases, id: \.self) { tap in
-                    let collection = tap.destination(swapped: swapped) == .collection
+                    let destination = tap.destination(swapped: swapped)
                     Picker(selection: $swapped) {
                         Text("收藏").tag(tap == .triple)
                         Text("任务").tag(tap == .double)
                     } label: {
-                        Label(tap.title, systemImage: collection ? "bookmark" : "checkmark.circle")
+                        (destination == .collection ? NevenModule.bookmark : .task).label(tap.title, size: 22)
                     }
                     .accessibilityIdentifier("backTap-" + tap.rawValue)
                 }
@@ -158,8 +158,8 @@ private struct BackTapTest: View {
         List {
             Section {
                 VStack(spacing: 12) {
-                    Image(systemName: done ? "checkmark.circle.fill" : "hand.tap")
-                        .font(.system(size: 38)).foregroundStyle(done ? Color.green : PhonePalette.accent)
+                    SidebarIcon.action(done ? .checked : .tap).glyph(44, selected: false)
+                        .foregroundStyle(done ? Color.green : PhonePalette.accent)
                     Text(done ? "两条指令都已收到" : trial.legacy ? "请改绑同名指令" :
                             trial.last.map { "已收到「" + $0.title + "」" } ?? "轻点 iPhone 背面")
                         .font(.title3.bold()).accessibilityIdentifier("backTapResult")
@@ -173,7 +173,7 @@ private struct BackTapTest: View {
                 ForEach(BackTapGesture.allCases, id: \.self) { tap in
                     let received = trial.received.contains(tap)
                     HStack {
-                        Image(systemName: received ? "checkmark.circle.fill" : "circle")
+                        (received ? NevenActionIcon.checked : .empty).image()
                             .foregroundStyle(received ? Color.green : .secondary)
                         Text(tap.title)
                         Spacer()

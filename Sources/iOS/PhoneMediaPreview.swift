@@ -329,9 +329,7 @@ struct PhonePreviewImage: View {
             } else {
                 if compact {
                     Button { attempt += 1 } label: {
-                        Image(systemName: "photo.badge.exclamationmark")
-                            .frame(width: 44, height: 44)
-                            .contentShape(Rectangle())
+                        NevenActionIcon.refresh.control()
                     }
                         .accessibilityLabel("重试读取图片")
                 } else {
@@ -629,6 +627,18 @@ private struct PhoneDocumentPreview: UIViewControllerRepresentable {
     func updateUIViewController(_ controller: QLPreviewController, context: Context) {}
 }
 
+private struct VideoPlayBadge: View {
+    let diameter: CGFloat
+
+    var body: some View {
+        NevenActionIcon.play.image(Int(diameter * 0.66))
+            .foregroundStyle(.white)
+            .frame(width: diameter, height: diameter)
+            .background(.black.opacity(0.55), in: Circle())
+            .accessibilityHidden(true)
+    }
+}
+
 private struct PhoneVideoAttachmentThumbnail: View {
     let url: URL
     let height: CGFloat
@@ -642,10 +652,7 @@ private struct PhoneVideoAttachmentThumbnail: View {
                     Image(uiImage: poster).resizable().scaledToFill()
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                 }
-                Image(systemName: "play.circle.fill")
-                    .font(.title2)
-                    .symbolRenderingMode(.palette)
-                    .foregroundStyle(.white, .black.opacity(0.55))
+                VideoPlayBadge(diameter: 26)
             }
             .frame(maxWidth: .infinity)
             .frame(height: height)
@@ -708,10 +715,7 @@ private struct PhonePreviewVideo: View {
             } else {
                 if let poster { Image(uiImage: poster).resizable().scaledToFit() }
                 Button(action: play) {
-                    Image(systemName: "play.circle.fill")
-                        .font(.system(size: 48))
-                        .symbolRenderingMode(.palette)
-                        .foregroundStyle(.white, .black.opacity(0.55))
+                    VideoPlayBadge(diameter: 48)
                         .frame(maxWidth: .infinity, maxHeight: .infinity)
                         .contentShape(Rectangle())
                 }

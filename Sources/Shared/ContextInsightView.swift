@@ -391,12 +391,13 @@ struct ContextInsightView: View {
             Button {
                 if !checked.insert(index).inserted { checked.remove(index) }
             } label: {
-                Image(systemName: checked.contains(index) ? "checkmark.circle.fill" : "circle")
-                    .font(.title3).foregroundStyle(checked.contains(index) ? Color.accentColor : Color.secondary)
-                    .frame(width: 44, height: 44).contentShape(Rectangle())
+                (checked.contains(index) ? NevenActionIcon.checked : .empty)
+                    .control(target: 44)
+                    .foregroundStyle(checked.contains(index) ? Color.accentColor : Color.secondary)
             }.buttonStyle(.plain).disabled(picked == nil)
                 .accessibilityLabel((checked.contains(index) ? "取消选择，" : "选择，") + entry.title)
                 .accessibilityValue(destination(picked, result))
+                .accessibilityAddTraits(checked.contains(index) ? .isSelected : [])
             VStack(alignment: .leading, spacing: 6) {
                 Button {
                     var entries = [entry]
@@ -443,10 +444,11 @@ struct ContextInsightView: View {
                     Button {
                         if !selectedDates.insert(index).inserted { selectedDates.remove(index) }
                     } label: {
-                        Label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date),
-                              systemImage: selectedDates.contains(index) ? "checkmark.square.fill" : "square")
+                        (selectedDates.contains(index) ? NevenActionIcon.boxChecked : .boxEmpty)
+                            .label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date))
                             .font(.subheadline).frame(minHeight: 34)
                     }.buttonStyle(.borderless)
+                        .accessibilityAddTraits(selectedDates.contains(index) ? .isSelected : [])
                 }
                 if let tasks = taskSuggestions[index], picked != .task, !choice.isSample {
                     Divider()
@@ -475,8 +477,9 @@ struct ContextInsightView: View {
             if !selectedTasks.insert(task).inserted { selectedTasks.remove(task) }
         } label: {
             HStack(spacing: 8) {
-                Image(systemName: selected ? "checkmark.square.fill" : "square")
+                (selected ? NevenActionIcon.boxChecked : .boxEmpty).image(NevenActionIcon.menuSide)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
+                    .accessibilityHidden(true)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(task.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     if let date = task.due {
