@@ -41,12 +41,14 @@ struct PhoneInboxSnapshots: App {
             precondition(press.finish(distance: 0, now: origin + .seconds(2)) == .cancel)
             return result
         }
+        precondition(PhoneCapturePress.cueTime < PhoneCapturePress.tapLimit)
         precondition(outcome(after: 85) == .create)
+        precondition(outcome(after: 150) == .create)
         precondition(outcome(after: 279) == .create)
         precondition(outcome(after: 280) == .cancel)
-        precondition(outcome(after: 999) == .cancel)
-        precondition(outcome(after: 1000) == .voice)
-        precondition(outcome(after: 1100, travel: 28) == .cancel)
+        precondition(outcome(after: 419) == .cancel)
+        precondition(outcome(after: 420) == .voice)
+        precondition(outcome(after: 450, travel: 28) == .cancel)
         precondition(outcome(after: 90, travel: 28) == .cancel)
         precondition(PhoneVoiceRelease.gesture(CGSize(width: 0, height: 0)) == .lift)
         precondition(PhoneVoiceRelease.gesture(CGSize(width: -8, height: 2)) == .lift)

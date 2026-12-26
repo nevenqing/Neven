@@ -1272,11 +1272,11 @@ import XCTest
   func testVoice() {
     start("tasks")
     let button = node("phoneNewRecord")
-    button.press(forDuration: 0.6)
+    button.press(forDuration: 0.32)
     XCTAssertFalse(node("phoneSaveNewRecord").exists)
     XCTAssertFalse(node("undoQuickVoice").exists)
     XCTAssertFalse(row(containing: "给客户打电话").exists)
-    button.press(forDuration: 1.65)
+    button.press(forDuration: 0.65)
     verify("undoQuickVoice")
     XCTAssertFalse(node("fixtureVoiceMode").exists)
     let created = verifyRow("给客户打电话")

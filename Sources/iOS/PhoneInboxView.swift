@@ -439,7 +439,7 @@ struct PhoneInboxView: View {
                         PhoneHeldVoiceIndicator(mic: recorder, action: heldVoice?.action ?? .lift,
                                                 category: heldVoice?.target.category ?? .idea, release: releaseVoice)
                     } else {
-                        PhoneVoiceHoldIndicator(start: voiceHoldStart)
+                        PhoneVoiceHoldIndicator(start: $voiceHoldStart)
                             .allowsHitTesting(false)
                             .accessibilityHidden(true)
                     }
@@ -1198,7 +1198,7 @@ struct PhoneInboxView: View {
     @ViewBuilder
     private var listIsland: some View {
         if page != .journal && canRouteToday && !showingCategories && scenePhase != .background &&
-            !searchFocused && voiceHoldStart == nil {
+            !searchFocused {
             if let notice {
                 notice.delivery
             } else {
@@ -1387,11 +1387,12 @@ struct PhoneInboxView: View {
     }
 }
 
-/// A single touch has only one outcome. Once the microphone appears, lifting
-/// early cancels the hold instead of opening the text editor.
+/// Visual feedback starts on touch-down. A short gap after the tap window
+/// lets the user abort a hold without opening the editor or the microphone.
 private struct PhoneCapturePress {
+    static let cueTime = Duration.milliseconds(150)
     static let tapLimit = Duration.milliseconds(280)
-    static let holdTime = Duration.seconds(1)
+    static let holdTime = Duration.milliseconds(420)
     static let travelLimit: CGFloat = 24
     enum Outcome { case create, voice, cancel }
     private(set) var start: ContinuousClock.Instant?
@@ -1431,7 +1432,7 @@ private struct PhoneCapturePress {
 
 /// Only this overlay and the pressed button animate. Neither participates in list layout.
 private struct PhoneVoiceHoldIndicator: View {
-    let start: ContinuousClock.Instant?
+    @Binding var start: ContinuousClock.Instant?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     var body: some View {
@@ -1442,51 +1443,42 @@ private struct PhoneVoiceHoldIndicator: View {
         }
         #if PHONE_INBOX_SNAPSHOTS
         if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
-            indicator(elapsed: .milliseconds(680))
+            indicator(elapsed: .milliseconds(300))
         }
         #endif
     }
 
-    @ViewBuilder
     private func indicator(elapsed: Duration) -> some View {
-        if elapsed >= PhoneCapturePress.tapLimit {
-            let progress = min(1, elapsed / PhoneCapturePress.holdTime)
-            let entry = reduceMotion ? 1.0 : min(1, (elapsed - PhoneCapturePress.tapLimit) / .milliseconds(115))
-            VStack(spacing: 0) {
-                ZStack {
-                    Circle().stroke(.white.opacity(0.18), lineWidth: 5)
-                    Circle().trim(from: 0, to: progress)
-                        .stroke(Color(red: 0.47, green: 0.72, blue: 1), style: StrokeStyle(lineWidth: 5, lineCap: .round))
-                        .rotationEffect(.degrees(-90))
-                    NevenActionIcon.microphone.image(36)
-                }
-                .frame(width: 68, height: 68)
-                .padding(.bottom, 16)
+        let entry = reduceMotion ? 1.0 : min(1, max(0, (elapsed - PhoneCapturePress.cueTime) / .milliseconds(75)))
+        return PhoneVoiceHoldBadge(progress: min(1, elapsed / PhoneCapturePress.holdTime))
+            .scaleEffect(0.96 + 0.04 * entry)
+            .opacity(entry)
+    }
+}
 
-                Text("按住 1 秒录音")
-                    .font(.headline)
-                Text("松开取消")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.78))
-                    .padding(.top, 4)
+/// Keep the same small cue while audio starts. Only the live recorder's
+/// haptic and timer indicate that the microphone is actually listening.
+private struct PhoneVoiceHoldBadge: View {
+    var progress: Double?
+
+    var body: some View {
+        HStack(spacing: 11) {
+            ZStack {
+                Circle().stroke(.white.opacity(0.22), lineWidth: 2.5)
+                Circle().trim(from: 0, to: progress ?? 1)
+                    .stroke(Color(red: 0.47, green: 0.72, blue: 1), style: StrokeStyle(lineWidth: 2.5, lineCap: .round))
+                    .rotationEffect(.degrees(-90))
+                NevenActionIcon.microphone.image(18)
             }
-            .foregroundStyle(.white)
-            .multilineTextAlignment(.center)
-            .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-            .fixedSize(horizontal: false, vertical: true)
-            .padding(.horizontal, 24)
-            .padding(.vertical, 20)
-            .frame(minWidth: 176)
-            .background {
-                let panel = RoundedRectangle(cornerRadius: 28, style: .continuous)
-                panel.fill(Color(red: 0.10, green: 0.12, blue: 0.17).opacity(0.97))
-                    .overlay { panel.strokeBorder(.white.opacity(0.15), lineWidth: 1) }
-                    .shadow(color: .black.opacity(0.19), radius: 22, y: 9)
-            }
-            .padding(.horizontal, 20)
-            .scaleEffect(0.94 + 0.06 * entry)
-            .opacity(0.6 + 0.4 * entry)
+            .frame(width: 32, height: 32)
+            Text(progress == nil ? "准备录音" : "按住录音")
+                .font(.headline)
         }
+        .foregroundStyle(.white)
+        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
+        .padding(.leading, 14).padding(.trailing, 20).padding(.vertical, 12)
+        .background(Color(red: 0.10, green: 0.12, blue: 0.17).opacity(0.96), in: Capsule())
+        .shadow(color: .black.opacity(0.15), radius: 12, y: 4)
     }
 }
 
@@ -1563,9 +1555,9 @@ private struct PhoneHeldVoiceIndicator: View {
 
     var body: some View {
         ZStack {
-            Color.black.opacity(0.16).ignoresSafeArea()
-            VStack(spacing: 16) {
-                if mic.phase == .recording {
+            if mic.phase == .recording {
+                Color.black.opacity(0.16).ignoresSafeArea()
+                VStack(spacing: 16) {
                     HStack(spacing: 8) {
                         Circle().fill(.red).frame(width: 7, height: 7)
                         Text(String(format: "%02d:%02d", mic.seconds / 60, mic.seconds % 60))
@@ -1592,16 +1584,16 @@ private struct PhoneHeldVoiceIndicator: View {
                         Spacer(minLength: 0)
                         direction(.edit)
                     }
-                } else {
-                    ProgressView("正在准备麦克风…").frame(maxWidth: .infinity)
                 }
+                .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+                .padding(22).frame(maxWidth: 370)
+                .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+                .shadow(color: .black.opacity(0.12), radius: 24, y: 12)
+                .padding(.horizontal, 20)
+                .animation(reduceMotion ? nil : .snappy(duration: 0.17), value: action)
+            } else {
+                PhoneVoiceHoldBadge()
             }
-            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
-            .padding(22).frame(maxWidth: 370)
-            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-            .shadow(color: .black.opacity(0.12), radius: 24, y: 12)
-            .padding(.horizontal, 20)
-            .animation(reduceMotion ? nil : .snappy(duration: 0.17), value: action)
         }
         .onChange(of: mic.phase, initial: true) { _, phase in
             if phase != .preparing && phase != .recording { release(.recover) }
@@ -1630,6 +1622,7 @@ private struct PhoneCaptureButton: View {
     @AppStorage("phone.capture.holdHintSeen") private var hintSeen = false
     @State private var showTip = false
     @State private var press = PhoneCapturePress()
+    @State private var holdTimer: Task<Void, Never>?
     @GestureState private var touching = false
 
     private var enabled: Bool { available && scene == .active }
@@ -1652,14 +1645,14 @@ private struct PhoneCaptureButton: View {
                 ProgressView().tint(.white).accessibilityLabel("正在转写")
             } else if holdingVoice {
                 appearance(elapsed: PhoneCapturePress.holdTime, tip: false)
-            } else if let start = holdStart {
+            } else if let start = press.start {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
                     appearance(elapsed: start.duration(to: .now), tip: false)
                 }
             } else {
                 #if PHONE_INBOX_SNAPSHOTS
                 if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
-                    appearance(elapsed: .milliseconds(680), tip: false)
+                    appearance(elapsed: .milliseconds(300), tip: false)
                 } else {
                     appearance(elapsed: nil, tip: showTip)
                 }
@@ -1683,9 +1676,13 @@ private struct PhoneCaptureButton: View {
                     return
                 }
                 showTip = false
-                // Only a continuous second of contact can start the microphone.
                 // Gesture timestamps are for relative durations, not wall time.
+                let previous = press.start
                 press.track(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time)
+                if press.start != previous {
+                    if let start = press.start { scheduleHold(from: start) }
+                    else { stopHoldTimer() }
+                }
             }
             .onEnded { gesture in
                 guard enabled else { return }
@@ -1693,6 +1690,7 @@ private struct PhoneCaptureButton: View {
                     release(PhoneVoiceRelease.gesture(gesture.translation))
                     return
                 }
+                stopHoldTimer()
                 switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time) {
                 case .create: create()
                 case .voice:
@@ -1717,6 +1715,7 @@ private struct PhoneCaptureButton: View {
             if !active {
                 if holdingVoice { release(.interruption) }
                 showTip = false
+                stopHoldTimer()
                 press.cancel()
             } else if !touching { resetPress() }
         }
@@ -1729,29 +1728,15 @@ private struct PhoneCaptureButton: View {
         .task {
             guard PhoneInboxSnapshots.scene == "holdDemo",
                   await PhoneInboxSnapshots.waitForDemo() else { return }
-            holdStart = .now
-            do { try await Task.sleep(for: PhoneCapturePress.holdTime) } catch { return }
+            let start = ContinuousClock.now
+            press.track(distance: 0, now: start)
+            do { try await Task.sleep(until: start + PhoneCapturePress.cueTime, clock: .continuous) } catch { return }
+            holdStart = start
+            do { try await Task.sleep(until: start + PhoneCapturePress.holdTime, clock: .continuous) } catch { return }
             resetPress()
             PhoneInboxSnapshots.finishDemo()
         }
         #endif
-        .task(id: press.start) {
-            guard let start = press.start else {
-                if holdStart != nil { holdStart = nil }
-                return
-            }
-            // Keep a tap local. Neither the list nor the voice timelines need
-            // to run until this touch has crossed the hold threshold.
-            do { try await Task.sleep(until: start + PhoneCapturePress.tapLimit, clock: .continuous) }
-            catch { return }
-            guard enabled, touching, press.start == start, !Task.isCancelled else { return }
-            holdStart = start
-            do { try await Task.sleep(until: start + PhoneCapturePress.holdTime, clock: .continuous) }
-            catch { return }
-            guard enabled, touching, press.start == start, !Task.isCancelled else { return }
-            press.cancel()
-            beginVoice(holding: canHold)
-        }
         .task(id: enabled) {
             guard enabled else { return }
             // Let navigation draw first. Tapping never waits for this task.
@@ -1771,15 +1756,39 @@ private struct PhoneCaptureButton: View {
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
         .accessibilityLabel("新建" + category.label)
-        .accessibilityHint("轻点新建，长按一秒语音录入")
+        .accessibilityHint("轻点新建，按住录音")
         .accessibilityIdentifier("phoneNewRecord")
         .accessibilityAction { if enabled { create() } }
         .accessibilityAction(named: Text("语音录入")) { if enabled { beginVoice() } }
     }
 
-    private func resetPress() {
-        press = PhoneCapturePress()
+    // Schedule from the first drag event, before SwiftUI renders the pressed
+    // state. Neither showing the cue nor a slow frame restarts the deadline.
+    private func scheduleHold(from start: ContinuousClock.Instant) {
+        holdTimer = Task { @MainActor in
+            do {
+                try await Task.sleep(until: start + PhoneCapturePress.cueTime, clock: .continuous)
+                guard enabled, touching, press.start == start, !Task.isCancelled else { return }
+                holdStart = start
+                try await Task.sleep(until: start + PhoneCapturePress.holdTime, clock: .continuous)
+            } catch { return }
+            guard enabled, touching, press.start == start, !Task.isCancelled else { return }
+            holdStart = nil
+            holdTimer = nil
+            press.cancel()
+            beginVoice(holding: canHold)
+        }
+    }
+
+    private func stopHoldTimer() {
+        holdTimer?.cancel()
+        holdTimer = nil
         if holdStart != nil { holdStart = nil }
+    }
+
+    private func resetPress() {
+        stopHoldTimer()
+        press = PhoneCapturePress()
     }
 
     private func beginVoice(holding: Bool = false) {
@@ -1790,10 +1799,11 @@ private struct PhoneCaptureButton: View {
 
     private func appearance(elapsed: Duration?, tip: Bool) -> some View {
         let elapsedTime = elapsed ?? .zero
-        let progress = min(1, max(0, elapsedTime / PhoneCapturePress.holdTime))
-        let holding = elapsedTime >= PhoneCapturePress.tapLimit
-        let morph = reduceMotion ? (holding ? 1.0 : 0.0) : min(1, max(0, (progress - 0.22) / 0.18))
-        let scale = reduceMotion ? 1 : (touching || holding ? 0.94 : 1) + 0.13 * morph
+        let pressed = elapsed != nil
+        let entry = min(1, max(0, elapsedTime / PhoneCapturePress.cueTime))
+        let morph = reduceMotion ? (elapsedTime >= PhoneCapturePress.tapLimit ? 1.0 : 0.0)
+            : min(1, max(0, (elapsedTime - PhoneCapturePress.cueTime) / (PhoneCapturePress.tapLimit - PhoneCapturePress.cueTime)))
+        let scale = reduceMotion || !pressed ? 1.0 : 0.94 + 0.11 * morph
         return ZStack {
             Circle().fill(LinearGradient(colors: [PhonePalette.action, Color(red: 0.24, green: 0.38, blue: 0.91)],
                                          startPoint: .top, endPoint: .bottom))
@@ -1807,11 +1817,18 @@ private struct PhoneCaptureButton: View {
         .frame(width: 60, height: 60)
         .shadow(color: PhonePalette.action.opacity(0.14), radius: 8, y: 3)
         .scaleEffect(scale)
+        .background {
+            if pressed {
+                Circle().fill(PhonePalette.action.opacity(0.16))
+                    .scaleEffect(reduceMotion ? 1.24 : 1.12 + 0.16 * entry)
+                    .allowsHitTesting(false)
+            }
+        }
         .overlay(alignment: .trailing) {
             if tip {
                 HStack(spacing: 7) {
                     NevenActionIcon.microphone.image(17).foregroundStyle(PhonePalette.accent)
-                    Text("轻点新建 · 长按 1 秒录音")
+                    Text("轻点新建 · 按住录音")
                         .foregroundStyle(PhonePalette.ink)
                 }
                 .font(.footnote.weight(.medium))
