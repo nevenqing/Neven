@@ -190,6 +190,10 @@ enum CaptureModelService {
                                   stillAuthorized: stillAuthorized)
     }
 
+    static func transcribePreview(_ value: CaptureModelConfig, pcm16: Data) async throws -> String {
+        try await client.transcribePreview(value, pcm16: pcm16)
+    }
+
     /// Bind the destination to the credential inside the Keychain, independently of editable preferences.
     fileprivate struct Credential: Codable, Sendable {
         let config: CaptureModelConfig
@@ -394,6 +398,77 @@ enum CaptureModelService {
             }
         }
 
+        private func perform(_ request: URLRequest) async throws -> Data {
+            try Task.checkCancellation()
+            let data: Data
+            let response: HTTPURLResponse
+            do {
+                (data, response) = try await transport(request)
+                try Task.checkCancellation()
+            } catch let failure as Failure { throw failure }
+            catch {
+                if Task.isCancelled || error is CancellationError { throw CancellationError() }
+                if (error as? URLError)?.code == .timedOut { throw Failure.timeout }
+                throw Failure.network
+            }
+            guard response.url == request.url else { throw Failure.redirect }
+            switch response.statusCode {
+            case 200: break
+            case 300..<400: throw Failure.redirect
+            case 401, 403: throw Failure.authorization
+            case 402: throw Failure.balance
+            case 400, 404, 422: throw Failure.model
+            case 429: throw Failure.limited
+            default: throw Failure.unavailable
+            }
+            return data
+        }
+
+        // Only the temporary 16 kHz mono preview. This path has no file URL,
+        // no custom endpoint and no access to the watch's archived recordings.
+        func transcribePreview(_ value: CaptureModelConfig, pcm16: Data) async throws -> String {
+            func authorized() -> Bool { CaptureModelPreferences.liveSpeechConfig(in: defaults) == value }
+            try Task.checkCancellation()
+            guard authorized() else { throw Failure.changed }
+            guard !pcm16.isEmpty, pcm16.count.isMultiple(of: 2), pcm16.count <= 32000 * 8 else {
+                throw Failure.invalidResponse
+            }
+            let credential = try saved(.deepSeek)
+            guard credential.config == value else { throw Failure.changed }
+            let boundary = UUID().uuidString
+            var body = Data("--\(boundary)\r\nContent-Disposition: form-data; name=\"file\"; filename=\"speech.wav\"\r\nContent-Type: audio/wav\r\n\r\n".utf8)
+            func write<T: FixedWidthInteger>(_ value: T) {
+                withUnsafeBytes(of: value.littleEndian) { body.append(contentsOf: $0) }
+            }
+            body.append(contentsOf: "RIFF".utf8)
+            write(UInt32(36 + pcm16.count))
+            body.append(contentsOf: "WAVEfmt ".utf8)
+            write(UInt32(16))
+            write(UInt16(1))
+            write(UInt16(1))
+            write(UInt32(16000))
+            write(UInt32(32000))
+            write(UInt16(2))
+            write(UInt16(16))
+            body.append(contentsOf: "data".utf8)
+            write(UInt32(pcm16.count))
+            body.append(pcm16)
+            body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
+            var request = URLRequest(url: URL(string: "https://api.deepseek.com/v1/tools/asr")!)
+            request.httpMethod = "POST"
+            request.timeoutInterval = 5
+            request.httpBody = body
+            request.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
+            request.setValue("Bearer " + credential.key, forHTTPHeaderField: "Authorization")
+            guard authorized() else { throw Failure.changed }
+            let data = try await perform(request)
+            guard authorized() else { throw Failure.changed }
+            struct Result: Decodable { let text: String }
+            guard let result = try? JSONDecoder().decode(Result.self, from: data),
+                  !result.text.contains(credential.key) else { throw Failure.invalidResponse }
+            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+        }
+
         private func request(_ credential: Credential, system: String, prompt: String, jsonObject: Bool) async throws -> String {
             let value = credential.config
             guard let url = URL(string: value.baseURL + "/chat/completions") else { throw Failure.endpoint }
@@ -413,27 +488,7 @@ enum CaptureModelService {
             request.httpBody = try JSONSerialization.data(withJSONObject: body)
             request.setValue("application/json", forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer " + credential.key, forHTTPHeaderField: "Authorization")
-            let data: Data
-            let response: HTTPURLResponse
-            do {
-                (data, response) = try await transport(request)
-                try Task.checkCancellation()
-            } catch let failure as Failure { throw failure }
-            catch {
-                if Task.isCancelled || error is CancellationError { throw CancellationError() }
-                if (error as? URLError)?.code == .timedOut { throw Failure.timeout }
-                throw Failure.network
-            }
-            guard response.url == url else { throw Failure.redirect }
-            switch response.statusCode {
-            case 200: break
-            case 300..<400: throw Failure.redirect
-            case 401, 403: throw Failure.authorization
-            case 402: throw Failure.balance
-            case 400, 404, 422: throw Failure.model
-            case 429: throw Failure.limited
-            default: throw Failure.unavailable
-            }
+            let data = try await perform(request)
             guard let root = try? JSONSerialization.jsonObject(with: data) as? [String: Any],
                   root["error"] == nil, let first = (root["choices"] as? [[String: Any]])?.first,
                   let message = first["message"] as? [String: Any],

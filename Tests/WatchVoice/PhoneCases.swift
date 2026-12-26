@@ -397,6 +397,55 @@ import Foundation
         precondition(live.state?.phase == .ended && live.lines.isEmpty)
         print("PASS phone: activate only on view, delayed originals ordered once, marks excluded, controls await ack, ended state terminal")
 
+        var requests = [WatchDayRequest]()
+        var sizes = [Int]()
+        var hold = false
+        let cloud = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) }, transcribe: { _, pcm in
+            sizes.append(pcm.count)
+            if hold {
+                try? await Task.sleep(for: .seconds(2))
+                return "迟到的文字"
+            }
+            return sizes.count == 1 ? "蓝色" : "蓝色气球"
+        })
+        cloud.send = { requests.append($0) }
+        cloud.receive(running)
+        cloud.setWatching(true)
+        let firstVisit = requests.last!.previewID!
+        let cloudClip = UUID()
+        func asrPacket(_ n: Int, _ token: UUID, silence: Bool = false) -> WatchDayPacket {
+            let value = WatchDayPacket(session: running.session, clip: cloudClip, start: start, offset: n,
+                                       bytes: Data(repeating: silence ? 0 : 0x33, count: 11900), previewID: token)
+            return WatchDayPacket.decode(value.metadata)!
+        }
+        precondition(cloud.accept(asrPacket(1, firstVisit, silence: true)))
+        precondition(cloud.accept(asrPacket(2, firstVisit)))
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(cloud.accept(asrPacket(3, firstVisit)))
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(cloud.lines.map(\.text) == ["蓝色气球"] && sizes == [44800, 89600])
+        hold = true
+        precondition(cloud.accept(asrPacket(4, firstVisit)))
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(cloud.accept(asrPacket(5, firstVisit)))
+        cloud.setWatching(false)
+        precondition(requests.last?.action == .leave && !cloud.accept(asrPacket(6, firstVisit)))
+        cloud.setWatching(true)
+        precondition(requests.last!.previewID != firstVisit && cloud.accept(asrPacket(7, firstVisit)))
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(cloud.lines.map(\.text) == ["蓝色气球"] && sizes.count == 3)
+        cloud.setWatching(false)
+        let failing = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) },
+                                   transcribe: { _, _ in throw URLError(.timedOut) })
+        failing.send = { requests.append($0) }
+        failing.receive(running)
+        failing.setWatching(true)
+        precondition(failing.accept(asrPacket(1, requests.last!.previewID!)))
+        try await Task.sleep(for: .milliseconds(15))
+        failing.renew()
+        precondition(failing.unavailable && requests.last?.action == .leave)
+        print("PASS live ASR: silent audio excluded, partial replacement, old lease rejection, late cancellation, no retry on failure")
+
         // Force the actual atomic store write to fail after initialization.
         let blocked = Fixture.base.appendingPathComponent("blocked.json")
         let unwritable = CaptureStore(fileURL: blocked)

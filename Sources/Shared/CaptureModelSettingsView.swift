@@ -205,9 +205,10 @@ struct CaptureModelSettingsView: View {
                 }
             }
             Section {
-                LabeledContent("语音转文字", value: "Apple 语音识别")
+                LabeledContent("语音录入与分段转写", value: "Apple 语音识别")
+                LabeledContent("手表实时转写", value: CaptureModelPreferences.liveSpeechConfig() == nil ? "本机" : "DeepSeek")
             } footer: {
-                Text("录音不会发送给外部文本模型。这里的选择不影响 Mac 上的 AI 服务和自动日记。")
+                Text("连接 DeepSeek 后，可在日记的全天记录转写页切换。单独开启后，仅在查看时发送实时语音片段，按时长计费。")
             }
         }
         .disabled(switching != nil)

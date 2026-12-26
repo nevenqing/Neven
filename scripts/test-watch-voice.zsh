@@ -63,7 +63,7 @@ compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$projec
 "${compiler[@]}" Spool.swift Recorder.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
 ./watch
 "${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift \
-    "$project"/Sources/Shared/WatchDayAudio.swift "$project"/Sources/iOS/{PhoneLiveSpeech,PhoneDayLive}.swift \
+    "$project"/Sources/Shared/{WatchDayAudio,CaptureModelPreferences,CaptureModelService}.swift "$project"/Sources/iOS/{PhoneLiveSpeech,PhoneDayLive}.swift \
     "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,DiaryBrowser,NevenActionIcon}.swift \
     "$project"/Sources/macOS/IdeaSortPlan.swift -o phone
 ./phone

@@ -9,6 +9,16 @@ enum CaptureModelPreferences {
     static let extractKey = "neven.captureModel.extract"
     static let titleKey = "neven.captureModel.title"
     static let speechKey = "neven.captureModel.speech"
+    static let liveSpeechApprovalKey = "neven.captureModel.liveSpeechApproval"
+
+    static func liveSpeechConfig(in defaults: UserDefaults = .standard) -> CaptureModelConfig? {
+        guard let value = activeConfig(in: defaults), value.provider == .deepSeek,
+              value.baseURL == CaptureModelProvider.deepSeek.defaultBaseURL,
+              let approval = value.approvalID?.uuidString,
+              defaults.string(forKey: liveSpeechApprovalKey) == approval else { return nil }
+        return value
+    }
+
     static let lastIssueKey = "neven.captureModel.lastIssue"
 
     static var config: CaptureModelConfig? { activeConfig(in: .standard) }
@@ -32,6 +42,7 @@ enum CaptureModelPreferences {
     static func select(_ current: CaptureModelConfig?, resetAutomatic: Bool = true,
                        in defaults: UserDefaults = .standard) {
         defaults.removeObject(forKey: approvalIDKey)
+        defaults.removeObject(forKey: liveSpeechApprovalKey)
         #if os(macOS)
         if defaults === UserDefaults.standard { CaptureModelService.resetSession() }
         #endif

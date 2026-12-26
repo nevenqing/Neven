@@ -34,23 +34,74 @@ enum WatchDayAudio {
     // Confined to the writer queue. Never propagate preview failure into the
     // archival writer. A new clip gets a fresh resampler and codec history.
     final class Encoder {
+        // watchOS may decode IMA4 but reject a microphone -> IMA4 converter.
+        // Only resample PCM with Core Audio. Pack QuickTime IMA blocks here
+        // so older phones can still decode the same independent messages.
         private let converter: AVAudioConverter
-        private let output: AVAudioCompressedBuffer
+        private let output: AVAudioPCMBuffer
         private var data = Data()
+        private var predictor = 0
+        private var index = 0
+        private var position = 0
+        private var low = 0
+        private(set) var failed = false
+
         init?(_ format: AVAudioFormat) {
-            guard let wire, let encoder = AVAudioConverter(from: format, to: wire),
-                  encoder.maximumOutputPacketSize == 34 else { return nil }
-            converter = encoder
-            output = AVAudioCompressedBuffer(format: wire, packetCapacity: 512, maximumPacketSize: 34)
+            guard format.channelCount == 1, format.sampleRate >= 8000,
+                  let converter = AVAudioConverter(from: format, to: pcm),
+                  let output = AVAudioPCMBuffer(pcmFormat: pcm, frameCapacity: 16384) else { return nil }
+            converter.primeMethod = .none
+            converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
+            self.converter = converter
+            self.output = output
+            data.reserveCapacity(350 * 34)
+        }
+
+        private static let steps = [
+            7,8,9,10,11,12,13,14,16,17,19,21,23,25,28,31,34,37,41,45,50,55,60,66,73,80,88,
+            97,107,118,130,143,157,173,190,209,230,253,279,307,337,371,408,449,494,544,598,
+            658,724,796,876,963,1060,1166,1282,1411,1552,1707,1878,2066,2272,2499,2749,3024,
+            3327,3660,4026,4428,4871,5358,5894,6484,7132,7845,8630,9493,10442,11487,12635,
+            13899,15289,16818,18500,20350,22385,24623,27086,29794,32767
+        ]
+        private static let offsets = [-1,-1,-1,-1,2,4,6,8]
+
+        private func encode(_ sample: Float) {
+            if position == 0 {
+                predictor &= ~127
+                data.append(UInt8(truncatingIfNeeded: predictor >> 8))
+                data.append(UInt8(truncatingIfNeeded: predictor | index))
+            }
+            let target = Int(min(1, max(-1, sample)) * 32767)
+            var delta = abs(target - predictor)
+            var step = Self.steps[index]
+            var difference = step >> 3
+            var bits = target < predictor ? 8 : 0
+            if delta >= step { bits |= 4; difference += step; delta -= step }
+            step >>= 1
+            if delta >= step { bits |= 2; difference += step; delta -= step }
+            step >>= 1
+            if delta >= step { bits |= 1; difference += step }
+            predictor = min(32767, max(-32768, predictor + (bits < 8 ? difference : -difference)))
+            index = min(88, max(0, index + Self.offsets[bits & 7]))
+            if position & 1 == 0 { low = bits }
+            else { data.append(UInt8(low | (bits << 4))) }
+            position = (position + 1) & 63
         }
 
         func append(_ buffer: AVAudioPCMBuffer) -> Data? {
-            guard convert(converter, buffer, output) else { return nil }
-            data.append(output.data.assumingMemoryBound(to: UInt8.self), count: Int(output.byteLength))
-            // ~1.4 seconds, well below the interactive message size limit.
-            guard data.count >= 350 * 34 else { return nil }
-            defer { data.removeAll(keepingCapacity: true) }
-            return data
+            guard !failed, buffer.format == converter.inputFormat, convert(converter, buffer, output),
+                  let samples = output.floatChannelData?[0] else { failed = true; return nil }
+            var packet: Data?
+            for i in 0..<Int(output.frameLength) {
+                encode(samples[i])
+                if position == 0 && data.count == 350 * 34 {
+                    packet = data
+                    data = Data()
+                    data.reserveCapacity(350 * 34)
+                }
+            }
+            return packet
         }
     }
 }

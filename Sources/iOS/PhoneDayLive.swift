@@ -1,3 +1,5 @@
+import AVFoundation
+import OSLog
 import Combine
 import Foundation
 
@@ -18,7 +20,36 @@ final class PhoneDayLive: ObservableObject {
     @Published private(set) var pending: WatchDayRequest.Action?
     @Published private(set) var issue: String?
     @Published private(set) var unavailable = false
-    private(set) var watching = false
+    @Published private(set) var watching = false
+    @Published private(set) var cloud: CaptureModelConfig?
+    private let log = Logger(subsystem: "com.neven.suishouinbox", category: "DayPreview")
+    private var previewID = UUID()
+    private var asr: Task<Void, Never>?
+    private var window = PreviewWindow()
+    private var transcribedAt: Date?
+    private var failures = 0
+    private let configuration: () -> CaptureModelConfig?
+    private let transcribe: (CaptureModelConfig, Data) async throws -> String
+
+    init(configuration: @escaping () -> CaptureModelConfig? = { CaptureModelPreferences.liveSpeechConfig() },
+         transcribe: @escaping (CaptureModelConfig, Data) async throws -> String = {
+             try await CaptureModelService.transcribePreview($0, pcm16: $1)
+         }) {
+        self.configuration = configuration
+        self.transcribe = transcribe
+    }
+
+    func refreshService() {
+        let next = configuration()
+        guard next != cloud else { return }
+        releasePreview()
+        resetSpeech()
+        previewID = UUID()
+        cloud = next
+        unavailable = false
+        renew()
+    }
+
     var send: ((WatchDayRequest) -> Void)?
     private var commandTimeout: Task<Void, Never>?
     private var requestedAt = Date.distantPast
@@ -35,7 +66,7 @@ final class PhoneDayLive: ObservableObject {
             if watching { renew() }
             else if let state, state.active { send?(.init(session: state.session, action: .status)) }
         } else {
-            resetSpeech()
+            // Watch-to-phone audio can still arrive while iOS cannot initiate controls.
             if pending != nil { commandFailed() }
         }
     }
@@ -44,8 +75,8 @@ final class PhoneDayLive: ObservableObject {
         guard next.updated > (state?.updated ?? .distantPast),
               state?.session != next.session || state?.active == true else { return }
         let changedSession = state?.session != next.session
-        let changedPhase = state?.phase != next.phase || state?.limited != next.limited
-        if changedSession || changedPhase { resetSpeech() }
+        let changedPhase = state?.phase != next.phase || state?.limited != next.limited || state?.previewUnavailable != next.previewUnavailable
+        if changedSession || changedPhase { resetSpeech(); previewID = UUID() }
         if changedSession {
             unavailable = false
             lines.removeAll { $0.start < next.start }
@@ -70,9 +101,13 @@ final class PhoneDayLive: ObservableObject {
         guard watching != value else { return }
         watching = value
         if value {
+            log.notice("Phone preview opened")
+            cloud = configuration()
+            previewID = UUID()
             unavailable = false
             renew()
         } else {
+            log.notice("Phone preview closed")
             releasePreview()
             resetSpeech()
             if state?.active != true { clearText() }
@@ -86,9 +121,9 @@ final class PhoneDayLive: ObservableObject {
 
     func renew() {
         guard watching, let state, state.active else { return }
-        guard !unavailable, !state.limited, state.phase == .recording else { releasePreview(); return }
+        guard !unavailable, !state.limited, state.previewUnavailable != true, state.phase == .recording else { releasePreview(); return }
         // The watch stops by itself if the phone is suspended before sending leave.
-        let request = WatchDayRequest(session: state.session, action: .listen)
+        let request = WatchDayRequest(session: state.session, action: .listen, previewID: previewID)
         leaseEnd = request.expires
         send?(request)
     }
@@ -123,37 +158,91 @@ final class PhoneDayLive: ObservableObject {
 
     private func resetSpeech() {
         generation = UUID()
+        asr?.cancel()
+        asr = nil
+        window = PreviewWindow()
+        failures = 0
+        transcribedAt = nil
         speech?.cancel()
         speech = nil
         current = nil
         lastPacket = nil
     }
 
+    private func fallBack() {
+        log.error("Preview unavailable. Segment sync only")
+        unavailable = true
+        resetSpeech()
+        releasePreview()
+    }
+
+    // One in-flight request, one coalesced update. Re-evaluate the unfinished
+    // phrase with more context, replacing it instead of appending duplicates.
+    private func updateASR() {
+        guard asr == nil, let cloud, let current, watching,
+              let audio = window.next() else { return }
+        let token = generation
+        let operation = transcribe
+        asr = Task { [weak self] in
+            do {
+                try Task.checkCancellation()
+                let started = Date()
+                let text = try await operation(cloud, audio)
+                guard let self, generation == token, watching, !Task.isCancelled else { return }
+                guard configuration() == cloud else { refreshService(); return }
+                let ms = Int(Date().timeIntervalSince(started) * 1000)
+                log.notice("ASR completed in \(ms, privacy: .public) ms")
+                asr = nil
+                transcribedAt = Date()
+                let result = window.apply(text)
+                if !result.isEmpty { display(current.clip, at: current.start, text: result, final: false) }
+                updateASR()
+            } catch {
+                guard let self, generation == token, watching, !Task.isCancelled else { return }
+                fallBack()
+            }
+        }
+    }
+
     func accept(_ packet: WatchDayPacket) -> Bool {
         guard watching, !unavailable, Date() < leaseEnd, let state,
               state.session == packet.session, state.phase == .recording, !state.limited,
               packet.start.timeIntervalSince(state.start) >= -1, packet.start.timeIntervalSinceNow < 5 else { return false }
+        // Never upload audio from an earlier page visit or pre-consent lease.
+        guard packet.previewID == previewID || (cloud == nil && packet.previewID == nil) else { return true }
         guard confirmed[packet.clip] == nil else { return true }
         if let current {
             if current.clip == packet.clip && current.offset >= packet.offset { return true }
             if current.clip != packet.clip && current.start >= packet.start { return true }
         }
-        guard let audio = WatchDayAudio.decode(packet.bytes) else { return true }
+        guard let audio = WatchDayAudio.decode(packet.bytes) else {
+            failures += 1
+            if failures >= 3 { fallBack() }
+            return !unavailable
+        }
+        failures = 0
         if current?.clip != packet.clip {
             resetSpeech()
+            log.notice("First preview packet for clip")
+        }
+        lastPacket = Date()
+        current = (packet.clip, packet.start, packet.offset)
+        if cloud != nil {
+            guard configuration() == cloud else { refreshService(); return true }
+            guard window.push(audio) else { fallBack(); return false }
+            updateASR()
+            return true
+        }
+        if speech == nil {
             let token = generation
             speech = PhoneLiveSpeech(format: WatchDayAudio.pcm, update: { [weak self] text in
                 guard let self, generation == token, watching, confirmed[packet.clip] == nil else { return }
                 display(packet.clip, at: packet.start, text: text, final: false)
             }, onFailure: { [weak self] in
                 guard let self, generation == token, watching else { return }
-                unavailable = true
-                resetSpeech()
-                renew()
+                fallBack()
             })
         }
-        lastPacket = Date()
-        current = (packet.clip, packet.start, packet.offset)
         speech?.append(audio)
         return true
     }
@@ -183,6 +272,57 @@ final class PhoneDayLive: ObservableObject {
     }
 }
 
+// At most three adjacent preview packets (4.2 s) under normal conditions.
+// A slow network can retain one pending phrase. Never queue a backlog to replay.
+private struct PreviewWindow {
+    private var samples = Data()
+    private var committed = ""
+    private var partial = ""
+    private var pending = false
+    private var boundary = false
+    private var inFlight = false
+
+    mutating func push(_ buffer: AVAudioPCMBuffer) -> Bool {
+        guard let input = buffer.floatChannelData?[0] else { return false }
+        let count = Int(buffer.frameLength)
+        // Drop quiet packets entirely and prefer a break between phrases.
+        var loud = 0
+        for i in 0..<count where abs(input[i]) > 0.004 { loud += 1 }
+        if loud < count / 200 {
+            boundary = true
+            if !pending && !inFlight { commit() }
+            return true
+        }
+        guard samples.count + count * 2 <= 8 * 32000 else { return false }
+        var pcm = [Int16](repeating: 0, count: count)
+        for i in 0..<count { pcm[i] = Int16(max(-1, min(1, input[i])) * 32767).littleEndian }
+        pcm.withUnsafeBytes { samples.append(contentsOf: $0) }
+        pending = true
+        return true
+    }
+
+    mutating func next() -> Data? {
+        guard pending, !inFlight else { return nil }
+        pending = false
+        inFlight = true
+        return samples
+    }
+
+    private mutating func commit() {
+        committed += partial
+        partial = ""
+        samples.removeAll()
+        boundary = false
+    }
+
+    mutating func apply(_ text: String) -> String {
+        inFlight = false
+        if !text.isEmpty { partial = text }
+        if !pending && (boundary || samples.count >= 4 * 32000) { commit() }
+        return committed + partial
+    }
+}
+
 #if os(iOS)
 import SwiftUI
 import UIKit
@@ -193,10 +333,12 @@ private extension PhoneDayLive {
         if state.phase == .paused { return "已暂停" }
         if state.phase == .marked { return "正在记一条" }
         let contact = max(lastPacket ?? .distantPast, state.updated)
-        if now.timeIntervalSince(contact) > 125 || (!reachable && now.timeIntervalSince(contact) > 20) {
-            return "等待手表同步"
-        }
-        return "正在记录"
+        if now.timeIntervalSince(contact) > 125 { return "等待手表同步" }
+        guard watching else { return "正在记录" }
+        guard !state.limited, state.previewUnavailable != true, !unavailable,
+              let lastPacket, now.timeIntervalSince(lastPacket) < 5 else { return "分段同步中" }
+        if cloud != nil && transcribedAt == nil { return asr == nil ? "等待说话" : "正在识别" }
+        return "实时转写中"
     }
 
     func hint(at now: Date) -> String {
@@ -205,9 +347,12 @@ private extension PhoneDayLive {
         if state.phase == .paused { return "继续后将恢复转写" }
         if status(at: now) == "等待手表同步" { return "连接恢复后会自动补传" }
         if state.limited { return "手表正在省电，按段更新" }
-        if unavailable { return "实时听写暂不可用，按段更新" }
-        if let lastPacket, now.timeIntervalSince(lastPacket) < 8 { return "正在本机转写" }
-        return "等待手表传来下一段声音"
+        if state.previewUnavailable == true { return "手表预览不可用，全天录音仍在继续" }
+        if unavailable { return cloud == nil ? "本机听写暂不可用，按段更新" : "DeepSeek 暂不可用，已停止上传，按段更新" }
+        if let lastPacket, now.timeIntervalSince(lastPacket) < 5 {
+            return cloud == nil ? "正在本机转写" : "DeepSeek · 仅在此页发送语音片段"
+        }
+        return "等待实时连接，录音仍按段同步"
     }
 }
 
@@ -218,7 +363,7 @@ private struct DayRecordingLabel: View {
     var body: some View {
         TimelineView(.periodic(from: .now, by: 1)) { context in
             let status = live.status(at: context.date)
-            let running = status == "正在记录"
+            let running = status == "正在记录" || status == "实时转写中"
             HStack(spacing: 9) {
                 Image(systemName: live.state?.phase == .paused ? "pause.circle" : "waveform")
                     .font(.body.weight(.semibold))
@@ -288,6 +433,9 @@ struct DayTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var following = true
     @State private var confirmEnd = false
+    @State private var confirmCloud = false
+    @AppStorage(CaptureModelPreferences.liveSpeechApprovalKey) private var liveApproval = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
     @State private var endingSession: UUID?
     @State private var feedback: String?
     @State private var feedbackID = UUID()
@@ -308,8 +456,38 @@ struct DayTranscriptView: View {
             .navigationTitle("全天记录")
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
+                ToolbarItem(placement: .topBarLeading) {
+                    if CaptureModelPreferences.workspaceConfig?.provider == .deepSeek {
+                        Menu {
+                            Button {
+                                liveApproval = ""
+                                live.refreshService()
+                            } label: { Label("本机转写", systemImage: live.cloud == nil ? "checkmark" : "iphone") }
+                            Button {
+                                if live.cloud == nil { confirmCloud = true }
+                            } label: { Label("DeepSeek 实时转写", systemImage: live.cloud != nil ? "checkmark" : "waveform") }
+                        } label: {
+                            HStack(spacing: 4) {
+                                Text(live.cloud == nil ? "本机" : "DeepSeek")
+                                Image(systemName: "chevron.down").font(.caption2)
+                            }.font(.subheadline)
+                        }
+                        .accessibilityIdentifier("dayLiveService")
+                        .alert("使用 DeepSeek 实时转写？", isPresented: $confirmCloud) {
+                            Button("开启") {
+                                guard let value = CaptureModelPreferences.workspaceConfig, value.provider == .deepSeek,
+                                      let id = value.approvalID else { return }
+                                liveApproval = id.uuidString
+                                live.refreshService()
+                            }
+                            Button("取消", role: .cancel) {}
+                        } message: {
+                            Text("仅在此页处于前台时发送新收到的手表环境声音，可能包含他人说话。短片段会部分重叠，按上传时长计费。退出即停，设置保留至手动关闭或切换服务。")
+                        }
+                    }
+                }
                 ToolbarItem(placement: .confirmationAction) {
-                    Button("完成") { dismiss() }.accessibilityIdentifier("dayLiveDone")
+                    Button("完成") { live.setWatching(false); dismiss() }.accessibilityIdentifier("dayLiveDone")
                 }
             }
             .alert("结束手表上的全天录音？", isPresented: $confirmEnd) {
@@ -321,6 +499,7 @@ struct DayTranscriptView: View {
         }
         .tint(PhonePalette.accent)
         .onChange(of: phase, initial: true) { _, current in live.setWatching(current == .active) }
+        .onChange(of: approval) { _, _ in live.refreshService() }
         .onDisappear { live.setWatching(false) }
         .task(id: phase) {
             guard phase == .active else { return }
@@ -367,7 +546,7 @@ struct DayTranscriptView: View {
             .overlay {
                 if live.lines.isEmpty {
                     ContentUnavailableView("等待转写", systemImage: "waveform",
-                        description: Text("说话后会在这里显示文字。\n转写只在本机临时显示，日记保留摘录。"))
+                        description: Text("说话后会在这里显示文字。\n实时文字为初稿，整段到达后以本机转写为准。"))
                 }
             }
             .overlay(alignment: .bottom) {

@@ -74,7 +74,40 @@ private extension CaptureModelService.Client {
         print("PASS offline saved connection, stale approval, missing key and automatic consent isolation")
     }
 
+    static func checkPreview() async throws {
+        let suite = UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        let memory = Memory()
+        let secret = UUID().uuidString
+        let setup = Client(vault: memory.vault, suite: suite) { try fixture($0) }
+        let config = try await setup.verifyAndSave(.init(provider: .deepSeek), apiKey: secret)
+        CaptureModelPreferences.select(config, in: defaults)
+        let offline = Client(vault: memory.vault, suite: suite) { _ in fatalError("audio without permission") }
+        let audio = Data(repeating: 123, count: 44800)
+        try await expect(.changed) { _ = try await offline.transcribePreview(config, pcm16: audio) }
+        defaults.set(config.approvalID!.uuidString, forKey: CaptureModelPreferences.liveSpeechApprovalKey)
+        let api = Client(vault: memory.vault, suite: suite) { request in
+            precondition(request.url?.absoluteString == "https://api.deepseek.com/v1/tools/asr")
+            precondition(request.value(forHTTPHeaderField: "Authorization") == "Bearer " + secret)
+            let body = request.httpBody!
+            let start = body.range(of: Data("RIFF".utf8))!.lowerBound
+            precondition(body[start+24..<start+28].elementsEqual([128,62,0,0]))
+            precondition(body[start+34..<start+36].elementsEqual([16,0]))
+            precondition(body[start+44..<start+44+audio.count] == audio)
+            return (Data(#"{"text":"蓝色气球"}"#.utf8), try fixture(request).1)
+        }
+        let words = try await api.transcribePreview(config, pcm16: audio)
+        precondition(words == "蓝色气球")
+        try await expect(.invalidResponse) { _ = try await offline.transcribePreview(config, pcm16: Data(count: 256002)) }
+        CaptureModelPreferences.select(nil, in: defaults)
+        CaptureModelPreferences.select(config, in: defaults)
+        try await expect(.changed) { _ = try await offline.transcribePreview(config, pcm16: audio) }
+        print("PASS ASR consent isolation, bounded mono PCM16 WAV, response and revocation")
+    }
+
     static func main() async throws {
+        try await checkPreview()
         try await checkSession()
         try await checkResume()
         let suite = "Neven.CaptureModelTests." + UUID().uuidString

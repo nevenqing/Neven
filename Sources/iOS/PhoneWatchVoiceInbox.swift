@@ -37,7 +37,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func requestDay(_ request: WatchDayRequest) {
         guard connection.activationState == .activated else { dayLive.commandFailed(request); return }
         if request.action.subscription {
-            let changed = subscription?.action != request.action || subscription?.session != request.session
+            let changed = subscription?.action != request.action || subscription?.session != request.session ||
+                subscription?.previewID != request.previewID
             subscription = request
             // The companion may be recording in the background and not
             // interactively reachable from iOS. Carry the short lease beside

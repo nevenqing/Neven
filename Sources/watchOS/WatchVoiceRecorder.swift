@@ -4,6 +4,7 @@ import Foundation
 import SwiftUI
 import WatchConnectivity
 import WatchKit
+import OSLog
 
 enum WatchVoiceStatus: Equatable {
     case ready, waiting, received, transcribing, awaitingResult, needsAttention, saved, savedTask, discarded
@@ -73,6 +74,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var lastControl = Date.distantPast
     private var lastSubscription = Date.distantPast
     private var listeningUntil = Date.distantPast
+    private let previewLog = Logger(subsystem: "com.neven.suishouinbox", category: "DayPreview")
+    private var previewID: UUID?
+    private var failedSession: UUID?
+    private var sendFailures = 0
     private var flights: [UUID: Date] = [:]
 
     private var limited: Bool {
@@ -84,13 +89,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard let sessionID, let dayStartedAt else { return lastDay }
         return .init(session: sessionID, start: dayStartedAt, elapsed: dayElapsed,
                      phase: ended ? .ended : dayPaused ? .paused : markedClip == nil ? .recording : .marked,
-                     limited: limited)
+                     limited: limited, previewUnavailable: failedSession == sessionID)
     }
 
     private func publishDay(ended: Bool = false, interactiveOnly: Bool = false) {
         guard let value = state(ended: ended) else { return }
         lastDay = value
-        if ended || value.limited { leavePreview() }
+        if value.phase != .recording || value.limited { leavePreview() }
         guard connection.activationState == .activated else { return }
         if !interactiveOnly {
             var payload = connection.applicationContext
@@ -117,7 +122,9 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     private func leavePreview() {
         guard listeningUntil != .distantPast else { return }
+        previewLog.notice("Watch preview off")
         listeningUntil = .distantPast
+        previewID = nil
         stream?.preview(until: .distantPast, send: nil)
         flights.removeAll()
     }
@@ -128,6 +135,8 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             if !request.action.subscription { publishDay(interactiveOnly: true) }
             return
         }
+        // Allow a still-valid context to be picked up when reachability returns.
+        if request.action == .listen && !connection.isReachable { leavePreview(); return }
         if request.action.subscription { lastSubscription = request.sent }
         else { lastControl = request.sent }
         switch request.action {
@@ -136,30 +145,46 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         case .status: publishDay(interactiveOnly: true)
         case .leave: leavePreview()
         case .listen:
-            guard connection.isReachable, !current.limited else {
+            guard current.phase == .recording, !current.limited, current.previewUnavailable != true else {
                 leavePreview()
                 publishDay(interactiveOnly: true)
                 return
             }
-            let first = listeningUntil <= Date()
+            if previewID != request.previewID || listeningUntil <= Date() { leavePreview() }
+            let first = listeningUntil == .distantPast
+            if first {
+                previewLog.notice("Watch preview on")
+                sendFailures = 0
+                previewID = request.previewID
+            }
             listeningUntil = request.expires
             stream?.preview(until: request.expires) { [weak self] entry, offset, data in
                 let packet = WatchDayPacket(session: request.session, clip: entry.id,
-                                            start: entry.startedAt, offset: offset, bytes: data)
+                                            start: entry.startedAt, offset: offset, bytes: data, previewID: request.previewID)
                 Task { @MainActor [weak self] in self?.sendPreview(packet) }
             }
-            if first || current.phase != .recording { publishDay(interactiveOnly: true) }
+            if first { publishDay(interactiveOnly: true) }
         }
     }
 
+    private func blockPreview() {
+        failedSession = sessionID
+        leavePreview()
+        previewLog.error("Watch preview unavailable. Archive continues")
+        publishDay()
+    }
+
     private func sendPreview(_ packet: WatchDayPacket) {
-        guard sessionID == packet.session, dayStartedAt != nil, !dayPaused, markedClip == nil,
+        guard sessionID == packet.session, packet.previewID == previewID, dayStartedAt != nil, !dayPaused, markedClip == nil,
               Date() < listeningUntil else { return }
         guard connection.isReachable, !limited else { leavePreview(); return }
         // No retry queue for preview bytes. Missing words are repaired by
         // the complete original clip, including after a connection loss.
         let time = Date()
+        let previous = flights.count
         flights = flights.filter { time.timeIntervalSince($0.value) < 6 }
+        sendFailures += previous - flights.count
+        guard !packet.bytes.isEmpty, sendFailures < 3 else { blockPreview(); return }
         guard flights.count < 2 else { return }
         let id = UUID()
         flights[id] = time
@@ -167,10 +192,15 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             let watching = reply["watching"] as? Bool == true
             Task { @MainActor in
                 guard let self, self.flights.removeValue(forKey: id) != nil else { return }
+                self.sendFailures = 0
                 if !watching && self.lastSubscription <= time { self.leavePreview() }
             }
         }, errorHandler: { [weak self] _ in
-            Task { @MainActor in self?.flights[id] = nil }
+            Task { @MainActor in
+                guard let self, self.flights.removeValue(forKey: id) != nil else { return }
+                self.sendFailures += 1
+                if self.sendFailures >= 3 { self.blockPreview() }
+            }
         })
     }
 
@@ -237,6 +267,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 }
                 guard dayStartedAt != nil else { continue }
                 let battery = WKInterfaceDevice.current().batteryLevel
+                if listeningUntil <= Date() { leavePreview() }
                 if lastDay?.limited != limited { publishDay() }
                 if battery >= 0, battery <= 0.15, dayMessage == nil {
                     dayMessage = "电量较低，留意续航"

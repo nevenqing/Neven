@@ -199,6 +199,7 @@ struct WatchDayState: Codable, Equatable, Sendable {
     let phase: Phase
     let limited: Bool
     var updated = Date()
+    var previewUnavailable: Bool? = nil
 
     var active: Bool { phase != .ended }
     func duration(at now: Date) -> TimeInterval {
@@ -222,6 +223,7 @@ struct WatchDayRequest: Codable, Sendable {
     let session: UUID
     let action: Action
     var sent = Date()
+    var previewID: UUID? = nil
     var expires: Date { sent.addingTimeInterval(action.subscription ? 18 : 6) }
     var metadata: [String: Any] { ["dot.day.request": (try? JSONEncoder().encode(self)) ?? Data()] }
     static func decode(_ payload: [String: Any]) -> Self? {
@@ -249,9 +251,12 @@ struct WatchDayPacket: Sendable {
     let start: Date
     let offset: Int
     let bytes: Data
+    var previewID: UUID? = nil
     var metadata: [String: Any] {
-        ["dot.day.ima4": bytes, "session": session.uuidString, "clip": clip.uuidString,
+        var payload: [String: Any] = ["dot.day.ima4": bytes, "session": session.uuidString, "clip": clip.uuidString,
          "start": start.timeIntervalSince1970, "offset": offset]
+        payload["previewID"] = previewID?.uuidString
+        return payload
     }
     static func decode(_ payload: [String: Any]) -> Self? {
         guard let data = payload["dot.day.ima4"] as? Data, !data.isEmpty, data.count <= 34 * 768,
@@ -260,6 +265,7 @@ struct WatchDayPacket: Sendable {
               let clip = (payload["clip"] as? String).flatMap(UUID.init(uuidString:)),
               let start = payload["start"] as? Double, start.isFinite,
               let offset = payload["offset"] as? Int, offset >= 0 else { return nil }
-        return Self(session: session, clip: clip, start: Date(timeIntervalSince1970: start), offset: offset, bytes: data)
+        return Self(session: session, clip: clip, start: Date(timeIntervalSince1970: start), offset: offset, bytes: data,
+                    previewID: (payload["previewID"] as? String).flatMap(UUID.init(uuidString:)))
     }
 }

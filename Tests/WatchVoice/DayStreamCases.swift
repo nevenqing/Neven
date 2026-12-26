@@ -112,6 +112,29 @@ import Foundation
         precondition(saved?.isAmbient == true && saved?.startedAt == early.startedAt)
         print("PASS promotion before first microphone buffer keeps original metadata")
 
+        for rate in [48000.0, 44100, 16000] {
+            let format = AVAudioFormat(standardFormatWithSampleRate: rate, channels: 1)!
+            let encoder = WatchDayAudio.Encoder(format)!
+            let input = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 4096)!
+            input.frameLength = 4096
+            var packetCount = 0
+            for block in 0..<Int(rate * 3 / 4096) + 1 {
+                for i in 0..<4096 {
+                    input.floatChannelData![0][i] = Float(sin(2 * .pi * 523 * Double(block * 4096 + i) / rate) * 0.2)
+                }
+                if let bytes = encoder.append(input) {
+                    precondition(bytes.count == 11900)
+                    let decoded = WatchDayAudio.decode(bytes)!
+                    let samples = decoded.floatChannelData![0]
+                    let crossings = (1..<22400).filter { samples[$0-1] < 0 && samples[$0] >= 0 }.count
+                    precondition(abs(Double(crossings) / 1.4 - 523) < 3)
+                    packetCount += 1
+                }
+            }
+            precondition(packetCount == 2 && !encoder.failed)
+            print("PASS \(rate) Hz microphone → independent IMA4 packets → 523 Hz")
+        }
+
         final class Packets: @unchecked Sendable {
             var values: [WatchDayPacket] = []
         }

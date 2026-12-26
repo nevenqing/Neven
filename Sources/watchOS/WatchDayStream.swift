@@ -202,6 +202,11 @@ final class DaySegmentWriter: @unchecked Sendable {
                 if let data = encoder?.append(pcm) {
                     offset += 1
                     sink(entry, offset, data)
+                } else if encoder?.failed != false {
+                    // One local failure signal. Never retry on every tap buffer.
+                    encoder = nil
+                    previewSink = nil
+                    sink(entry, 0, Data())
                 }
             }
         }
