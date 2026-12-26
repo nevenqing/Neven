@@ -596,6 +596,47 @@ import XCTest
     touch("完成")
   }
 
+  func testTaskProjectTitleMenu() throws {
+    start("tasks")
+    func choose(_ title: String, _ label: String, _ id: String) {
+      menuAction("phoneProject-" + id, label, via: .title(title))
+      XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 4), app.debugDescription)
+    }
+    XCTAssertEqual(node("phoneWeekPlan").label, "周度")
+    XCTAssertEqual(node("phoneBrowse-月历").label, "月度")
+    choose("全部待办", "阅读清单", "reading")
+    _ = verifyRow("设计心理学")
+    XCTAssertFalse(row(containing: "产品评审记录").exists)
+    touch("phoneWeekPlan")
+    choose("阅读清单", "👨🏻‍💻 工作", "work")
+    verify("weekAdd-周一")
+    XCTAssertFalse(row(containing: "设计心理学").exists)
+    touch("phoneBrowse-月历")
+    touch("下个月")
+    // Wait for the destination month rather than reading the outgoing
+    // selected cell during the crossfade.
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyy-MM-dd"
+    let next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: Date()))
+    let selected = "phoneMonthDay-" + format.string(from: next)
+    XCTAssertTrue(node(selected).waitForExistence(timeout: 5), app.debugDescription)
+    XCTAssertTrue(node(selected).isSelected)
+    choose("👨🏻‍💻 工作", "待分类", "task.unsorted")
+    XCTAssertTrue(node(selected).isSelected)
+    choose("待分类", "全部待办", "task.all")
+    XCTAssertTrue(node(selected).isSelected)
+    choose("全部待办", "阅读清单", "reading")
+    menuAction("phoneTime-task.undated", "无日期", via: .title("阅读清单"))
+    XCTAssertTrue(app.navigationBars["阅读清单 · 无日期"].waitForExistence(timeout: 4))
+    _ = verifyRow("设计心理学")
+    touch("phoneBrowse-月历")
+    choose("阅读清单", "全部待办", "task.all")
+    verify("phoneMonthAdd")
+    touch("phoneBrowse-列表")
+    _ = verifyRow("产品评审记录")
+  }
+
   func testTaskBrowseModes() throws {
     start("tasks")
     touch("phoneBrowse-月历")

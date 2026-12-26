@@ -2260,9 +2260,21 @@ struct InboxView: View {
                     }
             }
             VStack(alignment: .leading, spacing: 1) {
-                Text(listHeading).font(.system(size: 16, weight: .semibold))
+                let heading = Text(listHeading).font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(SuishouTheme.ink)
-                    .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader).accessibilityIdentifier("inboxPageHeading")
+                    .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader)
+                if selectedCategory == .task && !showingSearch && !searchAll {
+                    Button { categoriesOpen.toggle() } label: {
+                        HStack(spacing: 4) {
+                            heading
+                            NevenActionIcon.down.image(12)
+                        }.frame(minHeight: 28).contentShape(Rectangle())
+                    }
+                    .help("切换任务分类").accessibilityLabel(listHeading)
+                    .accessibilityIdentifier("inboxPageHeading")
+                } else {
+                    heading.accessibilityIdentifier("inboxPageHeading")
+                }
                 if selectedCategory == .idea, selection != InboxSmartFilter.ideaUnsorted.rawValue || searching || searchAll {
                     Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
                         .font(.system(size: 11)).monospacedDigit().lineLimit(1)

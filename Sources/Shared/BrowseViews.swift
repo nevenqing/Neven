@@ -106,6 +106,16 @@ struct BrowseSwitcher: View {
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.colorScheme) private var scheme
 
+    // Keep persisted layout values and test identifiers stable. The journal
+    // uses the same month mode, but calls its calendar 月历.
+    private func title(_ mode: BrowseMode) -> String {
+        switch mode {
+        case .week: "周度"
+        case .month where modes.contains(.week): "月度"
+        default: mode.rawValue
+        }
+    }
+
     private func identifier(_ mode: BrowseMode) -> String {
         #if os(iOS)
         if mode == .month && modes.contains(.timeline) { return "phoneDiaryToggle" }
@@ -128,7 +138,7 @@ struct BrowseSwitcher: View {
                         if compact {
                             Image(systemName: mode.symbol).frame(width: 29)
                         } else {
-                            Text(mode.rawValue).lineLimit(1).minimumScaleFactor(0.8)
+                            Text(title(mode)).lineLimit(1).minimumScaleFactor(0.8)
                                 .padding(.horizontal, 8)
                         }
                     }
@@ -150,8 +160,8 @@ struct BrowseSwitcher: View {
                     .contentShape(Rectangle())
                 }
                 .buttonStyle(.plain)
-                .help(mode.rawValue)
-                .accessibilityLabel(mode.rawValue)
+                .help(title(mode))
+                .accessibilityLabel(title(mode))
                 .accessibilityIdentifier(identifier(mode))
                 .accessibilityAddTraits(active ? .isSelected : [])
             }

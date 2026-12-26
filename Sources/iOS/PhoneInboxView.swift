@@ -963,8 +963,10 @@ struct PhoneInboxView: View {
                 }
                 if searching {
                     searchChoices
+                } else if page == .task {
+                    taskTitleMenu(showingPlan ? planningScope : scope)
                 } else {
-                    if !showingPlan { timeMenu(scope) }
+                    timeMenu(scope)
                 }
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
@@ -1000,6 +1002,74 @@ struct PhoneInboxView: View {
                 })
             }
         }
+    }
+
+    // Project changes apply to the visible layout. A date/status shortcut
+    // opens the corresponding list, keeping the selected project in scope.
+    @ViewBuilder private func taskTitleMenu(_ target: PhoneBrowseScope) -> some View {
+        let current = target.item
+        let scoped = current?.isFilingDestination == true
+        let active = scoped ? target.time : current?.smart
+        let sections = target.sections
+        let overview = sections.first(where: \.isOverview)
+        Section {
+            taskProjectChoice(.init(id: InboxSmartFilter.taskAll.rawValue, name: InboxSmartFilter.taskAll.title),
+                              active: !scoped && active == .taskAll)
+            taskProjectChoice(.init(id: InboxSmartFilter.taskUnsorted.rawValue, name: InboxSmartFilter.taskUnsorted.title),
+                              active: current?.smart == .taskUnsorted)
+        }
+        ForEach(sections) { section in
+            let projects = section.items.filter { $0.smart == nil }
+            if !projects.isEmpty {
+                Section(section.isHeaderless ? "未分区" : section.name) {
+                    ForEach(projects) { project in
+                        taskProjectChoice(project, active: current?.id == project.id)
+                    }
+                }
+            }
+        }
+        Section(showingPlan ? "速览 · 列表" : "速览") {
+            if scoped && active != nil {
+                Button("全部时间") {
+                    timeByScope[target.key] = nil
+                    reveal = nil
+                    groupVisibility = [:]
+                }
+            }
+            ForEach(overview?.items.compactMap(\.smart) ?? [], id: \.rawValue) { filter in
+                if filter != .taskAll && !filter.isUnsorted {
+                    Toggle(isOn: Binding(get: { active == filter }, set: { enabled in
+                        if scoped {
+                            timeByScope[target.key] = enabled ? filter : nil
+                        } else {
+                            selections[.task] = (enabled ? filter : .taskAll).rawValue
+                        }
+                        taskLayout = .list
+                        planAnchor = nil
+                        reveal = nil
+                        groupVisibility = [:]
+                    })) {
+                        Label { Text(filter.title) } icon: { filter.sidebarIcon.timeMenuImage() }
+                    }
+                    .accessibilityIdentifier("phoneTime-" + filter.rawValue)
+                }
+            }
+        }
+    }
+
+    private func taskProjectChoice(_ project: InboxClassificationItem, active: Bool) -> some View {
+        Toggle(isOn: Binding(get: { active }, set: { enabled in
+            guard enabled else { return }
+            selectCategory(project.id)
+        })) {
+            Label {
+                Text(project.name)
+            } icon: {
+                NevenActionIcon.named(project.symbol, size: NevenActionIcon.menuSide)
+                    .foregroundStyle(project.appearance?.tint ?? .primary)
+            }
+        }
+        .accessibilityIdentifier("phoneProject-" + project.id)
     }
 
     @ViewBuilder
