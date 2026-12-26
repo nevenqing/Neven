@@ -234,10 +234,13 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         var wechatStage: PendingStage? = nil
         var feishuStage: PendingStage? = nil
         var waitingForLocal: Bool? = nil
-        var incomplete: Bool { waitingForWeChat || waitingForFeishu || waitingForLocal == true }
+        var waitingForFeishuCalendar: Bool? = nil
+        var requiresFeishuLogin: Bool? = nil
+        var incomplete: Bool { waitingForWeChat || waitingForFeishu || waitingForLocal == true || waitingForFeishuCalendar == true }
 
         var label: String {
-            if waitingForLocal == true { return "本机日记待生成" }
+            var parts = [String]()
+            if waitingForLocal == true { parts.append("本机日记待生成") }
             func reason(_ stage: PendingStage?) -> String {
                 switch stage {
                 case .analysis: "待 AI 整理"
@@ -245,14 +248,15 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
                 case nil: "待补全"
                 }
             }
-            switch (waitingForWeChat, waitingForFeishu) {
-            case (true, true):
-                if wechatStage == feishuStage { return "微信和飞书" + reason(wechatStage) }
-                return "微信" + reason(wechatStage) + " · 飞书" + reason(feishuStage)
-            case (true, false): return "微信" + reason(wechatStage)
-            case (false, true): return "飞书" + reason(feishuStage)
-            case (false, false): return "已核对，暂无可整理的记录"
+            if waitingForWeChat && waitingForFeishu && wechatStage == feishuStage && requiresFeishuLogin != true {
+                parts.append("微信和飞书" + reason(wechatStage))
+            } else {
+                if waitingForWeChat { parts.append("微信" + reason(wechatStage)) }
+                if waitingForFeishu && requiresFeishuLogin != true { parts.append("飞书" + reason(feishuStage)) }
             }
+            if requiresFeishuLogin == true { parts.append("飞书需重新授权") }
+            else if waitingForFeishuCalendar == true { parts.append("飞书日历待补全") }
+            return parts.isEmpty ? "已核对，暂无可整理的记录" : parts.joined(separator: " · ")
         }
 
         var detail: String {

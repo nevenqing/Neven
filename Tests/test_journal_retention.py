@@ -89,6 +89,10 @@ class Retention(unittest.TestCase):
         page['generation']['waitingForLocal'] = True
         save(self.page, page)
         self.assertNotIn(self.expired, self.plan())
+        page['generation'].pop('waitingForLocal')
+        page['generation']['waitingForFeishuCalendar'] = True
+        save(self.page, page)
+        self.assertNotIn(self.expired, self.plan())
         self.page.unlink()
         self.assertNotIn(self.expired, self.plan())
 

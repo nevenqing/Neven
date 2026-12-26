@@ -5,11 +5,11 @@ import Foundation
 /// Distinguish a missing export from analysis that can be retried using the
 /// same evidence. Never store a raw transcript or model error on the timeline.
 enum JournalSourceResult: Sendable {
-    case ready, needsSource, needsAnalysis, needsSave
+    case ready, needsSource, needsAnalysis, needsSave, needsLogin
 
     var stage: CaptureBrowseCatalog.DiaryStatus.PendingStage? {
         switch self {
-        case .ready, .needsSource: nil
+        case .ready, .needsSource, .needsLogin: nil
         case .needsAnalysis: .analysis
         case .needsSave: .save
         }
@@ -435,13 +435,15 @@ final class JournalDocumentStore: ObservableObject {
 
     @discardableResult
     func recordRun(day: String, wechat: JournalSourceResult, feishu: JournalSourceResult,
-                   latest: Date?, localReady: Bool = true) -> Bool {
+                   latest: Date?, localReady: Bool = true, calendar: JournalSourceResult = .ready) -> Bool {
         guard JournalInput.validDay(day), !unreadableDays.contains(day) else { return false }
         update(day) {
             $0.generation = .init(waitingForWeChat: wechat != .ready, waitingForFeishu: feishu != .ready,
                                   latestWeChatDay: wechat == .needsSource ? latest.map { WeChatJournalStore.dayKey(for: $0) } : nil,
                                   wechatStage: wechat.stage, feishuStage: feishu.stage,
-                                  waitingForLocal: localReady ? nil : true)
+                                  waitingForLocal: localReady ? nil : true,
+                                  waitingForFeishuCalendar: calendar == .ready ? nil : true,
+                                  requiresFeishuLogin: feishu == .needsLogin || calendar == .needsLogin ? true : nil)
         }
         if unsavedDays.contains(day) { save(day) }
         return !unsavedDays.contains(day)
@@ -659,7 +661,8 @@ extension FeishuAccountChatClient {
             output = try await request(executable, arguments: [
                 "docs", "+fetch", "--doc", document.absoluteString, "--doc-format", "markdown", "--as", "user", "--format", "json"
             ])
-        } catch {
+        } catch FeishuOAuth.Failure.authorization { throw FeishuOAuth.Failure.authorization }
+        catch {
             throw IdeaSortFailure("无法读取飞书日记文档。请检查现有飞书登录、文档权限和网络后重试。")
         }
         guard let response = try? JSONDecoder().decode(Response.self, from: output),

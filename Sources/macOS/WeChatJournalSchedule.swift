@@ -16,6 +16,7 @@ final class WeChatJournalSchedule: ObservableObject {
         defaults: .standard, store: .shared,
         launchAgent: WorkspaceConfiguration.current.localJournalSourcesEnabled
             ? WeChatJournalLaunchAgent.forCurrentBundle() : nil,
+        clearAlert: { day in JournalAlerts.shared.clear(day: day) },
         notify: { day, body in await JournalAlerts.shared.send(day: day, body: body) }
     )
 
@@ -46,6 +47,7 @@ final class WeChatJournalSchedule: ObservableObject {
     private let defaults: UserDefaults
     private let store: WeChatJournalStore
     private let refreshFeishu: @MainActor (String) async -> JournalSourceResult
+    private let readCalendar: @MainActor (Date, DiaryCalendarChoice) async throws -> [JournalCalendarPlan]
     private let now: () -> Date
     private let calendar: Calendar
     private let dateParser: DateFormatter
@@ -57,6 +59,7 @@ final class WeChatJournalSchedule: ObservableObject {
     private var started = false
     private var worker: Task<Void, Never>?
     private var processingDay = false
+    private let clearAlert: @MainActor (String) -> Void
     private let notify: @MainActor (String, String) async -> JournalMorning.Delivery
     private var reviewing = false
     private var checkingPermission = false
@@ -76,9 +79,16 @@ final class WeChatJournalSchedule: ObservableObject {
     init(defaults: UserDefaults, store: WeChatJournalStore,
          launchAgent: WeChatJournalLaunchAgent? = nil, now: @escaping () -> Date = { .now },
          localJournalSourcesEnabled: Bool = WorkspaceConfiguration.current.localJournalSourcesEnabled,
+         readCalendar: @escaping @MainActor (Date, DiaryCalendarChoice) async throws -> [JournalCalendarPlan] = { date, choice in
+             let reader = try await FeishuCalendarReader(api: FeishuConnection.shared.authorizedAPI())
+             return try await reader.plans(date, choice: choice)
+         },
+         clearAlert: @escaping @MainActor (String) -> Void = { _ in },
          notify: @escaping @MainActor (String, String) async -> JournalMorning.Delivery = { _, _ in .unavailable },
          refreshFeishu: (@MainActor (String) async -> Bool)? = nil) {
+        self.clearAlert = clearAlert
         self.notify = notify
+        self.readCalendar = readCalendar
         self.defaults = defaults
         self.store = store
         self.now = now
@@ -91,7 +101,8 @@ final class WeChatJournalSchedule: ObservableObject {
             do {
                 try await documents.refreshFeishu(day: day, document: value.isEmpty ? nil : URL(string: value))
                 return .ready
-            } catch is JournalAnalysisFailure { return .needsAnalysis }
+            } catch FeishuOAuth.Failure.authorization { return .needsLogin }
+            catch is JournalAnalysisFailure { return .needsAnalysis }
             catch { return documents.unsavedDays.contains(day) ? .needsSave : .needsSource }
         }
         // A local-only build cannot inherit an enabled connector, consume its
@@ -143,6 +154,7 @@ final class WeChatJournalSchedule: ObservableObject {
             for date in state.pending.keys where documents.days[dateParser.string(from: date)]?.generation == nil {
                 state.pending[date] = min(state.pending[date] ?? current, current)
             }
+            if let key = state.morningReview?.day { clearResolvedReview(key, in: &state) }
             save(state)
         }
         startWorkerIfNeeded()
@@ -395,11 +407,26 @@ final class WeChatJournalSchedule: ObservableObject {
         guard let page = documents.days[key], let status = page.generation else { return ["日记"] }
         var result = [String]()
         if sources.usesWeChat && status.waitingForWeChat { result.append("微信") }
-        if sources.usesFeishu && (status.waitingForFeishu || page.coverage["飞书"]?.hasPrefix("读取未完成") == true) {
-            result.append("飞书")
+        let chatMissing = sources.usesFeishu && (status.waitingForFeishu || page.coverage["飞书"]?.hasPrefix("读取未完成") == true)
+        let calendarMissing = status.waitingForFeishuCalendar == true && DiaryCalendarChoice.saved(defaults)?.provider == .feishu
+        if status.requiresFeishuLogin == true && (chatMissing || calendarMissing) {
+            result.append("飞书（需重新授权）")
+        } else {
+            if chatMissing { result.append("飞书") }
+            if calendarMissing { result.append("飞书日历") }
         }
         if status.waitingForLocal == true { result.append("本机记录") }
         return result
+    }
+
+    // A retry can succeed after the final checkpoint, including on a previous
+    // app version. Clear only that day's warning and keep the checkpoint cursor.
+    private func clearResolvedReview(_ key: String, in state: inout Progress) {
+        guard let review = state.morningReview, review.day == key, !review.missing.isEmpty,
+              let date = dateParser.date(from: key), state.pending[date] == nil,
+              missingSources(key).isEmpty else { return }
+        if review.notification == .sent { clearAlert(key) }
+        state.morningReview = .init(day: key, minute: review.minute, missing: [], notification: nil)
     }
 
     // Run on the existing serialized worker. Sleep/restart coalesces missed
@@ -502,6 +529,10 @@ final class WeChatJournalSchedule: ObservableObject {
         }
     }
 
+    private struct CalendarUnavailable: Error {
+        let reason: JournalSourceResult
+    }
+
     private func importActivities(_ date: Date, session: UUID, calendarPlans: Bool = true) async throws {
         guard let documents = store.documents else { throw CocoaError(.fileReadUnknown) }
         let selected = Set(defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
@@ -509,22 +540,28 @@ final class WeChatJournalSchedule: ObservableObject {
         guard !activities.isEmpty else { return }
         let choice = DiaryCalendarChoice.saved(defaults)
         var plans = [JournalCalendarPlan]()
+        var unavailable: CalendarUnavailable?
         if calendarPlans && activities.contains(.calendar) {
             if let choice, choice.provider == .feishu {
-                let reader = try await FeishuCalendarReader(api: FeishuConnection.shared.authorizedAPI())
-                plans = try await reader.plans(date, choice: choice)
+                do { plans = try await readCalendar(date, choice) }
+                catch is CancellationError { throw CancellationError() }
+                catch FeishuOAuth.Failure.authorization { unavailable = .init(reason: .needsLogin) }
+                catch { unavailable = .init(reason: .needsSource) }
             } else {
                 plans = await JournalCalendarReader.plans(day: date, selected: selected)
             }
         }
         try await documents.importLocalTimeline(day: dateParser.string(from: date), enabled: activities, plans: plans,
-                                                replaceCalendar: calendarPlans && choice != nil &&
+                                                replaceCalendar: unavailable == nil && calendarPlans && choice != nil &&
                                                    (choice?.provider == .feishu || (JournalCalendarReader.authorized && !selected.isEmpty))) {
             self.progress?.session == session && activities == DiarySettings.enabled(self.defaults)
                 && choice == DiaryCalendarChoice.saved(self.defaults)
                 && selected == Set(self.defaults.stringArray(forKey: DiarySettings.calendarIDs) ?? [])
                 && (plans.isEmpty || choice?.provider == .feishu || JournalCalendarReader.authorized)
         }
+        // A failed calendar read is not an empty calendar. Keep saved plans
+        // and persist all local captures before reporting the calendar retry.
+        if let unavailable { throw unavailable }
     }
 
     // Does not re-run chat exports, spend model credits or advance the scheduled day.
@@ -533,7 +570,8 @@ final class WeChatJournalSchedule: ObservableObject {
         let date = day(before: now())
         let key = dateParser.string(from: date)
         let before = documents.days[key]?.seenEvidence.count ?? 0
-        try await importActivities(date, session: state.session)
+        do { try await importActivities(date, session: state.session) }
+        catch is CalendarUnavailable { throw IdeaSortFailure("本机记录已核对，飞书日历暂未补全。") }
         return (documents.days[key]?.seenEvidence.count ?? 0) - before
     }
 
@@ -558,9 +596,11 @@ final class WeChatJournalSchedule: ObservableObject {
         let reuseFeishu = fresh(state.feishuChecked?[key]) && prior?.waitingForFeishu == false
         let reuseWeChat = fresh(state.wechatChecked?[key]) && prior?.waitingForWeChat == false
         var localReady = true
+        var calendarResult = JournalSourceResult.ready
         if selection == .local || (store.documents?.localRecords != nil &&
             key >= (defaults.string(forKey: DiarySettings.firstDay) ?? key)) {
             do { try await importActivities(next, session: state.session) }
+            catch let unavailable as CalendarUnavailable { calendarResult = unavailable.reason }
             catch { localReady = false }
         }
         guard !Task.isCancelled, progress?.session == state.session else { return false }
@@ -592,20 +632,21 @@ final class WeChatJournalSchedule: ObservableObject {
         }
         guard !Task.isCancelled, var updated = progress, updated.session == state.session else { return false }
         let saved = store.documents?.recordRun(day: key, wechat: wechat, feishu: feishuResult,
-                                               latest: latest, localReady: localReady) ?? true
-        let success = wechat == .ready && feishuResult == .ready && localReady && saved
-        if saved, selection == .both, wechat != .ready, feishuResult == .ready,
+                                               latest: latest, localReady: localReady, calendar: calendarResult) ?? true
+        let success = wechat == .ready && feishuResult == .ready && calendarResult == .ready && localReady && saved
+        // Calendar-only failures should not keep fetching completed chats.
+        if saved, !success, selection.usesFeishu, feishuResult == .ready,
            !reuseFeishu, store.documents?.days[key]?.coverage["飞书"] != nil {
             if updated.feishuChecked == nil { updated.feishuChecked = [:] }
             updated.feishuChecked?[key] = current
-        } else if wechat == .ready || feishuResult != .ready || !saved {
+        } else if success || feishuResult != .ready || !saved {
             updated.feishuChecked?.removeValue(forKey: key)
         }
-        if saved, selection == .both, feishuResult != .ready, wechat == .ready, !reuseWeChat,
+        if saved, !success, selection.usesWeChat, wechat == .ready, !reuseWeChat,
            updated.pending[next] == pendingBeforeRead {
             if updated.wechatChecked == nil { updated.wechatChecked = [:] }
             updated.wechatChecked?[key] = current
-        } else if feishuResult == .ready || wechat != .ready || !saved {
+        } else if success || wechat != .ready || !saved {
             updated.wechatChecked?.removeValue(forKey: key)
         }
         if updated.nextDay == next { updated.nextDay = day(after: next) }
@@ -616,6 +657,7 @@ final class WeChatJournalSchedule: ObservableObject {
         } else if updated.pending[next] == pendingBeforeRead {
             updated.pending.removeValue(forKey: next)
         }
+        if success { clearResolvedReview(key, in: &updated) }
         save(updated)
         return success
     }

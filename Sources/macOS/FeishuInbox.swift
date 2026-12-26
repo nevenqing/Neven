@@ -257,6 +257,8 @@ final class FeishuInbox: ObservableObject {
             guard !Task.isCancelled, self.configuration == configuration else { return }
             if let error = error as? FeishuFailure {
                 status = error.localizedDescription
+            } else if case FeishuOAuth.Failure.authorization = error {
+                status = "飞书登录已失效，请重新授权原账号。"
             } else if error is URLError {
                 status = "连接飞书失败，稍后会自动重试。"
             } else {
@@ -338,7 +340,7 @@ enum FeishuFailure: LocalizedError {
         case .accountToolMissing: "找不到本机飞书命令行，请检查 lark-cli 是否已安装。"
         case .accountLaunchFailed: "无法启动飞书命令行，请检查 lark-cli 的安装和执行权限。"
         case .accountTimeout: "读取飞书会话超时，稍后会自动重试。"
-        case .accountReadFailed: "飞书账号无法读取这个会话。请检查本机授权和会话 ID。"
+        case .accountReadFailed: "飞书读取失败，请检查连接和读取权限。"
         case let .request(operation, code): "\(operation)失败（\(code)）。请检查应用凭证、权限和会话 ID。"
         }
     }

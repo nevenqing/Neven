@@ -58,17 +58,28 @@ actor FeishuAccountChatClient: FeishuHistorySource {
         return try FeishuMediaStorage.onlyFile(in: directory)
     }
 
+    // Keep only the error category. The CLI may include account IDs and
+    // authorization URLs in its diagnostics. Never put those in a journal.
+    static func requiresLogin(_ data: Data) -> Bool {
+        struct Failure: Decodable {
+            struct Reason: Decodable { let type: String }
+            let error: Reason
+        }
+        return (try? JSONDecoder().decode(Failure.self, from: data))?.error.type == "authentication"
+    }
+
     static func request(_ executable: URL, arguments: [String], directory: URL? = nil, timeoutSeconds: Int = 25) async throws -> Data {
         guard WorkspaceConfiguration.current.allowsPersonalConnections else { throw FeishuFailure.accountToolMissing }
         return try await withCheckedThrowingContinuation { continuation in
             DispatchQueue.global(qos: .utility).async {
                 let command = Process()
                 let output = Pipe()
+                let diagnostic = Pipe()
                 command.executableURL = executable
                 command.arguments = arguments
                 command.currentDirectoryURL = directory
                 command.standardOutput = output
-                command.standardError = FileHandle.nullDevice
+                command.standardError = diagnostic
                 command.standardInput = FileHandle.nullDevice
 
                 var environment = ProcessInfo.processInfo.environment
@@ -91,6 +102,14 @@ actor FeishuAccountChatClient: FeishuHistorySource {
                     if command.isRunning { command.terminate() }
                 }
                 DispatchQueue.global(qos: .utility).asyncAfter(deadline: timeout, execute: deadline)
+                // Drain both pipes concurrently so a full stderr cannot stall stdout.
+                let login = Task.detached(priority: .utility) {
+                    await withCheckedContinuation { result in
+                        DispatchQueue.global(qos: .utility).async {
+                            result.resume(returning: requiresLogin(diagnostic.fileHandleForReading.readDataToEndOfFile()))
+                        }
+                    }
+                }
                 let data = output.fileHandleForReading.readDataToEndOfFile()
                 command.waitUntilExit()
                 deadline.cancel()
@@ -101,7 +120,13 @@ actor FeishuAccountChatClient: FeishuHistorySource {
                           command.terminationStatus == SIGTERM {
                     continuation.resume(throwing: FeishuFailure.accountTimeout)
                 } else {
-                    continuation.resume(throwing: FeishuFailure.accountReadFailed)
+                    Task {
+                        if await login.value || requiresLogin(data) {
+                            continuation.resume(throwing: FeishuOAuth.Failure.authorization)
+                        } else {
+                            continuation.resume(throwing: FeishuFailure.accountReadFailed)
+                        }
+                    }
                 }
             }
         }

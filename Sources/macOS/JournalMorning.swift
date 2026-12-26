@@ -55,6 +55,10 @@ final class JournalAlerts: NSObject, UNUserNotificationCenterDelegate {
     }
 
     @MainActor
+    func clear(day: String) {
+        UNUserNotificationCenter.current().removeDeliveredNotifications(withIdentifiers: ["journal.review." + day])
+    }
+
     func send(day: String, body: String) async -> JournalMorning.Delivery {
         let center = UNUserNotificationCenter.current()
         let status = await center.notificationSettings().authorizationStatus

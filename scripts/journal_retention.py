@@ -115,7 +115,8 @@ def finished(home, day, queue):
     page = read(path)
     g = page.get('generation') or {}
     return (g.get('waitingForWeChat') is False and g.get('waitingForFeishu') is False
-            and g.get('waitingForLocal', False) is False and not page.get('pending')
+            and g.get('waitingForLocal', False) is False and g.get('waitingForFeishuCalendar', False) is False
+            and not page.get('pending')
             and isinstance(page.get('items'), list))
 
 

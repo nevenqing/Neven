@@ -152,13 +152,17 @@ enum FeishuJournalVerification {
 
     static func currentUserID(executable: URL) async throws -> String? {
         struct Status: Decodable {
-            struct Identity: Decodable { let openId: String? }
+            struct Identity: Decodable { let openId: String?; let status: String? }
             let identities: [String: Identity]?
         }
         do {
             let data = try await FeishuAccountChatClient.request(executable, arguments: ["auth", "status", "--json"])
-            return try JSONDecoder().decode(Status.self, from: data).identities?["user"]?.openId
+            let user = try JSONDecoder().decode(Status.self, from: data).identities?["user"]
+            // The CLI may still report an openId after losing its user grant.
+            if user?.status == "missing" { throw FeishuOAuth.Failure.authorization }
+            return user?.openId
         } catch is CancellationError { throw CancellationError() }
+        catch FeishuOAuth.Failure.authorization { throw FeishuOAuth.Failure.authorization }
         catch { return nil }
     }
 

@@ -230,7 +230,8 @@ struct DiaryActivitySettings: View {
                         do {
                             let count = try await schedule.supplementYesterday()
                             message = count == 0 ? "没有新增记录" : "已补充 \(count) 条"
-                        } catch { message = "补充失败，请检查本机数据后重试。" }
+                        } catch let error as IdeaSortFailure { message = error.localizedDescription }
+                        catch { message = "补充失败，请检查本机数据后重试。" }
                     }
                 }.disabled(busy)
                 Text(message).foregroundStyle(.secondary)
