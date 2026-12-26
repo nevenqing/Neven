@@ -8,11 +8,17 @@ enum JournalMorning {
     static let checkpoints = [6 * 60 + 45, 7 * 60 + 30, deadline]
     static let zone = TimeZone(identifier: "Asia/Shanghai")!
 
-    static func wakes(start: Int, local: TimeZone = .current, now: Date = .now) -> [Int] {
+    static func materialMinute(start: Int, local: TimeZone = .current, now: Date = .now) -> Int {
+        let offset = (local.secondsFromGMT(for: now) - zone.secondsFromGMT(for: now)) / 60
+        return min(10, (start - offset + 1440) % 1440)
+    }
+
+    static func wakes(start: Int, prepare: Bool = false, local: TimeZone = .current, now: Date = .now) -> [Int] {
         let offset = (local.secondsFromGMT(for: now) - zone.secondsFromGMT(for: now)) / 60
         let startInShanghai = (start - offset + 1440) % 1440
         let reviews = checkpoints.filter { $0 > startInShanghai }.map { ($0 + offset + 1440) % 1440 }
-        return [start] + reviews
+        let first = (materialMinute(start: start, local: local, now: now) + offset + 1440) % 1440
+        return (prepare && first != start ? [first] : []) + [start] + reviews
     }
 
     enum Delivery: String, Codable { case sent, unavailable, failed }

@@ -27,6 +27,11 @@ struct JournalDailyLaunchTest {
         precondition(JournalMorning.wakes(start: 405) == [405, 450, 480])
         precondition(JournalMorning.wakes(start: 449) == [449, 450, 480])
         precondition(JournalMorning.wakes(start: 480) == [480])
+        precondition(JournalMorning.wakes(start: 30, prepare: true) == [10, 30, 405, 450, 480])
+        precondition(JournalMorning.wakes(start: 10, prepare: true) == [10, 405, 450, 480])
+        precondition(JournalMorning.wakes(start: 5, prepare: true) == [5, 405, 450, 480])
+        precondition(JournalMorning.wakes(start: 990, prepare: true, local: TimeZone(secondsFromGMT: 0)!) ==
+                     [970, 990, 1365, 1410, 0], "北京时间跨到当地前一天，仍须先准备再生成")
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? fm.removeItem(at: root) }
@@ -58,6 +63,16 @@ struct JournalDailyLaunchTest {
             ["Hour": 7, "Minute": 30], ["Hour": 8, "Minute": 0]])
         try await agent.reconcile(enabled: true, minuteOfDay: 30)
         precondition(fake.calls.filter { $0 == "bootstrap" }.count == 3)
+        try await agent.reconcile(enabled: true, minuteOfDay: 30, prepare: true)
+        try await agent.reconcile(enabled: true, minuteOfDay: 30, prepare: true)
+        let preparing = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: Any]
+        precondition(preparing["StartCalendarInterval"] as? [[String: Int]] == [
+            ["Hour": 0, "Minute": 10], ["Hour": 0, "Minute": 30], ["Hour": 6, "Minute": 45],
+            ["Hour": 7, "Minute": 30], ["Hour": 8, "Minute": 0]])
+        precondition(fake.calls.filter { $0 == "bootstrap" }.count == 4)
+        try await agent.reconcile(enabled: true, minuteOfDay: 30, prepare: false)
+        let restored = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: Any]
+        precondition(restored["StartCalendarInterval"] as? [[String: Int]] == upgraded["StartCalendarInterval"] as? [[String: Int]])
         try await agent.reconcile(enabled: false)
         precondition(fake.path == nil && !fm.fileExists(atPath: file.path))
         fake.denyBootstrap = true

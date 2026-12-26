@@ -58,6 +58,41 @@ actor FeishuAccountChatClient: FeishuHistorySource {
         return try FeishuMediaStorage.onlyFile(in: directory)
     }
 
+    enum IdentityCheck { case local, online }
+
+    // An ordinary user-scoped GET lets the CLI rotate its own grant. Neither
+    // the app's credentials nor the CLI's credentials cross this boundary.
+    static func journalIdentity(_ check: IdentityCheck) async throws -> String {
+        guard let cli = findExecutable() else { throw FeishuFailure.accountToolMissing }
+        switch check {
+        case .local:
+            guard let id = try await FeishuJournalVerification.currentUserID(executable: cli) else {
+                throw FeishuFailure.accountReadFailed
+            }
+            return id
+        case .online:
+            let data = try await request(cli, arguments: [
+                "api", "GET", "/open-apis/authen/v1/user_info", "--as", "user", "--format", "json"
+            ], timeoutSeconds: 12)
+            return try verifiedUser(data)
+        }
+    }
+
+    static func verifiedUser(_ data: Data) throws -> String {
+        struct Reply: Decodable {
+            struct User: Decodable { let open_id: String }
+            let ok: Bool
+            let identity: String
+            let data: User
+        }
+        guard let reply = try? JSONDecoder().decode(Reply.self, from: data), reply.ok,
+              reply.identity == "user", reply.data.open_id.hasPrefix("ou_") else {
+            if requiresLogin(data) { throw FeishuOAuth.Failure.authorization }
+            throw FeishuFailure.invalidResponse
+        }
+        return reply.data.open_id
+    }
+
     // Keep only the error category. The CLI may include account IDs and
     // authorization URLs in its diagnostics. Never put those in a journal.
     static func requiresLogin(_ data: Data) -> Bool {

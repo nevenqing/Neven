@@ -45,6 +45,8 @@ struct FeishuVault {
 @MainActor
 final class FeishuConnection: ObservableObject {
     enum Mode: String { case legacy, native, disconnected }
+    enum Health { case unchecked, verified, unavailable, needsLogin, differentAccount, missingTool }
+    typealias LegacyIdentity = (FeishuAccountChatClient.IdentityCheck) async throws -> String
     private struct Account: Codable {
         var client: FeishuOAuth.Client
         var grant: FeishuOAuth.Grant?
@@ -58,6 +60,12 @@ final class FeishuConnection: ObservableObject {
     @Published private(set) var requiresLogin = false
     @Published private(set) var hasClient: Bool
     @Published private(set) var documentAccess: Bool
+    @Published private(set) var health = Health.unchecked
+    @Published private(set) var checking = false
+    private let legacyIdentity: LegacyIdentity
+    private var maintenance: Task<Void, Never>?
+    private var lastCheck: Date?
+    private static let legacyAccountKey = key + ".verifiedAccount"
     private let defaults: UserDefaults
     private let oauth: FeishuOAuth
     private let vault: FeishuVault
@@ -66,9 +74,12 @@ final class FeishuConnection: ObservableObject {
     private var login: Task<Void, Never>?
     private var loginID: UUID?
     private var cached: Account?
+    private var pendingRotation: Account?
 
     init(defaults: UserDefaults = .standard, oauth: FeishuOAuth = .init(http: FeishuHTTP()),
-         vault: FeishuVault = .keychain) {
+         vault: FeishuVault = .keychain,
+         legacyIdentity: @escaping LegacyIdentity = FeishuAccountChatClient.journalIdentity) {
+        self.legacyIdentity = legacyIdentity
         self.defaults = defaults
         self.oauth = oauth
         self.vault = vault
@@ -132,11 +143,18 @@ final class FeishuConnection: ObservableObject {
 
     private func invalidate() {
         generation = UUID()
+        maintenance?.cancel()
+        maintenance = nil
+        checking = false
+        health = .unchecked
+        lastCheck = nil
+        pendingRotation = nil
         refresh?.cancel()
         refresh = nil
     }
 
     private func remember(_ route: Mode) {
+        if route != .legacy { defaults.removeObject(forKey: Self.legacyAccountKey) }
         defaults.set(route.rawValue, forKey: Self.key)
         hasClient = cached != nil
         documentAccess = cached?.grant?.client.scopes.contains("docx:document:readonly") == true
@@ -151,6 +169,12 @@ final class FeishuConnection: ObservableObject {
     }
 
     private func load() throws -> Account? {
+        if let pendingRotation {
+            // The provider has already invalidated the old refresh token. Retry
+            // the Keychain write before issuing another rotation.
+            try save(pendingRotation)
+            self.pendingRotation = nil
+        }
         if let cached { return cached }
         guard let data = try vault.read() else { return nil }
         guard let account = try? JSONDecoder().decode(Account.self, from: data) else { throw FeishuOAuth.Failure.storage }
@@ -189,12 +213,95 @@ final class FeishuConnection: ObservableObject {
         invalidate()
         remember(.native)
         setExpired(false)
+        health = .verified
+        lastCheck = oauth.now()
         warning = nil
+    }
+
+    /// Called by the enabled diary worker, or explicitly from the connection
+    /// row. A failed health check never disables a source or changes its route.
+    func maintainJournalConnection(force: Bool = false) async {
+        guard !Task.isCancelled, !busy, mode != .disconnected,
+              WorkspaceConfiguration.current.allowsPersonalConnections else { return }
+        if let maintenance { await maintenance.value; return }
+        let interval: TimeInterval = health == .verified ? 6 * 3600 : 15 * 60
+        if !force, let lastCheck, (0..<interval).contains(oauth.now().timeIntervalSince(lastCheck)) { return }
+        let version = generation
+        checking = true
+        let task = Task {
+            defer {
+                if version == generation {
+                    checking = false
+                    maintenance = nil
+                }
+            }
+            do {
+                if mode == .legacy {
+                    let before = try await legacyIdentity(.local)
+                    try checkLegacyAccount(before)
+                    let verified = try await legacyIdentity(.online)
+                    let after = try await legacyIdentity(.local)
+                    guard generation == version, !Task.isCancelled else { return }
+                    guard before == verified, after == verified else { throw FeishuOAuth.Failure.differentUser }
+                    // Never bind an unverified 'auth status' ID. It can remain
+                    // in the CLI even after the user's access has been removed.
+                    defaults.set(JournalSignal.fingerprint([verified]), forKey: Self.legacyAccountKey)
+                } else if let api = try await authorizedAPI() {
+                    let info = try await api.request("GET", "/open-apis/authen/v1/user_info")
+                    guard let user = info["open_id"] as? String else { throw FeishuFailure.invalidResponse }
+                    guard user == api.openID else { throw FeishuOAuth.Failure.differentUser }
+                }
+                guard generation == version, !Task.isCancelled else { return }
+                health = .verified
+            } catch is CancellationError { return }
+            catch {
+                guard generation == version, !Task.isCancelled else { return }
+                switch error {
+                case FeishuOAuth.Failure.differentUser:
+                    health = .differentAccount
+                    if mode == .native { setExpired(true) }
+                case FeishuOAuth.Failure.authorization, FeishuOAuth.Failure.insufficient:
+                    health = .needsLogin
+                case FeishuFailure.accountToolMissing: health = .missingTool
+                default: health = .unavailable
+                }
+            }
+            lastCheck = oauth.now()
+        }
+        maintenance = task
+        await task.value
+    }
+
+    private func checkLegacyAccount(_ id: String) throws {
+        guard id.hasPrefix("ou_") else { throw FeishuFailure.invalidResponse }
+        if let pinned = defaults.string(forKey: Self.legacyAccountKey),
+           pinned != JournalSignal.fingerprint([id]) { throw FeishuOAuth.Failure.differentUser }
     }
 
     func authorizedAPI() async throws -> FeishuAPI? {
         guard WorkspaceConfiguration.current.allowsPersonalConnections else { throw FeishuOAuth.Failure.missing }
-        if mode == .legacy { return nil }
+        if mode == .legacy {
+            let version = generation
+            // Never gate ordinary reads on network health. Check the current
+            // local identity independently, including after a restart.
+            if health == .differentAccount { throw FeishuOAuth.Failure.authorization }
+            if defaults.string(forKey: Self.legacyAccountKey) != nil {
+                do {
+                    let current = try await legacyIdentity(.local)
+                    guard generation == version, !Task.isCancelled else { throw CancellationError() }
+                    try checkLegacyAccount(current)
+                } catch {
+                    guard generation == version, !Task.isCancelled else { throw CancellationError() }
+                    switch error {
+                    case FeishuOAuth.Failure.differentUser: health = .differentAccount
+                    case FeishuOAuth.Failure.authorization: health = .needsLogin
+                    default: throw error
+                    }
+                    throw FeishuOAuth.Failure.authorization
+                }
+            }
+            return nil
+        }
         guard mode == .native else { throw FeishuOAuth.Failure.missing }
         let current = try await validGrant()
         let version = generation
@@ -220,7 +327,10 @@ final class FeishuConnection: ObservableObject {
             do {
                 let next = try await oauth.renew(grant)
                 guard version == generation else { throw CancellationError() }
-                try save(Account(client: cached?.client ?? account.client, grant: next))
+                let rotated = Account(client: cached?.client ?? account.client, grant: next)
+                pendingRotation = rotated
+                try save(rotated)
+                pendingRotation = nil
                 return next
             } catch let failure as FeishuOAuth.Failure {
                 if version == generation && (failure == .authorization || failure == .insufficient) { setExpired(true) }

@@ -15,7 +15,7 @@ struct FeishuOAuth {
         let access: String
         let refresh: String
         let expires: Date
-        let renewBefore: Date
+        let renewBefore: Date?
     }
     struct Grant: Codable {
         let client: Client
@@ -187,7 +187,7 @@ struct FeishuOAuth {
     }
 
     func renew(_ grant: Grant) async throws -> Grant {
-        guard grant.token.renewBefore > now() else { throw Failure.authorization }
+        if let limit = grant.token.renewBefore, limit <= now() { throw Failure.authorization }
         let json = try await http.form(Self.token, fields: [
             "grant_type": "refresh_token", "client_id": grant.client.id,
             "client_secret": grant.client.secret, "refresh_token": grant.token.refresh
@@ -206,8 +206,11 @@ struct FeishuOAuth {
             let permissions = Set(granted.split { $0.isWhitespace || $0 == "," }.map(String.init))
             guard Set(scopes).subtracting(["offline_access"]).isSubset(of: permissions) else { throw Failure.insufficient }
         }
-        let lifetime = json["refresh_token_expires_in"] as? Int ?? 604800
-        return Token(access: access, refresh: refresh, expires: now().addingTimeInterval(TimeInterval(seconds)),
-                     renewBefore: now().addingTimeInterval(TimeInterval(lifetime)))
+        // Missing lifetime is not an expiry signal. Let the issuer decide
+        // instead of imposing a local seven-day cutoff.
+        let issued = now()
+        let lifetime = json["refresh_token_expires_in"] as? Int
+        return Token(access: access, refresh: refresh, expires: issued.addingTimeInterval(TimeInterval(seconds)),
+                     renewBefore: lifetime.map { issued.addingTimeInterval(TimeInterval($0)) })
     }
 }

@@ -7,12 +7,65 @@ enum WeChatSubscriptionFlowTests {
         NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         defer { NSTimeZone.default = original }
         try await WorkspaceIntelligence.$provider.withValue(nil) {
+            try await localPublisher()
             try await exercise(supplied: nil)
             if let flag = CommandLine.arguments.firstIndex(of: "--synthetic-root") {
                 guard CommandLine.arguments.indices.contains(flag + 1) else { throw CocoaError(.fileNoSuchFile) }
                 try await exercise(supplied: URL(fileURLWithPath: CommandLine.arguments[flag + 1], isDirectory: true))
             }
         }
+    }
+
+    // Exercise a real local subprocess against an isolated, synthetic publisher.
+    // No external account, actual source, production preferences or model.
+    private static func localPublisher() async throws {
+        let fm = FileManager.default
+        let temporary = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        try fm.createDirectory(at: temporary, withIntermediateDirectories: true)
+        let home = temporary.resolvingSymlinksInPath()
+        defer { try? fm.removeItem(at: home) }
+        func write(_ relative: String, _ text: String) throws {
+            let file = home.appendingPathComponent(relative)
+            try fm.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
+            try Data(text.utf8).write(to: file)
+            try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
+        }
+        let config = ["expected_source_id": "fixture", "data_dir": home.appendingPathComponent(".vchat/data").path,
+                      "output_root": home.appendingPathComponent(".local/share/vchat-diary").path]
+        try write(".config/wechat-diary/config.json", String(decoding: try JSONEncoder().encode(config), as: UTF8.self))
+        let scripts = ".local/share/wechat-diary/scripts/"
+        try write(scripts + "refresh_cached.py", "# fixture")
+        try write(scripts + "collect.py", """
+        import datetime, json, pathlib, sys
+        assert sys.argv[1:3] == ['collect','--date'] and sys.argv[4:] == ['--timezone','Asia/Shanghai']
+        day = sys.argv[3]
+        batch = pathlib.Path(__file__).resolve().parents[2] / 'vchat-diary' / day / 'run-one'
+        if batch.exists(): sys.exit(0)
+        batch.mkdir(parents=True)
+        receipt = dict(date=day, timezone='Asia/Shanghai', schema_version=1, pages=1, unique_messages=0,
+                       snapshot_created_at=datetime.datetime.now(datetime.timezone.utc).isoformat(),
+                       source_identity=dict(id='fixture', verified=True), export_complete=True, reused_snapshot=False,
+                       coverage=dict(all_snapshot_message_shards_counted=True))
+        (batch / 'manifest.json').write_text(json.dumps(receipt))
+        (batch / 'messages.json').write_text('[]')
+        """)
+        typealias Publisher = JournalMaterialUpdater.Publisher
+        let tool = try Publisher.discover(home: home)
+        let date = Date.now.addingTimeInterval(-86400)
+        let count = try await tool.run(date)
+        precondition(count == 0)
+        do {
+            _ = try await tool.run(date)
+            preconditionFailure("不能把上次的素材当作刚更新的结果")
+        } catch JournalMaterialUpdater.Failure.incomplete {}
+        try write(scripts + "refresh_cached.py", "# revised fixture")
+        let changed = try Publisher.discover(home: home)
+        precondition(changed.approval != tool.approval)
+        try fm.setAttributes([.posixPermissions: 0o666], ofItemAtPath: home.appendingPathComponent(scripts + "collect.py").path)
+        do {
+            _ = try Publisher.discover(home: home)
+            preconditionFailure("不能自动执行其他用户可写的工具")
+        } catch JournalMaterialUpdater.Failure.changed {}
     }
 
     private static func exercise(supplied: URL?) async throws {

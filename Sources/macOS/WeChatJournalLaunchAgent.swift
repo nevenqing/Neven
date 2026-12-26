@@ -102,13 +102,13 @@ actor WeChatJournalLaunchAgent {
         return true
     }
 
-    func reconcile(enabled: Bool, minuteOfDay: Int = defaultMinuteOfDay) throws {
+    func reconcile(enabled: Bool, minuteOfDay: Int = defaultMinuteOfDay, prepare: Bool = false) throws {
         let fm = FileManager.default
         let helper = app.appendingPathComponent("Contents/Helpers/journal-daily-open").path
         guard (0..<1440).contains(minuteOfDay) else { throw Failure("日记后台启动时间无效。") }
         if enabled, !fm.isExecutableFile(atPath: helper) { throw Failure("安装包里缺少日记后台启动程序。") }
         let desired = Job(Label: Self.label, ProgramArguments: [helper],
-                          StartCalendarInterval: CalendarTimes(JournalMorning.wakes(start: minuteOfDay)),
+                          StartCalendarInterval: CalendarTimes(JournalMorning.wakes(start: minuteOfDay, prepare: prepare)),
                           RunAtLoad: true,
                           AssociatedBundleIdentifiers: [Self.bundleID], LimitLoadToSessionType: "Aqua", ProcessType: "Background")
         var existing: Job?

@@ -1,7 +1,7 @@
 import SwiftUI
 
-/// This sheet only checks published files. No collection, account setup,
-/// model invocation or scheduling takes place during the preview.
+/// Preview is read-only. A separate, explicit one-off refresh can bootstrap
+/// yesterday for a new profile with an already configured local publisher.
 @MainActor
 struct WeChatExportSetup: View {
     @Environment(\.dismiss) private var dismiss
@@ -13,10 +13,13 @@ struct WeChatExportSetup: View {
     @State private var attempt = UUID()
     @State private var picker = false
     @State private var checkedDay: Date?
+    @State private var candidate: JournalMaterialUpdater.Publisher?
+    @State private var confirming = false
+    @State private var refreshing = false
     private let prior: WeChatSubscription?
-    let connected: () -> Void
+    let connected: (WeChatSubscription) -> Void
 
-    init(proposedRoot: URL? = nil, connected: @escaping () -> Void) {
+    init(proposedRoot: URL? = nil, connected: @escaping (WeChatSubscription) -> Void) {
         self.connected = connected
         let prior = try? WeChatSubscription.load(from: .standard)
         self.prior = prior
@@ -29,8 +32,10 @@ struct WeChatExportSetup: View {
         VStack(alignment: .leading, spacing: 16) {
             NevenActionIcon.messages.label("连接微信来源", size: 20)
                 .font(.title2.bold())
-            source
-            if let failure {
+            source.disabled(refreshing)
+            if refreshing {
+                HStack { ProgressView().controlSize(.small); Text("正在本机更新昨天的微信素材…") }
+            } else if let failure {
                 NevenActionIcon.warning.label(failure)
                     .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else if let ready {
@@ -39,10 +44,25 @@ struct WeChatExportSetup: View {
                 HStack { ProgressView().controlSize(.small); Text("正在本机核对昨天的聊天记录…") }
             } else {
                 Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                Text("完成首次同步后点「重新检查」。AI 服务无法直接读取微信。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !refreshing, let candidate, selected == nil || failure != nil {
+                Button("在本机更新昨天的素材…") { confirming = true }
+                    .confirmationDialog("运行本机的微信日记工具？", isPresented: $confirming) {
+                        Button("仅更新昨天") {
+                            refreshing = true
+                            attempt = UUID()
+                        }
+                        Button("取消", role: .cancel) {}
+                    } message: {
+                        Text("将使用已配置的本机账号。只更新这一次，不发送给 AI，也不开启定时任务。\n" +
+                             (candidate.script.path as NSString).abbreviatingWithTildeInPath)
+                    }
             }
             Divider()
             HStack {
-                if failure != nil || selected == nil {
+                if !refreshing && (failure != nil || selected == nil) {
                     Button("重新检查") {
                         if selected == nil { select(WeChatSubscription.suggestedRoot()) }
                         else { retry() }
@@ -51,7 +71,7 @@ struct WeChatExportSetup: View {
                 Spacer()
                 Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("确认连接") { enable() }.buttonStyle(.borderedProminent)
-                    .disabled(ready == nil || failure != nil)
+                    .disabled(refreshing || ready == nil || failure != nil)
                     .accessibilityIdentifier("approveWeChatExport")
             }
         }
@@ -109,7 +129,7 @@ struct WeChatExportSetup: View {
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
-        Text("确认后使用本机摘录。若需要 AI 整理，可在「自动日记」单独授权。来源未更新时会等待补读。")
+        Text("确认后默认在这台 Mac 摘录。要用 AI 整理，请再单独授权。能否自动更新，取决于本机来源工具。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
     }
 
@@ -137,7 +157,36 @@ struct WeChatExportSetup: View {
     }
 
     private func preview() async {
-        guard let root = selected, let day = Self.yesterday else { return }
+        guard let day = Self.yesterday else { return }
+        if refreshing, let expected = candidate {
+            defer { refreshing = false }
+            do {
+                let work = Task.detached(priority: .utility) {
+                    let tool = try JournalMaterialUpdater.Publisher.discover()
+                    guard tool.approval == expected.approval else { throw JournalMaterialUpdater.Failure.changed }
+                    return try await tool.run(day)
+                }
+                let count = try await withTaskCancellationHandler { try await work.value } onCancel: { work.cancel() }
+                try Task.checkCancellation()
+                guard Self.yesterday == day else { throw JournalMaterialUpdater.Failure.incomplete }
+                selected = expected.output
+                published = false
+                failure = nil
+                schedule.rememberInitialUpdate(day: day, pin: expected.approval, count: count)
+            } catch {
+                guard !Task.isCancelled else { return }
+                failure = (error as? JournalMaterialUpdater.Failure)?.errorDescription ?? "未能更新，请检查来源工具的授权。"
+                return
+            }
+        } else {
+            candidate = nil
+            if !schedule.enabled, prior == nil, WorkspaceConfiguration.current.localJournalSourcesEnabled,
+               let tool = try? JournalMaterialUpdater.Publisher.discover(),
+               selected == nil || selected?.path == tool.output.path || selected?.path == tool.snapshots.path {
+                candidate = tool
+            }
+        }
+        guard let root = selected else { return }
         let snapshot = published
         let task = Task.detached(priority: .userInitiated) {
             try snapshot ? WeChatSubscription.inspectPublished(root: root, day: day, localOnly: true)
@@ -156,8 +205,8 @@ struct WeChatExportSetup: View {
     private func enable() {
         guard let ready, checkedDay == Self.yesterday else { retry(); return }
         do {
-            try schedule.connectWeChat(ready.processing(onDevice: true), time: schedule.runTime)
-            connected()
+            try schedule.connectWeChat(ready.processing(onDevice: true), time: schedule.runTime, startIfDisabled: false)
+            connected(ready)
             dismiss()
         } catch { failure = error.localizedDescription }
     }

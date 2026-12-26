@@ -3,6 +3,14 @@ import SwiftUI
 /// Connection and verification controls live with their selected daily sources.
 @MainActor
 struct JournalConnectionSettings: View {
+    @Binding var wechat: JournalSourceProbe?
+    @Binding var feishu: JournalSourceProbe?
+    let changed: () -> Void
+    @AppStorage(DiaryCalendarChoice.key) private var calendarChoice: Data?
+    @State private var updateError: String?
+    @State private var legacySource = false
+    @State private var availableLocalUpdate = false
+    @State private var feishuRevision = 0
     @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
     @AppStorage(WeChatJournalSchedule.documentKey) private var feishuDocument = ""
     @ObservedObject private var flight = FeishuConnection.shared
@@ -18,18 +26,29 @@ struct JournalConnectionSettings: View {
     var body: some View {
         if schedule.sources.usesFeishu {
             Section {
-                FeishuConnectRow(document: $feishuDocument) { schedule.revokeJournalAccess() }
-                if flight.mode == .native || (flight.mode == .legacy && FeishuAccountChatClient.findExecutable() != nil) {
-                    YesterdayCheck(source: "飞书", read: { date in
-                        try await JournalSourceProbe.feishu(date, document: feishuDocument)
+                FeishuConnectRow(document: $feishuDocument) {
+                    schedule.revokeJournalAccess()
+                    invalidateFeishu()
+                }
+                if canCheckFeishu {
+                    YesterdayCheck(source: "飞书", result: $feishu, read: { date in
+                        await flight.maintainJournalConnection()
+                        try Task.checkCancellation()
+                        guard canCheckFeishu else { throw FeishuOAuth.Failure.authorization }
+                        return try await JournalSourceProbe.feishu(date, document: feishuDocument)
                     })
-                    .id(feishuDocument + flight.mode.rawValue)
+                    .id(feishuRevision)
+                    .disabled(flight.busy || flight.checking)
                 }
             } header: {
                 Text("飞书来源")
             } footer: {
-                Text("读取我发送的消息、提及我的消息和日程。填写文档后会优先读取日记文档。")
+                Text("读取我发送和提及我的消息。填写文档后优先使用文档，日程按所选日历另行核对。")
                     .font(.caption).foregroundStyle(.secondary)
+            }
+            .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
+            .onChange(of: canCheckFeishu) { _, usable in
+                if !usable { invalidateFeishu() }
             }
         }
         if schedule.sources.usesWeChat {
@@ -49,14 +68,16 @@ struct JournalConnectionSettings: View {
                     }
                 }
                 .sheet(isPresented: $showingExportSetup) {
-                    WeChatExportSetup(proposedRoot: proposedRoot) {
-                        refresh()
+                    WeChatExportSetup(proposedRoot: proposedRoot) { binding in
+                        sourceChanged()
+                        // The sheet already checked the selected account and yesterday's window.
+                        wechat = .preview(count: binding.count, partial: binding.unresolvedGroups == true)
                     }
                 }
                 .confirmationDialog("停止读取微信来源？", isPresented: $confirmingStop, titleVisibility: .visible) {
                     Button("断开微信日记", role: .destructive) {
                         schedule.disconnectWeChat()
-                        refresh()
+                        sourceChanged()
                     }
                     Button("取消", role: .cancel) {}
                 } message: {
@@ -101,34 +122,105 @@ struct JournalConnectionSettings: View {
                         }
                     }
                 }
-                YesterdayCheck(source: "微信", read: JournalSourceProbe.wechat)
-                    .id(sourceRevision)
+                if hasConnection {
+                    YesterdayCheck(source: "微信", result: $wechat, read: JournalSourceProbe.wechat)
+                        .id(sourceRevision)
+                    if availableLocalUpdate || schedule.updatesWeChatLocally {
+                        Toggle("在本机自动更新微信素材", isOn: Binding(
+                            get: { schedule.updatesWeChatLocally },
+                            set: { enabled in
+                                do {
+                                    try schedule.setLocalUpdate(enabled)
+                                    updateError = nil
+                                } catch {
+                                    updateError = error.localizedDescription
+                                    refresh()
+                                }
+                            }
+                        ))
+                        .toggleStyle(.switch)
+                        .accessibilityIdentifier("updateWeChatMaterialsOnMac")
+                        if !schedule.materialStatus.isEmpty {
+                            Text(schedule.materialStatus).foregroundStyle(.secondary)
+                                .fixedSize(horizontal: false, vertical: true)
+                        }
+                    }
+                    if let updateError {
+                        Text(updateError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
             } header: {
                 Text("微信来源")
             } footer: {
-                Text("自动识别 vchat 已发布的快照或按日导出。确认后每天读取新数据，来源尚未更新时会自动重试。")
+                Text(updateDetail)
                     .font(.caption).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
             }
             .onAppear(perform: refresh)
+            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                refresh()
+            }
         }
+    }
+
+    private var canCheckFeishu: Bool {
+        guard flight.mode != .disconnected, !flight.requiresLogin else { return false }
+        switch flight.health {
+        case .needsLogin, .differentAccount, .missingTool: return false
+        default: return true
+        }
+    }
+
+    private var hasConnection: Bool {
+        subscribed || hasFolder || database.sourceName != nil || legacySource
+    }
+
+    private var updateDetail: String {
+        guard hasConnection else {
+            return "先用来源工具完成首次同步，再连接这台 Mac 上的微信快照或按日导出。"
+        }
+        if schedule.updatesWeChatLocally {
+            return "生成前由这台 Mac 调用已配置的微信日记来源工具。资料没到齐时自动重试。"
+        }
+        if availableLocalUpdate {
+            return "开启后，生成前会调用本机已配置的微信日记来源工具。关闭时只读取外部更新的资料。"
+        }
+        return "需要来源工具每天更新。括号清单只读取已发布的资料，未更新时会等待补读。"
+    }
+
+    private func invalidateFeishu() {
+        feishu = nil
+        feishuRevision += 1
+        changed()
     }
 
     private func refresh() {
         subscribed = WeChatSubscription.hasBinding(in: .standard)
         hasFolder = WeChatJournalSource.hasExportFolder
         sourceLabel = WeChatJournalSource.currentSourceLabel
-        sourceRevision += 1
+        legacySource = !UserDefaults.standard.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey)
+            && !WeChatSubscription.disconnected(in: .standard)
+            && WeChatSubscription.suggestedRoot() != nil
+        // Keep disk checks off view redraws. setLocalUpdate revalidates before saving.
+        availableLocalUpdate = hasConnection && schedule.canEnableLocalUpdate
     }
 
     private func sourceChanged() {
+        updateError = nil
+        if schedule.updatesWeChatLocally {
+            do { try schedule.setLocalUpdate(false) }
+            catch { updateError = error.localizedDescription }
+        }
         schedule.revokeJournalAccess()
+        wechat = nil
+        sourceRevision += 1
+        changed()
         refresh()
     }
 
     private func folderChanged() {
         schedule.exportFolderDidChange()
-        refresh()
+        sourceChanged()
     }
 }
 
@@ -137,9 +229,9 @@ struct JournalConnectionSettings: View {
 @MainActor
 private struct YesterdayCheck: View {
     let source: String
-    let read: (Date) async throws -> JournalSourceProbe
+    @Binding var result: JournalSourceProbe?
+    let read: @MainActor (Date) async throws -> JournalSourceProbe
     @State private var checking = false
-    @State private var result: JournalSourceProbe?
 
     var body: some View {
         HStack(spacing: 8) {
@@ -154,7 +246,7 @@ private struct YesterdayCheck: View {
                 Text("仅检查昨天的资料，不会发送给 AI。").foregroundStyle(.secondary)
             }
             Spacer(minLength: 0)
-            Button("检查昨天") { checking = true }
+            Button("检查昨天") { result = nil; checking = true }
                 .fixedSize()
                 .disabled(checking)
                 .accessibilityLabel("检查昨天的\(source)来源")
@@ -169,7 +261,7 @@ private struct YesterdayCheck: View {
             }
             guard !Task.isCancelled else { return }
             checking = false
-            result = outcome
+            result = DiaryBrowser.calendar.isDateInYesterday(date) ? outcome : nil
         }
         .onDisappear { checking = false }
     }
@@ -178,27 +270,49 @@ private struct YesterdayCheck: View {
 struct JournalSourceProbe {
     let ready: Bool
     let detail: String
+    let usable: Bool
+    let needsUpdate: Bool
 
-    init(_ ready: Bool, _ detail: String) {
+    init(_ ready: Bool, _ detail: String, partial: Bool = false, needsUpdate: Bool = false) {
         self.ready = ready
         self.detail = detail
+        self.usable = ready || partial
+        self.needsUpdate = needsUpdate
     }
 
     static func wechat(_ date: Date) async throws -> Self {
         interpret(try await WeChatJournalSource.load(day: date))
     }
 
+    static func preview(count: Int, partial: Bool) -> Self {
+        let status = count == 0 ? "已覆盖昨天，无可读文本。" : "昨天可读 \(count) 条文本。"
+        if partial { return Self(false, status + "部分群聊无法确认本人发言，已跳过。", partial: true) }
+        return Self(true, status)
+    }
+
     static func interpret(_ day: WeChatJournalSourceDay) -> Self {
-        let count = day.messages.count
-        if day.unresolvedGroups { return Self(false, "部分群聊无法确认本人发言，已跳过。其他记录仍可整理。") }
-        if !day.needsSourceRefresh {
-            return Self(true, count == 0 ? "已覆盖昨天，无可读文本。" : "昨天可读 \(count) 条文本。")
+        if day.needsSourceRefresh {
+            let prefix = day.messages.isEmpty ? "" : "已读 \(day.messages.count) 条，"
+            return Self(false, prefix + "昨天的资料尚未更新完整。", needsUpdate: true)
         }
-        if count > 0 { return Self(false, "已读 \(count) 条，昨天的资料尚不完整。请更新导出。") }
-        return Self(false, "未找到覆盖昨天的资料，请检查来源或更新导出。")
+        return preview(count: day.messages.count, partial: day.unresolvedGroups)
     }
 
     static func feishu(_ date: Date, document: String) async throws -> Self {
+        let choice = DiaryCalendarChoice.saved(.standard)
+        let chat = try await checkFeishuMessages(date, document: document, includesCalendar: choice == nil)
+        guard chat.ready, let choice, choice.provider == .feishu else { return chat }
+        do {
+            let reader = try await FeishuCalendarReader(api: FeishuConnection.shared.authorizedAPI())
+            let plans = try await reader.plans(date, choice: choice)
+            return Self(true, chat.detail + "飞书日历可读 \(plans.count) 项日程。")
+        } catch is CancellationError { throw CancellationError() }
+        catch {
+            return Self(false, chat.detail + "飞书日历待补读。" + error.localizedDescription, partial: true)
+        }
+    }
+
+    private static func checkFeishuMessages(_ date: Date, document: String, includesCalendar: Bool) async throws -> Self {
         let day = await WeChatJournalStore.dayKey(for: date)
         let value = document.trimmingCharacters(in: .whitespacesAndNewlines)
         var fallback = ""
@@ -220,6 +334,7 @@ struct JournalSourceProbe {
         }
         let source = try await FeishuDailySource.read(day: day)
         let schedules = source.rows.filter(\.isSchedule).count
-        return Self(true, fallback + "昨天可读 \(source.rows.count - schedules) 条消息、\(schedules) 项日程。")
+        let suffix = includesCalendar ? "、\(schedules) 项日程。" : "。"
+        return Self(true, fallback + "昨天可读 \(source.rows.count - schedules) 条消息" + suffix)
     }
 }

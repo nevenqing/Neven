@@ -123,6 +123,11 @@ struct WeChatSubscription: Codable, Sendable {
             .processing(onDevice: localOnly)
     }
 
+    func matchesPublisher(account: String, daily: URL, snapshots: URL) -> Bool {
+        guard fingerprint == account, let source = try? resolve() else { return false }
+        return source.path == (published ? snapshots : daily).path
+    }
+
     private func resolve() throws -> URL {
         var stale = false
         guard let root = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],

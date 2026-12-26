@@ -2,6 +2,132 @@ import Foundation
 
 @MainActor
 enum JournalMorningFlow {
+    // Exercise the actual subscription, reader and saved pages. Only the
+    // publisher and Feishu transport are simulated, with no external process.
+    @MainActor
+    private final class DailyPublisher {
+        let root: URL
+        let first = "2024-09-10", second = "2024-09-11"
+        var calls = [String]()
+
+        init(root: URL) { self.root = root }
+
+        func publish(_ day: String) throws {
+            precondition(day == first || day == second)
+            let folder = root.appendingPathComponent(day + "/run-1", isDirectory: true)
+            try FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+            let row: [String: Any] = [
+                "kind": "message", "record_id": day, "account_id": "fixture", "sender_id": "fixture",
+                "conversation_id": "peer", "conversation_kind": "contact-or-service", "conversation": "测试同事",
+                "message_type": 1, "content_state": "text", "authored_by_self": true,
+                "occurred_at": day + "T11:00:00+08:00", "text": day == first ? "已经寄出测试样品" : "已经确认测试样品收货"
+            ]
+            let manifest: [String: Any] = [
+                "schema_version": 1, "source_identity": ["verified": true, "id": "fixture"] as [String: Any],
+                "date": day, "timezone": "Asia/Shanghai", "export_complete": true, "reused_snapshot": false,
+                "pages": 1, "unique_messages": 1, "coverage": ["all_snapshot_message_shards_counted": true],
+                "snapshot_created_at": (day == first ? second : "2024-09-12") + "T00:11:00+08:00"
+            ]
+            try JSONSerialization.data(withJSONObject: [row]).write(to: folder.appendingPathComponent("messages.json"), options: .atomic)
+            try JSONSerialization.data(withJSONObject: manifest).write(to: folder.appendingPathComponent("manifest.json"), options: .atomic)
+        }
+
+        func collect(_ date: Date, approval: String) throws -> Int {
+            precondition(approval == "fixture-pin")
+            let day = WeChatJournalStore.dayKey(for: date)
+            let fail = day == second && !calls.contains(second)
+            calls.append(day)
+            if fail { throw JournalMaterialUpdater.Failure.failed }
+            try publish(day)
+            return 1
+        }
+    }
+
+    private static func newInstallation(_ root: URL) async throws {
+        let suite = "JournalSetup." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: defaults)
+        let publisher = DailyPublisher(root: root.appendingPathComponent("fresh-export", isDirectory: true))
+        let pages = root.appendingPathComponent("fresh-pages")
+        let start = ISO8601DateFormatter().date(from: "2024-09-12T00:00:00+08:00")!
+        var now = start.addingTimeInterval(-4 * 3600)
+        let note = Capture(id: UUID(), text: "去公园拍了照片", kind: .thought, link: nil, createdAt: now,
+                           dueDate: nil, completed: false, updatedAt: now)
+        let updater = JournalMaterialUpdater(approval: {
+            WeChatSubscription.hasBinding(in: defaults) ? "fixture-pin" : nil
+        }, collect: { date, pin in try await publisher.collect(date, approval: pin) })
+        func restart() -> WeChatJournalSchedule {
+            let documents = JournalDocumentStore(directory: pages) { day in
+                ([.init(time: "09:30", source: "我发送 测试群", text: "飞书版本已经完成核对",
+                        url: URL(string: "https://example.feishu.cn/docx/" + day)!)], "完整")
+            }
+            documents.localRecords = { [note] }
+            let store = WeChatJournalStore(directory: root.appendingPathComponent("fresh-chat"),
+                                           documents: documents, loadDay: { day in
+                guard let binding = try WeChatSubscription.load(from: defaults), binding.localOnly else {
+                    preconditionFailure("未确认来源或本机整理方式被修改")
+                }
+                return try binding.read(day: day)
+            })
+            return WeChatJournalSchedule(defaults: defaults, store: store, now: { now },
+                localJournalSourcesEnabled: true, materialUpdater: updater,
+                notify: { _, _ in preconditionFailure("已补齐的日记不应告警") })
+        }
+        var schedule = restart()
+        precondition(!schedule.enabled && schedule.minuteOfDay == 30 && !schedule.canEnableLocalUpdate)
+        let yesterday = DiaryBrowser.date(publisher.first)!
+        let count = try publisher.collect(yesterday, approval: "fixture-pin")
+        schedule.rememberInitialUpdate(day: yesterday, pin: "fixture-pin", count: count)
+        let binding = try WeChatSubscription.inspect(root: publisher.root, day: DiaryBrowser.date(publisher.first)!)
+        try schedule.connectWeChat(binding.processing(onDevice: true), time: schedule.suggestedWeChatTime, startIfDisabled: false)
+        schedule.setSources(.both)
+        precondition(!schedule.enabled && schedule.canEnableLocalUpdate && !schedule.updatesWeChatLocally)
+        try schedule.setLocalUpdate(true)
+        let complete = try await schedule.enableAndRunYesterday(grant: nil)
+        precondition(complete && publisher.calls == [publisher.first])
+        let first = JournalDocumentStore(directory: pages).days[publisher.first]!
+        precondition(first.generation?.incomplete == false && first.items.contains { $0.text.contains("已经寄出测试样品") })
+
+        // No fixture for the next date is pre-installed. A failed automatic
+        // publication must survive restart and retry exactly one minute later.
+        func tick(_ seconds: Int) async {
+            now = start.addingTimeInterval(Double(seconds))
+            await schedule.processWorkerTick()
+        }
+        await tick(599)
+        precondition(publisher.calls == [publisher.first])
+        await tick(600)
+        precondition(publisher.calls == [publisher.first, publisher.second])
+        schedule = restart()
+        precondition(schedule.enabled && schedule.minuteOfDay == 30 && schedule.sources == .both && schedule.updatesWeChatLocally)
+        await tick(659)
+        precondition(publisher.calls.count == 2)
+        await tick(660)
+        precondition(publisher.calls == [publisher.first, publisher.second, publisher.second])
+        schedule = restart()
+        await tick(1799)
+        precondition(JournalDocumentStore(directory: pages).days[publisher.second] == nil)
+        await tick(1800)
+        let page = JournalDocumentStore(directory: pages).days[publisher.second]!
+        precondition(page.generation?.incomplete == false && schedule.retryDate(for: publisher.second) == nil)
+        // Low-priority events can be folded into the other-records section.
+        let all = page.items + (page.otherRecords ?? [])
+        precondition(all.count == 3 && all.contains { $0.text.contains("已经确认测试样品收货") })
+        precondition(all.contains { $0.text.contains("飞书版本已经完成核对") } && all.contains { $0.text.contains(note.text) })
+        for minute in [405, 450, 480] {
+            schedule = restart()
+            await tick(minute * 60)
+            let checked = JournalDocumentStore(directory: pages).days[publisher.second]!
+            precondition(checked.generation?.incomplete == false && (checked.items + (checked.otherRecords ?? [])).map(\.id) == all.map(\.id))
+            precondition(publisher.calls.count == 3, "日记复核和重启都不应重复采集")
+        }
+        schedule.setEnabled(false)
+        await tick(86400 + 600)
+        precondition(publisher.calls.count == 3)
+        print("通过：新用户首次试跑，次日 00:10 自动更新失败后 00:11 重试，00:30 微信、飞书、本机记录合并保存，重启和复核不重采。")
+    }
+
     private static func interruptedCalendar(_ root: URL) async throws {
         let suite = "CalendarRetry." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!
@@ -64,6 +190,9 @@ enum JournalMorningFlow {
     }
 
     static func run(_ root: URL) async throws {
+        try await WorkspaceIntelligence.$provider.withValue(nil) {
+            try await newInstallation(root)
+        }
         try await interruptedCalendar(root)
         let suite = "JournalMorning." + UUID().uuidString
         let defaults = UserDefaults(suiteName: suite)!

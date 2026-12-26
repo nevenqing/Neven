@@ -12,6 +12,8 @@ enum FeishuConnectionTests {
         var rotations = 0
         var polls = 0
         var registrations = 0
+        var offline = false
+        func offline(_ value: Bool) { offline = value }
         func set(denied: Bool = false, spoof: Bool = false, mismatch: Bool = false,
                  revoked: Bool = false, rejectOnce: Bool = false) {
             self.denied = denied
@@ -45,6 +47,7 @@ enum FeishuConnectionTests {
                 return try reply(["device_code": "consent", "interval": 1,
                                   "verification_uri_complete": "https://accounts.feishu.cn/authorize?code=m"])
             case FeishuOAuth.token:
+                if offline { throw URLError(.notConnectedToInternet) }
                 if form.contains("grant_type=refresh_token") {
                     if revoked { return try reply(["error": "invalid_grant"], status: 400) }
                     precondition(form.contains("refresh_token=refresh\(rotations)"))
@@ -69,6 +72,71 @@ enum FeishuConnectionTests {
         }
     }
 
+    private static func originalConnection() async throws {
+        let suite = "FeishuLegacy." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        var now = Date(timeIntervalSince1970: 1_700_000_000)
+        var requests = 0
+        var lostLogin = false
+        var user = "ou_example"
+        var offline = false
+        var switchedDuringCheck = false
+        func connection() -> FeishuConnection {
+            FeishuConnection(defaults: defaults,
+                             oauth: .init(http: FeishuHTTP { _ in fatalError() }, now: { now }),
+                             vault: .init(read: { fatalError() }, write: { _ in fatalError() })) { check in
+                if lostLogin { throw FeishuOAuth.Failure.authorization }
+                if check == .online {
+                    requests += 1
+                    try await Task.sleep(for: .milliseconds(10))
+                    if offline { throw FeishuFailure.accountTimeout }
+                    if switchedDuringCheck { return "ou_changed" }
+                }
+                return user
+            }
+        }
+        let cli = connection()
+        await withTaskGroup(of: Void.self) { group in
+            for _ in 0..<4 { group.addTask { await cli.maintainJournalConnection(force: true) } }
+        }
+        precondition(requests == 1 && cli.mode == .legacy && cli.health == .verified)
+        precondition(!String(describing: defaults.dictionaryRepresentation()).contains(user))
+        await cli.maintainJournalConnection()
+        precondition(requests == 1)
+        now.addTimeInterval(21600)
+        offline = true
+        await cli.maintainJournalConnection()
+        precondition(cli.health == .unavailable && requests == 2)
+        let route = try await cli.authorizedAPI()
+        precondition(route == nil && cli.mode == .legacy && !cli.requiresLogin)
+        offline = false
+        now.addTimeInterval(900)
+        await cli.maintainJournalConnection()
+        precondition(cli.health == .verified && requests == 3)
+        lostLogin = true
+        do { _ = try await cli.authorizedAPI(); preconditionFailure() }
+        catch FeishuOAuth.Failure.authorization {}
+        precondition(cli.health == .needsLogin)
+        lostLogin = false
+        user = "ou_other"
+        let restarted = connection()
+        do { _ = try await restarted.authorizedAPI(); preconditionFailure() }
+        catch FeishuOAuth.Failure.authorization {}
+        precondition(restarted.health == .differentAccount)
+        user = "ou_example"
+        switchedDuringCheck = true
+        await restarted.maintainJournalConnection(force: true)
+        precondition(restarted.health == .differentAccount)
+        switchedDuringCheck = false
+        await restarted.maintainJournalConnection(force: true)
+        precondition(restarted.health == .verified && restarted.mode == .legacy)
+        let bot = Data(#"{"ok":true,"identity":"bot","data":{"open_id":"ou_example"}}"#.utf8)
+        do { _ = try FeishuAccountChatClient.verifiedUser(bot); preconditionFailure() }
+        catch FeishuFailure.invalidResponse {}
+        print("通过：飞书原连接只验证用户，合并并发检查、离线重试、换号保护与重启恢复。")
+    }
+
     static func run() async throws {
         let name = "FeishuConnection." + UUID().uuidString
         let defaults = UserDefaults(suiteName: name)!
@@ -78,7 +146,11 @@ enum FeishuConnectionTests {
         var time = Date(timeIntervalSince1970: 1700000000)
         var waits: [Int] = []
         let oauth = FeishuOAuth(http: FeishuHTTP { try await server.respond($0) }, now: { time }, wait: { waits.append($0) })
-        let vault = FeishuVault(read: { store }, write: { store = $0 })
+        var locked = false
+        let vault = FeishuVault(read: { store }, write: {
+            if locked { throw FeishuOAuth.Failure.storage }
+            store = $0
+        })
         func instance() -> FeishuConnection { FeishuConnection(defaults: defaults, oauth: oauth, vault: vault) }
         let legacy = instance()
         #if NEVEN_STANDALONE
@@ -88,6 +160,7 @@ enum FeishuConnectionTests {
         precondition(number == 0 && store == nil)
         print("通过：独立版本不会注册应用或访问账号。")
         #else
+        try await originalConnection()
         let original = try await legacy.authorizedAPI()
         precondition(original == nil)
         await server.set(spoof: true)
@@ -137,6 +210,18 @@ enum FeishuConnectionTests {
         _ = try await api.request("GET", "/open-apis/im/v1/messages/mget")
         let twice = await server.rotations
         precondition(twice == 2)
+        time.addTimeInterval(21600)
+        await server.offline(true)
+        await restarted.maintainJournalConnection()
+        precondition(restarted.health == .unavailable && !restarted.requiresLogin)
+        await server.offline(false)
+        locked = true
+        await restarted.maintainJournalConnection(force: true)
+        precondition(restarted.health == .unavailable && !restarted.requiresLogin)
+        locked = false
+        await restarted.maintainJournalConnection(force: true)
+        let afterUnlock = await server.rotations
+        precondition(restarted.health == .verified && afterUnlock == 3, "钥匙串恢复后先补写，不能重复使用已轮换的凭证")
         time.addTimeInterval(7201)
         await server.set(revoked: true)
         do { _ = try await restarted.authorizedAPI(); preconditionFailure() } catch FeishuOAuth.Failure.authorization {}
