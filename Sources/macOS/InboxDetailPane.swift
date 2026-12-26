@@ -699,7 +699,6 @@ struct InboxDetailPane: View {
         let dateLabel = draft.workspaceDeadline.map { DeadlineText(date: $0.date, precision: $0.precision) }
         let spokenDate = dateLabel?.full ?? "未设置"
         let spokenValue = draft.taskRecurrence.map { spokenDate + "，" + $0.label } ?? spokenDate
-        let overdue = draft.deadlineIsOverdue && draft.archivedTaskStatus == nil
         return Button {
             editingDeadline.toggle()
         } label: {
@@ -721,8 +720,7 @@ struct InboxDetailPane: View {
                 }
             }
             .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(draft.completed || draft.dueDate == nil || draft.archivedTaskStatus != nil
-                ? SuishouTheme.muted : overdue ? SuishouTheme.workspaceOverdue : SuishouTheme.workspaceUpcoming)
+            .foregroundStyle(draft.workspaceDeadlineColor)
             .padding(.horizontal, 5)
             .frame(minHeight: 28)
         }

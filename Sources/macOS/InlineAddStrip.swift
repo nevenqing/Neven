@@ -11,7 +11,6 @@ struct InlineAddStrip: View {
         Button(action: action) {
             HStack(spacing: 7) {
                 NevenActionIcon.add.image(17)
-                    .foregroundStyle(SuishouTheme.workspaceUpcoming)
                 Text(label).font(.system(size: 13.5)).lineLimit(1)
                 Spacer(minLength: 0)
                 if hasDraft {

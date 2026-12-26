@@ -1,6 +1,17 @@
 import SwiftUI
 
 extension Capture {
+    var workspaceDeadlineColor: Color {
+        guard !completed, archivedTaskStatus == nil, let dueDate else {
+            return SuishouTheme.workspaceSecondaryText
+        }
+        switch Calendar.current.compare(dueDate, to: .now, toGranularity: .day) {
+        case .orderedAscending: return SuishouTheme.workspaceOverdue
+        case .orderedSame: return SuishouTheme.workspaceToday
+        case .orderedDescending: return SuishouTheme.workspaceFutureDate
+        }
+    }
+
     var workspaceListSymbol: String? {
         guard category == .collection else { return nil }
         switch attachment {
@@ -61,8 +72,7 @@ struct WorkspaceDeadlineButton: View {
                     }
                     Text(record.completed ? Capture.deadlineLabel(for: date) : Capture.relativeDeadlineLabel(for: date) + suffix)
                         .monospacedDigit()
-                        .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText :
-                            record.deadlineIsOverdue ? SuishouTheme.workspaceOverdue : SuishouTheme.workspaceUpcoming)
+                        .foregroundStyle(record.workspaceDeadlineColor)
                 } else {
                     NevenActionIcon.calendar.image(16)
                         .foregroundStyle(SuishouTheme.muted)
