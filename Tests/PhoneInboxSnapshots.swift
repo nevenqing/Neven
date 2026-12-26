@@ -80,6 +80,18 @@ struct PhoneInboxSnapshots: App {
         note.kind = .thought
         var undated = sample("没有日期")
         undated.dueDate = nil
+        func checkDeadline(_ task: Capture, _ color: Color, _ weight: Font.Weight, at reference: Date) {
+            let style = PhonePalette.deadlineStyle(for: task, now: reference, calendar: calendar)
+            precondition(style.color == color && style.weight == weight)
+        }
+        // The same label changes at local midnight, never partway through its due day.
+        let timed = sample("早会", hour: 8)
+        checkDeadline(timed, PhonePalette.deadlineFuture, .medium, at: start.addingTimeInterval(-1))
+        checkDeadline(timed, PhonePalette.deadlineToday, .semibold, at: now)
+        checkDeadline(timed, PhonePalette.deadlineOverdue, .semibold, at: calendar.date(byAdding: .day, value: 1, to: start)!)
+        for task in [archive, undated, sample("已完成", day: -1, completed: true)] {
+            checkDeadline(task, PhonePalette.deadlineInactive, .medium, at: now)
+        }
         let excluded = [sample("明天", day: 1), archive, note, sample("已完成", completed: true), undated]
         precondition(TodayAttributes.snapshot(excluded, showTitles: true, now: now).count == 0)
         let records = excluded + [sample("已过期", day: -1), sample("全天"), sample("傍晚", hour: 18), sample("上午", hour: 9)]

@@ -310,6 +310,7 @@ struct PhoneRecordView: View {
     }
 
     let id: UUID
+    let now: Date
     @ObservedObject var store: CaptureStore
     @ObservedObject var folderSync: CaptureFolderSync
     let completionMotion: TaskCompletionMotion
@@ -693,14 +694,14 @@ struct PhoneRecordView: View {
             }
             if canSchedule(record) {
                 Button(action: openSchedule) {
-                    scheduleLabel(record, editable: true)
+                    scheduleLabel(record)
                 }
                 .buttonStyle(.plain)
                 .accessibilityLabel("设置日期")
                 .accessibilityValue(scheduleDescription(record))
                 .accessibilityIdentifier("phoneEditTaskDate")
             } else if record.dueDate != nil {
-                scheduleLabel(record, editable: false)
+                scheduleLabel(record)
                     .accessibilityElement(children: .combine)
                     .accessibilityLabel(scheduleDescription(record))
             }
@@ -716,14 +717,13 @@ struct PhoneRecordView: View {
         return Capture.exactDeadlineLabel(for: date) + time + recurrence
     }
 
-    private func scheduleLabel(_ record: Capture, editable: Bool) -> some View {
-        let tone = !editable || record.dueDate == nil ? PhonePalette.icon :
-            record.deadlineIsOverdue ? PhonePalette.overdue : PhonePalette.accent
+    private func scheduleLabel(_ record: Capture) -> some View {
+        let style = PhonePalette.deadlineStyle(for: record, now: now, calendar: calendar)
         // A navigation title has only one line. Keep time and recurrence
         // readable before spending space on the weekday or calendar icon.
         return ViewThatFits(in: .horizontal) {
             if let day = record.dueDate {
-                let sameYear = calendar.isDate(day, equalTo: .now, toGranularity: .year)
+                let sameYear = calendar.isDate(day, equalTo: now, toGranularity: .year)
                 let long: Date.FormatStyle = sameYear
                     ? .dateTime.month().day().weekday(.abbreviated)
                     : .dateTime.year().month().day().weekday(.abbreviated)
@@ -732,29 +732,31 @@ struct PhoneRecordView: View {
                 let zh = Locale(identifier: "zh_Hans_CN")
                 let time = record.deadlineSuffix
                 let brief = day.formatted(short.locale(zh)) + time
-                deadlineText(day.formatted(long.locale(zh)) + time, rule: record.taskRecurrence, tone: tone)
-                deadlineText(brief, rule: record.taskRecurrence, tone: tone, showCalendar: false)
+                deadlineText(day.formatted(long.locale(zh)) + time, rule: record.taskRecurrence, weight: style.weight)
+                deadlineText(brief, rule: record.taskRecurrence, weight: style.weight, showCalendar: false)
                 HStack(spacing: 5) {
-                    Text(brief).monospacedDigit()
-                    if record.taskRecurrence != nil { NevenActionIcon.recurrence.image(16) }
+                    Text(brief).fontWeight(style.weight).monospacedDigit()
+                    if record.taskRecurrence != nil {
+                        NevenActionIcon.recurrence.image(16).foregroundStyle(PhonePalette.secondaryText)
+                    }
                 }
-                .foregroundStyle(tone)
                 .minimumScaleFactor(0.8)
             } else {
-                NevenActionIcon.calendar.image().foregroundStyle(tone)
+                NevenActionIcon.calendar.image()
             }
         }
+        .foregroundStyle(style.color)
         .lineLimit(1)
         .multilineTextAlignment(.leading)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
 
-    private func deadlineText(_ title: String, rule: TaskRecurrence?, tone: Color,
+    private func deadlineText(_ title: String, rule: TaskRecurrence?, weight: Font.Weight,
                               showCalendar: Bool = true) -> some View {
         HStack(spacing: 5) {
             if showCalendar { NevenActionIcon.calendar.image(20) }
-            Text(title).monospacedDigit()
+            Text(title).fontWeight(weight).monospacedDigit()
             if let rule {
                 HStack(spacing: 3) {
                     NevenActionIcon.recurrence.image(16)
@@ -764,7 +766,6 @@ struct PhoneRecordView: View {
                 .foregroundStyle(PhonePalette.secondaryText)
             }
         }
-        .foregroundStyle(tone)
         .fixedSize(horizontal: true, vertical: false)
     }
 

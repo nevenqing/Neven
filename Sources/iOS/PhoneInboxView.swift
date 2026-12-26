@@ -385,7 +385,7 @@ struct PhoneInboxView: View {
             }, schedule: { rowAction = .schedule($0) })
         } else {
             WeekPlanView(store: store, records: tasks, selectedDay: $planDay,
-                         topic: topic, open: open, create: create)
+                         topic: topic, open: open, create: create, now: now)
         }
     }
     @State private var linkedJournalDay: String?
@@ -1012,7 +1012,7 @@ struct PhoneInboxView: View {
                 }
             }
             .navigationDestination(for: UUID.self) { id in
-                PhoneRecordView(id: id, store: store, folderSync: folderSync, completionMotion: completionMotion,
+                PhoneRecordView(id: id, now: now, store: store, folderSync: folderSync, completionMotion: completionMotion,
                                 onSaved: recordEdited, onJournalLink: { day in
                     path.removeAll()
                     lastDetail = ""
@@ -2418,7 +2418,7 @@ private struct PhoneRecordList: View {
     private func card(name: String, identifier: String, count: Int, expanded: Bool,
                       overdue: Bool, toggle: @escaping () -> Void, rows: () -> [Capture]) -> some View {
         groupHeader(name, identifier: identifier, count: count, expanded: expanded,
-                    canPostpone: overdue && expanded && !searching, toggle: toggle)
+                    overdue: overdue, toggle: toggle)
             .background(PhonePalette.surface, in: UnevenRoundedRectangle(
                 topLeadingRadius: 16, bottomLeadingRadius: expanded ? 0 : 16,
                 bottomTrailingRadius: expanded ? 0 : 16, topTrailingRadius: 16))
@@ -2428,13 +2428,13 @@ private struct PhoneRecordList: View {
     }
 
     private func groupHeader(_ name: String, identifier: String, count: Int, expanded: Bool,
-                             canPostpone: Bool, toggle: @escaping () -> Void) -> some View {
+                             overdue: Bool, toggle: @escaping () -> Void) -> some View {
         let fold = { withAnimation(reduceMotion ? nil : .snappy(duration: 0.23), toggle) }
         return HStack(spacing: 2) {
             Button(action: fold) {
                 Text(name)
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(PhonePalette.ink)
+                    .foregroundStyle(overdue ? PhonePalette.deadlineOverdue : PhonePalette.ink)
                     .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -2443,7 +2443,7 @@ private struct PhoneRecordList: View {
             .accessibilityLabel(name)
             .accessibilityValue(searching ? "\(count) 条" : "\(count) 条，" + (expanded ? "已展开" : "已折叠"))
             .accessibilityIdentifier("phoneGroup-" + identifier)
-            if canPostpone {
+            if overdue && expanded && !searching {
                 Button {
                     let pending = content.ordered(.overdue).filter { !placement.holds($0) }
                     guard !pending.isEmpty else { return }
@@ -2682,18 +2682,18 @@ private struct PhoneRecordRow: View {
     }
 
     private func deadline(_ day: Date) -> some View {
-        let overdue = !muted && day < calendar.startOfDay(for: now)
+        let style = PhonePalette.deadlineStyle(for: record, now: now, calendar: calendar)
         let label = muted && !justCompleted ? Capture.deadlineLabel(for: day)
             : Capture.relativeDeadlineLabel(for: day, today: now, calendar: calendar) + record.deadlineSuffix
         return HStack(spacing: 8) {
-            Text(label).monospacedDigit()
+            Text(label).fontWeight(style.weight).monospacedDigit()
             if record.taskRecurrence != nil && (!muted || justCompleted) {
                 NevenActionIcon.recurrence.image(15)
                     .foregroundStyle(PhonePalette.tertiaryText).accessibilityHidden(true)
             }
         }
         .font(.footnote)
-        .foregroundStyle(overdue ? PhonePalette.overdue : muted ? PhonePalette.finished : PhonePalette.accent)
+        .foregroundStyle(style.color)
         .frame(minWidth: 52, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
@@ -3476,6 +3476,23 @@ enum PhonePalette {
     static let tertiaryText = adaptive(light: 0x70716d, dark: 0xaaa9a6)
     static let checkOutline = adaptive(light: 0x94958f, dark: 0x949595)
     static let tabSelection = adaptive(light: 0xebeae6, dark: 0x3a3a3b)
+
+    // Keep deadlines in sync with the Mac workspace, independent of button and error colors.
+    static let deadlineOverdue = adaptive(light: 0xa44232, dark: 0xff918b)
+    static let deadlineToday = adaptive(light: 0x2855b8, dark: 0x94b9ff)
+    static let deadlineFuture = adaptive(light: 0x405f91, dark: 0x9cb3d6)
+    static let deadlineInactive = adaptive(light: 0x676963, dark: 0xb7b5ae)
+
+    static func deadlineStyle(for record: Capture, now: Date, calendar: Calendar) -> (color: Color, weight: Font.Weight) {
+        guard !record.completed, record.archivedTaskStatus == nil, let date = record.dueDate else {
+            return (deadlineInactive, .medium)
+        }
+        switch calendar.compare(date, to: now, toGranularity: .day) {
+        case .orderedAscending: return (deadlineOverdue, .semibold)
+        case .orderedSame: return (deadlineToday, .semibold)
+        case .orderedDescending: return (deadlineFuture, .medium)
+        }
+    }
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in

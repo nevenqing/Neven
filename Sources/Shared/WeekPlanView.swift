@@ -30,6 +30,8 @@ struct WeekPlanView: View {
     #if os(macOS)
     let menuActions: (Capture) -> [RecordMenuAction]
     let requestDeletion: (UUID) -> Void
+    #elseif os(iOS)
+    let now: Date
     #endif
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -285,7 +287,15 @@ struct WeekPlanView: View {
                             NevenActionIcon.recurrence.image(14).accessibilityLabel("重复任务")
                         }
                         let clock = task.deadlineSuffix.trimmingCharacters(in: .whitespaces)
-                        if !clock.isEmpty { Text(clock).monospacedDigit().layoutPriority(1) }
+                        if !clock.isEmpty {
+                            #if os(iOS)
+                            let style = PhonePalette.deadlineStyle(for: task, now: now, calendar: calendar)
+                            Text(clock).monospacedDigit().layoutPriority(1)
+                                .fontWeight(style.weight).foregroundStyle(style.color)
+                            #else
+                            Text(clock).monospacedDigit().layoutPriority(1)
+                            #endif
+                        }
                         if let item { Text(item.name).lineLimit(1) }
                     }
                     .font(.caption).foregroundStyle(.secondary)
