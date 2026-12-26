@@ -1577,7 +1577,7 @@ struct InboxView: View {
             Menu {
                 profileActions
             } label: {
-                BrandMark().frame(width: 24, height: 24)
+                BrandMark().frame(width: 30, height: 30)
                     .frame(width: 40, height: 40)
                     .contentShape(Rectangle())
                     .overlay(alignment: .topTrailing) {
@@ -1590,6 +1590,7 @@ struct InboxView: View {
             .accessibilityLabel("个人菜单")
             .accessibilityIdentifier("contextFlow")
             .contextMenu { profileActions }
+            .offset(y: 5)
             WorkspaceModuleList(axis: .vertical, spacing: 9, order: $moduleOrder, defaults: defaults) { id in
                 if let entry = entries.first(where: { $0.id == id }) {
                     railButton(entry.label, module: entry.module, active: module == id && !searchAll,
