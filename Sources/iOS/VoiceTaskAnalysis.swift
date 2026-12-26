@@ -214,3 +214,65 @@ struct VoiceTaskPlan: Codable, Equatable {
         return saved
     }
 }
+
+/// A partial transcript can update the screen, but only a completed take can write records.
+struct QuickVoiceEdit {
+    let draft: PhoneVoiceDraft
+    let text: String
+    let task: VoiceTaskItem?
+}
+
+struct QuickVoiceTake {
+    let draft: PhoneVoiceDraft
+    let text: String
+    let intent: QuickVoiceIntent
+    let input: VoiceTaskInput
+
+    init(text: String, draft: PhoneVoiceDraft, catalog: CaptureBrowseCatalog?) {
+        self.text = text
+        let input = VoiceTaskInput(text, draft: draft, catalog: catalog)
+        self.input = input
+        let intent = QuickVoiceIntent.resolve(input, category: draft.target.category)
+        self.intent = intent
+        if draft.target.category != .task && !intent.items.isEmpty {
+            self.draft = PhoneVoiceDraft(url: draft.url, id: draft.id, date: draft.date,
+                                         target: .init(category: .task, topicID: nil, fallbackDay: nil, inferDate: true))
+        } else {
+            self.draft = draft
+        }
+    }
+
+    func plan() -> VoiceTaskPlan {
+        var plan = VoiceTaskPlan(recordingID: draft.id, text: text, ai: true)
+        if intent.items.count == 1, let only = intent.items.first {
+            plan.set([only], combined: only)
+        } else {
+            plan.set(intent.items, combined: VoiceTaskPlanner.single(input))
+        }
+        return plan
+    }
+
+    /// A receipt can outlive a device sync or an edit. Undo the entire take or leave it intact.
+    @MainActor static func canUndo(_ records: [Capture], in store: CaptureStore) -> Bool {
+        guard !records.isEmpty, records.allSatisfy({ $0.origin == .phoneVoice }) else { return false }
+        let ids = Set(records.map(\.id))
+        return Set(store.records.filter { ids.contains($0.id) }) == Set(records)
+    }
+
+    @MainActor func commit(to store: CaptureStore, catalog: CaptureBrowseCatalog?) throws -> [Capture] {
+        guard text.contains(where: { $0.isLetter || $0.isNumber }), !store.hasProcessed(draft.id) else {
+            throw CocoaError(.fileWriteUnknown)
+        }
+        if draft.target.category == .task {
+            return try plan().commit(draft, store: store, catalog: catalog)
+        }
+        return [try draft.commit(text, to: store)]
+    }
+}
+
+enum QuickVoiceResult {
+    case saved([Capture])
+    case edit(QuickVoiceEdit)
+    case empty
+    case recover
+}

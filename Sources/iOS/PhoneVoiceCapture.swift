@@ -18,6 +18,10 @@ struct PhoneVoiceDraft {
         static let note = Self(category: .idea, topicID: nil, fallbackDay: nil, inferDate: true)
     }
 
+    func persistDestination() throws {
+        try JSONEncoder().encode(Context(date: date, target: target)).write(to: contextURL, options: .atomic)
+    }
+
     private struct Context: Codable {
         let date: Date
         let target: Target
@@ -55,7 +59,7 @@ struct PhoneVoiceDraft {
         let id = UUID()
         let draft = Self(url: folder.appendingPathComponent(id.uuidString + ".caf"), id: id, date: Date(), target: target)
         if target != .note {
-            try JSONEncoder().encode(Context(date: draft.date, target: target)).write(to: draft.contextURL, options: .atomic)
+            try draft.persistDestination()
         }
         return draft
     }
@@ -131,13 +135,14 @@ private final class PhoneAudioSink: @unchecked Sendable {
         return maxSample
     }
 
-    func attach(to input: AVAudioInputNode) {
+    func attach(to input: AVAudioInputNode, onAudio: (@Sendable (AVAudioPCMBuffer) -> Void)? = nil) {
         input.installTap(onBus: 0, bufferSize: 2048, format: nil) { [self] buffer, _ in
             lock.lock()
             defer { lock.unlock() }
             guard let file, !failed else { return }
             do {
                 try file.write(from: buffer)
+                onAudio?(buffer)
                 frames += Int64(buffer.frameLength)
                 peak = max(peak, Self.amplitude(buffer))
                 hasSignal = hasSignal || peak > 0
@@ -203,7 +208,13 @@ final class PhoneRecorder: ObservableObject {
     @Published private(set) var message = ""
     @Published private(set) var draft: PhoneVoiceDraft?
     @Published private(set) var review: VoiceTaskPlan?
-    @Published private(set) var canFinishHold = false
+    @Published private(set) var liveText = ""
+    @Published private(set) var preview: QuickVoiceTake?
+    private var speech: PhoneLiveSpeech?
+    private var previewWork: Task<Void, Never>?
+    private var heldCatalog: CaptureBrowseCatalog?
+    private var isQuick = false
+    private var restoreHaptics = false
     @Published var seconds = 0
     @Published var levels = Array(repeating: CGFloat(0), count: 31)
     @Published private(set) var storedFromIsland: Capture?
@@ -218,7 +229,10 @@ final class PhoneRecorder: ObservableObject {
 
     private var target: PhoneVoiceDraft.Target = .note
 
-    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target) async {
+    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target, quick: Bool = false,
+              catalog: CaptureBrowseCatalog? = nil) async {
+        isQuick = quick
+        heldCatalog = catalog
         self.target = target
         do {
             // An unfinished task review belongs to task capture. It must
@@ -253,7 +267,6 @@ final class PhoneRecorder: ObservableObject {
         guard engine == nil, work == nil else { return }
         phase = .preparing
         review = nil
-        canFinishHold = false
         draft = nil
         guard await AVAudioApplication.requestRecordPermission() else { phase = .blocked; return }
         // The first permission dialog can dismiss just before UIKit becomes active.
@@ -280,6 +293,10 @@ final class PhoneRecorder: ObservableObject {
                 try session.setCategory(.playAndRecord, mode: .videoRecording, options: [.defaultToSpeaker])
             } else {
                 try session.setCategory(.record, mode: .default)
+            }
+            if isQuick, !session.allowHapticsAndSystemSoundsDuringRecording {
+                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                restoreHaptics = session.allowHapticsAndSystemSoundsDuringRecording
             }
             try session.setActive(true)
             if retry, let builtIn = session.availableInputs?.first(where: { $0.portType == .builtInMic }) {
@@ -313,7 +330,16 @@ final class PhoneRecorder: ObservableObject {
             let writer: PhoneAudioSink
             do { writer = try PhoneAudioSink(item.url, format: format) }
             catch { item.removeContext(); throw error }
-            writer.attach(to: input)
+            if isQuick {
+                let stream = PhoneLiveSpeech(format: format) { [weak self] text in
+                    guard let self, self.phase == .recording, self.draft?.id == item.id else { return }
+                    self.updatePreview(text, draft: item)
+                }
+                speech = stream
+                writer.attach(to: input) { buffer in stream.append(buffer) }
+            } else {
+                writer.attach(to: input)
+            }
             engine = audio
             sink = writer
             draft = item
@@ -323,7 +349,11 @@ final class PhoneRecorder: ObservableObject {
             levels = Array(repeating: 0, count: 31)
             message = retry ? "已切换录音输入，请对着手机顶部再说一遍" : ""
             phase = .recording
-            beginActivity(store)
+            if isQuick {
+                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+            } else {
+                beginActivity(store)
+            }
             monitor = Task { [weak self] in
                 var last = 0.0
                 var stalled = 0
@@ -332,14 +362,14 @@ final class PhoneRecorder: ObservableObject {
                     guard let self, self.sink === writer else { return }
                     guard phase == .recording else { stalled = 0; continue }
                     let sample = writer.read()
-                    if !canFinishHold, sample.hasSignal, sample.seconds >= 0.5 { canFinishHold = true }
                     stalled = sample.seconds > last ? 0 : stalled + 1
                     last = sample.seconds
                     seconds = Int(last)
                     let level = CGFloat(max(0, min(1, (20 * log10(max(0.000001, sample.peak)) + 65) / 55)))
                     levels = Array(levels.dropFirst()) + [level]
                     if sample.hasSignal {
-                        if !message.isEmpty { message = "" }
+                        let hint = isQuick && liveText.isEmpty && sample.seconds >= 2.5 ? "正在录音，松开后完成转写" : ""
+                        if message != hint { message = hint }
                     } else if sample.seconds >= 2, message.isEmpty {
                         message = "还没收到声音，请对着麦克风说话"
                     }
@@ -369,10 +399,124 @@ final class PhoneRecorder: ObservableObject {
         }
     }
 
-    func finishHeldRecording(_ store: CaptureStore) {
-        guard inSession else { return }
-        save(store) { [weak self] record in self?.storedFromIsland = record }
+    private func updatePreview(_ text: String, draft: PhoneVoiceDraft) {
+        guard text != liveText else { return }
+        liveText = text
+        guard previewWork == nil else { return }
+        // Coalesce partial revisions. Never queue a parse for every audio frame.
+        previewWork = Task { [weak self] in
+            guard let self else { return }
+            while !Task.isCancelled, self.phase == .recording {
+                let source = self.liveText, catalog = self.heldCatalog
+                let take = await Task.detached(priority: .userInitiated) {
+                    QuickVoiceTake(text: source, draft: draft, catalog: catalog)
+                }.value
+                guard !Task.isCancelled, self.draft?.id == draft.id else { return }
+                self.preview = take
+                do { try await Task.sleep(for: .milliseconds(115)) } catch { return }
+                if source == self.liveText { break }
+            }
+            if !Task.isCancelled { self.previewWork = nil }
+        }
     }
+
+    // Neither an old recoverable draft nor a previous review belongs to this touch.
+    func abandonHold(keep: Bool) {
+        guard isQuick, inSession || phase == .preparing else { return }
+        let current = draft
+        isQuick = false
+        if engine != nil || monitor != nil { deactivate() }
+        if keep, let current, FileManager.default.fileExists(atPath: current.url.path) {
+            message = "录音中断，已保留录到的部分"
+            phase = .draft
+        } else {
+            if let current, FileManager.default.fileExists(atPath: current.url.path) {
+                do { try current.discardUnrecognized() }
+                catch { message = "未能清理录音，已保留草稿"; phase = .draft; return }
+            }
+            draft = nil
+            phase = .empty
+        }
+    }
+
+    func finishQuick(_ store: CaptureStore, editing: Bool, catalog: CaptureBrowseCatalog?,
+                     completed: @escaping (QuickVoiceResult) -> Void) {
+        guard isQuick, phase == .recording, let draft, work == nil else { completed(.recover); return }
+        isQuick = false
+        phase = .saving
+        let stream = speech
+        speech = nil
+        let writer = sink
+        deactivate()
+        backgroundID = UIApplication.shared.beginBackgroundTask(withName: "保存语音输入") { [weak self] in
+            self?.work?.cancel()
+            self?.endBackground()
+        }
+        work = Task {
+            defer { endBackground(); work = nil }
+            do {
+                guard let sample = writer?.read(), !sample.failed else { stream?.cancel(); throw CocoaError(.fileWriteUnknown) }
+                guard sample.hasSignal else { stream?.cancel(); throw PhoneWatchVoiceInbox.TranscriptionError.empty }
+                // The last partial can miss the final word or a spoken date correction.
+                // Only accept the recognizer's finalized result, with file recovery on failure.
+                let text: String
+                if let final = await stream?.finish(), final.contains(where: { $0.isNumber || $0.isLetter }) {
+                    text = final.trimmingCharacters(in: .whitespacesAndNewlines)
+                } else {
+                    try Task.checkCancellation()
+                    text = try await PhoneWatchVoiceInbox.transcribePhoneRecording(draft.url)
+                }
+                try Task.checkCancellation()
+                guard text.contains(where: { $0.isLetter || $0.isNumber }) else { throw PhoneWatchVoiceInbox.TranscriptionError.empty }
+                let take = await Task.detached(priority: .userInitiated) {
+                    QuickVoiceTake(text: text, draft: draft, catalog: catalog)
+                }.value
+                try Task.checkCancellation()
+                if editing && take.intent.items.count <= 1 {
+                    completed(.edit(.init(draft: take.draft, text: text, task: take.intent.items.first)))
+                    return
+                }
+                if !editing {
+                    do {
+                        completed(.saved(try take.commit(to: store, catalog: catalog)))
+                        return
+                    } catch {
+                        guard take.draft.target.category == .task, !store.hasProcessed(draft.id) else { throw error }
+                    }
+                }
+                // Keep the resolved task(s) in the editor even when a write fails.
+                // The original audio remains recoverable until a successful commit.
+                let plan = take.plan()
+                self.draft = take.draft
+                review = plan
+                phase = .review
+                do {
+                    try take.draft.persistDestination()
+                    try plan.persist(take.draft)
+                } catch {
+                    message = "任务草稿暂未写入，录音已保留"
+                }
+                completed(.recover)
+            } catch PhoneWatchVoiceInbox.TranscriptionError.empty where !Task.isCancelled {
+                do {
+                    try draft.discardUnrecognized()
+                    self.draft = nil
+                    phase = .empty
+                    completed(.empty)
+                } catch {
+                    message = "录音暂时无法清理，已保留草稿"
+                    phase = .draft
+                    completed(.recover)
+                }
+            } catch {
+                message = "未能完成转写或保存，录音已保留在本机"
+                phase = .draft
+                completed(.recover)
+            }
+        }
+    }
+
+    func presentRecorder() { isQuick = false }
 
     private func beginActivity(_ store: CaptureStore) {
         let session = PhoneLiveSession(.voice)
@@ -395,7 +539,6 @@ final class PhoneRecorder: ObservableObject {
     func togglePause() {
         guard let engine, let sink, let activity, inSession else { return }
         if phase == .recording {
-            canFinishHold = false
             engine.pause()
             seconds = Int(sink.read().seconds)
             phase = .paused
@@ -434,7 +577,10 @@ final class PhoneRecorder: ObservableObject {
     }
 
     func deactivate() {
-        canFinishHold = false
+        speech?.cancel()
+        speech = nil
+        previewWork?.cancel()
+        previewWork = nil
         activity?.cancel()
         activity = nil
         monitor?.cancel()
@@ -448,7 +594,12 @@ final class PhoneRecorder: ObservableObject {
         }
         engine = nil
         sink = nil
-        try? AVAudioSession.sharedInstance().setActive(false, options: .notifyOthersOnDeactivation)
+        let session = AVAudioSession.sharedInstance()
+        try? session.setActive(false, options: .notifyOthersOnDeactivation)
+        if restoreHaptics {
+            try? session.setAllowHapticsAndSystemSoundsDuringRecording(false)
+            restoreHaptics = false
+        }
     }
 
     func save(_ store: CaptureStore, keepAudio: Bool = false, didSave: @escaping (Capture) -> Void) {
@@ -532,19 +683,17 @@ struct PhoneVoiceCapture: View {
     let target: PhoneVoiceDraft.Target
     @ObservedObject var sync: CaptureFolderSync
     private let alreadyStarted: Bool
-    private let stopOnAppear: Bool
     private let saved: (Capture, Int) -> Void
     @StateObject private var mic: PhoneRecorder
     @AppStorage(VoiceTaskModel.modeKey) private var ai = true
     @State private var opened = false
 
     @MainActor init(store: CaptureStore, target: PhoneVoiceDraft.Target, sync: CaptureFolderSync,
-                    recorder: PhoneRecorder?, stopOnAppear: Bool, saved: @escaping (Capture, Int) -> Void) {
+                    recorder: PhoneRecorder?, saved: @escaping (Capture, Int) -> Void) {
         self.store = store
         self.target = target
         self.sync = sync
         self.alreadyStarted = recorder != nil
-        self.stopOnAppear = stopOnAppear
         self.saved = saved
         _mic = StateObject(wrappedValue: recorder ?? PhoneRecorder())
     }
@@ -572,7 +721,6 @@ struct PhoneVoiceCapture: View {
             guard !opened else { return }
             opened = true
             if !alreadyStarted { await mic.open(store, target: target) }
-            else if stopOnAppear { mic.finishHeldRecording(store) }
         }
         .onDisappear { if mic.phase != .saving { mic.deactivate() } }
         .onChange(of: mic.storedFromIsland?.id) { _, _ in

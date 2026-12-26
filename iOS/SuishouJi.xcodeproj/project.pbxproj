@@ -84,6 +84,7 @@
 		B0000000000000000000000A /* SharedCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000000 /* SharedCapture.swift */; };
 		B0000000000000000000000B /* PhoneShareReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* PhoneShareReceiver.swift */; };
 		B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* PhoneVoiceCapture.swift */; };
+		F88931A1FA42000000000001 /* PhoneLiveSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */; };
 		AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */; };
 		AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */; };
 		AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */; };
@@ -181,6 +182,7 @@
 		B00000000000000000000001 /* ShareViewController.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/Share/ShareViewController.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000002 /* PhoneShareReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneShareReceiver.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000003 /* PhoneVoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneVoiceCapture.swift"; sourceTree = SOURCE_ROOT; };
+		F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneLiveSpeech.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskPlanner.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskAnalysis.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskReview.swift"; sourceTree = SOURCE_ROOT; };
@@ -439,6 +441,7 @@
 				B00000000000000000000001 /* ShareViewController.swift */,
 				B00000000000000000000002 /* PhoneShareReceiver.swift */,
 				B00000000000000000000003 /* PhoneVoiceCapture.swift */,
+				F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */,
 				AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */,
 				AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */,
 				AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */,
@@ -612,6 +615,7 @@
 			buildActionMask = 2147483647;
 			files = (
 				B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */,
+				F88931A1FA42000000000001 /* PhoneLiveSpeech.swift in Sources */,
 				AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */,
 				AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */,
 				AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */,

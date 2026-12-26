@@ -291,8 +291,15 @@ private struct PhoneVoiceRequest: Identifiable {
     let id = UUID()
     let target: PhoneVoiceDraft.Target
     var recorder: PhoneRecorder?
-    var locked = false
-    var stopOnAppear = false
+    var action: PhoneVoiceRelease = .lift
+    var scope: PhoneBrowseScope?
+    var opening: Task<Void, Never>?
+}
+
+private struct VoiceReceipt: Identifiable {
+    let id = UUID()
+    let title: String
+    var records = [Capture]()
 }
 
 struct PhoneInboxView: View {
@@ -320,7 +327,10 @@ struct PhoneInboxView: View {
     private struct EntryRequest: Identifiable {
         let id = UUID()
         let scope: PhoneBrowseScope
+        var voice: QuickVoiceEdit? = nil
     }
+    @State private var voiceReceipt: VoiceReceipt?
+    @State private var finishingVoice: UUID?
     @State private var creation: EntryRequest?
     @State private var planningWeek = false
     @State private var planDay = Date()
@@ -382,7 +392,7 @@ struct PhoneInboxView: View {
     @State private var chatPreview: ContextInsightRequest?
     @State private var voiceRequest: PhoneVoiceRequest?
     @State private var heldVoice: PhoneVoiceRequest?
-    private var showingPhoneVoice: Bool { voiceRequest != nil || heldVoice != nil }
+    private var showingPhoneVoice: Bool { voiceRequest != nil || heldVoice != nil || finishingVoice != nil }
     @State private var voiceHoldStart: ContinuousClock.Instant?
     @State private var rowAction: PhoneRowAction?
     @State private var searching = false
@@ -426,7 +436,8 @@ struct PhoneInboxView: View {
                 .overlay {
                     // Keep the countdown in the visible workspace, away from the thumb and the footer.
                     if let recorder = heldVoice?.recorder {
-                        PhoneHeldVoiceIndicator(mic: recorder, locked: heldVoice?.locked == true, release: releaseVoice)
+                        PhoneHeldVoiceIndicator(mic: recorder, action: heldVoice?.action ?? .lift,
+                                                category: heldVoice?.target.category ?? .idea, release: releaseVoice)
                     } else {
                         PhoneVoiceHoldIndicator(start: voiceHoldStart)
                             .allowsHitTesting(false)
@@ -464,6 +475,14 @@ struct PhoneInboxView: View {
                 }
                 .padding(.bottom, 4)
                 .transition(.opacity)
+            }
+
+            if showsModuleBar && !showingMemo && creation == nil && !searching && !showingPhoneVoice,
+               let receipt = voiceReceipt {
+                voiceConfirmation(receipt)
+                    .padding(.bottom, showingWeek ? 82 : 90)
+                    .padding(.horizontal, 14).padding(.trailing, showingWeek ? 0 : 68)
+                    .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
 
             if let id = UUID(uuidString: editorID) {
@@ -545,7 +564,7 @@ struct PhoneInboxView: View {
                 .allowsHitTesting(creation == nil)
                 .accessibilityHidden(creation != nil)
             if let request = creation {
-                PhoneNewEntry(target: request.scope, store: store, sync: folderSync, close: {
+                PhoneNewEntry(target: request.scope, store: store, sync: folderSync, voice: request.voice, close: {
                     if creation?.id == request.id { creation = nil }
                 }) { record in
                     showSaved(record, message: "已保存" + record.category.label, another: request.scope)
@@ -608,7 +627,7 @@ struct PhoneInboxView: View {
         }
         .sheet(item: $voiceRequest) { request in
             PhoneVoiceCapture(store: store, target: request.target, sync: folderSync,
-                              recorder: request.recorder, stopOnAppear: request.stopOnAppear) { record, count in
+                              recorder: request.recorder) { record, count in
                 showSaved(record, message: count > 1 ? "已保存 \(count) 项任务" : "已存入" + record.category.label)
             }
         }
@@ -636,6 +655,11 @@ struct PhoneInboxView: View {
         }
         .onReceive(NotificationCenter.default.publisher(for: UIApplication.didReceiveMemoryWarningNotification)) { _ in
             PhoneMarkdownEditor.discardBlankEditor()
+        }
+        .task(id: voiceReceipt?.id) {
+            guard let receipt = voiceReceipt else { return }
+            do { try await Task.sleep(for: .seconds(receipt.records.isEmpty ? 2 : 6)) } catch { return }
+            if voiceReceipt?.id == receipt.id { voiceReceipt = nil }
         }
         .task(id: postponed?.id) {
             guard let id = postponed?.id else { return }
@@ -1238,10 +1262,42 @@ struct PhoneInboxView: View {
         .padding(.bottom, 4)
     }
 
+    private func voiceConfirmation(_ receipt: VoiceReceipt) -> some View {
+        HStack(spacing: 8) {
+            Image(systemName: receipt.records.isEmpty ? "mic.slash" : "checkmark.circle.fill")
+                .foregroundStyle(PhonePalette.accent)
+            Text(receipt.title).lineLimit(2).minimumScaleFactor(0.86)
+            if !receipt.records.isEmpty {
+                Button("撤销") {
+                    guard voiceReceipt?.id == receipt.id else { return }
+                    let records = receipt.records
+                    guard QuickVoiceTake.canUndo(records, in: store) else {
+                        voiceReceipt = VoiceReceipt(title: "记录已修改，未撤销")
+                        return
+                    }
+                    if store.deleteRecords(Set(records.map(\.id))) {
+                        voiceReceipt = nil
+                        reveal = nil
+                        PhoneFeedback.confirm()
+                    }
+                }
+                .fontWeight(.semibold).foregroundStyle(PhonePalette.accent)
+                .frame(minWidth: 44, minHeight: 44)
+                .accessibilityIdentifier("undoQuickVoice")
+            }
+        }
+        .font(.subheadline.weight(.medium))
+        .padding(.leading, 16).padding(.trailing, receipt.records.isEmpty ? 16 : 9)
+        .frame(minHeight: 46)
+        .background(.regularMaterial, in: Capsule())
+        .shadow(color: .black.opacity(0.09), radius: 10, y: 3)
+        .accessibilityElement(children: .contain)
+    }
+
     private var addButton: some View {
         PhoneCaptureButton(category: page.category ?? .idea, holdStart: $voiceHoldStart,
                            available: (canRouteToday || heldVoice != nil) && !showingCategories,
-                           heldVoice: $heldVoice, record: startVoice, release: releaseVoice) {
+                           heldVoice: $heldVoice, finishing: finishingVoice != nil, record: startVoice, release: releaseVoice) {
             switch page {
             case .journal: break
             case .memo, .idea, .all, .task, .collection:
@@ -1252,28 +1308,75 @@ struct PhoneInboxView: View {
         .id(page)
     }
 
-    // Presenting a sheet cancels the gesture. Keep the finger on the original
-    // plus until lift, then hand the very same session to the sheet.
+    // Keep the original gesture alive until lift. No sheet, keyboard or navigation
+    // transition may intercept its last position.
     private func startVoice(holding: Bool) {
         guard !showingPhoneVoice else { return }
-        let target = (showingWeek ? planningScope : scope).entryTarget
+        let source = showingWeek ? planningScope : scope
+        let initial = source.entryTarget
+        voiceReceipt = nil
         guard holding else {
-            voiceRequest = PhoneVoiceRequest(target: target)
+            voiceRequest = PhoneVoiceRequest(target: initial)
             return
         }
+        let target = PhoneVoiceDraft.Target(category: initial.category, topicID: initial.topicID,
+                                            fallbackDay: initial.fallbackDay, inferDate: true)
         let recorder = PhoneRecorder()
-        heldVoice = PhoneVoiceRequest(target: target, recorder: recorder)
-        Task { await recorder.open(store, target: target) }
+        var request = PhoneVoiceRequest(target: target, recorder: recorder, scope: source)
+        request.opening = Task { await recorder.open(store, target: target, quick: true, catalog: source.catalog) }
+        heldVoice = request
     }
 
     private func releaseVoice(_ action: PhoneVoiceRelease) {
-        guard var request = heldVoice, let mic = request.recorder else { return }
-        heldVoice = nil
-        if action == .interruption && mic.inSession {
-            mic.finishHeldRecording(store)
+        if action == .notReady {
+            voiceReceipt = VoiceReceipt(title: "按住加号，看到计时再说话")
+            return
         }
-        request.stopOnAppear = action.shouldStop(ready: mic.phase == .recording && mic.canFinishHold)
-        voiceRequest = request
+        guard let request = heldVoice, let mic = request.recorder else { return }
+        heldVoice = nil
+        request.opening?.cancel()
+        if mic.phase == .preparing || action == .cancel || action == .interruption {
+            mic.abandonHold(keep: action == .interruption)
+            if mic.phase == .empty || mic.phase == .preparing {
+                if action == .lift || action == .edit { voiceReceipt = VoiceReceipt(title: "按住加号，看到计时再说话") }
+                return
+            }
+        }
+        guard mic.phase == .recording, let source = request.scope else {
+            mic.presentRecorder()
+            voiceRequest = request
+            return
+        }
+        finishingVoice = request.id
+        mic.finishQuick(store, editing: action == .edit, catalog: folderSync.browseCatalog) { result in
+            guard finishingVoice == request.id else { return }
+            finishingVoice = nil
+            switch result {
+            case .saved(let records):
+                guard let first = records.first else { return }
+                PhoneFeedback.confirm()
+                feedback = nil
+                let title: String
+                if records.count > 1 { title = "已添加 \(records.count) 项任务" }
+                else if let label = first.deadlineLabel { title = "已添加任务 · " + label + first.deadlineSuffix }
+                else { title = "已存入" + first.category.label }
+                voiceReceipt = VoiceReceipt(title: title, records: records)
+                if page.category?.unified == first.category, scope.matches(first, in: scope.item, dates: scope.dates) {
+                    revealRecord(first)
+                }
+            case .edit(let seed):
+                let destination = seed.task != nil && source.page != .task
+                    ? PhoneBrowseScope(page: .task, catalog: folderSync.browseCatalog,
+                                       selection: InboxSmartFilter.taskAll.rawValue, now: now, calendar: calendar)
+                    : source
+                creation = EntryRequest(scope: destination, voice: seed)
+            case .empty:
+                voiceReceipt = VoiceReceipt(title: "未识别到文字")
+            case .recover:
+                mic.presentRecorder()
+                voiceRequest = request
+            }
+        }
     }
 
     private var moduleBar: some View {
@@ -1388,50 +1491,120 @@ private struct PhoneVoiceHoldIndicator: View {
 }
 
 private enum PhoneVoiceRelease {
-    case lift, lock, interruption
+    case lift, edit, cancel, interruption, recover, notReady
 
     static func gesture(_ movement: CGSize) -> Self {
-        movement.width <= -64 && -movement.width > abs(movement.height) ? .lock : .lift
+        let left = -movement.width, up = -movement.height
+        // Prefer editing near the diagonal. Cancellation requires a deliberate horizontal swipe.
+        if left >= 76 && left > 1.25 * abs(movement.height) { return .cancel }
+        if up >= 64 && up >= 0.7 * abs(movement.width) { return .edit }
+        return .lift
     }
 
-    // A short lift at the one-second haptic still opens hands-free recording.
-    func shouldStop(ready: Bool) -> Bool { self == .lift && ready }
+    var hint: String {
+        switch self {
+        case .edit: "松开继续编辑"
+        case .cancel: "松开取消"
+        default: "松开保存"
+        }
+    }
 }
 
 private struct PhoneHeldVoiceIndicator: View {
     @ObservedObject var mic: PhoneRecorder
-    let locked: Bool
+    let action: PhoneVoiceRelease
+    let category: CaptureCategory
     let release: (PhoneVoiceRelease) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
-    var body: some View {
-        VStack(spacing: 12) {
-            if mic.phase == .recording {
-                HStack(spacing: 7) {
-                    Circle().fill(.red).frame(width: 8, height: 8)
-                    Text(String(format: "%02d:%02d", mic.seconds / 60, mic.seconds % 60))
-                        .font(.system(.title3, design: .rounded).weight(.medium)).monospacedDigit()
-                }
-                PhoneVoiceLevel(levels: mic.levels)
-                Text(locked ? "已锁定" : mic.canFinishHold ? "松开转写" : "请说话").font(.headline)
-                Label(locked ? "松手继续录音" : "左滑免持录音", systemImage: locked ? "lock.fill" : "arrow.left")
-                    .font(.subheadline)
-                    .foregroundStyle(.white.opacity(0.8))
-            } else {
-                ProgressView().tint(.white)
-                Text("正在准备麦克风…").font(.headline)
+    private var transcript: AttributedString {
+        var value = AttributedString(mic.liveText)
+        if let result = mic.preview, mic.liveText.hasPrefix(result.text) {
+            for span in result.intent.timeRanges {
+                guard let range = Range(span, in: mic.liveText),
+                      let attr = Range<AttributedString.Index>(range, in: value) else { continue }
+                value[attr].foregroundColor = PhonePalette.accent
+                value[attr].backgroundColor = PhonePalette.accent.opacity(0.12)
             }
         }
-        .foregroundStyle(.white)
-        .dynamicTypeSize(...DynamicTypeSize.accessibility2)
-        .padding(.horizontal, 24).padding(.vertical, 20)
-        .frame(minWidth: 204)
-        .background(Color(red: 0.10, green: 0.12, blue: 0.17).opacity(0.97),
-                    in: RoundedRectangle(cornerRadius: 28, style: .continuous))
-        .shadow(color: .black.opacity(0.19), radius: 22, y: 9)
+        return value
+    }
+
+    private var destination: some View {
+        let tasks = mic.preview?.intent.items ?? []
+        let kind: CaptureCategory = tasks.isEmpty ? category : .task
+        return HStack(spacing: 9) {
+            Label(tasks.count > 1 ? "\(tasks.count) 项任务" : kind.label, systemImage: kind.symbol)
+            if let task = tasks.last, let date = task.date {
+                Divider().frame(height: 12)
+                Label(Capture.deadlineLabel(for: date) + task.precision.suffix(for: date), systemImage: "calendar")
+                    .foregroundStyle(PhonePalette.accent)
+            }
+        }
+        .monospacedDigit()
+        .font(.subheadline.weight(.medium))
+        .lineLimit(1).minimumScaleFactor(0.8)
+        .foregroundStyle(.secondary)
+        .accessibilityIdentifier("quickVoiceDestination")
+    }
+
+    private func direction(_ intent: PhoneVoiceRelease) -> some View {
+        let active = action == intent
+        let tint: Color = intent == .cancel ? .red : PhonePalette.action
+        return Label(intent == .cancel ? "左滑取消" : "上滑编辑",
+                     systemImage: intent == .cancel ? "arrow.left" : "arrow.up")
+            .font(.subheadline.weight(.medium))
+            .lineLimit(1).minimumScaleFactor(0.8)
+            .foregroundStyle(active ? Color.white : Color.secondary)
+            .padding(.horizontal, 13).frame(height: 38)
+            .background(active ? tint : Color.secondary.opacity(0.09), in: Capsule())
+            .scaleEffect(active && !reduceMotion ? 1.05 : 1)
+    }
+
+    var body: some View {
+        ZStack {
+            Color.black.opacity(0.16).ignoresSafeArea()
+            VStack(spacing: 16) {
+                if mic.phase == .recording {
+                    HStack(spacing: 8) {
+                        Circle().fill(.red).frame(width: 7, height: 7)
+                        Text(String(format: "%02d:%02d", mic.seconds / 60, mic.seconds % 60))
+                            .monospacedDigit().font(.subheadline).foregroundStyle(.secondary)
+                        Spacer()
+                        PhoneVoiceLevel(levels: mic.levels)
+                    }
+                    if mic.liveText.isEmpty {
+                        Text(mic.message.isEmpty ? "请说话…" : mic.message)
+                            .font(.title3).foregroundStyle(.secondary)
+                            .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                    } else {
+                        Text(transcript)
+                            .font(.title3).lineSpacing(4).lineLimit(5).truncationMode(.head)
+                            .frame(maxWidth: .infinity, minHeight: 62, alignment: .leading)
+                            .accessibilityIdentifier("quickVoiceTranscript")
+                    }
+                    destination.frame(maxWidth: .infinity, alignment: .leading)
+                    Divider()
+                    Text(action.hint).font(.headline)
+                        .foregroundStyle(action == .cancel ? Color.red : .primary)
+                    HStack(spacing: 12) {
+                        direction(.cancel)
+                        Spacer(minLength: 0)
+                        direction(.edit)
+                    }
+                } else {
+                    ProgressView("正在准备麦克风…").frame(maxWidth: .infinity)
+                }
+            }
+            .dynamicTypeSize(...DynamicTypeSize.xxLarge)
+            .padding(22).frame(maxWidth: 370)
+            .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+            .shadow(color: .black.opacity(0.12), radius: 24, y: 12)
+            .padding(.horizontal, 20)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.17), value: action)
+        }
         .onChange(of: mic.phase, initial: true) { _, phase in
-            // An older draft, interrupted take or review belongs in the
-            // recorder, never process it using this new finger's release.
-            if phase != .preparing && phase != .recording { release(.lock) }
+            if phase != .preparing && phase != .recording { release(.recover) }
         }
         .onReceive(NotificationCenter.default.publisher(for: AVAudioSession.interruptionNotification)) { event in
             if event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue {
@@ -1446,6 +1619,7 @@ private struct PhoneCaptureButton: View {
     @Binding var holdStart: ContinuousClock.Instant?
     let available: Bool
     @Binding var heldVoice: PhoneVoiceRequest?
+    let finishing: Bool
     let record: (Bool) -> Void
     let release: (PhoneVoiceRelease) -> Void
     let create: () -> Void
@@ -1463,7 +1637,7 @@ private struct PhoneCaptureButton: View {
 
     private var canHold: Bool {
         // First use needs a permission dialog, which interrupts any touch.
-        guard category == .task, !voiceOver else { return false }
+        guard #available(iOS 26, *), !voiceOver else { return false }
         #if PHONE_INBOX_SNAPSHOTS
         return true
         #else
@@ -1473,7 +1647,10 @@ private struct PhoneCaptureButton: View {
 
     var body: some View {
         ZStack {
-            if holdingVoice {
+            if finishing {
+                Circle().fill(PhonePalette.action)
+                ProgressView().tint(.white).accessibilityLabel("正在转写")
+            } else if holdingVoice {
                 appearance(elapsed: PhoneCapturePress.holdTime, tip: false)
             } else if let start = holdStart {
                 TimelineView(.animation(minimumInterval: reduceMotion ? 0.1 : 1.0 / 60)) { _ in
@@ -1498,30 +1675,41 @@ private struct PhoneCaptureButton: View {
             .onChanged { gesture in
                 guard enabled else { return }
                 if holdingVoice {
-                    if heldVoice?.locked != true && PhoneVoiceRelease.gesture(gesture.translation) == .lock {
+                    let next = PhoneVoiceRelease.gesture(gesture.translation)
+                    if heldVoice?.action != next {
+                        heldVoice?.action = next
                         UISelectionFeedbackGenerator().selectionChanged()
-                        heldVoice?.locked = true
                     }
                     return
                 }
                 showTip = false
+                // Only a continuous second of contact can start the microphone.
+                // Gesture timestamps are for relative durations, not wall time.
                 press.track(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time)
             }
             .onEnded { gesture in
                 guard enabled else { return }
                 if holdingVoice {
-                    release(heldVoice?.locked == true ? .lock : PhoneVoiceRelease.gesture(gesture.translation))
+                    release(PhoneVoiceRelease.gesture(gesture.translation))
                     return
                 }
                 switch press.finish(distance: hypot(gesture.translation.width, gesture.translation.height), eventTime: gesture.time) {
                 case .create: create()
-                case .voice: beginVoice()
+                case .voice:
+                    // A delayed timer cannot start recording after the finger has lifted.
+                    if canHold { release(.notReady) } else { beginVoice() }
                 case .cancel: break
                 }
             })
         .onChange(of: touching) { _, down in
             if !down {
-                if holdingVoice { release(.interruption) }
+                if let id = heldVoice?.id {
+                    // SwiftUI can reset GestureState before delivering onEnded.
+                    Task { @MainActor in
+                        await Task.yield()
+                        if !touching, heldVoice?.id == id { release(.interruption) }
+                    }
+                }
                 resetPress()
             }
         }
@@ -1596,7 +1784,7 @@ private struct PhoneCaptureButton: View {
 
     private func beginVoice(holding: Bool = false) {
         hintSeen = true
-        UIImpactFeedbackGenerator(style: .medium).impactOccurred()
+        if !holding { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         record(holding)
     }
 
@@ -3490,6 +3678,25 @@ private struct PhoneEntryDraftFile {
         url = directory.appendingPathComponent("EntryDrafts").appendingPathComponent(hash + ".json")
     }
 
+    private init(url: URL) { self.url = url }
+
+    // A swipe-up creates its own draft, even when this list already has
+    // unsent text, attachments or a previous dictation.
+    func voice(_ id: UUID) -> Self {
+        Self(url: url.deletingPathExtension().appendingPathComponent(id.uuidString + ".json"))
+    }
+
+    var queuedVoiceIDs: [UUID] {
+        guard let files = try? FileManager.default.contentsOfDirectory(
+            at: url.deletingPathExtension(), includingPropertiesForKeys: [.contentModificationDateKey]
+        ) else { return [] }
+        return files.compactMap { file -> (id: UUID, modified: Date)? in
+            guard file.pathExtension == "json", let id = UUID(uuidString: file.deletingPathExtension().lastPathComponent) else { return nil }
+            let attributes = try? file.resourceValues(forKeys: [.contentModificationDateKey])
+            return (id, attributes?.contentModificationDate ?? .distantPast)
+        }.sorted { $0.modified > $1.modified }.map(\.id)
+    }
+
     func load<Draft: Decodable>(_ type: Draft.Type) -> Draft? {
         guard let data = try? Data(contentsOf: url) else { return nil }
         return try? JSONDecoder().decode(type, from: data)
@@ -3640,20 +3847,22 @@ private struct PhoneNewEntry: View {
     let store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     let journal: JournalTaskDraft?
+    let voice: QuickVoiceEdit?
     let close: (() -> Void)?
     let onSaved: (Capture) -> Void
 
     init(target: PhoneBrowseScope, store: CaptureStore, sync: CaptureFolderSync, journal: JournalTaskDraft? = nil,
-         close: (() -> Void)? = nil, onSaved: @escaping (Capture) -> Void) {
+         voice: QuickVoiceEdit? = nil, close: (() -> Void)? = nil, onSaved: @escaping (Capture) -> Void) {
         self.target = target
         self.store = store
         self.sync = sync
         self.journal = journal
+        self.voice = voice
         self.close = close
         self.onSaved = onSaved
         // "明天" in last week's journal is not a deadline relative to today.
         _automatic = State(initialValue: journal == nil)
-        _text = State(initialValue: String((journal?.quotation.split(whereSeparator: \.isNewline).first ?? "").prefix(100)))
+        _text = State(initialValue: voice?.text ?? String((journal?.quotation.split(whereSeparator: \.isNewline).first ?? "").prefix(100)))
     }
     @StateObject private var files = PhoneAttachmentDraft()
     @State private var text = ""
@@ -3662,6 +3871,7 @@ private struct PhoneNewEntry: View {
     @State private var precision: CaptureDeadlinePrecision = .allDay
     @State private var recurrence: TaskRecurrence?
     @State private var entryID = UUID()
+    @State private var voiceDate: Date?
     @State private var topicID: String?
     @State private var showToken = false
     @State private var finished = false
@@ -3679,16 +3889,56 @@ private struct PhoneNewEntry: View {
         let recurrence: TaskRecurrence?
         let attachment: CaptureAttachment?
         let folders: [UUID]
+        var voiceDate: Date? = nil
     }
 
     private var draft: Draft {
         Draft(id: entryID, text: text, topic: topicID, date: date, automatic: automatic,
-              precision: precision, recurrence: recurrence, attachment: files.attachment, folders: files.importIDs)
+              precision: precision, recurrence: recurrence, attachment: files.attachment, folders: files.importIDs, voiceDate: voiceDate)
+    }
+
+    private var baseFile: PhoneEntryDraftFile {
+        let scope = journal.map { $0.day + "/" + $0.quotation } ?? target.entryDraftKey
+        return PhoneEntryDraftFile(directory: store.localDirectory, scope: scope)
     }
 
     private var draftFile: PhoneEntryDraftFile {
-        let scope = journal.map { $0.day + "/" + $0.quotation } ?? target.entryDraftKey
-        return PhoneEntryDraftFile(directory: store.localDirectory, scope: scope)
+        voiceDate == nil ? baseFile : baseFile.voice(entryID)
+    }
+
+    private func restoredDraft() -> Draft? {
+        let base = baseFile
+        if journal == nil {
+            for id in base.queuedVoiceIDs {
+                let file = base.voice(id)
+                if store.hasProcessed(id) { try? file.clear(); continue }
+                if let saved = file.load(Draft.self), saved.id == id, saved.voiceDate != nil { return saved }
+            }
+        }
+        return base.load(Draft.self)
+    }
+
+    private func startEditing(_ seed: QuickVoiceEdit) {
+        entryID = seed.draft.id
+        voiceDate = seed.draft.date
+        let destination = seed.draft.target
+        if let item = seed.task {
+            topicID = item.topicID
+            let fallback = destination.category == .task ? destination.fallbackDay : nil
+            let detected = CaptureClassifier.detectedDeadline(in: text, capturedAt: seed.draft.date, defaultDay: fallback)
+            // A correction can supersede the first spoken date. In that case,
+            // preserve the resolved time until the user changes the date chip.
+            automatic = destination.inferDate && (detected?.date ?? fallback) == item.date &&
+                (detected?.precision ?? .allDay) == item.precision && detected?.recurrence(in: text) == item.recurrence
+            date = automatic ? fallback : item.date
+            if !automatic {
+                precision = item.precision
+                recurrence = item.recurrence
+            }
+        } else {
+            topicID = destination.topicID
+        }
+        persist()
     }
 
     private func persist() {
@@ -3700,6 +3950,7 @@ private struct PhoneNewEntry: View {
         do {
             if let pending {
                 try draftFile.write(pending)
+                if persistedDraft == nil, let voice { try? voice.draft.discard() }
             } else {
                 try draftFile.clear()
                 if files.includesImports { files.discard() }
@@ -3711,12 +3962,13 @@ private struct PhoneNewEntry: View {
 
     private func finishDraft() {
         finished = true
+        if let voice { try? voice.draft.discard() }
         try? draftFile.clear()
     }
 
     private var match: CaptureClassifier.DeadlineMatch? {
         guard category == .task, automatic, !text.isEmpty else { return nil }
-        return CaptureClassifier.detectedDeadline(in: text, defaultDay: date)
+        return CaptureClassifier.detectedDeadline(in: text, capturedAt: voiceDate ?? Date(), defaultDay: date)
     }
 
     private func proposal(_ match: CaptureClassifier.DeadlineMatch?) -> TaskSchedule {
@@ -3851,11 +4103,13 @@ private struct PhoneNewEntry: View {
         .onAppear {
             guard !initialized else { return }
             initialized = true
+            if let voice { startEditing(voice); return }
             let destination = target.entryTarget
             topicID = destination.topicID
-            persistedDraft = draftFile.load(Draft.self)
+            persistedDraft = restoredDraft()
             if let saved = persistedDraft, !store.hasProcessed(saved.id) {
                 entryID = saved.id
+                voiceDate = saved.voiceDate
                 text = saved.text
                 topicID = topics.first { $0.id == saved.topic }?.id
                 date = saved.date
@@ -3947,11 +4201,12 @@ private struct PhoneNewEntry: View {
             let plain = text.trimmingCharacters(in: .whitespacesAndNewlines)
             body = (body?.title ?? (plain.isEmpty ? files.attachment?.title ?? "日记任务" : plain), details)
         }
-        guard let record = store.add(text, id: journal?.suggestedID ?? entryID, kindOverride: kind, attachment: files.attachment,
+        guard let record = store.add(text, id: journal?.suggestedID ?? entryID, capturedAt: voiceDate ?? Date(),
+                                     kindOverride: kind, attachment: files.attachment,
                                      inferDueDate: category == .task && automatic, fallbackDueDate: date, fallbackPrecision: precision,
                                      taskRecurrence: recurrence, formattedBody: body, topicID: topic,
                                      quickMemoText: category == .idea ? text : nil,
-                                     origin: journal == nil ? .phoneInput : .journalTask)
+                                     origin: voiceDate != nil ? .phoneVoice : (journal == nil ? .phoneInput : .journalTask))
         else { failed = true; return }
         finishDraft()
         if countdown, record.deadlinePrecision == .time, PhoneTodayActivity.canCountDown(record.dueDate) {

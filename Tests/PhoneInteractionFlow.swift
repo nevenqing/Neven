@@ -1193,16 +1193,44 @@ import XCTest
     start("tasks")
     let button = node("phoneNewRecord")
     XCTAssertTrue(button.waitForExistence(timeout: 8))
-    button.press(forDuration: 2.5)
-    verify("fixtureVoiceMode")
-    XCTAssertEqual(node("fixtureVoiceMode").label, "松开转写")
-    touch("关闭")
     let plus = button.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
-    plus.press(forDuration: 2.4, thenDragTo: plus.withOffset(CGVector(dx: -95, dy: 0)))
-    verify("fixtureVoiceMode")
-    XCTAssertEqual(node("fixtureVoiceMode").label, "免持录音")
-    touch("关闭")
+    plus.press(forDuration: 1.7, thenDragTo: plus.withOffset(CGVector(dx: -115, dy: 0)))
     XCTAssertFalse(node("phoneSaveNewRecord").exists)
+    XCTAssertFalse(node("undoQuickVoice").exists)
+    XCTAssertFalse(row(containing: "给客户打电话").exists)
+    plus.press(forDuration: 1.7, thenDragTo: plus.withOffset(CGVector(dx: -12, dy: -115)))
+    verifyEntryText("明天下午 3:00给客户打电话，确认合作方案。")
+    XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 6))
+    tapOutsideEntry()
+    touch("phoneNewRecord")
+    verifyEntryText("明天下午 3:00给客户打电话，确认合作方案。")
+    touch("phoneSaveNewRecord")
+    verifyRow("给客户打电话")
+  }
+
+  func testVoicePreview() {
+    start("voicePreview")
+    verify("quickVoiceTranscript")
+    verify("松开保存")
+    verify("左滑取消")
+    verify("上滑编辑")
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "voice-preview"
+    shot.lifetime = .keepAlways
+    add(shot)
+  }
+
+  func testVoiceRoutes() {
+    start("notes")
+    let plus = node("phoneNewRecord")
+    XCTAssertTrue(plus.waitForExistence(timeout: 6))
+    plus.press(forDuration: 1.6)
+    verify("undoQuickVoice")
+    touch("phoneTab-task")
+    verifyRow("给客户打电话")
+    touch("phoneTab-collection")
+    plus.press(forDuration: 1.6)
+    verifyRow("明天要读的行业报告")
   }
 
   func testVoiceTaskReview() {
@@ -1246,9 +1274,14 @@ import XCTest
     let button = node("phoneNewRecord")
     button.press(forDuration: 0.6)
     XCTAssertFalse(node("phoneSaveNewRecord").exists)
-    button.press(forDuration: 1.25)
-    verify("语音录入")
-    touch("关闭")
+    XCTAssertFalse(node("undoQuickVoice").exists)
+    XCTAssertFalse(row(containing: "给客户打电话").exists)
+    button.press(forDuration: 1.65)
+    verify("undoQuickVoice")
+    XCTAssertFalse(node("fixtureVoiceMode").exists)
+    let created = verifyRow("给客户打电话")
+    touch("undoQuickVoice")
+    XCTAssertTrue(created.waitForNonExistence(timeout: 4))
     touch("phoneNewRecord")
     verify("phoneSaveNewRecord")
   }

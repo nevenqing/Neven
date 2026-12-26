@@ -51,12 +51,9 @@ struct PhoneInboxSnapshots: App {
         precondition(PhoneVoiceRelease.gesture(CGSize(width: 0, height: 0)) == .lift)
         precondition(PhoneVoiceRelease.gesture(CGSize(width: -8, height: 2)) == .lift)
         precondition(PhoneVoiceRelease.gesture(CGSize(width: 90, height: 0)) == .lift)
-        precondition(PhoneVoiceRelease.gesture(CGSize(width: -70, height: -130)) == .lift)
-        precondition(PhoneVoiceRelease.gesture(CGSize(width: -72, height: -20)) == .lock)
-        precondition(PhoneVoiceRelease.lift.shouldStop(ready: true))
-        precondition(!PhoneVoiceRelease.lift.shouldStop(ready: false))
-        precondition(!PhoneVoiceRelease.lock.shouldStop(ready: true))
-        precondition(!PhoneVoiceRelease.interruption.shouldStop(ready: true))
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -70, height: -130)) == .edit)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -100, height: -20)) == .cancel)
+        precondition(PhoneVoiceRelease.gesture(CGSize(width: -16, height: -29)) == .lift)
         var delayed = PhoneCapturePress()
         let touch = Date()
         delayed.track(distance: 0, eventTime: touch, now: origin)
@@ -426,18 +423,35 @@ struct PhoneInboxSnapshots: App {
 
 #if PHONE_INBOX_SNAPSHOTS
 @MainActor private final class PhoneRecorder: ObservableObject {
-    enum Phase { case preparing, recording, draft }
+    enum Phase { case preparing, recording, draft, empty }
     @Published var phase = Phase.preparing
-    @Published var canFinishHold = false
-    var seconds = 0
+    @Published var preview: QuickVoiceTake?
+    var seconds = 2
+    var liveText = "明天下午 3:00给客户打电话，确认合作方案。"
+    let message = ""
     var levels = Array(repeating: CGFloat(0.5), count: 31)
-    var inSession: Bool { phase == .recording }
-    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target) async {
+    func open(_ store: CaptureStore, target: PhoneVoiceDraft.Target, quick: Bool, catalog: CaptureBrowseCatalog?) async {
+        if PhoneInboxSnapshots.scene == "voiceReview" { phase = .draft; return }
+        let draft = try! PhoneVoiceDraft.make(in: store.localDirectory, target: target)
+        try! Data([1]).write(to: draft.url)
+        if target.category == .collection { liveText = "明天要读的行业报告" }
+        preview = QuickVoiceTake(text: liveText, draft: draft, catalog: catalog)
         phase = .recording
-        try? await Task.sleep(for: .milliseconds(500))
-        canFinishHold = phase == .recording
     }
-    func finishHeldRecording(_ store: CaptureStore) { phase = .draft }
+    func presentRecorder() {}
+    func abandonHold(keep: Bool) {
+        if let preview { try! preview.draft.discard() }
+        phase = .empty
+    }
+    func finishQuick(_ store: CaptureStore, editing: Bool, catalog: CaptureBrowseCatalog?,
+                     completed: @escaping (QuickVoiceResult) -> Void) {
+        guard let preview else { completed(.empty); return }
+        if editing {
+            completed(.edit(.init(draft: preview.draft, text: liveText, task: preview.intent.items.first)))
+        } else {
+            completed(.saved(try! preview.commit(to: store, catalog: catalog)))
+        }
+    }
 }
 
 private struct PhoneVoiceLevel: View {
@@ -451,7 +465,6 @@ private struct PhoneVoiceCapture: View {
     let target: PhoneVoiceDraft.Target
     let sync: CaptureFolderSync
     let recorder: PhoneRecorder?
-    let stopOnAppear: Bool
     let saved: (Capture, Int) -> Void
     @Environment(\.dismiss) private var dismiss
     @State private var logged = false
@@ -482,7 +495,7 @@ private struct PhoneVoiceCapture: View {
     private var feedback: some View {
         VStack(spacing: 24) {
             Text("语音录入")
-            Text(stopOnAppear ? "松开转写" : "免持录音").accessibilityIdentifier("fixtureVoiceMode")
+            Text("语音录入面板").accessibilityIdentifier("fixtureVoiceMode")
             Button("关闭") { dismiss() }
         }
         .onAppear {
@@ -545,6 +558,7 @@ private extension PhoneInboxView {
                 chatPreview = scope.insightRequest(records: store.records, terms: [])
                 try? await Task.sleep(for: .milliseconds(800))
             }
+        case "voicePreview": startVoice(holding: true)
         case "drawer":
             if ProcessInfo.processInfo.environment["COLLAPSE_DRAWER_SECTIONS"] == "1" {
                 sectionVisibility = Dictionary(uniqueKeysWithValues: scope.sections.map { ($0.id, false) })

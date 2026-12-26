@@ -73,6 +73,43 @@ struct VoiceTaskFlow {
         one.set([], combined: VoiceTaskPlanner.single(idea))
         let preserved = try one.commit(second, store: store, catalog: nil)
         precondition(preserved.first?.taskMarkdown == long)
+        let note = try PhoneVoiceDraft.make(in: store.localDirectory, target: .init(
+            category: .idea, topicID: "different-notebook", fallbackDay: nil, inferDate: true))
+        try Data([3]).write(to: note.url)
+        let phrase = "明天下午 3:00给客户打电话 ，确认合作方案。"
+        let quick = QuickVoiceTake(text: phrase, draft: note, catalog: catalog)
+        precondition(quick.draft.target.category == .task && quick.draft.target.topicID == nil)
+        let quickRecords = try quick.commit(to: store, catalog: catalog)
+        precondition(quickRecords.count == 1 && quickRecords[0].originalTaskInput == phrase)
+        precondition(quickRecords[0].dueDate == quick.intent.items.first?.date)
+        precondition(!FileManager.default.fileExists(atPath: note.url.path))
+        precondition(QuickVoiceTake.canUndo(quickRecords, in: store))
+        do {
+            _ = try quick.commit(to: store, catalog: catalog)
+            preconditionFailure("duplicate release")
+        } catch { precondition(store.records.filter { $0.id == note.id }.count == 1) }
+        var changed = quickRecords[0]
+        changed.text = "修改后的标题"
+        precondition(store.update(changed))
+        precondition(!QuickVoiceTake.canUndo(quickRecords, in: store))
+        for category in [CaptureCategory.idea, .collection, .task] {
+            let target = PhoneVoiceDraft.Target(category: category, topicID: nil, fallbackDay: nil, inferDate: true)
+            let audio = try PhoneVoiceDraft.make(in: store.localDirectory, target: target)
+            try Data([4]).write(to: audio.url)
+            let empty = QuickVoiceTake(text: "  。", draft: audio, catalog: nil)
+            do {
+                _ = try empty.commit(to: store, catalog: nil)
+                preconditionFailure("punctuation-only take")
+            } catch { precondition(!store.hasProcessed(audio.id)) }
+            let take = QuickVoiceTake(text: category == .task ? "明天买牛奶，后天取快递" : "明天天气很好", draft: audio, catalog: nil)
+            let batch = try take.commit(to: store, catalog: nil)
+            precondition(batch.count == (category == .task ? 2 : 1))
+            precondition(batch.allSatisfy { $0.category == category && $0.origin == .phoneVoice })
+            precondition(QuickVoiceTake.canUndo(batch, in: store))
+            precondition(store.deleteRecords(Set(batch.map(\.id))))
+            precondition(!QuickVoiceTake.canUndo(batch, in: store))
+        }
+        print("PASS quick dictation routing, preview and save date, duplicate release, empty input, guarded batch undo")
         print("PASS mock provider, invalid replies, draft recovery, confirmation, audio cleanup and long descriptions")
     }
 }

@@ -31,7 +31,7 @@ enum VoiceTaskPlanner {
         item(input.text, input: input, defaultDay: input.fallbackDay)
     }
 
-    static func local(_ input: VoiceTaskInput) -> [VoiceTaskItem] {
+    static func local(_ input: VoiceTaskInput, automatic: Bool = false) -> [VoiceTaskItem] {
         let text = input.text
         guard !text.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return [] }
         // Bound local work for long dictation. Only the headline is shortened.
@@ -54,6 +54,17 @@ enum VoiceTaskPlanner {
             let boundary = pending ?? part.startIndex
             pending = nil
             if hasAction {
+                // A pause often precedes the purpose of the same errand. Without a
+                // review step require an actual cue before creating a second task.
+                if automatic {
+                    let lead = text[boundary...].prefix(24)
+                    let prior = text[start..<boundary].suffix(20)
+                    guard !QuickVoiceIntent.isCorrection(prior, lead),
+                          piece.date != nil || piece.command || boundary < part.startIndex ||
+                          prior.contains(#/[、。；;！!\n]\s*$/#) ||
+                          lead.contains(#/^\s*(?:然后|另外|还有|接着|接下来|再|第[一二三四五六七八九十\d]+[个件项条])/#)
+                    else { continue }
+                }
                 let previous = item(String(text[start..<boundary]), input: input, defaultDay: day)
                 items.append(previous)
                 guard items.count < 20 else { return [single(input)] }
@@ -152,7 +163,7 @@ enum VoiceTaskPlanner {
         if let match = CaptureClassifier.detectedDeadline(in: text, capturedAt: input.date, defaultDay: defaultDay) {
             let before = String(text[..<match.range.lowerBound]).trimmingCharacters(in: edges)
             let after = String(text[match.range.upperBound...]).trimmingCharacters(in: edges)
-            let leading = ["", "在", "于", "请在", "截止", "截止到"].contains(before)
+            let leading = ["", "我", "我在", "在", "于", "请在", "截止", "截止到"].contains(before)
             if leading || after.isEmpty {
                 action = leading ? clean(after.replacing(#/^(?:之前|以前|前(?!往|去|后|面|方|进))/#, with: "")) : before
                 if input.inferDate {
@@ -195,5 +206,100 @@ enum VoiceTaskPlanner {
             task.topicID = candidates[0].id
             return ""
         }
+    }
+}
+
+/// The same local decision powers the changing transcript and the final commit.
+/// Ranges always refer to the original UTF-16 text, including discarded wording.
+struct QuickVoiceIntent: Sendable {
+    let items: [VoiceTaskItem]
+    let timeRanges: [NSRange]
+
+    static func resolve(_ input: VoiceTaskInput, category: CaptureCategory) -> Self {
+        let none = Self(items: [], timeRanges: [])
+        guard category != .collection, !input.text.isEmpty else { return none }
+        let task = category == .task
+        if !task && input.text.utf8.count > 2_000 { return none }
+        // A selected note folder is not a valid task destination.
+        let request = task ? input : VoiceTaskInput(text: input.text, date: input.date, fallbackDay: nil,
+                                                     inferDate: true, topicID: nil, topics: input.topics)
+        var items = VoiceTaskPlanner.local(request, automatic: true)
+        guard request.inferDate else { return Self(items: items, timeRanges: []) }
+        var ranges: [NSRange] = []
+        var offset = 0
+        for index in items.indices {
+            let source = items[index].source
+            let excerpt = String(source.prefix(2_000))
+            if let revision = correctedTime(in: excerpt, at: input.date, day: items[index].date) {
+                // Speech may put the comma after “不对” rather than before it.
+                let title = items[index].title
+                if let cue = title.firstMatch(of: correction) {
+                    let action = title[..<cue.range.lowerBound].trimmingCharacters(in: .whitespacesAndNewlines)
+                    if !action.isEmpty { items[index].title = action }
+                }
+                items[index].date = revision.date
+                items[index].precision = revision.precision
+                items[index].recurrence = revision.recurrence(in: excerpt)
+                let range = NSRange(revision.range, in: excerpt)
+                ranges.append(NSRange(location: offset + range.location, length: range.length))
+            } else if let date = items[index].date {
+                // An earlier clause can refer to completed work, e.g. "今天已回复，明天发合同".
+                var start = excerpt.startIndex
+                for _ in 0..<12 where start < excerpt.endIndex {
+                    let part = String(excerpt[start...])
+                    guard let match = CaptureClassifier.detectedDeadline(in: part, capturedAt: input.date, defaultDay: date) else { break }
+                    let range = NSRange(match.range, in: part)
+                    if match.date == date && match.precision == items[index].precision {
+                        ranges.append(NSRange(location: offset + start.utf16Offset(in: excerpt) + range.location,
+                                              length: range.length))
+                        break
+                    }
+                    start = String.Index(utf16Offset: start.utf16Offset(in: excerpt) + NSMaxRange(range), in: excerpt)
+                }
+            }
+            offset += source.utf16.count
+        }
+        if !task, let first = items.first, !hasIntent(input, first: first, time: ranges.first) { return none }
+        return Self(items: items, timeRanges: ranges)
+    }
+
+    // Do not turn an observation into a task just because it mentions a date.
+    private static func hasIntent(_ input: VoiceTaskInput, first: VoiceTaskItem, time: NSRange?) -> Bool {
+        let words = first.source.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard first.title.count >= 2, !words.contains(#/^(?:如果|刚才|昨天|昨晚|今天已经|我觉得)|的时候|[?？]/#) else { return false }
+        var cue = words
+        if let when = CaptureClassifier.detectedDeadline(in: words, capturedAt: input.date),
+           when.range.lowerBound == words.startIndex {
+            cue = String(words[when.range.upperBound...])
+        }
+        let command = #/^[\s，,]*(?:请)?(?:帮我|给我)?(?:提醒我|记得|别忘了|添加一个任务|新建任务|待办事项)[\s，,：:]*/#
+        if let spoken = cue.prefixMatch(of: command),
+           cue[spoken.range.upperBound...].contains(where: { $0.isLetter || $0.isNumber }) { return true }
+        guard let date = first.date, let time, let token = Range(time, in: input.text),
+              date >= (first.precision == .time ? input.date : Calendar.current.startOfDay(for: input.date)) else { return false }
+        // Apply the conservative watch rules to just the first action. Reuse the
+        // spoken time so pauses, list items or an amended date don't hide intent.
+        let candidate = "\(input.text[token]) \(first.title)"
+        if CaptureClassifier.watchTaskTitle(in: candidate, capturedAt: input.date) != nil { return true }
+        return first.title.contains(#/^(?:开.{1,12}会|跑步|健身|运动|上课|浇水|拜访|签署|回访|讨论|面试|复查)/#) &&
+            !first.title.contains(#/了|吗|呢|可能|如果|已经|应该|不[用必]|[?？]/#)
+    }
+
+    private static let correction = #/(?:不对|说错了|改成|改为|改到|我是说)[\s，,。…、:：]*(?:是|应该是)?[\s，,]*/#
+
+    fileprivate static func isCorrection(_ preceding: Substring, _ next: Substring) -> Bool {
+        preceding.matches(of: correction).last?.range.upperBound == preceding.endIndex ||
+            next.drop(while: \.isWhitespace).prefixMatch(of: correction) != nil
+    }
+
+    // “明天下午三点开会，不对，后天下午四点” replaces the first schedule,
+    // but the original dictation remains available in the task detail.
+    private static func correctedTime(in text: String, at now: Date, day: Date?) -> CaptureClassifier.DeadlineMatch? {
+        guard let cue = text.matches(of: correction).last else { return nil }
+        let suffix = String(text[cue.range.upperBound...])
+        guard let match = CaptureClassifier.detectedDeadline(in: suffix, capturedAt: now, defaultDay: day),
+              match.range.lowerBound == suffix.startIndex else { return nil }
+        let end = text.index(cue.range.upperBound, offsetBy: suffix.distance(from: suffix.startIndex, to: match.range.upperBound))
+        return .init(date: match.date, range: cue.range.upperBound..<end, periodLabel: match.periodLabel, hasTime: match.hasTime)
     }
 }
