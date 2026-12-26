@@ -115,8 +115,20 @@ enum WeChatJournalSource {
         let home = FileManager.default.homeDirectoryForCurrentUser
         let live = FileManager.default.urls(for: .applicationSupportDirectory, in: .userDomainMask)[0]
             .appendingPathComponent("\(NevenStorage.folder)/WeChatJournal/live", isDirectory: true)
+        let scheduledPin = JournalMaterialUpdater.scheduledPublisher
         let worker = Task.detached(priority: .utility) {
-            if let saved = try WeChatSubscription.load(from: .standard) { return try saved.read(day: day) }
+            if let saved = try WeChatSubscription.load(from: .standard) {
+                if let scheduledPin {
+                    guard let tool = try? JournalMaterialUpdater.Publisher.discover(), tool.approval == scheduledPin,
+                          saved.matchesPublisher(account: tool.account, daily: tool.output, snapshots: tool.snapshots),
+                          var verified = tool.verifiedDay(day) else {
+                        throw JournalSourceError("微信素材已变化，请重新检查来源。")
+                    }
+                    verified.localOnly = saved.localOnly
+                    return verified
+                }
+                return try saved.read(day: day)
+            }
             if WeChatSubscription.disconnected(in: .standard) { throw WeChatSubscription.Issue.disabled }
             if exportIsPreferred {
                 guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「连接与设置 → 自动日记」重新选择。") }

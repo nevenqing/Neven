@@ -53,11 +53,24 @@ enum WeChatSubscriptionFlowTests {
         let tool = try Publisher.discover(home: home)
         let date = Date.now.addingTimeInterval(-86400)
         let count = try await tool.run(date)
-        precondition(count == 0)
+        precondition(count == 0 && tool.hasFreshBatch(date))
+        precondition(!tool.hasFreshBatch(.now))
+        precondition(JournalMaterialUpdater.Failure.classify(Data("WECHAT_SOURCE_NOT_FOUND".utf8)) == .folder)
+        precondition(JournalMaterialUpdater.Failure.classify(Data("unknown diagnostic".utf8)) == .failed)
         do {
             _ = try await tool.run(date)
             preconditionFailure("不能把上次的素材当作刚更新的结果")
         } catch JournalMaterialUpdater.Failure.incomplete {}
+        // A newer incomplete batch must not borrow the previous one's receipt.
+        let folder = tool.output.appendingPathComponent(DiaryBrowser.key(date))
+        let second = folder.appendingPathComponent("run-two")
+        try fm.copyItem(at: folder.appendingPathComponent("run-one"), to: second)
+        let file = second.appendingPathComponent("manifest.json")
+        var json = try JSONSerialization.jsonObject(with: Data(contentsOf: file)) as! [String: Any]
+        json["coverage"] = ["all_snapshot_message_shards_counted": false]
+        json["snapshot_created_at"] = ISO8601DateFormatter().string(from: Date.now.addingTimeInterval(2))
+        try JSONSerialization.data(withJSONObject: json).write(to: file)
+        precondition(!tool.hasFreshBatch(date))
         try write(scripts + "refresh_cached.py", "# revised fixture")
         let changed = try Publisher.discover(home: home)
         precondition(changed.approval != tool.approval)

@@ -145,6 +145,22 @@ struct JournalConnectionSettings: View {
                                 .fixedSize(horizontal: false, vertical: true)
                         }
                     }
+                    if let problem = schedule.localUpdateProblem, !schedule.preparing {
+                        HStack {
+                            if problem == .folder || problem == .failed {
+                                Button("允许读取微信文件夹…") {
+                                    do {
+                                        guard try JournalMaterialUpdater.requestFolderAccess() else { return }
+                                        updateError = nil
+                                        Task { await schedule.retryLocalUpdate() }
+                                    } catch { updateError = error.localizedDescription }
+                                }
+                            }
+                            if problem != .changed {
+                                Button("立即重试") { Task { await schedule.retryLocalUpdate() } }
+                            }
+                        }
+                    }
                     if let updateError {
                         Text(updateError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                     }

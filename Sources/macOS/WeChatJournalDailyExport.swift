@@ -60,22 +60,22 @@ enum WeChatJournalDailyExport {
         return (fingerprint, result.day.messages.count)
     }
 
-    static func readSubscription(day: Date, root: URL, fingerprint: String) throws -> WeChatJournalSourceDay {
+    static func readSubscription(day: Date, root: URL, fingerprint: String, requiredBatch: URL? = nil) throws -> WeChatJournalSourceDay {
         guard fingerprint.utf8.count == 64, fingerprint.allSatisfy({ $0.isASCII && $0.isHexDigit }) else {
             throw Failure("微信导出来源未绑定，请重新连接。")
         }
         // Only a verified zero-row flat export can lack an identity after validation.
-        return try subscription(day: day, root: root, fingerprint: fingerprint.lowercased()).day
+        return try subscription(day: day, root: root, fingerprint: fingerprint.lowercased(), requiredBatch: requiredBatch).day
     }
 
-    private static func subscription(day: Date, root: URL, fingerprint: String? = nil) throws -> Export {
+    private static func subscription(day: Date, root: URL, fingerprint: String? = nil, requiredBatch: URL? = nil) throws -> Export {
         do {
             guard root.isFileURL else { throw Failure("请选择本机的按日导出根目录。") }
             let info = try root.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey])
             guard info.isDirectory == true, info.isSymbolicLink != true else {
                 throw Failure("请选择按日导出的原始根目录。")
             }
-            guard let result = try read(day: day, root: root, access: .subscription(fingerprint)),
+            guard let result = try read(day: day, root: root, access: .subscription(fingerprint), requiredBatch: requiredBatch),
                   !result.day.needsSourceRefresh else {
                 throw Failure("还没有这一天的完整微信导出。请确认选中的是各日期的上级文件夹，待来源工具更新后再检查。")
             }
@@ -85,7 +85,7 @@ enum WeChatJournalDailyExport {
         catch { throw Failure("无法读取微信导出，请检查目录是否可用或重新授权。") }
     }
 
-    private static func read(day: Date, root: URL, access: Access) throws -> Export? {
+    private static func read(day: Date, root: URL, access: Access, requiredBatch: URL? = nil) throws -> Export? {
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let interval = calendar.dateInterval(of: .day, for: day)!
@@ -151,9 +151,12 @@ enum WeChatJournalDailyExport {
             guard let best = candidates.max(by: { ($0.2, $0.0.lastPathComponent) < ($1.2, $1.0.lastPathComponent) }) else {
                 throw Failure("没有覆盖当天且身份匹配的完整微信导出，等待重新发布。")
             }
+            if let requiredBatch, best.0.lastPathComponent != requiredBatch.lastPathComponent {
+                throw Failure("微信素材批次已变化，请重新检查。")
+            }
             return try parse(best.0, root: root, interval: interval, dayName: dayName, run: best.1, access: access)
         }
-        guard fm.fileExists(atPath: folder.appendingPathComponent("messages.json").path) else { return nil }
+        guard requiredBatch == nil, fm.fileExists(atPath: folder.appendingPathComponent("messages.json").path) else { return nil }
         return try parse(folder, root: root, interval: interval, dayName: dayName, run: nil, access: access)
     }
 

@@ -1,11 +1,15 @@
+import AppKit
 import CryptoKit
 import Foundation
 
 /// An optional installed publisher. A subscription grants read access only.
 /// Starting the publisher requires a separate opt-in pinned to this installation.
 struct JournalMaterialUpdater {
+    @TaskLocal static var scheduledPublisher: String?
     let approval: @MainActor () -> String?
     let collect: @Sendable (Date, String) async throws -> Int
+
+    var hasVerifiedExport: @Sendable (Date, String) async -> Bool = { _, _ in false }
 
     @MainActor static func installed(_ defaults: UserDefaults) -> Self? {
         guard WorkspaceConfiguration.current.localJournalSourcesEnabled, defaults === UserDefaults.standard else { return nil }
@@ -29,19 +33,73 @@ struct JournalMaterialUpdater {
                 return try await tool.run(day)
             }
             return try await withTaskCancellationHandler(operation: { try await task.value }, onCancel: { task.cancel() })
+        }, hasVerifiedExport: { date, pin in
+            await Task.detached(priority: .utility) {
+                guard let tool = try? Publisher.discover(), tool.approval == pin else { return false }
+                return tool.hasFreshBatch(date)
+            }.value
         })
     }
 
-    enum Failure: LocalizedError {
-        case changed, incomplete, failed, timeout
+    enum Failure: String, LocalizedError, Codable {
+        case changed, incomplete, failed, timeout, folder, connection, dependency
+        // Only a short set of known producer categories may reach the UI or preferences.
+        static func classify(_ data: Data) -> Self {
+            let text = String(decoding: data, as: UTF8.self)
+            if text.contains("WECHAT_SOURCE_NOT_FOUND") { return .folder }
+            if text.contains("ACCOUNT_SOURCE_MISMATCH") || text.contains("已确认账号不一致") { return .changed }
+            if text.contains("CACHED_KEYS_") || text.contains("NO_VALID_CACHED_KEYS") { return .connection }
+            if text.contains("VCHAT_PRODUCER_UNAVAILABLE") { return .dependency }
+            return .failed
+        }
+
         var errorDescription: String? {
             switch self {
             case .changed: "来源或工具有变化，请重新确认本机更新。"
             case .incomplete: "微信素材尚未通过完整性检查。"
             case .failed: "微信来源工具未能更新，请检查本机连接。"
             case .timeout: "微信素材更新超时。"
+            case .folder: "无法访问本机微信文件夹，请确认已登录并允许读取。"
+            case .connection: "微信来源工具需要重新连接，请在工具内确认账号。"
+            case .dependency: "本机微信来源工具不可用，请检查安装。"
             }
         }
+    }
+
+    // Request only the source directory selected in the system picker.
+    // Do not infer permission from an existing export or ask for full disk access.
+    private static let folderKey = "journal.wechat.publisher.folder.v1"
+    private static var sourceFolder: URL {
+        FileManager.default.homeDirectoryForCurrentUser.appendingPathComponent(
+            "Library/Containers/com.tencent.xinWeChat/Data/Documents/xwechat_files", isDirectory: true)
+    }
+
+    @MainActor static func requestFolderAccess() throws -> Bool {
+        let tool = try Publisher.discover()
+        let panel = NSOpenPanel()
+        panel.canChooseDirectories = true
+        panel.canChooseFiles = false
+        panel.allowsMultipleSelection = false
+        panel.directoryURL = sourceFolder
+        panel.message = "选择微信文件夹 xwechat_files，用于在这台 Mac 更新已连接账号的日记素材。"
+        panel.prompt = "允许读取"
+        guard panel.runModal() == .OK, let url = panel.url else { return false }
+        guard url.standardizedFileURL.path == sourceFolder.standardizedFileURL.path,
+              try Publisher.discover().approval == tool.approval else { throw Failure.folder }
+        let bookmark = try url.bookmarkData(options: [.minimalBookmark], includingResourceValuesForKeys: nil, relativeTo: nil)
+        UserDefaults.standard.set([tool.approval: bookmark], forKey: folderKey)
+        return true
+    }
+
+    static func forgetFolder(_ defaults: UserDefaults) { defaults.removeObject(forKey: folderKey) }
+
+    private static func grantedFolder(_ approval: String) -> URL? {
+        var stale = false
+        guard let data = UserDefaults.standard.dictionary(forKey: folderKey)?[approval] as? Data,
+              let url = try? URL(resolvingBookmarkData: data, options: [.withoutUI, .withoutMounting],
+                                 relativeTo: nil, bookmarkDataIsStale: &stale),
+              !stale, url.standardizedFileURL.path == sourceFolder.standardizedFileURL.path else { return nil }
+        return url
     }
 
     struct Publisher: Sendable {
@@ -101,6 +159,9 @@ struct JournalMaterialUpdater {
             let key = DiaryBrowser.key(day)
             let directory = output.appendingPathComponent(key)
             let before = try batches(directory)
+            let access = JournalMaterialUpdater.grantedFolder(approval)
+            let scoped = access?.startAccessingSecurityScopedResource() == true
+            defer { if scoped { access?.stopAccessingSecurityScopedResource() } }
             let process = Process()
             process.executableURL = python
             process.arguments = ["-B", "-E", "-s", script.path, "collect", "--date", key, "--timezone", "Asia/Shanghai"]
@@ -110,11 +171,21 @@ struct JournalMaterialUpdater {
                 "PATH": home + "/.local/bin:/usr/local/bin:/opt/homebrew/bin:/usr/bin:/bin:/usr/sbin:/sbin"]
             process.standardInput = FileHandle.nullDevice
             process.standardOutput = FileHandle.nullDevice
-            process.standardError = FileHandle.nullDevice
+            let errors = Pipe()
+            process.standardError = errors
             try Task.checkCancellation()
             let started = Date()
             let deadline = ProcessInfo.processInfo.systemUptime + 480
             try process.run()
+            let category = Task.detached(priority: .utility) {
+                let reader = errors.fileHandleForReading
+                defer { try? reader.close() }
+                var prefix = Data()
+                while let part = try? reader.read(upToCount: 4096), !part.isEmpty {
+                    if prefix.count < 4096 { prefix.append(part.prefix(4096 - prefix.count)) }
+                }
+                return Failure.classify(prefix)
+            }
             while process.isRunning {
                 if Task.isCancelled || ProcessInfo.processInfo.systemUptime > deadline {
                     process.terminate()
@@ -125,9 +196,32 @@ struct JournalMaterialUpdater {
                 catch { if process.isRunning { process.terminate() }; throw error }
             }
             try Task.checkCancellation()
-            guard process.terminationReason == .exit && process.terminationStatus == 0 else { throw Failure.failed }
+            guard process.terminationReason == .exit && process.terminationStatus == 0 else {
+                throw await category.value
+            }
             let new = try batches(directory).subtracting(before)
             guard new.count == 1, let batch = new.first else { throw Failure.incomplete }
+            return try validate(batch, day: day, after: started.addingTimeInterval(-2)).count
+        }
+
+        // A separate authorized publisher may already have covered yesterday.
+        // Verify the same identity and post-midnight receipt. Never report this
+        // as a successful launch of our own publisher.
+        func hasFreshBatch(_ day: Date) -> Bool {
+            verifiedDay(day) != nil
+        }
+
+        func verifiedDay(_ day: Date) -> WeChatJournalSourceDay? {
+            guard let end = DiaryBrowser.calendar.dateInterval(of: .day, for: day)?.end,
+                  end <= .now, let candidates = try? batches(output.appendingPathComponent(DiaryBrowser.key(day))) else { return nil }
+            for batch in candidates.sorted(by: { $0.lastPathComponent > $1.lastPathComponent }) {
+                if let result = try? validate(batch, day: day, after: end) { return result.day }
+            }
+            return nil
+        }
+
+        private func validate(_ batch: URL, day: Date, after earliest: Date) throws -> (count: Int, day: WeChatJournalSourceDay) {
+            let key = DiaryBrowser.key(day)
             let receipt = try Self.trusted(batch.appendingPathComponent("manifest.json"))
             struct Receipt: Decodable {
                 struct Source: Decodable { let id: String; let verified: Bool }
@@ -146,11 +240,13 @@ struct JournalMaterialUpdater {
                   row.source_identity.verified, Self.digest(Data(row.source_identity.id.utf8)) == account,
                   row.coverage.all_snapshot_message_shards_counted,
                   let stamp = iso.date(from: row.snapshot_created_at) ?? ISO8601DateFormatter().date(from: row.snapshot_created_at),
-                  stamp >= started.addingTimeInterval(-2), stamp <= Date.now.addingTimeInterval(5) else { throw Failure.incomplete }
+                  stamp >= earliest, stamp <= Date.now.addingTimeInterval(5) else { throw Failure.incomplete }
             // Reuse the same bounded parser, account and message count checks as a subscribed folder.
-            let checked = try WeChatJournalDailyExport.readSubscription(day: day, root: output, fingerprint: account)
-            guard !checked.needsSourceRefresh else { throw Failure.incomplete }
-            return row.unique_messages
+            let checked = try WeChatJournalDailyExport.readSubscription(day: day, root: output, fingerprint: account, requiredBatch: batch)
+            guard !checked.needsSourceRefresh, try Self.trusted(batch.appendingPathComponent("manifest.json")) == receipt else {
+                throw Failure.incomplete
+            }
+            return (row.unique_messages, checked)
         }
     }
 }

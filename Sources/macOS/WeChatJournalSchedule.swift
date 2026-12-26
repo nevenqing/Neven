@@ -46,7 +46,13 @@ final class WeChatJournalSchedule: ObservableObject {
         let count: Int?
         let retries: Int
         let retryAt: Date?
+        var failure: JournalMaterialUpdater.Failure?
+        var externallyVerified: Bool?
         var label: String {
+            if let failure {
+                let external = externallyVerified == true ? "已核对当天外部导出。" : ""
+                return day + " · " + external + (failure.errorDescription ?? "本机更新失败。")
+            }
             if let count { return day + " · 已在本机更新，核对 " + String(count) + " 条消息" }
             return day + " · 素材更新未完成，将自动重试"
         }
@@ -59,7 +65,17 @@ final class WeChatJournalSchedule: ObservableObject {
     private let maintainFeishu: @MainActor () async -> Void
     private var maintenance: Task<Void, Never>?
     private var nextMaintenance = Date.distantPast
-    private var preparing = false
+    @Published private(set) var preparing = false
+    var localUpdateProblem: JournalMaterialUpdater.Failure? {
+        updatesWeChatLocally ? progress?.material?.failure : nil
+    }
+
+    func retryLocalUpdate() async {
+        guard enabled, updatesWeChatLocally, !initialRun, !processingDay, !reviewing, !preparing, !store.isWorking else { return }
+        await prepareMaterialsIfNeeded(force: true)
+        resumeAfterWake()
+    }
+
     private var initialRun = false
     private var initialMaterial: MaterialCheck?
     var canEnableLocalUpdate: Bool { sources.usesWeChat && materialUpdater?.approval() != nil }
@@ -706,11 +722,24 @@ final class WeChatJournalSchedule: ObservableObject {
         }
         guard !Task.isCancelled, progress?.session == state.session else { return false }
         async let feishu = selection.usesFeishu && !reuseFeishu ? refreshFeishu(key) : JournalSourceResult.ready
-        let publicationPending = missingMaterial(key, state.material)
+        var publicationPending = missingMaterial(key, state.material)
+        // An authorized external publisher can finish during local backoff.
+        if publicationPending, let updater = materialUpdater, var receipt = state.material, receipt.day == key,
+           receipt.pin == updater.approval(), await updater.hasVerifiedExport(next, receipt.pin),
+           var revised = progress, revised.session == state.session, !Task.isCancelled {
+            receipt.externallyVerified = true
+            revised.material = receipt
+            materialStatus = receipt.label
+            save(revised)
+            publicationPending = false
+        }
         var wechat: JournalSourceResult = .ready
         if publicationPending { wechat = .needsSource }
         else if selection.usesWeChat && !reuseWeChat {
-            wechat = await store.generate(for: next, now: current)
+            let pin = updatesWeChatLocally && state.material?.day == key ? state.material?.pin : nil
+            wechat = await JournalMaterialUpdater.$scheduledPublisher.withValue(pin) {
+                await store.generate(for: next, now: current)
+            }
             // A dated-folder subscription can miss a whole day if the Mac was
             // off. Only backfill missing material since this user opted in.
             if wechat == .needsSource, updatesWeChatLocally, !Task.isCancelled,
@@ -808,6 +837,7 @@ extension WeChatJournalSchedule {
             state.materialStart = nil
             save(state)
         }
+        JournalMaterialUpdater.forgetFolder(defaults)
         if enabled { refreshBackgroundLaunch() }
     }
 
@@ -835,7 +865,7 @@ extension WeChatJournalSchedule {
 
     private func missingMaterial(_ key: String, _ check: MaterialCheck?) -> Bool {
         updatesWeChatLocally && sources.usesWeChat && key == dateParser.string(from: day(before: now())) &&
-            (check?.day != key || check?.count == nil || check?.pin != defaults.string(forKey: Self.publisherKey))
+            (check?.day != key || (check?.count == nil && check?.externallyVerified != true) || check?.pin != defaults.string(forKey: Self.publisherKey))
     }
 
     private func nextMaterialWake(after date: Date) -> Date? {
@@ -872,12 +902,11 @@ extension WeChatJournalSchedule {
         guard target >= state.firstDay, force || current >= today.addingTimeInterval(Double(first * 60)) else { return }
         let key = dateParser.string(from: target)
         let last = state.material.flatMap { $0.pin == pin && $0.day == key ? $0 : nil }
-        if last?.count != nil || (last?.retryAt ?? .distantPast) > current { return }
+        if last?.count != nil || (!force && last?.failure != nil && (last?.retryAt ?? .distantPast) > current) { return }
         preparing = true
         defer { preparing = false }
         materialStatus = "正在本机更新微信素材…"
         let result: MaterialCheck
-        var issue: String?
         do {
             guard pin == updater.approval() else { throw JournalMaterialUpdater.Failure.changed }
             let count: Int
@@ -893,15 +922,21 @@ extension WeChatJournalSchedule {
             let retries = (last?.retries ?? 0) + 1
             let backoff: TimeInterval = retries == 1 ? 60 : (retries <= 4 ? 900 : 3600)
             let date = retryTime(after: now(), interval: backoff)
-            result = .init(day: key, pin: pin, count: nil, retries: retries, retryAt: date)
-            issue = (error as? JournalMaterialUpdater.Failure)?.errorDescription ?? "无法核验本机素材，请检查微信来源。"
+            let failure = (error as? JournalMaterialUpdater.Failure) ?? .failed
+            var verified = false
+            if failure != .changed, pin == updater.approval() {
+                verified = await updater.hasVerifiedExport(target, pin)
+            }
+            result = .init(day: key, pin: pin, count: nil, retries: retries, retryAt: date,
+                           failure: failure, externallyVerified: verified)
         }
         guard !Task.isCancelled, var latest = progress, latest.session == state.session,
               updatesWeChatLocally, defaults.string(forKey: Self.publisherKey) == pin else { return }
         latest.material = result
         if latest.materialStart == nil { latest.materialStart = target }
         latest.wechatChecked?.removeValue(forKey: key)
-        if latest.nextDay > target {
+        if latest.nextDay > target,
+           result.count != nil || (result.externallyVerified == true && last?.externallyVerified != true) {
             // A local refresh must not trigger a second Feishu import for
             // a day whose chat and calendar already completed.
             if latest.pending[target] == nil, let page = store.documents?.days[key],
@@ -913,7 +948,7 @@ extension WeChatJournalSchedule {
             // evidence goes through the normal incremental, idempotent import.
             latest.pending[target] = now()
         }
-        materialStatus = issue ?? result.label
+        materialStatus = result.label
         save(latest)
     }
 }

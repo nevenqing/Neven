@@ -15,6 +15,7 @@ struct WeChatExportSetup: View {
     @State private var checkedDay: Date?
     @State private var candidate: JournalMaterialUpdater.Publisher?
     @State private var confirming = false
+    @State private var accessNeeded = false
     @State private var refreshing = false
     private let prior: WeChatSubscription?
     let connected: (WeChatSubscription) -> Void
@@ -48,6 +49,13 @@ struct WeChatExportSetup: View {
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             }
             if !refreshing, let candidate, selected == nil || failure != nil {
+                if accessNeeded {
+                    Button("允许读取微信文件夹…") {
+                        do {
+                            if try JournalMaterialUpdater.requestFolderAccess() { confirming = true }
+                        } catch { failure = error.localizedDescription }
+                    }
+                }
                 Button("在本机更新昨天的素材…") { confirming = true }
                     .confirmationDialog("运行本机的微信日记工具？", isPresented: $confirming) {
                         Button("仅更新昨天") {
@@ -175,7 +183,9 @@ struct WeChatExportSetup: View {
                 schedule.rememberInitialUpdate(day: day, pin: expected.approval, count: count)
             } catch {
                 guard !Task.isCancelled else { return }
-                failure = (error as? JournalMaterialUpdater.Failure)?.errorDescription ?? "未能更新，请检查来源工具的授权。"
+                let reason = error as? JournalMaterialUpdater.Failure
+                accessNeeded = reason == .folder || reason == .failed
+                failure = reason?.errorDescription ?? "未能更新，请检查来源工具的授权。"
                 return
             }
         } else {
