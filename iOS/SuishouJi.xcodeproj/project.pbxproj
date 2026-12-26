@@ -50,6 +50,7 @@
 		A10000000000000000000094 /* CaptureDestinationMenu.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000094 /* CaptureDestinationMenu.swift */; };
 		A1000000000000000000AD20 /* TopicAppearancePicker.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000AD20 /* TopicAppearancePicker.swift */; };
 		A1000000000000000000AD21 /* WeekPlanView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000AD21 /* WeekPlanView.swift */; };
+		A1000000000000000000AD31 /* BrowseViews.swift in Sources */ = {isa = PBXBuildFile; fileRef = A2000000000000000000AD31 /* BrowseViews.swift */; };
 		A10000000000000000000090 /* TaskCompletionMotion.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000090 /* TaskCompletionMotion.swift */; };
 		A10000000000000000000019 /* CollectionReadingPosition.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000019 /* CollectionReadingPosition.swift */; };
 		A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000001 /* SuishouPhoneApp.swift */; };
@@ -149,6 +150,7 @@
 		A20000000000000000000094 /* CaptureDestinationMenu.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureDestinationMenu.swift; sourceTree = "<group>"; };
 		A2000000000000000000AD20 /* TopicAppearancePicker.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TopicAppearancePicker.swift; sourceTree = "<group>"; };
 		A2000000000000000000AD21 /* WeekPlanView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WeekPlanView.swift; sourceTree = "<group>"; };
+		A2000000000000000000AD31 /* BrowseViews.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseViews.swift; sourceTree = "<group>"; };
 		A20000000000000000000090 /* TaskCompletionMotion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskCompletionMotion.swift; sourceTree = "<group>"; };
 		A20000000000000000000019 /* CollectionReadingPosition.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CollectionReadingPosition.swift; sourceTree = "<group>"; };
 		A20000000000000000000001 /* SuishouPhoneApp.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SuishouPhoneApp.swift; sourceTree = "<group>"; };
@@ -394,6 +396,7 @@
 				A20000000000000000000094 /* CaptureDestinationMenu.swift */,
 				A2000000000000000000AD20 /* TopicAppearancePicker.swift */,
 				A2000000000000000000AD21 /* WeekPlanView.swift */,
+				A2000000000000000000AD31 /* BrowseViews.swift */,
 				E9C010000000000000000001 /* NevenIcons.swift */,
 				E9C020000000000000000001 /* NevenActionIcon.swift */,
 				A20000000000000000000090 /* TaskCompletionMotion.swift */,
@@ -682,6 +685,7 @@
 				A10000000000000000000094 /* CaptureDestinationMenu.swift in Sources */,
 				A1000000000000000000AD20 /* TopicAppearancePicker.swift in Sources */,
 				A1000000000000000000AD21 /* WeekPlanView.swift in Sources */,
+				A1000000000000000000AD31 /* BrowseViews.swift in Sources */,
 				A10000000000000000000090 /* TaskCompletionMotion.swift in Sources */,
 				A10000000000000000000019 /* CollectionReadingPosition.swift in Sources */,
 				A10000000000000000000005 /* Classifier.swift in Sources */,

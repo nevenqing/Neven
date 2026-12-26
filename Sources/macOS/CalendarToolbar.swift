@@ -4,6 +4,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
     let categoryTitle: String
     let categorySelection: String?
     @Binding var categoriesOpen: Bool
+    let compact: Bool
     @Binding var selectedDay: Date
     @Binding var period: TaskCalendarPeriod
     let undated: [Capture]
@@ -15,7 +16,6 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
 
     @State private var showingUndated = false
     @State private var showingOverdue = false
-    @State private var showingPeriods = false
 
     var body: some View {
         CalendarToolbarLayout {
@@ -57,43 +57,10 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            Button { showingPeriods.toggle() } label: {
-                HStack(spacing: 5) {
-                    Text(period == .month ? "月" : "周")
-                    NevenActionIcon.down.image(13)
-                }
-                .frame(width: 46, height: 28).contentShape(Rectangle())
-            }
-            .buttonStyle(WorkspaceControlStyle())
-            .calendarControlOutline()
-            .accessibilityLabel("日历视图")
-            .accessibilityValue(period.rawValue)
-            .accessibilityIdentifier("taskCalendarPeriod")
-            .help("切换月视图或周视图")
-            .popover(isPresented: $showingPeriods, arrowEdge: .bottom) {
-                VStack(alignment: .leading, spacing: 1) {
-                    ForEach(TaskCalendarPeriod.allCases, id: \.self) { option in
-                        Button {
-                            period = option
-                            showingPeriods = false
-                        } label: {
-                            HStack(spacing: 8) {
-                                Text(option.rawValue)
-                                Spacer()
-                                if period == option {
-                                    NevenActionIcon.check.image(14)
-                                }
-                            }
-                            .padding(.horizontal, 8)
-                            .frame(width: 96, height: 26)
-                            .contentShape(Rectangle())
-                        }
-                        .buttonStyle(WorkspaceControlStyle())
-                        .accessibilityAddTraits(period == option ? .isSelected : [])
-                    }
-                }
-                .font(.system(size: 13))
-                .padding(5)
+            BrowseSwitcher(modes: [.list, .week, .month], current: period == .week ? .week : .month,
+                           compact: compact) { next in
+                if next == .list { onList() }
+                else { period = next == .week ? .week : .month }
             }
 
             HStack(spacing: 0) {
@@ -118,11 +85,6 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
                 taskListButton("未安排日期", icon: .undated, tasks: undated,
                                color: SuishouTheme.muted, isPresented: $showingUndated)
             }
-            Button(action: onList) {
-                NevenActionIcon.list.control().foregroundStyle(SuishouTheme.workspaceSecondaryText)
-            }
-            .buttonStyle(WorkspaceControlStyle())
-            .accessibilityLabel("返回任务列表").help("返回任务列表")
             WorkspaceSearchButton(label: "搜索任务", action: onSearch)
         }
         .font(.system(size: 13, weight: .medium))

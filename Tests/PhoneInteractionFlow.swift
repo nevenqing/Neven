@@ -596,9 +596,64 @@ import XCTest
     touch("完成")
   }
 
+  func testTaskBrowseModes() throws {
+    start("tasks")
+    touch("phoneBrowse-月历")
+    // Exercise a deliberate selection away from today, including a month change.
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.dateFormat = "yyyy-MM-dd"
+    let month = try XCTUnwrap(Calendar.current.dateInterval(of: .month, for: Date()))
+    let date = try XCTUnwrap(Calendar.current.date(byAdding: .day, value: 14, to: month.start))
+    let initial = "phoneMonthDay-" + format.string(from: date)
+    touch(initial)
+    XCTAssertTrue(node(initial).isSelected, app.debugDescription)
+    let next = try XCTUnwrap(Calendar.current.date(byAdding: .month, value: 1, to: date))
+    let day = "phoneMonthDay-" + format.string(from: next)
+    touch("下个月")
+    XCTAssertTrue(node(day).waitForExistence(timeout: 4), app.debugDescription)
+    XCTAssertTrue(node(day).isSelected, app.debugDescription)
+    touch("phoneWeekPlan")
+    verify("weekAdd-周一")
+    touch("phoneBrowse-月历")
+    XCTAssertTrue(node(day).waitForExistence(timeout: 4), app.debugDescription)
+    XCTAssertTrue(node(day).isSelected, app.debugDescription)
+    touch("phoneMonthAdd")
+    typeInEntry("CalendarAdd")
+    touch("phoneSaveNewRecord")
+    _ = verifyRow("CalendarAdd")
+    touch("phoneBrowse-列表")
+    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
+  }
+
+  func testNoteBrowseModes() {
+    start("notes")
+    touch("phoneBrowse-卡片")
+    let tiles = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'phoneTile-'"))
+    XCTAssertTrue(tiles.firstMatch.waitForExistence(timeout: 4))
+    XCTAssertEqual(tiles.count, 3)
+    if app.frame.width >= 350 {
+      XCTAssertEqual(tiles.element(boundBy: 0).frame.minY, tiles.element(boundBy: 1).frame.minY, accuracy: 1)
+    }
+    touch("phoneBrowse-列表")
+    _ = verifyRow("设计走查")
+  }
+
+  func testCollectionBrowseModes() {
+    start("collection")
+    touch("phoneMedia-collection.image")
+    XCTAssertTrue(node("phoneBrowse-画廊").isSelected)
+    touch("phoneBrowse-列表")
+    touch("phoneMedia-collection.file")
+    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
+    touch("phoneMedia-collection.image")
+    XCTAssertTrue(node("phoneBrowse-列表").isSelected)
+    touch("phoneBrowse-画廊")
+  }
+
   func testWeekPlanDrag() {
     start("tasks")
-    menuAction("phoneWeekPlan", "周计划", via: .title("全部待办"))
+    touch("phoneWeekPlan")
     let backlog = verifyRow("设计心理学")
     XCTAssertFalse(node("phoneNewRecord").frame.intersects(backlog.frame))
     touch("weekAdd-周一")
@@ -1685,11 +1740,11 @@ import XCTest
     let preceding = "diaryWeek-" + format.string(from: day.addingTimeInterval(-7 * 86400))
     node("diaryWeek").swipeRight()
     // The pager can retain off-screen neighbours in the accessibility tree.
-    XCTAssertTrue(node(preceding).isHittable)
+    XCTAssertTrue(node(preceding).wait(for: \.isHittable, toEqual: true, timeout: 3))
     let start = node("journalTimeline").coordinate(withNormalizedOffset: .init(dx: 0.23, dy: 0.64))
     start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -56)),
                 withVelocity: .slow, thenHoldForDuration: 0.25)
-    XCTAssertTrue(node(before).isHittable)
+    XCTAssertTrue(node(before).wait(for: \.isHittable, toEqual: true, timeout: 3))
     XCTAssertTrue(node(before).isSelected)
   }
   func testDiaryNavigation() {
@@ -1703,9 +1758,9 @@ import XCTest
     verify("diarySection-" + today)
     XCTAssertTrue(node("diaryWeek-" + today).isSelected, app.debugDescription)
     node("diaryWeek").swipeRight()
-    XCTAssertTrue(node("diaryWeek-" + date(-7)).isHittable)
+    XCTAssertTrue(node("diaryWeek-" + date(-7)).wait(for: \.isHittable, toEqual: true, timeout: 3))
     node("diaryWeek").swipeLeft()
-    XCTAssertTrue(node("diaryWeek-" + today).isHittable)
+    XCTAssertTrue(node("diaryWeek-" + today).wait(for: \.isHittable, toEqual: true, timeout: 3))
     touch("phoneDiaryToggle")
     if !node("diaryDay-" + yesterday).exists { touch("上个月") }
     touch("diaryDay-" + yesterday)

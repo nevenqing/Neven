@@ -220,6 +220,9 @@ struct PhoneInboxSnapshots: App {
         prefs.set("", forKey: "phone.workspace.detail")
         prefs.set("", forKey: "phone.workspace.memoEditor")
         prefs.removeObject(forKey: "phone.workspace.filters")
+        for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("browse.") {
+            prefs.removeObject(forKey: key)
+        }
         let groups: [InboxClassificationSection] = [
             .init(id: "task.overview", name: "速览", items: InboxSmartFilter.allCases.filter { $0.category == .task }.map {
                 .init(id: $0.rawValue, name: $0.title)

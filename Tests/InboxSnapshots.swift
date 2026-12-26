@@ -5,6 +5,8 @@ import WebKit
 enum InboxSnapshots {
     static let temp = Bundle.main.executableURL!.deletingLastPathComponent().appendingPathComponent("fixture")
     static func main() {
+        // Do not carry view choices between independent fixture runs.
+        resetLayout()
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task {
@@ -19,6 +21,12 @@ enum InboxSnapshots {
             }
         }
         app.run()
+    }
+
+    private static func resetLayout() {
+        for key in ["browse.tasks.view", "browse.tasks.period", "browse.notes.cards", "browse.collection.gallery"] {
+            UserDefaults.standard.removeObject(forKey: key)
+        }
     }
 
     static func clipboardNote() async {
@@ -470,7 +478,7 @@ enum InboxSnapshots {
         switch name {
         case "today": (point, text, category) = (.init(x: 369, y: 77), "安排团队复盘", .task)
         case "undated": (point, text, category) = (.init(x: 369, y: 77), "汇总明天到场的人数", .task)
-        case "notes-narrow": (point, text, category) = (.init(x: 140, y: 81), "春日计划", .idea)
+        case "notes-narrow": (point, text, category) = (.init(x: 140, y: 117), "春日计划", .idea)
         case "collection": (point, text, category) = (.init(x: 350, y: 76), "明天的收藏", .collection)
         case "journal-light": (point, text, category) = (.init(x: 695, y: 74), "傍晚出门散步。", nil)
         default: return
@@ -696,8 +704,11 @@ enum InboxSnapshots {
         if category == .task { return }
         for group in headers { models.toggleSection(group.id, in: category) }
         try await Task.sleep(for: .milliseconds(300))
-        let start = CGPoint(x: 405, y: frame.height - 160)
-        guard let surface = host.hitTest(host.superview?.convert(start, from: nil) ?? start) as? InboxRecordDragSurface.Surface,
+        // The header can wrap when the note column is narrow. Target the
+        // first real drag surface, independent of the chosen column width.
+        let points = stride(from: 110, through: 248, by: 4).map { CGPoint(x: 405, y: frame.height - CGFloat($0)) }
+        guard let start = points.first(where: { host.hitTest(host.superview?.convert($0, from: nil) ?? $0) is InboxRecordDragSurface.Surface }),
+              let surface = host.hitTest(host.superview?.convert(start, from: nil) ?? start) as? InboxRecordDragSurface.Surface,
               !target.frame.isEmpty else {
             try writeSnapshot(host, name: "missing-drop-" + category.rawValue)
             throw CocoaError(.validationMissingMandatoryProperty)
@@ -1356,10 +1367,19 @@ enum InboxSnapshots {
             ("light",1050,false,nil),("codex",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
             ("compact-detail",720,false,nil),("notes",1000,true,note),
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
+            ("cards",1050,false,note),("gallery",1050,true,bookmark),("week",1050,false,nil),("month",1050,false,nil),
             ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
         ]
         let diaryOnly = ProcessInfo.processInfo.environment["DIARY_SNAPSHOTS_ONLY"] == "1"
         for (name,width,dark,record) in cases where !diaryOnly || name.hasPrefix("journal") {
+            resetLayout()
+            if name == "cards" { UserDefaults.standard.set(true, forKey: "browse.notes.cards") }
+            if name == "gallery" { UserDefaults.standard.set(true, forKey: "browse.collection.gallery") }
+            if name == "week" || name == "month" {
+                UserDefaults.standard.set("calendar", forKey: "browse.tasks.view")
+                UserDefaults.standard.set(name == "week" ? TaskCalendarPeriod.week.rawValue : TaskCalendarPeriod.month.rawValue,
+                                          forKey: "browse.tasks.period")
+            }
             if name.hasPrefix("journal") { UserDefaults.standard.set(name != "journal-calendar", forKey: "snapshot.diarySidebar") }
             let frame = NSRect(x: 0, y: 0, width: width, height: name == "minimum" ? 460 : 620)
             let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)

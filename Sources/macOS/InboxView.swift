@@ -304,14 +304,17 @@ struct InboxView: View {
     @State private var hostedWidth: CGFloat = 0
     @AppStorage("inbox.workspace.categoriesVisible") private var categoriesVisible = true
     @State private var categoriesOpen = false
-    @State private var taskView: TaskView = .list
+    @AppStorage("browse.tasks.view") private var taskView: TaskView = .list
+    @AppStorage("browse.notes.cards") private var noteCards = false
+    private var collectionLayout = CollectionLayout()
+    @State private var planAnchor: String?
     @State private var taskListSelection: UUID?
     @State private var showingAI = false
     @State private var expandedAI = false
     @State private var aiScope: WorkspaceAIScope = .all
     @State private var followsDefaultAIScope = true
     @State private var aiChats: [WorkspaceAIScope: WorkspaceAIChat] = [:]
-    @State private var calendarPeriod: TaskCalendarPeriod = .month
+    @AppStorage("browse.tasks.period") private var calendarPeriod: TaskCalendarPeriod = .month
     @State private var calendarDay = Date()
     @State private var recordListRevision = 0
     @State private var recordDrag: RecordDrag?
@@ -339,7 +342,7 @@ struct InboxView: View {
 
     @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
 
-    private enum TaskView { case list, calendar }
+    private enum TaskView: String { case list, calendar }
     private struct NoteBatchUndo {
         enum Change {
             case conversion(NoteConversionUndo)
@@ -842,7 +845,7 @@ struct InboxView: View {
                 guard let record = store.records.first(where: { $0.id == id }) else { return }
                 module = record.category.rawValue
                 selections[record.category] = classifications.selection(for: record)
-                taskView = .list
+                if record.category == .task { taskView = .list }
                 categoriesOpen = false
                 selectedID = id
                 revealRecordID = id
@@ -872,6 +875,8 @@ struct InboxView: View {
     private var recordContent: some View {
         if showingTrash {
             deletedRecordsList
+        } else if usingTiles {
+            tileList
         } else {
             let visible = results(from: listIndex.presenting(completionMotion.placement))
             if visible.records.isEmpty { emptyState }
@@ -928,6 +933,7 @@ struct InboxView: View {
                 listWorkspace(width: width, inlineCategories: inlineCategories)
             }
         }
+        .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.16), value: taskView)
         .overlay(alignment: .bottom) {
             if !showingJournal, let deletionError { deletionNotice(deletionError) }
             else if !showingJournal && visibleCompletionUndo == nil && visibleNoteBatchUndo == nil && visiblePostponement == nil {
@@ -1068,13 +1074,14 @@ struct InboxView: View {
             }
             if showsList {
                 VStack(alignment: .leading, spacing: 0) {
-                    pageHeader(canDockCategories: width >= 830)
+                    pageHeader(canDockCategories: width >= 830, width: narrow ? width - Self.railWidth : listWidth)
                     if showingSearch { searchField }
                     if !showingTrash && !showingSearch {
                         addRecordStrip
                     }
                     if activeNoteSelection.count > 1 { noteBatchBar }
                     recordContent.frame(maxWidth: .infinity, maxHeight: .infinity)
+                        .animation(browseAnimation, value: usingTiles)
                         .overlay(alignment: .bottom) { listUndoToast }
                 }
                 .padding(.top, 12)
@@ -1112,9 +1119,12 @@ struct InboxView: View {
             if showingSearch { searchField.padding(.top, 4) }
             HStack(spacing: 0) {
                 VStack(spacing: 0) {
-                    pageHeader(canDockCategories: canDockCategories)
+                    pageHeader(canDockCategories: canDockCategories, width: listWidth)
                     if !showingSearch { addRecordStrip }
-                    memoList
+                    Group {
+                        if usingTiles { tileList } else { memoList }
+                    }
+                        .animation(browseAnimation, value: usingTiles)
                         .overlay(alignment: .bottom) { listUndoToast }
                 }
                 .frame(width: listWidth)
@@ -1136,6 +1146,68 @@ struct InboxView: View {
 
     private var memoGroups: [QuickMemoPeriod.Group] {
         listResults.memoGroups
+    }
+
+    private var usingTiles: Bool {
+        guard !showingSearch && !searchAll else { return false }
+        if selectedCategory == .idea { return noteCards }
+        return selectedCategory == .collection && collectionLayout[selection.flatMap(InboxSmartFilter.init(rawValue:))] == .gallery
+    }
+
+    private var browseAnimation: Animation? {
+        reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.16)
+    }
+
+    private var tileList: some View {
+        let groups = memoGroups
+        let section = scrollSection + "/tiles"
+        let notes = activeNoteSelection
+        return ScrollViewReader { reader in
+            ScrollView {
+                LazyVGrid(columns: [GridItem(.adaptive(minimum: 112), spacing: 8, alignment: .top)], spacing: 8) {
+                    ForEach(groups) { group in
+                        ForEach(group.records) { record in
+                            let selected = notes.isEmpty ? selectedID == record.id : notes.contains(record.id)
+                            tile(record, selected: selected).id(record.id)
+                        }
+                    }
+                }
+                .padding(.horizontal, 9).padding(.top, 6).padding(.bottom, 20)
+                .background(InboxScrollAnchor(memory: scrollMemory, section: section))
+            }
+            .overlay { if groups.isEmpty { emptyState } }
+            .onChange(of: revealRecordID, initial: true) { _, id in
+                if let id { reader.scrollTo(id); revealRecordID = nil }
+            }
+            .onChange(of: selectedID, initial: true) { _, id in
+                if let id, scrollMemory.offsets[section] == nil { reader.scrollTo(id) }
+            }
+        }
+    }
+
+    private func tile(_ record: Capture, selected: Bool) -> some View {
+        let memo = record.category == .idea
+        let preview = listIndex.preview(record.id, memo: memo) {
+            if memo { return (record.noteTitle ?? record.displayTitle(), memoSummary(record)) }
+            let title = previewText(record)
+            return (title, rowSummary(record, title: title, audio: IdeaAudio(record: record)))
+        }
+        let shape = RoundedRectangle(cornerRadius: 11, style: .continuous)
+        return InboxHoverRow { hovered in
+            Button { activateRecord(record, modifiers: NSEvent.modifierFlags) } label: {
+                CaptureTile(record: record, title: preview.title, summary: preview.summary)
+                    .background(SuishouTheme.paper, in: shape)
+                    .overlay {
+                        shape.fill(selected ? SuishouTheme.accentWash : Color.primary.opacity(hovered ? 0.04 : 0))
+                        shape.strokeBorder(selected ? SuishouTheme.accent : SuishouTheme.line, lineWidth: selected ? 1.5 : 0.5)
+                    }
+            }
+            .buttonStyle(.plain)
+            .overlay { dragSurface(record, title: preview.title, group: 0) }
+        }
+        .accessibilityIdentifier("macTile-" + record.id.uuidString)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .recordContextMenu(id: record.id, recordMenuActions(record), onDelete: requestDeletion)
     }
 
     private var memoList: some View {
@@ -1331,12 +1403,11 @@ struct InboxView: View {
 
     private func calendarWorkspace(width: CGFloat) -> some View {
         let results = listResults
-        let allWeek = calendarPeriod == .week && selection.flatMap(InboxSmartFilter.init(rawValue:)).map { !$0.isUnsorted } == true
-        let weekSelection = allWeek ? InboxSmartFilter.taskAll.rawValue : selection
-        let records = calendarPeriod == .week
-            ? listIndex.scopedRecords(in: .task, selection: weekSelection, order: "task/" + (weekSelection ?? "all"),
-                                      model: classifications)
-            : results.records
+        // A date shortcut sets the anchor, not the boundaries of the calendar.
+        let allTasks = selection.flatMap(InboxSmartFilter.init(rawValue:)).map { !$0.isUnsorted } == true
+        let planSelection = allTasks ? InboxSmartFilter.taskAll.rawValue : selection
+        let records = listIndex.scopedRecords(in: .task, selection: planSelection,
+                                              order: "task/" + (planSelection ?? "all"), model: classifications)
         let record = selectedRecord
         let detailWidth = min(380, max(310, width / 3))
         let dockDetail = width - detailWidth >= 640
@@ -1344,7 +1415,8 @@ struct InboxView: View {
         return ZStack(alignment: .trailing) {
             VStack(spacing: 0) {
                 TaskCalendarToolbar(
-                    categoryTitle: allWeek ? "全部待办" : allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
+                    categoryTitle: allTasks ? "全部待办" : allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
+                    compact: width - (dockDetail && record != nil ? detailWidth : 0) < 520,
                     selectedDay: $calendarDay, period: $calendarPeriod, undated: calendarPeriod == .week ? [] : records.filter { $0.dueDate == nil },
                     overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
                     onOpen: openRecord, onList: { showTaskList() },
@@ -1367,6 +1439,7 @@ struct InboxView: View {
                     )
                 }
             }
+            .animation(browseAnimation, value: calendarPeriod)
             .padding(.trailing, dockDetail && record != nil ? detailWidth + 1 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
             .background(SuishouTheme.paper)
@@ -1690,8 +1763,16 @@ struct InboxView: View {
         }
     }
 
-    private func showTaskCalendar() {
+    private func showTaskCalendar(_ period: TaskCalendarPeriod) {
         detailSession.leave {
+            if planAnchor != scrollSection {
+                let filter = activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))
+                if filter == .taskTomorrow {
+                    calendarDay = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                } else if filter == .taskToday || filter == .taskNextSeven { calendarDay = Date() }
+                planAnchor = scrollSection
+            }
+            calendarPeriod = period
             taskListSelection = selectedID
             endSearch()
             categoriesOpen = false
@@ -1752,6 +1833,12 @@ struct InboxView: View {
         endSearch()
         selections[category] = target
         if showingCalendar {
+            if let target, let filter = InboxSmartFilter(rawValue: target),
+               [.taskCompleted, .taskUndated, .taskOverdue].contains(filter) {
+                taskView = .list
+                chooseFirst()
+                return
+            }
             if target == InboxSmartFilter.taskTomorrow.rawValue { calendarDay = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date() }
             if target == InboxSmartFilter.taskToday.rawValue || target == InboxSmartFilter.taskNextSeven.rawValue {
                 calendarDay = Date()
@@ -2126,7 +2213,37 @@ struct InboxView: View {
         }
     }
 
-    private func pageHeader(canDockCategories: Bool) -> some View {
+    @ViewBuilder private func viewControls(compact: Bool) -> some View {
+        switch selectedCategory {
+        case .task:
+            BrowseSwitcher(modes: [.list, .week, .month], current: .list, compact: compact) {
+                showTaskCalendar($0 == .week ? .week : .month)
+            }
+        case .idea:
+            BrowseSwitcher(modes: [.list, .cards], current: noteCards ? .cards : .list, compact: compact) {
+                noteCards = $0 == .cards
+            }
+        case .collection:
+            let filter = selection.flatMap(InboxSmartFilter.init(rawValue:))
+            BrowseSwitcher(modes: [.list, .gallery], current: collectionLayout[filter], compact: compact) {
+                collectionLayout[filter] = $0
+            }
+        default: EmptyView()
+        }
+    }
+
+    private func pageHeader(canDockCategories: Bool, width: CGFloat) -> some View {
+        let visible = selectedCategory != nil && !showingSearch && !searchAll
+        let wrapped = width < (selectedCategory == .task ? 288 : 250)
+        return VStack(spacing: 0) {
+            headerLine(canDockCategories: canDockCategories, inline: visible && !wrapped, compact: width < (timeOptions.isEmpty ? 336 : 370))
+            if visible && wrapped {
+                viewControls(compact: false).padding(.bottom, 6)
+            }
+        }
+    }
+
+    private func headerLine(canDockCategories: Bool, inline: Bool, compact: Bool) -> some View {
         HStack(spacing: NevenActionIcon.spacing) {
             if let category = selectedCategory {
                 let toggleTitle = canDockCategories && categoriesVisible ? "收起分类栏" : "显示分类栏"
@@ -2157,13 +2274,8 @@ struct InboxView: View {
                     .lineLimit(1).padding(.leading, 4)
             }
             Spacer(minLength: 2)
+            if inline { viewControls(compact: compact).fixedSize() }
             timeMenu
-            if selectedCategory == .task {
-                Button(action: showTaskCalendar) {
-                    NevenActionIcon.calendar.control()
-                }
-                .help("日历视图").accessibilityLabel("日历视图").accessibilityIdentifier("macTaskCalendar")
-            }
             listSearchButton
         }
         .buttonStyle(WorkspaceControlStyle())

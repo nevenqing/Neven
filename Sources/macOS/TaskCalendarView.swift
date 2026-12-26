@@ -1,56 +1,5 @@
 import SwiftUI
 
-enum TaskCalendarPeriod: String, CaseIterable {
-    case month = "月视图"
-    case week = "周计划"
-
-    fileprivate var calendar: Calendar {
-        var calendar = Calendar.current
-        calendar.firstWeekday = 2
-        return calendar
-    }
-
-    fileprivate func dates(containing day: Date) -> [Date] {
-        let calendar = self.calendar
-        let component: Calendar.Component = self == .month ? .month : .weekOfYear
-        guard let start = calendar.dateInterval(of: component, for: day)?.start else { return [] }
-        let leading = (calendar.component(.weekday, from: start) - calendar.firstWeekday + 7) % 7
-        let days = self == .month ? calendar.range(of: .day, in: .month, for: start)?.count ?? 0 : 7
-        let cellCount = ((leading + days + 6) / 7) * 7
-        return (0..<cellCount).compactMap { calendar.date(byAdding: .day, value: $0 - leading, to: start) }
-    }
-
-    func title(containing day: Date) -> String {
-        guard self == .week else { return calendarText(day, format: "\(year: .defaultDigits)年\(month: .defaultDigits)月") }
-        let dates = dates(containing: day)
-        guard let first = dates.first, let last = dates.last else { return "" }
-        let endFormat: Date.FormatString
-        if calendar.isDate(first, equalTo: last, toGranularity: .month) { endFormat = "\(day: .defaultDigits)日" }
-        else if calendar.isDate(first, equalTo: last, toGranularity: .year) { endFormat = "\(month: .defaultDigits)月\(day: .defaultDigits)日" }
-        else { endFormat = "\(year: .defaultDigits)年\(month: .defaultDigits)月\(day: .defaultDigits)日" }
-        return calendarText(first, format: "\(year: .defaultDigits)年\(month: .defaultDigits)月\(day: .defaultDigits)日") + " – " + calendarText(last, format: endFormat)
-    }
-
-    func step(_ direction: Int, from day: Date) -> Date {
-        let calendar = self.calendar
-        if self == .week {
-            return calendar.date(byAdding: .weekOfYear, value: direction, to: day) ?? day
-        }
-        guard let start = calendar.dateInterval(of: .month, for: day)?.start,
-              let next = calendar.date(byAdding: .month, value: direction, to: start),
-              let days = calendar.range(of: .day, in: .month, for: next) else { return day }
-        let offset = min(calendar.component(.day, from: day), days.count) - 1
-        return calendar.date(byAdding: .day, value: offset, to: next) ?? day
-    }
-}
-
-private func calendarText(_ day: Date, format: Date.FormatString) -> String {
-    day.formatted(Date.VerbatimFormatStyle(
-        format: format, locale: Locale(identifier: "zh_Hans_CN"),
-        timeZone: .current, calendar: .current
-    ))
-}
-
 struct TaskCalendarView: View {
     let records: [Capture]
     @Binding var selectedDay: Date
