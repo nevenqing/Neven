@@ -105,6 +105,22 @@ enum FeishuNativeDailyTests {
         }
         let quiet = try await FeishuDailySource.readNative(day: day, api: empty)
         precondition(quiet.rows.isEmpty)
+        let noInstances = FeishuAPI(openID: "ou_me") { _, path, _, _ in
+            if path.hasSuffix("/events/instance_view") { return [:] }
+            precondition(path.hasSuffix("/search"))
+            return ["items": [], "has_more": false]
+        }
+        let noMeetings = try await FeishuDailySource.readNative(day: day, api: noInstances)
+        let plans = try await FeishuCalendarReader(api: noInstances).plans(
+            DiaryBrowser.date(day)!, choice: .init(provider: .feishu))
+        precondition(noMeetings.rows.isEmpty && plans.isEmpty)
+        for bad: [String: Any] in [["items": "invalid"], ["items": [], "has_more": true], ["error": 1]] {
+            do {
+                _ = try FeishuDailySource.calendarInstances(bad)
+                preconditionFailure("不能把异常或缺页当成无日程")
+            } catch FeishuFailure.invalidResponse {}
+        }
+        print("通过：无日程空对象按零条处理，异常和缺页继续补跑。")
         print("通过：飞书原生搜索分页、跨查询去重、多人提及、主日历、时间边界、旧链接与缺页保护。")
     }
 }

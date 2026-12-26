@@ -310,7 +310,7 @@ struct FeishuCalendarReader {
             let page = try await request("/" + id + "/events/instance_view",
                 query: [.init(name: "start_time", value: start), .init(name: "end_time", value: end)],
                 cli: ["events","instance_view","--calendar-id",id,"--start-time",start,"--end-time",end])
-            guard let items = page["items"] as? [JSON], page["has_more"] as? Bool != true else { throw FeishuFailure.invalidResponse }
+            let items = try FeishuDailySource.calendarInstances(page)
             for item in items {
                 guard item["status"] as? String != "cancelled", item["self_rsvp_status"] as? String != "decline",
                       let title = item["summary"] as? String, let stamp = item["start_time"] as? JSON else { continue }

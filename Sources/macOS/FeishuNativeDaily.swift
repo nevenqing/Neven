@@ -1,6 +1,18 @@
 import Foundation
 
 extension FeishuDailySource {
+    // Both transports validate success and a data object first. instance_view
+    // omits the items field on a quiet day. Never apply this to message pages.
+    static func calendarInstances(_ page: [String: Any]) throws -> [[String: Any]] {
+        if page.isEmpty { return [] }
+        guard let items = page["items"] as? [[String: Any]],
+              page["has_more"] == nil || page["has_more"] as? Bool == false else {
+            throw FeishuFailure.invalidResponse
+        }
+        return items
+    }
+
+
     static func readNative(day: String, api: FeishuAPI, includeCalendar: Bool = true) async throws -> (rows: [Row], coverage: String) {
         guard JournalInput.validDay(day), api.openID.hasPrefix("ou_") else { throw FeishuFailure.invalidResponse }
         return try await FeishuNativeDay(day: day, api: api).read(includeCalendar: includeCalendar)
@@ -168,9 +180,7 @@ private struct FeishuNativeDay {
         let result = try await api.request("GET", "/open-apis/calendar/v4/calendars/primary/events/instance_view",
                                            query: [.init(name: "start_time", value: String(start)),
                                                    .init(name: "end_time", value: String(start + 86_399))])
-        guard let items = result["items"] as? [Object], result["has_more"] as? Bool != true else {
-            throw FeishuFailure.invalidResponse
-        }
+        let items = try FeishuDailySource.calendarInstances(result)
         var seen = Set<String>()
         return items.compactMap { item in
             guard item["status"] as? String != "cancelled", item["self_rsvp_status"] as? String != "decline",
