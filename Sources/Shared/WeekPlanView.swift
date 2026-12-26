@@ -6,8 +6,9 @@ private struct WeekTaskDrag: Codable, Transferable {
     let id: UUID
     let revision: Date
 
+    static let type = UTType(exportedAs: "com.neven.suishouinbox.week-task")
     static var transferRepresentation: some TransferRepresentation {
-        CodableRepresentation(contentType: UTType(exportedAs: "com.neven.suishouinbox.week-task"))
+        CodableRepresentation(contentType: type)
             .visibility(.ownProcess)
     }
 }
@@ -33,7 +34,13 @@ struct WeekPlanView: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var undo: TaskPostponement?
+    private struct WeekUndo {
+        let change: TaskPostponement
+        let previousSelection: Date
+        let destination: Date?
+    }
+
+    @State private var undo: WeekUndo?
     @State private var message = ""
     @State private var noticeID = UUID()
     @State private var expanded = Set<Date?>()
@@ -103,31 +110,15 @@ struct WeekPlanView: View {
             }
             #endif
         }
-        .overlay(alignment: .bottom) {
+        #if os(macOS)
+        .safeAreaInset(edge: .bottom, spacing: 0) {
             if !message.isEmpty {
-                HStack(spacing: 14) {
-                    Text(message).lineLimit(2)
-                    if let undo {
-                        Button("撤销") {
-                            withAnimation(motion) {
-                                if store.undoPostponement(undo) { notify("") }
-                                else { notify("任务已更新，无法撤销") }
-                            }
-                        }.foregroundStyle(Color.accentColor).fontWeight(.semibold)
-                    }
-                }
-                .font(.callout)
-                .padding(.horizontal, 16).padding(.vertical, 10)
-                .background(.regularMaterial, in: Capsule())
-                .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
-                #if os(iOS)
-                .padding(.bottom, 72)
-                #else
-                .padding(.bottom, 8)
-                #endif
-                .transition(.opacity)
+                notice.padding(.horizontal, 14)
+                    .background(.regularMaterial, in: Capsule())
+                    .padding(.bottom, 8)
             }
         }
+        #endif
         .task(id: noticeID) {
             guard !message.isEmpty else { return }
             do {
@@ -137,14 +128,46 @@ struct WeekPlanView: View {
                 withAnimation(motion) { message = ""; undo = nil }
             } catch {}
         }
-        .onChange(of: groups.first?.day) { expanded = [] }
+        .onChange(of: groups.first?.day) { expanded = []; notify("") }
+        .onDisappear { notify("") }
+    }
+
+    private var notice: some View {
+        HStack(spacing: 4) {
+            Text(message).font(.subheadline).lineLimit(1).minimumScaleFactor(0.75)
+            if let undo {
+                Button {
+                    withAnimation(motion) {
+                        if store.undoPostponement(undo.change) {
+                            if selectedDay == undo.destination { selectedDay = undo.previousSelection }
+                            notify("")
+                        } else {
+                            notify("任务已更新，无法撤销")
+                        }
+                    }
+                } label: {
+                    Text("撤销").font(.subheadline.weight(.semibold))
+                        .foregroundStyle(Color.accentColor)
+                        .frame(minWidth: 56, minHeight: 44)
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityHint("恢复这次移动前的日期")
+            }
+        }
+        .transition(.opacity)
     }
 
     #if os(iOS)
     private func weekHeader(_ start: Date, _ end: Date) -> some View {
         HStack(spacing: 0) {
-            Text("\(dayText(start)) – \(dayText(end))")
-                .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            // Keep undo in the fixed header, outside the scroll view's hit area.
+            if message.isEmpty {
+                Text("\(dayText(start)) – \(dayText(end))")
+                    .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            } else {
+                notice
+            }
             Spacer(minLength: 2)
             Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
                 .accessibilityLabel("上一周")
@@ -279,11 +302,15 @@ struct WeekPlanView: View {
                 button
             } else {
                 let drag = WeekTaskDrag(id: task.id, revision: task.updatedAt)
+                // The row owns the only copy of the title, including during lift and return.
                 button.draggable(drag) {
-                    Label(title, systemImage: "calendar").lineLimit(2)
-                        .font(.callout.weight(.medium)).padding(12).frame(maxWidth: 220)
-                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13))
+                    Image(systemName: "calendar.badge.clock")
+                        .font(.title2.weight(.medium)).foregroundStyle(.white)
+                        .frame(width: 48, height: 48)
+                        .background(Color.accentColor, in: RoundedRectangle(cornerRadius: 13))
                 }
+                .modifier(WeekMoveSource())
+                .transition(.identity)
                 .accessibilityHint("拖动到另一天改期")
                 .accessibilityAction(named: "推迟一天") {
                     _ = move(drag, to: calendar.date(byAdding: .day, value: 1, to: slot.day ?? selectedDay))
@@ -292,7 +319,7 @@ struct WeekPlanView: View {
         }
     }
 
-    private func notify(_ text: String, undo: TaskPostponement? = nil, id: UUID? = nil) {
+    private func notify(_ text: String, undo: WeekUndo? = nil, id: UUID? = nil) {
         self.undo = undo
         message = text
         noticeID = UUID()
@@ -315,13 +342,14 @@ struct WeekPlanView: View {
                 notify("改期未保存，请重试")
                 return false
             }
+            let reversal = WeekUndo(change: token, previousSelection: selectedDay, destination: day)
             if let day { selectedDay = day }
             // records still represents the previous render here. Keep a newly
             // dropped row visible even when the target was folded.
             if let slot = slots.first(where: { $0.day == day }), slot.records.count >= 3 {
                 expanded.insert(day)
             }
-            notify(day.map { "已移至" + dayText($0) } ?? "已移至无日期", undo: token, id: drag.id)
+            notify(day.map { "已移至" + dayText($0) } ?? "已移至无日期", undo: reversal, id: drag.id)
             #if os(iOS)
             PhoneFeedback.confirm()
             #endif
@@ -353,18 +381,47 @@ private struct WeekDropSurface<Content: View>: View {
                                                 lineWidth: targeted ? 2 : 1))
                     .allowsHitTesting(false)
             }
-            .scaleEffect(targeted && !reduceMotion ? 1.016 : 1)
+            .scaleEffect(targeted && !reduceMotion ? 1.009 : 1)
             .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: targeted)
             .contentShape(Rectangle())
-            .dropDestination(for: WeekTaskDrag.self) { items, _ in
-                targeted = false
-                guard items.count == 1, let drag = items.first else { return false }
-                return accept(drag)
-            } isTargeted: { hovering in
-                #if os(iOS)
-                if hovering && !targeted { UISelectionFeedbackGenerator().selectionChanged() }
-                #endif
-                targeted = hovering
-            }
+            .onDrop(of: [WeekTaskDrag.type], delegate: WeekMoveDestination(targeted: $targeted, accept: accept))
+    }
+}
+
+private struct WeekMoveSource: ViewModifier {
+    @ViewBuilder func body(content: Content) -> some View {
+        if #available(iOS 27, macOS 26, *) {
+            content.dragConfiguration(.init(operationsWithinApp: .init(allowMove: true),
+                                            operationsOutsideApp: .init(allowCopy: false)))
+        } else {
+            content
+        }
+    }
+}
+
+// Always propose a move. The default copy badge is misleading for a reschedule.
+private struct WeekMoveDestination: DropDelegate {
+    @Binding var targeted: Bool
+    let accept: (WeekTaskDrag) -> Bool
+
+    func dropEntered(info: DropInfo) {
+        #if os(iOS)
+        if !targeted { UISelectionFeedbackGenerator().selectionChanged() }
+        #endif
+        targeted = true
+    }
+
+    func dropUpdated(info: DropInfo) -> DropProposal? { DropProposal(operation: .move) }
+    func dropExited(info: DropInfo) { targeted = false }
+
+    func performDrop(info: DropInfo) -> Bool {
+        targeted = false
+        let providers = info.itemProviders(for: [WeekTaskDrag.type])
+        guard providers.count == 1, let provider = providers.first else { return false }
+        _ = provider.loadTransferable(type: WeekTaskDrag.self) { result in
+            guard case let .success(task) = result else { return }
+            DispatchQueue.main.async { _ = accept(task) }
+        }
+        return true
     }
 }

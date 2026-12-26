@@ -230,6 +230,7 @@ struct CaptureSyncFlow {
         insightModes()
         timeGroups()
         try scheduledClocks(root.appendingPathComponent("clock"))
+        try await liveWeekMoves(root.appendingPathComponent("week-delivery"))
         try sidebarSync(root.appendingPathComponent("sidebar"))
         try await mobileCreation(root.appendingPathComponent("mobile-creation"))
         for category in [CaptureCategory.idea, .collection] {
@@ -1002,6 +1003,48 @@ struct CaptureSyncFlow {
                                           localDirectory: blocked.store.localDirectory, deviceID: UUID())
         let fallback = try other.exchange(blocked.document, localBrowseCatalog: nil)
         precondition(fallback.document.records == [original])
+    }
+
+    // iCloud can replace a previously read snapshot without going through the
+    // receiver's NSFileCoordinator. Don't rely on foregrounding or a manual sync.
+    static func liveWeekMoves(_ root: URL) async throws {
+        let suite = "test.capture.week." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let phone = Device(root, "phone"), mac = Device(root, "mac")
+        let task = phone.store.add("改期", kindOverride: .task, inferDueDate: false)!
+        try phone.sync()
+        let directory = phone.snapshot.deletingLastPathComponent()
+        let cache = mac.exchange.cache
+        precondition(!cache.hasUnreadPeer(in: directory, excluding: phone.exchange.deviceID))
+        precondition(cache.hasUnreadPeer(in: directory, excluding: mac.exchange.deviceID))
+        try mac.sync()
+        precondition(!cache.hasUnreadPeer(in: directory, excluding: mac.exchange.deviceID))
+        let receiver = CaptureFolderSync(store: mac.store, preferences: preferences)
+        receiver.connect(to: mac.exchange.folder)
+        await receiver.flushPendingChanges()
+        let watching = Task { await receiver.runWhileOpen() }
+        defer { watching.cancel(); receiver.stopWatching() }
+        try await Task.sleep(for: .milliseconds(450))
+        await receiver.flushPendingChanges()
+        precondition(mac.store.records.first?.id == task.id)
+        func deliver(_ expected: Date?) async throws {
+            let data = try JSONEncoder().encode(CaptureSyncSnapshot(phone.document))
+            try data.write(to: phone.snapshot, options: .atomic)
+            precondition(cache.hasUnreadPeer(in: directory, excluding: mac.exchange.deviceID))
+            for _ in 0..<40 {
+                if let copy = mac.store.records.first, copy.id == task.id, copy.dueDate == expected,
+                   copy.updatedAt == phone.store.records.first?.updatedAt { return }
+                try await Task.sleep(for: .milliseconds(100))
+            }
+            fatalError("Peer snapshot replaced but week plan did not refresh")
+        }
+        let date = Calendar.current.startOfDay(for: Date())
+        let move = phone.store.moveWeekTask(task.id, revision: task.updatedAt, to: date)!
+        try await deliver(date)
+        precondition(phone.store.undoPostponement(move))
+        try await deliver(nil)
+        print("PASS live week reschedule and undo after uncoordinated snapshot replacements")
     }
 
     static func background(_ root: URL) async throws {

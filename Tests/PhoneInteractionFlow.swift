@@ -616,9 +616,31 @@ import XCTest
     let undo = app.buttons["撤销"].firstMatch
     XCTAssertTrue(undo.waitForExistence(timeout: 3), app.debugDescription)
     XCTAssertGreaterThan(verifyRow("WeekMove").frame.midX, left + 60)
-    undo.tap()
+    // Use the actual tap point, not an accessibility action that could mask a hit-test bug.
+    XCTAssertGreaterThanOrEqual(undo.frame.height, 44)
+    XCTAssertLessThanOrEqual(undo.frame.maxY, target.frame.minY)
+    undo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
     XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
     XCTAssertEqual(verifyRow("WeekMove").frame.midX, left, accuracy: 3)
+    let originalY = source.frame.midY
+    let wednesday = node("weekAdd-周三").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .withOffset(CGVector(dx: -48, dy: 48))
+    source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .press(forDuration: 0.7, thenDragTo: wednesday, withVelocity: .slow, thenHoldForDuration: 0.2)
+    XCTAssertTrue(undo.waitForExistence(timeout: 3))
+    XCTAssertGreaterThan(verifyRow("WeekMove").frame.midY, originalY + 60)
+    undo.coordinate(withNormalizedOffset: CGVector(dx: 0.8, dy: 0.5)).tap()
+    XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+    XCTAssertEqual(verifyRow("WeekMove").frame.midY, originalY, accuracy: 3)
+    let noDate = backlog.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .press(forDuration: 0.7, thenDragTo: noDate, withVelocity: .default, thenHoldForDuration: 0.2)
+    XCTAssertTrue(undo.waitForExistence(timeout: 3))
+    XCTAssertTrue(app.staticTexts["已移至无日期"].firstMatch.exists)
+    XCTAssertGreaterThan(verifyRow("WeekMove").frame.midY, originalY + 200)
+    undo.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)).tap()
+    XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+    XCTAssertEqual(verifyRow("WeekMove").frame.midY, originalY, accuracy: 3)
   }
 
   func testEntryDestination() {

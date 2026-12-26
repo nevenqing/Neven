@@ -188,6 +188,18 @@ final class CaptureExchangeCache: @unchecked Sendable {
     private var snapshots: [URL: (Stamp, CaptureSyncSnapshot)] = [:]
     private var digests: [URL: (Stamp, String)] = [:]
 
+    // Directory-only notifications also arrive for our own writes. Compare
+    // peer identities before scheduling another full exchange.
+    func hasUnreadPeer(in directory: URL, excluding deviceID: UUID) -> Bool {
+        guard let files = try? FileManager.default.contentsOfDirectory(at: directory, includingPropertiesForKeys: nil)
+        else { return false }
+        return files.contains { file in
+            guard let peer = CaptureFolderExchange.snapshotDevice(at: file), peer != deviceID else { return false }
+            guard let stamp = Stamp(file) else { return true }
+            return lock.withLock { snapshots[file]?.0 != stamp }
+        }
+    }
+
     func snapshot(_ url: URL, read: () throws -> CaptureSyncSnapshot) throws -> CaptureSyncSnapshot {
         guard let stamp = Stamp(url), stamp.size <= 4 * 1024 * 1024 else { return try read() }
         if let entry = lock.withLock({ snapshots[url] }), entry.0 == stamp { return entry.1 }
@@ -222,6 +234,7 @@ struct CaptureFolderExchange {
         let diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]
         let sidebarAdditions: [SidebarAddition]
         let hasPeerSnapshot: Bool
+        let pendingPeerDownload: Bool
     }
 
     let folder: URL
@@ -262,12 +275,26 @@ struct CaptureFolderExchange {
         var choice = localBrowseCatalog?.calendarChoice ?? mobileCalendar
         var orders = mobileOrders ?? [:]
         var latestCatalog: CaptureBrowseCatalog.Revision?
+        var pendingPeerDownload = false
         for url in inboxFiles where Self.snapshotDevice(at: url) != nil {
+            let ownFile = url.lastPathComponent == own.lastPathComponent
+            let status = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
+                                                           .ubiquitousItemIsDownloadingKey])
+            if status?.isUbiquitousItem == true {
+                try? FileManager.default.startDownloadingUbiquitousItem(at: url)
+                // A coordinated read can still return the previous local version
+                // while iCloud fetches its replacement. Recheck even if it decodes.
+                if !ownFile, status?.ubiquitousItemIsDownloading == true ||
+                    status?.ubiquitousItemDownloadingStatus == .downloaded ||
+                    status?.ubiquitousItemDownloadingStatus == .notDownloaded {
+                    pendingPeerDownload = true
+                }
+            }
             let snapshot = try CaptureSyncSnapshot.read(from: url, cache: cache)
             if let update = snapshot.calendarChoice ?? snapshot.browseCatalog?.catalog.calendarChoice, update.newer(than: choice) {
                 choice = update
             }
-            if url.lastPathComponent == own.lastPathComponent {
+            if ownFile {
                 previous = snapshot
             } else {
                 snapshots.append(snapshot.document)
@@ -440,7 +467,8 @@ struct CaptureFolderExchange {
             if nextBases.isEmpty && previous?.editParents != nil { try? FileManager.default.removeItem(at: baseURL) }
         }
         return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
-                      sidebarAdditions: sidebar, hasPeerSnapshot: !snapshots.isEmpty)
+                      sidebarAdditions: sidebar, hasPeerSnapshot: !snapshots.isEmpty,
+                      pendingPeerDownload: pendingPeerDownload)
     }
 
     private func storeInlineImage(_ bytes: Data, in assets: URL) throws -> (reference: URL, local: URL)? {
@@ -611,9 +639,6 @@ struct CaptureFolderExchange {
 
 private extension CaptureSyncSnapshot {
     static func read(from url: URL, cache: CaptureExchangeCache) throws -> CaptureSyncSnapshot {
-        if (try? url.resourceValues(forKeys: [.isUbiquitousItemKey]).isUbiquitousItem) == true {
-            try? FileManager.default.startDownloadingUbiquitousItem(at: url)
-        }
         return try coordinate(url, read: true) { target in
             let values = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CaptureFolderError.badSnapshot }
@@ -660,7 +685,9 @@ private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
     private let deviceID: UUID
     private let onChange: @Sendable () -> Void
 
-    init?(folder: URL, deviceID: UUID, onChange: @escaping @Sendable () -> Void) {
+    private let cache: CaptureExchangeCache
+
+    init?(folder: URL, deviceID: UUID, cache: CaptureExchangeCache, onChange: @escaping @Sendable () -> Void) {
         let scoped = folder.startAccessingSecurityScopedResource()
         let directory = CaptureFolderExchange.snapshotDirectory(in: folder)
         guard (try? directory.resourceValues(forKeys: [.isDirectoryKey, .isSymbolicLinkKey]))
@@ -672,6 +699,7 @@ private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
         self.scoped = scoped
         self.directory = directory.resolvingSymlinksInPath()
         self.deviceID = deviceID
+        self.cache = cache
         self.onChange = onChange
         presentedItemURL = directory
         presentedItemOperationQueue = OperationQueue()
@@ -685,6 +713,11 @@ private final class CaptureSnapshotPresenter: NSObject, NSFilePresenter {
         if scoped { folder.stopAccessingSecurityScopedResource() }
     }
 
+    func presentedItemDidChange() {
+        if let presentedItemURL, cache.hasUnreadPeer(in: presentedItemURL, excluding: deviceID) { onChange() }
+    }
+
+    func presentedSubitem(at url: URL, didGain version: NSFileVersion) { snapshotChanged(at: url) }
     func presentedSubitemDidAppear(at url: URL) { snapshotChanged(at: url) }
     func presentedSubitemDidChange(at url: URL) { snapshotChanged(at: url) }
     func presentedSubitem(at oldURL: URL, didMoveTo newURL: URL) { snapshotChanged(at: newURL) }
@@ -863,7 +896,7 @@ final class CaptureFolderSync: ObservableObject {
     private var scheduledIncoming: Task<Void, Never>?
     private var shouldRepeat = false
     private var retryIndex = 0
-    private var assetRetry: Task<Void, Never>?
+    private var downloadRetry: Task<Void, Never>?
     private var openSession: UUID?
     private var presenter: CaptureSnapshotPresenter?
     private var presenterID: UUID?
@@ -1001,8 +1034,8 @@ final class CaptureFolderSync: ObservableObject {
         let additions = pendingDiary
         scheduled?.cancel()
         scheduled = nil
-        assetRetry?.cancel()
-        assetRetry = nil
+        downloadRetry?.cancel()
+        downloadRetry = nil
         scheduledIncoming?.cancel()
         scheduledIncoming = nil
         state = .syncing
@@ -1073,7 +1106,8 @@ final class CaptureFolderSync: ObservableObject {
                     }
                 }
                 if hasPeerSnapshot != incoming.hasPeerSnapshot { hasPeerSnapshot = incoming.hasPeerSnapshot }
-                retryIndex = 0
+                if incoming.pendingPeerDownload { retryPendingDownload() }
+                else { retryIndex = 0 }
                 state = .finished(Date())
             } catch let error as CaptureFolderError {
                 state = .failed(error.localizedDescription)
@@ -1088,7 +1122,7 @@ final class CaptureFolderSync: ObservableObject {
     private func observeFolder(_ url: URL) -> Bool {
         guard openSession != nil, presenter == nil else { return false }
         let id = UUID()
-        presenter = CaptureSnapshotPresenter(folder: url, deviceID: deviceID) { [weak self] in
+        presenter = CaptureSnapshotPresenter(folder: url, deviceID: deviceID, cache: exchangeCache) { [weak self] in
             Task { @MainActor in
                 guard let self, self.presenterID == id else { return }
                 self.scheduleIncoming()
@@ -1100,8 +1134,8 @@ final class CaptureFolderSync: ObservableObject {
     }
 
     private func stopObservingFolder() {
-        assetRetry?.cancel()
-        assetRetry = nil
+        downloadRetry?.cancel()
+        downloadRetry = nil
         retryIndex = 0
         presenterID = nil
         presenter?.invalidate()
@@ -1110,16 +1144,16 @@ final class CaptureFolderSync: ObservableObject {
         scheduledIncoming = nil
     }
 
-    // An iCloud snapshot notification can precede the attachment's download.
+    // iCloud may notify us before a snapshot or its attachments finish downloading.
     // Retry briefly while visible, then rely on the ordinary 20-second poll.
     private func retryPendingDownload() {
         let delays = [1, 3, 7]
-        guard openSession != nil, retryIndex < delays.count, assetRetry == nil else { return }
+        guard openSession != nil, retryIndex < delays.count, downloadRetry == nil else { return }
         let delay = delays[retryIndex]
         retryIndex += 1
-        assetRetry = Task {
+        downloadRetry = Task {
             do { try await Task.sleep(for: .seconds(delay)) } catch { return }
-            assetRetry = nil
+            downloadRetry = nil
             syncNow()
         }
     }
