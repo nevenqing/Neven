@@ -1,3 +1,4 @@
+import Combine
 import ActivityKit
 import OSLog
 import SwiftUI
@@ -269,5 +270,96 @@ final class PhoneLiveSession {
     static func clearInterruptedSessions() {
         let abandoned = Live.activities
         Task { for activity in abandoned { await activity.end(nil, dismissalPolicy: .immediate) } }
+    }
+}
+
+// Its type and lifecycle are separate from Today, phone dictation and
+// short-lived notifications. The system draws the clock without wake-ups.
+@MainActor
+final class PhoneRecordingActivity {
+    static let shared = PhoneRecordingActivity()
+    private typealias Live = Activity<WatchRecordingAttributes>
+    private weak var live: PhoneDayLive?
+    private weak var sync: CaptureFolderSync?
+    private var observers = Set<AnyCancellable>()
+    private var requested: UUID?
+    private var refreshing = false
+    private var queued = false
+
+    func attach(_ source: PhoneDayLive, sync: CaptureFolderSync) {
+        live = source
+        self.sync = sync
+        observers.removeAll()
+        source.$state.combineLatest(source.$reachable)
+            .sink { [weak self] _, _ in Task { @MainActor in await self?.refresh() } }
+            .store(in: &observers)
+        NotificationCenter.default.publisher(for: UIApplication.didBecomeActiveNotification)
+            .sink { [weak self] _ in Task { @MainActor in await self?.refresh() } }
+            .store(in: &observers)
+    }
+
+    private func refresh() async {
+        if refreshing { queued = true; return }
+        refreshing = true
+        defer { refreshing = false }
+        repeat {
+            queued = false
+            guard let live, let state = live.state else { return }
+            let phase: DayRecordingPresence.Phase
+            switch state.phase {
+            case .paused: phase = .paused
+            case .recording: phase = .recording
+            case .marked: phase = .marked
+            case .ended: phase = .ended
+            }
+            let report = DayRecordingPresence(session: state.session, phase: phase, start: state.start,
+                                              updated: state.updated, elapsed: state.elapsed)
+            sync?.publishRecording(report)
+            var current: Live?
+            for item in Live.activities {
+                if current == nil, report.visible(at: .now), item.attributes.session == report.session {
+                    current = item
+                } else {
+                    await item.end(nil, dismissalPolicy: .immediate)
+                }
+            }
+            guard report.visible(at: .now), let mode = WatchRecordingAttributes.Phase(rawValue: phase.rawValue) else {
+                requested = nil
+                continue
+            }
+            let value = WatchRecordingAttributes.ContentState(phase: mode, updated: report.updated,
+                seconds: Int(min(report.elapsed, 3_600_000)), controlsAvailable: live.reachable, markID: state.markID)
+            let content = ActivityContent(state: value, staleDate: report.updated.addingTimeInterval(150), relevanceScore: 0.98)
+            if let current {
+                requested = report.session
+                if current.content.state != value { await current.update(content) }
+            } else if requested != report.session, UIApplication.shared.applicationState == .active,
+                      ActivityAuthorizationInfo().areActivitiesEnabled, !report.stale(at: .now) {
+                do {
+                    _ = try Live.request(attributes: .init(session: report.session), content: content, pushType: nil)
+                    requested = report.session
+                } catch {
+                    Logger(subsystem: "com.neven.suishouinbox.ios", category: "RecordingActivity")
+                        .error("Watch recording Live Activity unavailable")
+                }
+            }
+        } while queued
+    }
+
+    func perform(token: String, action: String, mark: String) async throws {
+        guard let live, let state = live.state, state.active, state.session.uuidString == token,
+              state.updated.timeIntervalSinceNow > -150, live.reachable, live.pending == nil,
+              let command = WatchDayRequest.Action(rawValue: action),
+              [.pause, .resume, .beginMark, .saveMark].contains(command),
+              command != .saveMark || state.markID?.uuidString == mark,
+              WatchDayRequest(session: state.session, action: command, markID: state.markID)
+                .accepts(state, after: .distantPast, now: .now) else { throw PhoneTodayActivity.CommandError.changed }
+        live.control(command)
+        // Keep this intent alive for the watch acknowledgement. No retries
+        // of controls and no optimistic phase changes.
+        for _ in 0..<60 where live.pending == command { try await Task.sleep(for: .milliseconds(100)) }
+        await refresh()
+        guard live.pending == nil, live.issue == nil, live.state?.session == state.session,
+              live.state?.phase != state.phase else { throw PhoneTodayActivity.CommandError.changed }
     }
 }

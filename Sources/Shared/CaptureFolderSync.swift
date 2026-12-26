@@ -124,6 +124,35 @@ extension CaptureDocument {
     }
 }
 
+// Only state, never microphone samples or live text. An end report supersedes
+// delayed "recording" snapshots instead of resurrecting the menu-bar indicator.
+struct DayRecordingPresence: Codable, Sendable, Equatable {
+    enum Phase: String, Codable, Sendable { case recording, marked, paused, ended }
+    let session: UUID
+    let phase: Phase
+    let start: Date
+    let updated: Date
+    let elapsed: TimeInterval
+
+    func visible(at now: Date) -> Bool {
+        phase != .ended && start <= updated && updated.timeIntervalSince(now) < 30
+            && now.timeIntervalSince(updated) < 86400 && elapsed.isFinite && elapsed >= 0
+    }
+
+    func stale(at now: Date) -> Bool { now.timeIntervalSince(updated) > 150 }
+
+    func seconds(at now: Date) -> Int {
+        let advancing = (phase == .recording || phase == .marked) && !stale(at: now)
+        return Int(min(3_600_000, max(0, elapsed + (advancing ? max(0, now.timeIntervalSince(updated)) : 0))))
+    }
+
+    func newer(than old: Self?, at now: Date = Date()) -> Bool {
+        guard updated.timeIntervalSince(now) < 30, start <= updated, elapsed >= 0, elapsed.isFinite else { return false }
+        guard let old else { return true }
+        return updated > old.updated && (session != old.session || old.phase != .ended)
+    }
+}
+
 struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
     private(set) var format = 1
     let document: CaptureDocument
@@ -133,6 +162,7 @@ struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
     var sidebarOrders: [String: SidebarOrder]?
     var sidebarAdditions: [SidebarAddition]?
     var calendarChoice: DiaryCalendarChoice?
+    var recordingPresence: DayRecordingPresence?
     var diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]?
     let browseCatalog: CaptureBrowseCatalog.Revision?
 
@@ -253,6 +283,7 @@ struct CaptureFolderExchange {
         let browseCatalog: CaptureBrowseCatalog?
         let diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]
         let sidebarAdditions: [SidebarAddition]
+        let recordingPresence: DayRecordingPresence?
         let hasPeerSnapshot: Bool
         let transfer: CaptureTransfer
     }
@@ -275,7 +306,7 @@ struct CaptureFolderExchange {
     }
 
     func exchange(_ document: CaptureDocument, localBrowseCatalog: CaptureBrowseCatalog?, mobileOrders: [String: SidebarOrder]? = nil,
-                  mobileCalendar: DiaryCalendarChoice? = nil,
+                  mobileCalendar: DiaryCalendarChoice? = nil, recordingPresence: DayRecordingPresence? = nil,
                   sidebarAdditions: [SidebarAddition] = [],
                   diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = []) throws -> Result {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -292,6 +323,7 @@ struct CaptureFolderExchange {
         var previous: CaptureSyncSnapshot?
         var additions: [CaptureBrowseCatalog.DiaryAddition] = []
         var sidebar = sidebarAdditions
+        var peerRecording: DayRecordingPresence?
         var choice = localBrowseCatalog?.calendarChoice ?? mobileCalendar
         var orders = mobileOrders ?? [:]
         var latestCatalog: CaptureBrowseCatalog.Revision?
@@ -323,6 +355,9 @@ struct CaptureFolderExchange {
                 previous = snapshot
             } else {
                 snapshots.append(snapshot.document)
+                if let incoming = snapshot.recordingPresence, incoming.newer(than: peerRecording) {
+                    peerRecording = incoming
+                }
                 if let date = try? url.resourceValues(forKeys: [.contentModificationDateKey]).contentModificationDate {
                     transfer.peerModified = max(transfer.peerModified ?? date, date)
                 }
@@ -446,6 +481,7 @@ struct CaptureFolderExchange {
         var snapshot = CaptureSyncSnapshot(merged, browseCatalog: ownCatalog)
         if localBrowseCatalog == nil {
             snapshot.calendarChoice = choice
+            snapshot.recordingPresence = recordingPresence
             snapshot.sidebarOrders = mobileOrders
             // Keep unacknowledged names if the phone reselects this folder.
             var known = Set(sidebar.map(\.id))
@@ -496,7 +532,7 @@ struct CaptureFolderExchange {
         }
         transfer.checkUpload(at: own)
         return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
-                      sidebarAdditions: sidebar, hasPeerSnapshot: !snapshots.isEmpty,
+                      sidebarAdditions: sidebar, recordingPresence: peerRecording, hasPeerSnapshot: !snapshots.isEmpty,
                       transfer: transfer)
     }
 
@@ -766,6 +802,18 @@ final class CaptureFolderSync: ObservableObject {
     @Published private(set) var hasPeerSnapshot: Bool?
     @Published private(set) var transfer = CaptureTransfer()
     private(set) var diaryRevision = 0
+    @Published private(set) var recordingPresence: DayRecordingPresence?
+
+    func publishRecording(_ value: DayRecordingPresence) {
+        guard localBrowseCatalog == nil, value.newer(than: recordingPresence) else { return }
+        if let old = recordingPresence, old.session == value.session, old.phase == value.phase,
+           value.updated.timeIntervalSince(old.updated) < 40 { return }
+        recordingPresence = value
+        // Reuse the normal folder exchange, including the background flush.
+        // No heartbeat or additional work on Apple Watch.
+        if folderName != nil { syncNow() }
+    }
+
     @Published private(set) var browseCatalog: CaptureBrowseCatalog? {
         didSet { if oldValue?.diary != browseCatalog?.diary { diaryRevision &+= 1 } }
     }
@@ -1011,6 +1059,7 @@ final class CaptureFolderSync: ObservableObject {
         updateBrowseCatalog(nil)
         loadSidebarQueue()
         folderName = nil
+        recordingPresence = nil
         hasPeerSnapshot = nil
         transfer = CaptureTransfer()
         state = .ready
@@ -1058,6 +1107,7 @@ final class CaptureFolderSync: ObservableObject {
         let directory = store.localDirectory
         let deviceID = deviceID
         let outgoingCatalog = localBrowseCatalog?()
+        let presence = recordingPresence
         let mobileCalendar = browseCatalog?.calendarChoice
         let mobileOrders = browseCatalog?.sidebarOrders
         if sidebarQueueUnavailable { loadSidebarQueue() }
@@ -1090,11 +1140,15 @@ final class CaptureFolderSync: ObservableObject {
                 let incoming = try await Task.detached(priority: .utility) {
                     try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
                         .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
-                                  sidebarAdditions: sidebar, diaryAdditions: additions)
+                                  recordingPresence: presence, sidebarAdditions: sidebar, diaryAdditions: additions)
                 }.value
                 if observeFolder(url) { scheduleIncoming() }
                 guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
                 // Resolve parents and topic IDs before applying assignments or drag positions.
+                if localBrowseCatalog != nil, let report = incoming.recordingPresence,
+                   report.newer(than: recordingPresence) {
+                    recordingPresence = report
+                }
                 if let acceptSidebar {
                     let additions = incoming.sidebarAdditions.filter { outgoingCatalog?.sidebarReceipts?.contains($0.id) != true }
                     if !additions.isEmpty {

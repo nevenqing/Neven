@@ -1785,6 +1785,44 @@ import XCTest
     link.tap()
     XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
+  func testDayCapsule() {
+    start("journalLive")
+    touch("dayCapsule")
+    verify("dayPanelRead")
+    touch("dayPanelPause")
+    XCTAssertTrue(node("dayPanelPause").label.contains("继续"))
+    touch("dayPanelPause")
+    touch("dayPanelMark")
+    XCTAssertTrue(node("dayPanelMark").label.contains("保存"))
+    XCTAssertFalse(node("dayPanelStop").exists)
+    touch("dayPanelMark")
+    touch("dayPanelStop")
+    touch("取消")
+    touch("dayPanelRead")
+    verify("dayLiveDone")
+    touch("dayLiveDone")
+    touch("dayCapsule")
+    touch("dayPanelClose")
+    verify("diaryLiveCard")
+    touch("dayCapsule")
+    touch("dayPanelStop")
+    touch("结束录音")
+    XCTAssertTrue(node("dayCapsule").waitForNonExistence(timeout: 4))
+  }
+
+  func testRecordingToolbar() {
+    start("liveToolbar")
+    touch("dayCapsule")
+    verify("dayPanelPause")
+    app.coordinate(withNormalizedOffset: .init(dx: 0.5, dy: 0.82)).tap()
+    XCTAssertTrue(node("dayPanelPause").waitForNonExistence(timeout: 4))
+    touch("dayCapsule")
+    node("dayPanelRead").swipeUp()
+    XCTAssertTrue(node("dayPanelPause").waitForNonExistence(timeout: 4))
+    verify("phoneBrowseCategories")
+    verify("phoneSearch")
+  }
+
   func testDiaryLive() {
     start("journalLive")
     touch("diaryLiveCard")

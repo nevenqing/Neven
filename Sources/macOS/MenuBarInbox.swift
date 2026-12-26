@@ -1,10 +1,12 @@
 import AppKit
+import Combine
 import SwiftUI
 
 @MainActor
 final class MenuBarInboxController: NSObject {
     private let statusItem = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength)
     private let popover = NSPopover()
+    private let recording: RecordingMenuItem
     private let clipboardShelf: ClipboardShelfController
     private var previousApp: NSRunningApplication?
     private weak var previousWindow: NSWindow?
@@ -13,8 +15,10 @@ final class MenuBarInboxController: NSObject {
 
     init(
         store: CaptureStore, quickCapture: QuickCaptureController, clipboardShelf: ClipboardShelfController,
+        sync: CaptureFolderSync, showDiary: @escaping () -> Void,
         showInbox: @escaping () -> Void, showTask: @escaping (UUID) -> Void, showWeek: @escaping () -> Void, showSettings: @escaping () -> Void
     ) {
+        self.recording = RecordingMenuItem(sync: sync, showDiary: showDiary)
         self.clipboardShelf = clipboardShelf
         super.init()
         let capture = QuickCaptureController(store: store, menuBar: true)
@@ -295,5 +299,156 @@ private struct MenuBarInboxView: View {
         }
         .buttonStyle(.borderless)
         .tint(accent)
+    }
+}
+
+// The Mac is a reader only. No remote microphone controls and no polling
+// beyond the folder sync already used for diary additions.
+@MainActor
+private final class RecordingMenuItem: NSObject {
+    private let sync: CaptureFolderSync
+    private let showDiary: () -> Void
+    private var status: NSStatusItem?
+    private let panel = NSPopover()
+    private var observer: AnyCancellable?
+    private var expiry: Task<Void, Never>?
+
+    init(sync: CaptureFolderSync, showDiary: @escaping () -> Void) {
+        self.sync = sync
+        self.showDiary = showDiary
+        super.init()
+        panel.behavior = .transient
+        observer = sync.$recordingPresence.removeDuplicates().sink { [weak self] report in
+            self?.update(report)
+        }
+    }
+
+    private func update(_ report: DayRecordingPresence?) {
+        expiry?.cancel()
+        guard let report, report.visible(at: Date()) else {
+            panel.close()
+            if let status { NSStatusBar.system.removeStatusItem(status) }
+            status = nil
+            return
+        }
+        if status == nil { status = NSStatusBar.system.statusItem(withLength: NSStatusItem.squareLength) }
+        if let button = status?.button {
+            button.image = report.icon(at: .now).template(18)
+            button.contentTintColor = report.stale(at: .now) ? .secondaryLabelColor :
+                (report.phase == .paused ? .systemOrange : .systemRed)
+            button.toolTip = report.label(at: .now) + " · Apple Watch"
+            button.setAccessibilityLabel(button.toolTip)
+            button.target = self
+            button.action = #selector(toggle(_:))
+        }
+        let expiryDate = report.updated.addingTimeInterval(report.stale(at: Date()) ? 86400 : 151)
+        expiry = Task { [weak self] in
+            do { try await Task.sleep(for: .seconds(max(1, expiryDate.timeIntervalSinceNow))) } catch { return }
+            self?.update(report)
+        }
+    }
+
+    @objc private func toggle(_ sender: NSStatusBarButton) {
+        if panel.isShown { panel.close(); return }
+        panel.contentViewController = NSHostingController(rootView: MacRecordingSummary(sync: sync) { [weak self] in
+            self?.panel.close()
+            self?.showDiary()
+        })
+        panel.show(relativeTo: sender.bounds, of: sender, preferredEdge: .minY)
+    }
+}
+
+private extension DayRecordingPresence {
+    func label(at date: Date) -> String {
+        if stale(at: date) { return "等待同步" }
+        switch phase {
+        case .paused: return "已暂停"
+        case .marked: return "正在记一条"
+        case .recording: return "全天录音中"
+        case .ended: return "记录已结束"
+        }
+    }
+    func icon(at date: Date) -> NevenActionIcon {
+        if stale(at: date) { return .warning }
+        return phase == .paused ? .pause : phase == .marked ? .microphone : .waveform
+    }
+    func tint(at date: Date) -> Color {
+        stale(at: date) ? .secondary : phase == .paused ? .orange : .red
+    }
+}
+
+struct MacRecordingRail: View {
+    @ObservedObject var sync: CaptureFolderSync
+    let showDiary: () -> Void
+    @State private var showing = false
+
+    var body: some View {
+        if let report = sync.recordingPresence, report.phase != .ended {
+            TimelineView(.periodic(from: .now, by: 10)) { tick in
+                if report.visible(at: tick.date) {
+                    Button { showing.toggle() } label: {
+                        report.icon(at: tick.date).image(19)
+                            .foregroundStyle(report.tint(at: tick.date))
+                            .frame(width: 34, height: 30)
+                            .background(report.tint(at: tick.date).opacity(0.09), in: Capsule())
+                            .frame(width: 40, height: 36).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help(report.label(at: tick.date))
+                    .accessibilityLabel(report.label(at: tick.date))
+                    .popover(isPresented: $showing, arrowEdge: .trailing) {
+                        MacRecordingSummary(sync: sync) { showing = false; showDiary() }
+                    }
+                }
+            }
+        }
+    }
+}
+
+private struct MacRecordingSummary: View {
+    @ObservedObject var sync: CaptureFolderSync
+    let showDiary: () -> Void
+    @State private var excerpt: String?
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 13) {
+            if let report = sync.recordingPresence {
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    HStack(spacing: 9) {
+                        report.icon(at: tick.date).image(18).foregroundStyle(report.tint(at: tick.date))
+                        Text(report.label(at: tick.date)).font(.headline)
+                        Spacer()
+                        let seconds = report.seconds(at: tick.date)
+                        Text(String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+                            .monospacedDigit().foregroundStyle(.secondary)
+                    }
+                }
+                HStack(spacing: 4) {
+                    Text("Apple Watch · 状态更新于")
+                    Text(report.updated, style: .time)
+                }.font(.caption).foregroundStyle(.secondary)
+                if let excerpt {
+                    Divider()
+                    Text("最近的日记摘录").font(.caption).foregroundStyle(.secondary)
+                    Text(excerpt).lineLimit(3).privacySensitive()
+                }
+            }
+            Button(action: showDiary) {
+                HStack { Text("查看日记"); Spacer(); NevenActionIcon.forward.image(14) }
+                    .foregroundStyle(Color.accentColor).contentShape(Rectangle())
+            }.buttonStyle(.plain)
+        }
+        .task(id: sync.recordingPresence?.updated) {
+            // Read only text already accepted by the user's journal.
+            excerpt = nil
+            guard let report = sync.recordingPresence else { return }
+            let day = DiaryBrowser.key(report.updated)
+            let start = DiaryBrowser.calendar.dateComponents([.hour, .minute], from: report.start)
+            let earliest = day == DiaryBrowser.key(report.start) ? String(format: "%02d:%02d", start.hour ?? 0, start.minute ?? 0) : ""
+            excerpt = sync.insightCatalog.diary?[day]?.last(where: {
+                $0.sources.contains(DiaryActivity.ambient.rawValue) && ($0.time ?? "") >= earliest
+            })?.sentence
+        }
+        .padding(17).frame(width: 298)
     }
 }

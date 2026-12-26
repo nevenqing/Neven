@@ -167,6 +167,19 @@ struct CaptureSyncFlow {
         _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil)
         let result = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
         precondition(result.diaryAdditions == [item, clip, stop])
+        let report = DayRecordingPresence(session: UUID(), phase: .recording, start: Date(timeIntervalSinceNow: -60),
+                                          updated: Date(), elapsed: 60)
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, recordingPresence: report)
+        let onMac = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
+        precondition(onMac.recordingPresence == report && onMac.diaryAdditions == result.diaryAdditions)
+        let later = report.updated.addingTimeInterval(160)
+        precondition(report.stale(at: later) && report.seconds(at: later) == 60)
+        let ended = DayRecordingPresence(session: report.session, phase: .ended, start: report.start,
+                                         updated: Date(), elapsed: 61)
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, recordingPresence: ended)
+        let stopped = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
+        precondition(stopped.recordingPresence == ended && !ended.visible(at: Date()) && !report.newer(than: ended))
+        print("PASS status-only watch presence, stale duration freezes, stop supersedes active, diary unchanged")
         var catalog = CaptureBrowseCatalog()
         catalog.diary = [item.day: [stop.line, item.line, clip.line], "2026-12-11": []]
         catalog.diaryStatus = ["2026-12-11": .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: "2026-12-10")]

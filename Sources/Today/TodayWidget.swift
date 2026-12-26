@@ -9,6 +9,7 @@ struct SuishouWidgetBundle: WidgetBundle {
         TodayWidget()
         IslandNoticeWidget()
         SessionWidget()
+        RecordingIslandWidget()
         if #available(iOS 18.0, *) {
             NoteControl()
             VoiceControl()
@@ -482,6 +483,92 @@ private struct SessionWidget: Widget {
             } minimal: {
                 SessionSymbol(context: context).accessibilityLabel(context.abbreviated)
             }.keylineTint(context.color)
+        }
+    }
+}
+
+private typealias WatchContext = ActivityViewContext<WatchRecordingAttributes>
+
+private extension ActivityViewContext where Attributes == WatchRecordingAttributes {
+    var dayURL: URL? { URL(string: "suishouji://day-recording/" + attributes.session.uuidString) }
+    var dayInk: Color { isStale ? .secondary : state.phase == .paused ? .orange : .red }
+    var dayTitle: String {
+        if isStale { return "等待手表同步" }
+        switch state.phase {
+        case .recording: return "全天录音中"
+        case .paused: return "已暂停"
+        case .marked: return "正在记一条"
+        }
+    }
+    var dayIcon: NevenActionIcon {
+        if isStale { return .warning }
+        return state.phase == .paused ? .pause : state.phase == .marked ? .microphone : .waveform
+    }
+    @ViewBuilder var dayClock: some View {
+        let seconds = state.seconds
+        if isStale || state.phase == .paused {
+            Text(String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+                .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+        } else {
+            Text(timerInterval: state.updated.addingTimeInterval(-Double(seconds))...Date.distantFuture,
+                 countsDown: false).monospacedDigit().multilineTextAlignment(.trailing)
+        }
+    }
+}
+
+private struct RecordingIslandPanel: View {
+    let context: WatchContext
+    var body: some View {
+        VStack(spacing: 10) {
+            HStack(spacing: 10) {
+                context.dayIcon.image(21).foregroundStyle(context.dayInk)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text(context.dayTitle).font(.headline)
+                    HStack(spacing: 4) {
+                        Text("Apple Watch · 更新于")
+                        Text(context.state.updated, style: .time)
+                    }.font(.caption).foregroundStyle(.secondary)
+                }
+                Spacer(minLength: 4)
+                context.dayClock.frame(width: 86, alignment: .trailing).font(.headline)
+            }
+            if !context.isStale && context.state.controlsAvailable {
+                HStack(spacing: 12) {
+                    let paused = context.state.phase == .paused
+                    let marked = context.state.phase == .marked
+                    if !marked {
+                        control(paused ? "继续" : "暂停", paused ? .play : .pause, paused ? "resume" : "pause")
+                    }
+                    if !paused && (!marked || context.state.markID != nil) {
+                        control(marked ? "保存这一条" : "记一条", marked ? .done : .microphone, marked ? "saveMark" : "beginMark")
+                    }
+                }
+            }
+        }
+    }
+    private func control(_ title: String, _ icon: NevenActionIcon, _ action: String) -> some View {
+        Button(intent: DayControlIntent(session: context.attributes.session, action: action, mark: context.state.markID)) {
+            HStack(spacing: 5) { icon.image(16); Text(title) }
+                .font(.subheadline.weight(.medium)).frame(maxWidth: .infinity, minHeight: 30)
+        }.buttonStyle(.bordered).buttonBorderShape(.capsule)
+    }
+}
+
+private struct RecordingIslandWidget: Widget {
+    var body: some WidgetConfiguration {
+        ActivityConfiguration(for: WatchRecordingAttributes.self) { context in
+            RecordingIslandPanel(context: context).padding().widgetURL(context.dayURL)
+        } dynamicIsland: { context in
+            DynamicIsland {
+                DynamicIslandExpandedRegion(.bottom) { RecordingIslandPanel(context: context) }
+            } compactLeading: {
+                context.dayIcon.image(18).foregroundStyle(context.dayInk)
+            } compactTrailing: {
+                context.dayClock.font(.caption2).foregroundStyle(context.dayInk)
+                    .frame(width: context.state.seconds >= 3500 || context.isStale || context.state.phase == .paused ? 51 : 38)
+            } minimal: {
+                context.dayIcon.image(17).foregroundStyle(context.dayInk).accessibilityLabel(context.dayTitle)
+            }.widgetURL(context.dayURL).keylineTint(context.dayInk)
         }
     }
 }

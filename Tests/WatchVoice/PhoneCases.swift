@@ -499,6 +499,19 @@ private final class PreviewDictation: DayLocalSpeech {
         try await Task.sleep(for: .milliseconds(15))
         precondition(cloud.lines.map(\.text) == ["蓝色气球"] && sizes.count == 3)
         cloud.setWatching(false)
+        hold = false
+        cloud.setWatching(true, panel: true)
+        let panelID = requests.last!.previewID!
+        precondition(cloud.cloud == nil && cloud.panelPreview && cloud.accept(asrPacket(8, panelID)))
+        try await Task.sleep(for: .milliseconds(15))
+        precondition(sizes.count == 3)
+        cloud.setWatching(true)
+        cloud.setWatching(false, panel: true)
+        precondition(cloud.watching && !cloud.panelPreview && cloud.cloud != nil && requests.last!.previewID != panelID)
+        precondition(cloud.accept(asrPacket(9, panelID)) && sizes.count == 3)
+        cloud.setWatching(false)
+        precondition(requests.last?.action == .leave && !cloud.accept(asrPacket(10, panelID)))
+        print("PASS panel stays local, no stale preview upload, full transcript owns new lease, close stops high frequency audio")
         let local = PreviewDictation()
         let failing = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) },
                                    makeSpeech: { local.update = $0; local.failure = $1; return local },

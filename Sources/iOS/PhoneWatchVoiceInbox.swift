@@ -808,7 +808,11 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         do {
             // WatchConnectivity removes its temporary URL when this method returns.
             try spool.receive(recording, from: file.fileURL)
-            Task { @MainActor [weak self] in self?.resumePending() }
+            let report = recording.isAmbient ? file.metadata.flatMap(WatchDayState.decode) : nil
+            Task { @MainActor [weak self] in
+                if let report { self?.dayLive.receive(report) }
+                self?.resumePending()
+            }
         } catch {
             Task { @MainActor [weak self] in self?.status = "接收失败，原录音仍在手表" }
         }

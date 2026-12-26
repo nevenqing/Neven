@@ -174,6 +174,7 @@ final class PhoneMemoArchive: ObservableObject {
 }
 
 struct PhoneMemoView: View {
+    @Environment(\.dayPanel) private var dayPanel
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject var archive: PhoneMemoArchive
@@ -356,6 +357,7 @@ struct PhoneMemoView: View {
             .accessibilityIdentifier("phoneMemoBrowse")
             .disabled(saving || attachments.isImporting)
         }
+        if let dayPanel { ToolbarItem(placement: .topBarLeading) { DayCapsuleButton(link: dayPanel) } }
         ToolbarItem(placement: .principal) {
             PhoneEditorTimestamp(date: memo.updatedAt)
         }

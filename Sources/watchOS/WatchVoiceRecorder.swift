@@ -89,7 +89,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard let sessionID, let dayStartedAt else { return lastDay }
         return .init(session: sessionID, start: dayStartedAt, elapsed: dayElapsed,
                      phase: ended ? .ended : dayPaused ? .paused : markedClip == nil ? .recording : .marked,
-                     limited: limited, previewUnavailable: failedSession == sessionID)
+                     limited: limited, previewUnavailable: failedSession == sessionID, markID: markedClip?.id)
     }
 
     private func publishDay(ended: Bool = false, interactiveOnly: Bool = false) {
@@ -141,6 +141,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         else { lastControl = request.sent }
         switch request.action {
         case .pause, .resume: toggleDayPause()
+        case .beginMark, .saveMark: toggleMark()
         case .stop: endDay()
         case .status: publishDay(interactiveOnly: true)
         case .leave: leavePreview()
@@ -600,7 +601,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         })
         for entry in pending.reversed() where !queued.contains(entry.id) {
             recentTransfers[entry.id] = now
-            connection.transferFile(spool.audio(for: entry.id), metadata: entry.metadata)
+            // Piggyback on archive delivery. Never poll the watch or start
+            // the preview encoder for an icon, a timer or a Live Activity.
+            var metadata = entry.metadata
+            if entry.isAmbient, let report = state(), report.active, entry.startedAt >= report.start {
+                metadata.merge(report.metadata) { _, new in new }
+            }
+            connection.transferFile(spool.audio(for: entry.id), metadata: metadata)
             if !entry.isAmbient, !queuedInfo.contains(entry.id) {
                 if let wakePacket, wakePacket.id == entry.id {
                     connection.transferUserInfo(wakePacket.payload)

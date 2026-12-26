@@ -290,6 +290,7 @@ struct PhoneEditorBar: View {
 }
 
 struct PhoneRecordView: View {
+    @Environment(\.dayPanel) private var dayPanel
     private enum Field { case title, description }
     private struct Draft {
         let original: Capture
@@ -502,6 +503,7 @@ struct PhoneRecordView: View {
                 }
             }
         }
+        if let dayPanel { ToolbarItem(placement: .topBarLeading) { DayCapsuleButton(link: dayPanel) } }
         ToolbarItem(placement: .primaryAction) {
             if managingAttachments {
                 Button("保存") { saveChanges() }

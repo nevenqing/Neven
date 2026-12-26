@@ -88,6 +88,7 @@ final class PhoneDayLive: ObservableObject {
     @Published private(set) var issue: String?
     @Published private(set) var unavailable = false
     @Published private(set) var watching = false
+    private(set) var panelPreview = false
     @Published private(set) var cloud: CaptureModelConfig?
     private let log = Logger(subsystem: "com.neven.suishouinbox", category: "DayPreview")
     private var previewID = UUID()
@@ -196,6 +197,7 @@ final class PhoneDayLive: ObservableObject {
     }
 
     func refreshService(restart: Bool = false) {
+        guard !panelPreview else { return }
         let next = configuration()
         guard restart || next != cloud else { return }
         releasePreview()
@@ -241,6 +243,7 @@ final class PhoneDayLive: ObservableObject {
         }
         state = next
         if let pending, changedSession || next.phase == .ended ||
+            (pending == .beginMark && next.phase == .marked) || (pending == .saveMark && next.phase == .recording) ||
             (pending == .pause && next.phase == .paused) || (pending == .resume && next.phase == .recording) {
             self.pending = nil
             commandTimeout?.cancel()
@@ -254,12 +257,20 @@ final class PhoneDayLive: ObservableObject {
         }
     }
 
-    func setWatching(_ value: Bool) {
+    // A disappearing panel must never cancel the full transcript that
+    // just took its place. Only the latter may use the cloud approval.
+    func setWatching(_ value: Bool, panel: Bool = false) {
+        if !value && panel != panelPreview { return }
+        if value && watching && panel != panelPreview {
+            if panel { return }
+            setWatching(false, panel: true)
+        }
         guard watching != value else { return }
+        panelPreview = value && panel
         watching = value
         if value {
             log.notice("Phone preview opened")
-            cloud = configuration()
+            cloud = panel ? nil : configuration()
             cloudFailed = false
             previewID = UUID()
             unavailable = false
@@ -302,8 +313,8 @@ final class PhoneDayLive: ObservableObject {
 
     func control(_ action: WatchDayRequest.Action) {
         guard let state, reachable, pending == nil, !action.subscription,
-              state.phase != .marked, state.active else { return }
-        let request = WatchDayRequest(session: state.session, action: action)
+              state.active else { return }
+        let request = WatchDayRequest(session: state.session, action: action, markID: state.markID)
         guard request.accepts(state, after: .distantPast, now: .now) else { return }
         pending = action
         requestedAt = request.sent
@@ -519,12 +530,16 @@ private struct PreviewWindow {
 }
 
 extension PhoneDayLive {
+    func waitingForWatch(at now: Date) -> Bool {
+        guard let state, state.active else { return false }
+        return now.timeIntervalSince(max(state.updated, lastPacket ?? .distantPast)) > 150
+    }
+
     func status(at now: Date) -> String {
         guard let state, state.active else { return "记录已结束" }
         if state.phase == .paused { return "已暂停" }
         if state.phase == .marked { return "正在记一条" }
-        let contact = max(lastPacket ?? .distantPast, state.updated)
-        guard watching else { return now.timeIntervalSince(contact) > 125 ? "等待手表同步" : "正在记录" }
+        guard watching else { return waitingForWatch(at: now) ? "等待手表同步" : "正在记录" }
         if state.limited || state.previewUnavailable == true || unavailable { return "分段同步中" }
         guard let lastPacket else {
             return now.timeIntervalSince(openedAt) < 5 ? "正在连接手表" : "等待手表同步"
@@ -536,7 +551,7 @@ extension PhoneDayLive {
 
     func hint(at now: Date) -> String {
         guard let state, state.active else { return "转写仅供临时查看，日记保留有价值的摘录。" }
-        if state.phase == .marked { return "这条将单独保存为笔记或任务" }
+        if state.phase == .marked { return "对着手表说话，保存到笔记或任务" }
         if state.phase == .paused { return "继续后将恢复转写" }
         if state.limited { return "手表正在省电，按段更新" }
         if state.previewUnavailable == true { return "手表预览不可用，全天录音仍在继续" }
@@ -554,6 +569,261 @@ extension PhoneDayLive {
 #if os(iOS)
 import SwiftUI
 import UIKit
+
+
+// Only this small control observes live packets. The enclosing workspace
+// observes the session identity, not audio, clock ticks or transcript edits.
+struct DayPanelLink {
+    let live: PhoneDayLive
+    let open: () -> Void
+}
+private struct DayPanelKey: EnvironmentKey {
+    static let defaultValue: DayPanelLink? = nil
+}
+extension EnvironmentValues {
+    var dayPanel: DayPanelLink? {
+        get { self[DayPanelKey.self] }
+        set { self[DayPanelKey.self] = newValue }
+    }
+}
+
+struct DayCapsuleButton: View {
+    let link: DayPanelLink
+    var body: some View {
+        Button(action: link.open) {
+            DaySignal(live: link.live)
+                .frame(width: 40, height: 44)
+                .contentShape(Rectangle())
+        }
+        .accessibilityIdentifier("dayCapsule")
+    }
+}
+
+private struct DaySignal: View {
+    @ObservedObject var live: PhoneDayLive
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        TimelineView(.periodic(from: .now, by: 5)) { tick in
+            if let state = live.state {
+                let stale = live.waitingForWatch(at: tick.date)
+                let paused = state.phase == .paused
+                let marked = state.phase == .marked
+                let icon: NevenActionIcon = stale ? .warning : paused ? .pause : marked ? .microphone : .waveform
+                let tint: Color = stale ? .secondary : paused ? .orange : .red
+                let pulse = !stale && !paused && !reduce && phase == .active
+                icon.image(21)
+                    .foregroundStyle(tint)
+                    .phaseAnimator(pulse ? [false, true] : [false]) { view, high in
+                        view.scaleEffect(x: 1, y: high ? 1.07 : 0.89)
+                            .opacity(high || !pulse ? 1 : 0.76)
+                    } animation: { _ in .easeInOut(duration: 0.88) }
+                    .frame(width: 32, height: 32)
+                    .background(tint.opacity(0.10), in: Circle())
+                    .accessibilityLabel(stale ? "等待手表同步" : paused ? "全天录音已暂停" : marked ? "正在记一条" : "全天录音中")
+                    .accessibilityHint("打开手表录音面板")
+            }
+        }
+    }
+}
+
+struct DayWorkspace: ViewModifier {
+    let live: PhoneDayLive
+    let save: (String, Bool) -> Bool
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var active: UUID?
+    @State private var panel: UUID?
+    @State private var transcript = false
+    @State private var destination: UUID?
+
+    private var animation: Animation {
+        reduce ? .easeOut(duration: 0.14) : .spring(duration: 0.36, bounce: 0.09)
+    }
+    private func open() {
+        guard let active, active == live.state?.session, live.state?.active == true else { return }
+        withAnimation(animation) { panel = active }
+    }
+    private func close() {
+        live.setWatching(false, panel: true)
+        withAnimation(reduce ? .easeOut(duration: 0.12) : .spring(duration: 0.26, bounce: 0)) { panel = nil }
+    }
+
+    func body(content: Content) -> some View {
+        content
+            .environment(\.dayPanel, active == nil ? nil : DayPanelLink(live: live, open: open))
+            .accessibilityHidden(panel != nil)
+            .overlay(alignment: .topLeading) {
+                ZStack(alignment: .topLeading) {
+                    if let panel, panel == active {
+                        Color.black.opacity(0.17).ignoresSafeArea()
+                            .onTapGesture { close() }.accessibilityHidden(true)
+                            .transition(.opacity)
+                        DayQuickPanel(live: live, session: panel, dismiss: close) {
+                            close()
+                            transcript = true
+                        }
+                        .accessibilityAction(.escape, close)
+                        .frame(maxWidth: 440)
+                        .padding(.horizontal, 12).padding(.top, 3)
+                        .transition(reduce ? .opacity : .asymmetric(
+                            insertion: .scale(scale: 0.22, anchor: UnitPoint(x: 0.16, y: 0.06)).combined(with: .opacity),
+                            removal: .scale(scale: 0.34, anchor: UnitPoint(x: 0.16, y: 0.06)).combined(with: .opacity)))
+                    }
+                }
+                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .topLeading)
+                .allowsHitTesting(panel != nil)
+            }
+            .sheet(isPresented: $transcript) { DayTranscriptView(live: live, save: save) }
+            .onReceive(live.$state.map { $0.flatMap { $0.active ? $0.session : nil } }.removeDuplicates()) { value in
+                guard value != active else { return }
+                if panel != nil { close() }
+                // Published emits before live.state is assigned on a cold launch.
+                // Route using the incoming identity, never a previous session.
+                withAnimation(animation) {
+                    active = value
+                    if let value, destination == value { panel = value }
+                }
+                if value != nil { destination = nil }
+            }
+            .onOpenURL { url in
+                guard url.scheme == "suishouji", url.host == "day-recording",
+                      let id = UUID(uuidString: url.lastPathComponent) else { return }
+                if active == id, !transcript, !live.watching { open() }
+                else if active == nil { destination = id }
+            }
+    }
+}
+
+private struct DayQuickPanel: View {
+    @ObservedObject var live: PhoneDayLive
+    let session: UUID
+    let dismiss: () -> Void
+    let read: () -> Void
+    @Environment(\.scenePhase) private var phase
+    @Environment(\.accessibilityReduceMotion) private var reduce
+    @State private var confirmEnd = false
+    @GestureState private var lift: CGFloat = 0
+
+    private var valid: Bool { live.state?.session == session && live.state?.active == true }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 15) {
+            HStack(spacing: 10) {
+                DaySignal(live: live).accessibilityHidden(true)
+                VStack(alignment: .leading, spacing: 2) {
+                    Text("Apple Watch").font(.caption).foregroundStyle(.secondary)
+                    TimelineView(.periodic(from: .now, by: 1)) { tick in
+                        Text(title(tick.date)).font(.headline).lineLimit(1).minimumScaleFactor(0.82)
+                    }
+                }
+                Spacer(minLength: 0)
+                TimelineView(.periodic(from: .now, by: 1)) { tick in
+                    let state = live.state
+                    let stale = live.waitingForWatch(at: tick.date)
+                    let seconds = Int(min(360000, stale ? state?.elapsed ?? 0 : state?.duration(at: tick.date) ?? 0))
+                    Text(String(format: "%02d:%02d:%02d", seconds / 3600, seconds / 60 % 60, seconds % 60))
+                        .monospacedDigit().font(.body.weight(.medium)).foregroundStyle(.secondary)
+                }
+                Button(action: dismiss) { NevenActionIcon.close.control(17).foregroundStyle(.secondary) }
+                    .accessibilityLabel("收起录音面板").accessibilityIdentifier("dayPanelClose")
+            }
+            Button(action: read) {
+                VStack(alignment: .leading, spacing: 9) {
+                    if phase == .active, let last = live.lines.last {
+                        Text(last.start, style: .time).font(.caption).monospacedDigit()
+                            .foregroundStyle(.secondary)
+                        Text(last.text).lineLimit(3).truncationMode(.head)
+                            .multilineTextAlignment(.leading).privacySensitive()
+                            .frame(maxWidth: .infinity, alignment: .leading)
+                    }
+                    HStack(spacing: 4) {
+                        TimelineView(.periodic(from: .now, by: 1)) { tick in
+                            Text(live.issue ?? live.hint(at: tick.date))
+                                .foregroundStyle(.secondary).multilineTextAlignment(.leading)
+                        }
+                        Spacer(minLength: 2)
+                        Text("查看全文").fixedSize().foregroundStyle(PhonePalette.accent)
+                        NevenActionIcon.forward.image(13).foregroundStyle(PhonePalette.accent)
+                    }.font(.footnote)
+                }.contentShape(Rectangle())
+            }.buttonStyle(.plain).accessibilityIdentifier("dayPanelRead")
+            if !live.reachable {
+                Text("暂时无法遥控，请在手表上操作").font(.footnote).foregroundStyle(.secondary)
+            }
+            controls
+        }
+        .padding(.horizontal, 18).padding(.vertical, 16)
+        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 28, style: .continuous))
+        .overlay { RoundedRectangle(cornerRadius: 28).strokeBorder(.primary.opacity(0.07), lineWidth: 0.5) }
+        .shadow(color: .black.opacity(0.13), radius: 22, y: 8)
+        .offset(y: reduce ? 0 : lift * 0.5)
+        .simultaneousGesture(DragGesture(minimumDistance: 12)
+            .updating($lift) { value, state, _ in state = min(0, value.translation.height) }
+            .onEnded { if $0.translation.height < -34 { dismiss() } })
+        .accessibilityElement(children: .contain)
+        .accessibilityIdentifier("dayPanel")
+        .alert("结束手表上的全天录音？", isPresented: $confirmEnd) {
+            Button("结束录音", role: .destructive) { if valid { live.control(.stop) } }
+            Button("取消", role: .cancel) {}
+        }
+        .onChange(of: phase, initial: true) { _, value in
+            live.setWatching(value == .active && valid, panel: true)
+        }
+        .onDisappear { live.setWatching(false, panel: true) }
+        .task(id: phase) {
+            while phase == .active && valid && !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(live.renewalSeconds)) } catch { return }
+                if live.panelPreview { live.renew() }
+            }
+        }
+    }
+
+    private func title(_ now: Date) -> String {
+        if live.waitingForWatch(at: now) { return "等待手表同步" }
+        let label = live.status(at: now)
+        if label == "正在收音" { return "全天录音中" }
+        if label == "正在识别" { return "正在转写" }
+        return label
+    }
+
+    private var controls: some View {
+        let paused = live.state?.phase == .paused
+        let marked = live.state?.phase == .marked
+        return HStack(spacing: 8) {
+            if !marked {
+                action(paused ? "继续" : "暂停", paused ? .play : .pause, .blue, "Pause") {
+                    live.control(paused ? .resume : .pause)
+                }
+            }
+            if !paused {
+                action(marked ? "保存这一条" : "记一条", marked ? .done : .microphone, PhonePalette.accent, "Mark") {
+                    live.control(marked ? .saveMark : .beginMark)
+                }
+            }
+            if !marked { action("结束", .stop, .red, "Stop") { confirmEnd = true } }
+        }
+        .disabled(!valid || !live.reachable || live.pending != nil)
+        .opacity(!valid || !live.reachable || live.pending != nil ? 0.5 : 1)
+        .animation(reduce ? nil : .spring(duration: 0.26, bounce: 0), value: live.state?.phase)
+    }
+
+    private func action(_ title: String, _ icon: NevenActionIcon, _ tint: Color, _ id: String,
+                        perform: @escaping () -> Void) -> some View {
+        let primary = id == "Mark"
+        return Button { if valid { perform() } } label: {
+            HStack(spacing: 4) {
+                icon.image(17)
+                Text(title).lineLimit(1).minimumScaleFactor(0.8)
+            }
+            .font(.subheadline.weight(.semibold))
+            .foregroundStyle(primary ? Color.white : tint)
+            .frame(maxWidth: .infinity, minHeight: 46)
+            .background(tint.opacity(primary ? 1 : 0.11), in: Capsule())
+            .contentShape(Capsule())
+        }.buttonStyle(.plain).accessibilityIdentifier("dayPanel" + id)
+    }
+}
 
 private struct DayRecordingLabel: View {
     @ObservedObject var live: PhoneDayLive

@@ -397,7 +397,7 @@ struct PhoneInboxSnapshots: App {
             prefs.set(try! JSONEncoder().encode([entry.id: DeferredRetry()]), forKey: "watchVoice.retries.v1")
         }
         watch = PhoneWatchVoiceInbox(store: store, sync: sync)
-        if scene == "journalLive" {
+        if scene == "journalLive" || scene == "liveToolbar" {
             let live = watch.dayLive
             let id = UUID(), start = Date().addingTimeInterval(-500)
             live.send = { [weak live] request in
@@ -406,9 +406,11 @@ struct PhoneInboxSnapshots: App {
                 case .pause: phase = .paused
                 case .resume: phase = .recording
                 case .stop: phase = .ended
+                case .beginMark: phase = .marked
+                case .saveMark: phase = .recording
                 default: return
                 }
-                live?.receive(.init(session: id, start: start, elapsed: 500, phase: phase, limited: false))
+                live?.receive(.init(session: id, start: start, elapsed: 500, phase: phase, limited: false, markID: phase == .marked ? UUID() : nil))
             }
             live.link(true)
             live.receive(.init(session: id, start: start, elapsed: 500, phase: .recording, limited: false))

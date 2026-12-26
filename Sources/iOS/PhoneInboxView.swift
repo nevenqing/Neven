@@ -534,6 +534,12 @@ struct PhoneInboxView: View {
         // A category transition briefly keeps both list identities alive.
         // Drive the single system activity from the persistent workspace.
         .background { listIsland }
+        .modifier(DayWorkspace(live: watchVoice.dayLive) { text, task in
+            guard store.add(text, kindOverride: task ? .task : .thought, inferDueDate: task,
+                            quickMemoText: task ? nil : text, origin: .watchVoice) != nil else { return false }
+            folderSync.syncNow()
+            return true
+        })
         .modifier(PhoneTodayLifecycle(activity: todayActivity, store: store, now: now))
         .sheet(isPresented: $showingProfile) {
             PhoneProfileSheet(store: store, sync: folderSync, watch: watchVoice, today: todayActivity)
@@ -984,14 +990,8 @@ struct PhoneInboxView: View {
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
             .toolbar {
-                if !searching && page != .all {
-                    ToolbarItem(placement: .topBarLeading) {
-                        Button { setCategories(open: true) } label: {
-                            NevenActionIcon.menu.label(page == .idea ? "切换主题" : "切换分类", size: 22)
-                        }
-                        .tint(PhonePalette.ink)
-                        .accessibilityIdentifier("phoneBrowseCategories")
-                    }
+                DayLeadingToolbar(visible: !searching && page != .all, note: page == .idea) {
+                    setCategories(open: true)
                 }
                 // Keep the view and search controls together. With independent items,
                 // a long project + filter title can push both into the overflow menu.
@@ -3174,7 +3174,24 @@ private struct PhoneSidebarNameSheet: View {
     }
 }
 
+private struct DayLeadingToolbar: ToolbarContent {
+    @Environment(\.dayPanel) private var panel
+    let visible: Bool
+    let note: Bool
+    let open: () -> Void
+    var body: some ToolbarContent {
+        ToolbarItemGroup(placement: .topBarLeading) {
+            if visible {
+                Button(action: open) { NevenActionIcon.menu.label(note ? "切换主题" : "切换分类", size: 22) }
+                    .tint(PhonePalette.ink).accessibilityIdentifier("phoneBrowseCategories")
+            }
+            if let panel { DayCapsuleButton(link: panel) }
+        }
+    }
+}
+
 private struct PhoneCategoryDrawer<Content: View>: View {
+    @Environment(\.dayPanel) private var dayPanel
     let page: PhonePage
     @Binding var moduleOrder: String
     let profile: () -> Void
@@ -3187,6 +3204,7 @@ private struct PhoneCategoryDrawer<Content: View>: View {
         VStack(spacing: 0) {
             VStack(spacing: 0) {
                 PhoneProfileHeader(profile: profile) {
+                    if let dayPanel { DayCapsuleButton(link: dayPanel) }
                     if let category = page.category, CaptureCategory.filingDestinations.contains(category) {
                         Menu {
                             NevenActionIcon.folderAdd.button("新建分类") { add(.topic) }
@@ -4701,6 +4719,7 @@ private struct PhoneDiaryPlans<Content: View>: View {
 }
 
 private struct PhoneDiary: View {
+    @Environment(\.dayPanel) private var dayPanel
     @State private var showingTranscript = false
     @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
     @Environment(\.scenePhase) private var calendarPhase
@@ -4992,6 +5011,7 @@ private struct PhoneDiary: View {
             ToolbarItemGroup(placement: .topBarLeading) {
                 Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
+                if let dayPanel { DayCapsuleButton(link: dayPanel) }
                 DiaryLensMenu(selection: Binding(get: { lens }, set: { next in
                     if !source.isEmpty && !next.accepts([source]) { source = "" }
                     lens = next

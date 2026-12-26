@@ -200,6 +200,7 @@ struct WatchDayState: Codable, Equatable, Sendable {
     let limited: Bool
     var updated = Date()
     var previewUnavailable: Bool? = nil
+    var markID: UUID? = nil
 
     var active: Bool { phase != .ended }
     func duration(at now: Date) -> TimeInterval {
@@ -217,13 +218,14 @@ struct WatchDayState: Codable, Equatable, Sendable {
 
 struct WatchDayRequest: Codable, Sendable {
     enum Action: String, Codable {
-        case listen, leave, pause, resume, stop, status
+        case listen, leave, pause, resume, stop, status, beginMark, saveMark
         var subscription: Bool { self == .listen || self == .leave }
     }
     let session: UUID
     let action: Action
     var sent = Date()
     var previewID: UUID? = nil
+    var markID: UUID? = nil
     var expires: Date { sent.addingTimeInterval(action.subscription ? 18 : 6) }
     var metadata: [String: Any] { ["dot.day.request": (try? JSONEncoder().encode(self)) ?? Data()] }
     static func decode(_ payload: [String: Any]) -> Self? {
@@ -235,7 +237,8 @@ struct WatchDayRequest: Codable, Sendable {
         guard state.active, state.session == session, sent > latest,
               sent.timeIntervalSince(now) < 5, expires > now else { return false }
         switch action {
-        case .pause: return state.phase == .recording
+        case .pause, .beginMark: return state.phase == .recording
+        case .saveMark: return state.phase == .marked && markID != nil && markID == state.markID
         case .resume: return state.phase == .paused
         case .stop: return state.phase != .marked
         default: return true

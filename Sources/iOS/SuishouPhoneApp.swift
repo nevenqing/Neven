@@ -23,6 +23,7 @@ struct SuishouPhoneApp: App {
         PhoneDiaryVisits.shared.attach(sync)
         let watchVoice = PhoneWatchVoiceInbox(store: store, sync: sync)
         _watchVoice = StateObject(wrappedValue: watchVoice)
+        PhoneRecordingActivity.shared.attach(watchVoice.dayLive, sync: sync)
     }
 
     var body: some Scene {

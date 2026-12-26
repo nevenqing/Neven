@@ -160,3 +160,37 @@ struct RecordingControlIntent: LiveActivityIntent {
         return .result()
     }
 }
+
+// No content, diary text or audio in the lock-screen payload.
+struct WatchRecordingAttributes: ActivityAttributes {
+    enum Phase: String, Codable, Hashable, Sendable { case recording, marked, paused }
+    struct ContentState: Codable, Hashable, Sendable {
+        var phase: Phase
+        var updated: Date
+        var seconds: Int
+        var controlsAvailable: Bool
+        var markID: UUID?
+    }
+    let session: UUID
+}
+
+struct DayControlIntent: LiveActivityIntent {
+    static var title: LocalizedStringResource = "控制手表全天录音"
+    static var isDiscoverable: Bool { false }
+    static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }
+    @Parameter(title: "录音标识") var token: String
+    @Parameter(title: "操作") var action: String
+    @Parameter(title: "单条录音") var mark: String
+    init() {}
+    init(session: UUID, action: String, mark: UUID? = nil) {
+        self.token = session.uuidString
+        self.action = action
+        self.mark = mark?.uuidString ?? ""
+    }
+    @MainActor func perform() async throws -> some IntentResult {
+        #if NEVEN_PHONE
+        try await PhoneRecordingActivity.shared.perform(token: token, action: action, mark: mark)
+        #endif
+        return .result()
+    }
+}

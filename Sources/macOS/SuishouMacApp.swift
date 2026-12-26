@@ -4,7 +4,7 @@ import Combine
 import SwiftUI
 
 struct InboxNavigationRequest: Equatable {
-    enum Target: Equatable { case all, task(UUID), record(UUID) }
+    enum Target: Equatable { case all, journal, task(UUID), record(UUID) }
     var id = UUID()
     let target: Target
 }
@@ -147,6 +147,7 @@ struct SuishouMacApp: App {
                 .frame(minWidth: 490, minHeight: 460)
                 .modifier(InboxWindowActions(
                     handler: reopenHandler,
+                    folderSync: folderSync,
                     store: store,
                     quickCapture: quickCapture,
                     clipboardShelf: clipboardShelf,
@@ -320,6 +321,7 @@ private struct InboxWindowActions: ViewModifier {
     @Environment(\.openWindow) private var openWindow
     @Environment(\.openSettings) private var openSettings
     let handler: InboxReopenHandler
+    let folderSync: CaptureFolderSync
     let store: CaptureStore
     let quickCapture: QuickCaptureController
     let clipboardShelf: ClipboardShelfController
@@ -348,6 +350,8 @@ private struct InboxWindowActions: ViewModifier {
                 store: store,
                 quickCapture: quickCapture,
                 clipboardShelf: clipboardShelf,
+                sync: folderSync,
+                showDiary: { navigate(.journal); showInbox() },
                 showInbox: {
                     navigate(.all)
                     showInbox()
