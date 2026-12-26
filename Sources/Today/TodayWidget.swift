@@ -306,7 +306,8 @@ private struct TodayTask: View {
                     Text(verbatim: item.title).font(.headline).lineLimit(2)
                         .frame(maxWidth: .infinity, alignment: .leading)
                     NevenActionIcon.clock.label(item.time, size: 16).font(.subheadline)
-                        .foregroundStyle(.secondary).monospacedDigit().lineLimit(1)
+                        .foregroundStyle(item.time == TodayAttributes.Item.overdueLabel ? RecordTimeColor.overdue : RecordTimeColor.scheduled)
+                        .monospacedDigit().lineLimit(1)
                 }.privacySensitive()
                 if !item.token.isEmpty && !redaction.contains(.privacy) {
                     HStack(spacing: 6) {

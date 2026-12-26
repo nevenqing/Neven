@@ -1307,7 +1307,7 @@ struct InboxView: View {
                     .accessibilityHidden(true)
             }
             Text(title).font(.system(size: 13, weight: .semibold))
-                .foregroundStyle(title == RecordTimeGroup.overdue.title ? SuishouTheme.workspaceOverdue : SuishouTheme.ink)
+                .foregroundStyle(SuishouTheme.ink)
             Spacer(minLength: 2)
             Text(String(count)).font(.system(size: 11)).monospacedDigit()
         }
@@ -1376,13 +1376,14 @@ struct InboxView: View {
                 .foregroundStyle(SuishouTheme.ink)
             HStack(spacing: 6) {
                 Text(date, format: memoRowDateFormat(date)).monospacedDigit().fixedSize()
+                    .foregroundStyle(RecordTimeColor.metadata)
                 if let summary { Text(InboxSearchMatch.highlight(summary, terms: searchTerms)).lineLimit(1) }
             }
             .font(.system(size: 12))
             .foregroundStyle(SuishouTheme.workspaceSecondaryText)
             if let folder {
                 NevenActionIcon.folder.label(folder)
-                    .font(.system(size: 11)).foregroundStyle(SuishouTheme.workspaceSecondaryText).lineLimit(1)
+                    .font(.system(size: 11)).foregroundStyle(RecordTimeColor.metadata).lineLimit(1)
             }
         }
         .padding(.horizontal, RecordListInset.insideRow).padding(.vertical, 11)
@@ -2603,7 +2604,7 @@ struct InboxView: View {
                                             }
                                             Text(item.deletedAt.formatted(date: .abbreviated, time: .shortened) + " 删除" +
                                                  (batch.count > 1 ? " · 同批 \(batch.count) 条待恢复" : ""))
-                                                .font(.caption).foregroundStyle(.secondary)
+                                                .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                                         }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
                                     }.buttonStyle(.plain)
                                     if batch.count > 1 {
@@ -2645,7 +2646,7 @@ struct InboxView: View {
                                         Text(item.name).lineLimit(2)
                                         Text(item.category.label + " · " + item.kind + " · " +
                                              item.deletedAt.formatted(date: .abbreviated, time: .shortened))
-                                            .font(.caption).foregroundStyle(SuishouTheme.muted)
+                                            .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                                     }
                                     .frame(maxWidth: .infinity, alignment: .leading)
                                     Button(related.isEmpty ? "恢复" : "恢复分类和内容") {
@@ -2903,7 +2904,6 @@ struct InboxView: View {
             }
         }
         let rowHeight: CGFloat = summary == nil ? 40 : 60
-        let metadataColor = SuishouTheme.workspaceSecondaryText
         let activate = { activateRecord(record) }
 
         return HStack(alignment: .recordTitle, spacing: RecordListInset.glyphSpacing) {
@@ -2952,14 +2952,14 @@ struct InboxView: View {
                                         .foregroundStyle(record.taskPriority == 3 ? Color.red : SuishouTheme.accent)
                                 }
                                 if let tags = record.taskTags {
-                                    Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(metadataColor)
+                                    Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(RecordTimeColor.metadata)
                                 }
                             }.font(.system(size: 11)).lineLimit(1)
                         }
                         if let summary {
                             let text = searching ? Text(InboxSearchMatch.highlight(summary, terms: searchTerms)) : Text(summary)
                             text.font(searching ? .caption : .system(size: 12))
-                                .foregroundStyle(metadataColor).lineLimit(1)
+                                .foregroundStyle(SuishouTheme.workspaceSecondaryText).lineLimit(1)
                         }
                     }
                     .frame(maxWidth: .infinity, alignment: .leading)
@@ -2999,7 +2999,7 @@ struct InboxView: View {
         let headline = Text(InboxSearchMatch.highlight(title, terms: searchTerms))
             .font(.system(size: 14))
             .lineLimit(1).strikethrough(record.completed)
-            .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText : SuishouTheme.ink)
+            .foregroundStyle(record.completed ? RecordTimeColor.metadata : SuishouTheme.ink)
             .animation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
         if let topic = classifications.topicID(for: record),
            topic != selection || searchAll, let category = classifications.item(topic, in: record.category) {
@@ -3011,12 +3011,12 @@ struct InboxView: View {
                     HStack(spacing: 3) {
                         if let look = category.appearance, !look.isDefault {
                             SidebarIcon.topic(category.symbol).glyph(13, selected: false)
-                                .foregroundStyle(look.tint ?? SuishouTheme.workspaceSecondaryText)
+                                .foregroundStyle(look.tint ?? RecordTimeColor.metadata)
                         }
                         Text(category.name)
                     }
                     .font(.system(size: 11)).lineLimit(1).fixedSize()
-                    .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    .foregroundStyle(RecordTimeColor.metadata)
                 }
                 headline
             }

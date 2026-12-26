@@ -89,11 +89,6 @@ extension Capture {
         dueDate.map(Self.deadlineLabel(for:))
     }
 
-    var deadlineIsOverdue: Bool {
-        guard !completed, let dueDate else { return false }
-        return Calendar.current.compare(dueDate, to: Date(), toGranularity: .day) == .orderedAscending
-    }
-
     static func deadlineLabel(for date: Date) -> String {
         let calendar = Calendar.current
         if calendar.isDateInToday(date) { return "今天" }

@@ -28,7 +28,7 @@ struct RecordEditorTimestamp: View {
         }
         .lineLimit(1)
         .font(.system(size: 12)).monospacedDigit()
-        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+        .foregroundStyle(RecordTimeColor.metadata)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("最后编辑时间")
         .accessibilityValue(full)

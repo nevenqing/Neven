@@ -79,7 +79,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
 
             if !overdue.isEmpty {
                 taskListButton("逾期", icon: .overdue, tasks: overdue,
-                               color: SuishouTheme.overdue, isPresented: $showingOverdue)
+                               color: RecordTimeColor.overdue, isPresented: $showingOverdue)
             }
             if !undated.isEmpty {
                 taskListButton("未安排日期", icon: .undated, tasks: undated,
@@ -135,6 +135,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
                                     WorkspaceTaskMark(completed: task.completed).allowsHitTesting(false)
                                     Text(task.taskDisplayTitle)
                                         .lineLimit(1).strikethrough(task.completed)
+                                        .foregroundStyle(task.completed ? RecordTimeColor.metadata : SuishouTheme.ink)
                                 }
                                 .font(.system(size: 13))
                                 .padding(.horizontal, 12)

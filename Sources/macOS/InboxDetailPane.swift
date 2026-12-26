@@ -362,7 +362,7 @@ struct InboxDetailPane: View {
             } label: {
                 Text(heading).font(RecordEditorLayout.title)
                     .strikethrough(draft.kind == .task && draft.completed)
-                    .foregroundStyle(draft.kind == .task && draft.completed ? SuishouTheme.muted : SuishouTheme.ink)
+                    .foregroundStyle(draft.kind == .task && draft.completed ? RecordTimeColor.metadata : SuishouTheme.ink)
                     .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: draft.completed)
                     .lineLimit(draft.kind == .task ? nil : 2)
                     .frame(maxWidth: .infinity, minHeight: 28, alignment: .leading).contentShape(Rectangle())
@@ -411,7 +411,7 @@ struct InboxDetailPane: View {
                 if let audio {
                     Text(audio.recordedAt)
                         .font(.system(size: 12))
-                        .foregroundStyle(SuishouTheme.muted)
+                        .foregroundStyle(RecordTimeColor.metadata)
                 }
                 if let audioTranscriptionStatus { transcriptionStatus(audioTranscriptionStatus) }
                 if draft.kind != .task, let link = draft.link {
@@ -696,7 +696,6 @@ struct InboxDetailPane: View {
     }
 
     private var deadlineControls: some View {
-        let style = draft.workspaceDeadlineStyle
         let dateLabel = draft.workspaceDeadline.map { DeadlineText(date: $0.date, precision: $0.precision) }
         let spokenDate = dateLabel?.full ?? "未设置"
         let spokenValue = draft.taskRecurrence.map { spokenDate + "，" + $0.label } ?? spokenDate
@@ -717,11 +716,11 @@ struct InboxDetailPane: View {
                 }
                 if draft.taskRecurrence != nil {
                     NevenActionIcon.recurrence.image(14)
-                        .foregroundStyle(SuishouTheme.muted)
+                        .foregroundStyle(RecordTimeColor.metadata)
                 }
             }
-            .font(.system(size: 13, weight: style.weight))
-            .foregroundStyle(style.color)
+            .font(.system(size: 13))
+            .foregroundStyle(draft.deadlineColor())
             .padding(.horizontal, 5)
             .frame(minHeight: 28)
         }

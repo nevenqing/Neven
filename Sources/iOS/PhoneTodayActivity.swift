@@ -43,7 +43,7 @@ extension TodayAttributes {
             if !char.isWhitespace || title.last != " " { title.append(char.isWhitespace ? " " : char) }
         }
         if title.trimmingCharacters(in: .whitespaces).isEmpty { title = "未命名任务" }
-        return .init(title: title, time: overdue ? "已过期" : suffix.isEmpty ? "今天" : suffix,
+        return .init(title: title, time: overdue ? Item.overdueLabel : suffix.isEmpty ? "今天" : suffix,
                      id: record.id, revision: record.updatedAt,
                      deadline: record.deadlinePrecision == .time ? record.dueDate : nil)
     }

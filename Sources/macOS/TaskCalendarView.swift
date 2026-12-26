@@ -165,19 +165,20 @@ private struct TaskCalendarDayCell: View {
 
     private func taskButton(_ task: Capture, inAgenda: Bool) -> some View {
         let time = task.deadlineSuffix.trimmingCharacters(in: .whitespaces)
-        let title = (time.isEmpty ? "" : time + " ") + task.taskDisplayTitle
-        let label = task.completed ? title + "，已完成" : title
+        let title = task.taskDisplayTitle
+        let label = (time.isEmpty ? "" : time + " ") + title + (task.completed ? "，已完成" : "")
         return Button {
             showingAgenda = false
             select()
             openTask(task)
         } label: {
-            Text(verbatim: title)
+            let clock = Text(verbatim: time).font(.system(size: 12).monospacedDigit()).foregroundStyle(task.deadlineColor())
+            (time.isEmpty ? Text(verbatim: title) : Text("\(clock) \(title)"))
             .lineLimit(1)
             .strikethrough(task.completed)
             .frame(maxWidth: .infinity, alignment: .leading)
             .font(.system(size: 12, weight: .medium))
-            .foregroundStyle(task.completed ? SuishouTheme.muted : SuishouTheme.ink)
+            .foregroundStyle(task.completed ? RecordTimeColor.metadata : SuishouTheme.ink)
             .padding(.horizontal, inAgenda ? 8 : 4)
             .frame(maxWidth: .infinity)
             .frame(height: inAgenda ? 28 : stripHeight)

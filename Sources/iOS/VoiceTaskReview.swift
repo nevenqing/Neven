@@ -401,17 +401,24 @@ private struct VoiceTaskCard: View {
             }
             if !item.tags.isEmpty {
                 Button(action: editTags) { Text(item.tags.map { "#" + $0 }.joined(separator: "  ")).lineLimit(2) }
-                    .font(.footnote)
+                    .font(.footnote).foregroundStyle(RecordTimeColor.metadata)
             }
             let layout = size.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
                                                 : AnyLayout(HStackLayout(spacing: 4))
             layout {
                 Button { beginEditing(); scheduling = true } label: {
-                    (item.recurrence == nil ? NevenActionIcon.calendar : .recurrence)
-                        .label(schedule.label ?? "日期", size: 17)
-                        .lineLimit(1).minimumScaleFactor(0.85)
-                        .foregroundStyle(item.date == nil ? PhonePalette.secondaryText : PhonePalette.accent)
-                        .frame(minHeight: 40)
+                    Label {
+                        Text(schedule.label ?? "日期")
+                    } icon: {
+                        if item.recurrence == nil {
+                            NevenActionIcon.calendar.image(17)
+                        } else {
+                            NevenActionIcon.recurrence.image(17).foregroundStyle(RecordTimeColor.metadata)
+                        }
+                    }
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .foregroundStyle(RecordTimeColor.deadline(item.date))
+                    .frame(minHeight: 40)
                 }.accessibilityIdentifier("voiceTaskDate").layoutPriority(1)
                 Menu {
                     ForEach([3, 2, 1, 0], id: \.self) { level in
@@ -435,7 +442,7 @@ private struct VoiceTaskCard: View {
                         .label(item.topicID == nil ? "待分类" : topics.first { $0.id == item.topicID }?.name ?? "重选分类", size: 17)
                         .lineLimit(1).frame(minHeight: 40)
                 }
-                .foregroundStyle(PhonePalette.secondaryText)
+                .foregroundStyle(RecordTimeColor.metadata)
                 .accessibilityIdentifier("voiceTaskTopic")
                 Menu { actions } label: {
                     NevenActionIcon.more.image(19).frame(width: 38, height: 40).contentShape(Rectangle())

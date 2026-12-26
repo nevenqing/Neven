@@ -584,6 +584,16 @@ enum InboxSnapshots {
     }
 
     static func calendarFilters() {
+        var environment = EnvironmentValues()
+        for (scheme, colors) in [(ColorScheme.light, [0x4269e1, 0xd94045, 0x85858b]),
+                                 (.dark, [0x86a7ff, 0xff7777, 0xaaa9ae])] {
+            environment.colorScheme = scheme
+            let actual = [RecordTimeColor.scheduled, RecordTimeColor.overdue, RecordTimeColor.metadata].map { tone in
+                let rgb = tone.resolve(in: environment)
+                return [rgb.red, rgb.green, rgb.blue].reduce(0) { $0 * 256 + Int(($1 * 255).rounded()) }
+            }
+            precondition(actual == colors)
+        }
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "America/Los_Angeles")!
         for (month, day) in [(3, 8), (11, 1), (1, 1)] {
@@ -597,10 +607,13 @@ enum InboxSnapshots {
                 for time in [start, end.addingTimeInterval(-1)] {
                     var row = Capture(id: UUID(), text: "测试", kind: .task, link: nil, createdAt: time,
                                       dueDate: time, completed: false, updatedAt: time)
+                    let color = offset < 0 ? RecordTimeColor.overdue : RecordTimeColor.scheduled
+                    precondition(row.deadlineColor(now: now, calendar: calendar) == color)
                     precondition(InboxSmartFilter.taskToday.matches(row, hasTopic: false, dates: dates) == (offset <= 0))
                     precondition(InboxSmartFilter.taskTomorrow.matches(row, hasTopic: false, dates: dates) == (offset == 1))
                     precondition(InboxSmartFilter.taskNextSeven.matches(row, hasTopic: false, dates: dates) == (1...7).contains(offset))
                     row.kind = .thought
+                    precondition(row.deadlineColor(now: now, calendar: calendar) == RecordTimeColor.metadata)
                     for window in [HistoryWindow.today, .yesterday, .week, .month] {
                         let expected = window.contains(time, now: now, calendar: calendar)
                         precondition(window.glyphFilter.matches(row, hasTopic: false, dates: dates) == expected)

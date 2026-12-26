@@ -30,7 +30,7 @@ PLIST
 } > "$out/PhoneMarkdownTest.swift"
 xcrun --sdk iphonesimulator swiftc -swift-version 5 -parse-as-library \
     -target "$(uname -m)-apple-ios17.0-simulator" -module-cache-path "$out/ModuleCache" \
-    Sources/Shared/{NevenActionIcon,MarkdownEditorPage}.swift Sources/iOS/PhoneMarkdownEditor.swift \
+    Sources/Shared/{NevenActionIcon,RecordTimeColor,MarkdownEditorPage}.swift Sources/iOS/PhoneMarkdownEditor.swift \
     "$out/PhoneMarkdownTest.swift" -o "$app/PhoneMarkdownTest"
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"

@@ -80,24 +80,22 @@ struct PhoneInboxSnapshots: App {
         note.kind = .thought
         var undated = sample("没有日期")
         undated.dueDate = nil
-        func checkDeadline(_ task: Capture, _ color: Color, _ weight: Font.Weight, at reference: Date) {
-            let style = PhonePalette.deadlineStyle(for: task, now: reference, calendar: calendar)
-            precondition(style.color == color && style.weight == weight)
-        }
-        // The same label changes at local midnight, never partway through its due day.
+        // Today and future share one color. Only a change of local day can turn a task red.
         let timed = sample("早会", hour: 8)
-        checkDeadline(timed, PhonePalette.deadlineFuture, .medium, at: start.addingTimeInterval(-1))
-        checkDeadline(timed, PhonePalette.deadlineToday, .semibold, at: now)
-        checkDeadline(timed, PhonePalette.deadlineOverdue, .semibold, at: calendar.date(byAdding: .day, value: 1, to: start)!)
-        for task in [archive, undated, sample("已完成", day: -1, completed: true)] {
-            checkDeadline(task, PhonePalette.deadlineInactive, .medium, at: now)
+        let tomorrow = calendar.date(byAdding: .day, value: 1, to: start)!
+        for reference in [start.addingTimeInterval(-1), now, tomorrow.addingTimeInterval(-1)] {
+            precondition(timed.deadlineColor(now: reference, calendar: calendar) == RecordTimeColor.scheduled)
+        }
+        precondition(timed.deadlineColor(now: tomorrow, calendar: calendar) == RecordTimeColor.overdue)
+        for task in [archive, note, undated, sample("已完成", day: -1, completed: true)] {
+            precondition(task.deadlineColor(now: tomorrow, calendar: calendar) == RecordTimeColor.metadata)
         }
         let excluded = [sample("明天", day: 1), archive, note, sample("已完成", completed: true), undated]
         precondition(TodayAttributes.snapshot(excluded, showTitles: true, now: now).count == 0)
         let records = excluded + [sample("已过期", day: -1), sample("全天"), sample("傍晚", hour: 18), sample("上午", hour: 9)]
         let state = TodayAttributes.snapshot(records, showTitles: true, now: now)
         precondition(state.count == 4 && state.items.map(\.title) == ["上午", "傍晚", "全天", "已过期"])
-        precondition(state.items.last?.time == "已过期")
+        precondition(state.items.last?.time == TodayAttributes.Item.overdueLabel)
         let hidden = TodayAttributes.snapshot(records, showTitles: false, now: now)
         precondition(hidden.count == 4 && hidden.items.isEmpty && hidden.current == nil)
         let long = Array(repeating: sample(String(repeating: "☕️整理", count: 90)), count: 20)

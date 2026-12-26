@@ -207,8 +207,9 @@ private struct PlainEntry: UIViewRepresentable {
             guard let range, let start = content.location(content.documentRange.location, offsetBy: range.location),
                   let end = content.location(start, offsetBy: range.length),
                   let span = NSTextRange(location: start, end: end) else { return }
-            manager.addRenderingAttribute(.foregroundColor, value: view.tintColor, for: span)
-            manager.addRenderingAttribute(.backgroundColor, value: view.tintColor.withAlphaComponent(0.16), for: span)
+            let tint = RecordTimeColor.scheduledNative
+            manager.addRenderingAttribute(.foregroundColor, value: tint, for: span)
+            manager.addRenderingAttribute(.backgroundColor, value: tint.withAlphaComponent(0.16), for: span)
         }
 
         func gestureRecognizer(_ gestureRecognizer: UIGestureRecognizer, shouldReceive touch: UITouch) -> Bool {

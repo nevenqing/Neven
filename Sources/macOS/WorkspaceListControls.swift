@@ -1,17 +1,6 @@
 import SwiftUI
 
 extension Capture {
-    var workspaceDeadlineStyle: (color: Color, weight: Font.Weight) {
-        guard !completed, archivedTaskStatus == nil, let dueDate else {
-            return (SuishouTheme.workspaceSecondaryText, .medium)
-        }
-        switch Calendar.current.compare(dueDate, to: .now, toGranularity: .day) {
-        case .orderedAscending: return (SuishouTheme.workspaceOverdue, .semibold)
-        case .orderedSame: return (SuishouTheme.workspaceToday, .semibold)
-        case .orderedDescending: return (SuishouTheme.workspaceFutureDate, .medium)
-        }
-    }
-
     var workspaceListSymbol: String? {
         guard category == .collection else { return nil }
         switch attachment {
@@ -67,17 +56,16 @@ struct WorkspaceDeadlineButton: View {
         } label: {
             HStack(spacing: 5) {
                 if let date = record.dueDate {
-                    let style = record.workspaceDeadlineStyle
                     if record.taskRecurrence != nil {
-                        NevenActionIcon.recurrence.image(14).foregroundStyle(SuishouTheme.muted)
+                        NevenActionIcon.recurrence.image(14).foregroundStyle(RecordTimeColor.metadata)
                     }
                     Text(record.completed ? Capture.deadlineLabel(for: date) : Capture.relativeDeadlineLabel(for: date) + suffix)
-                        .font(.system(size: record.completed ? 11 : 11.5, weight: style.weight))
+                        .font(.system(size: record.completed ? 11 : 11.5))
                         .monospacedDigit()
-                        .foregroundStyle(style.color)
+                        .foregroundStyle(record.deadlineColor())
                 } else {
                     NevenActionIcon.calendar.image(16)
-                        .foregroundStyle(SuishouTheme.muted)
+                        .foregroundStyle(RecordTimeColor.metadata)
                         .frame(width: 18)
                         .opacity(hovered || showingDate || focused ? 1 : 0)
                         .animation(reduceMotion ? nil : .easeOut(duration: 0.12), value: hovered)

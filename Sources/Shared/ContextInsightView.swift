@@ -148,8 +148,7 @@ struct ContextInsightView: View {
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
                         ForEach(list.entries) { entry in
-                            Text([entry.day, entry.topic, entry.due].filter { !$0.isEmpty }.joined(separator: " · "))
-                                .foregroundStyle(.secondary).font(.caption)
+                            sourceMetadata(entry).font(.caption)
                             if let record = analysis?.records[entry.id] {
                                 let text = sourceText(record)
                                 if record.category == .task || !text.hasPrefix(entry.title) {
@@ -446,7 +445,8 @@ struct ContextInsightView: View {
                     } label: {
                         (selectedDates.contains(index) ? NevenActionIcon.boxChecked : .boxEmpty)
                             .label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date))
-                            .font(.subheadline).frame(minHeight: 34)
+                            .font(.subheadline).foregroundStyle(RecordTimeColor.deadline(proposal.date))
+                            .frame(minHeight: 34)
                     }.buttonStyle(.borderless)
                         .accessibilityAddTraits(selectedDates.contains(index) ? .isSelected : [])
                 }
@@ -471,6 +471,13 @@ struct ContextInsightView: View {
         return (choice.confident ? "高置信度 · " : "待确认 · ") + choice.reason
     }
 
+    private func sourceMetadata(_ entry: InsightEntry) -> Text {
+        let info = [entry.day, entry.topic].filter { !$0.isEmpty }.joined(separator: " · ")
+        let color = analysis?.records[entry.id]?.deadlineColor() ?? RecordTimeColor.metadata
+        let separator = info.isEmpty || entry.due.isEmpty ? "" : " · "
+        return Text("\(Text(info + separator).foregroundStyle(RecordTimeColor.metadata))\(Text(entry.due).foregroundStyle(color))")
+    }
+
     private func extractionRow(_ task: FilingTask) -> some View {
         let selected = selectedTasks.contains(task)
         return Button {
@@ -484,7 +491,7 @@ struct ContextInsightView: View {
                     Text(task.title).font(.subheadline).fixedSize(horizontal: false, vertical: true)
                     if let date = task.due {
                         Text(Capture.deadlineLabel(for: date) + (task.precision?.suffix(for: date) ?? ""))
-                            .font(.caption).foregroundStyle(.secondary)
+                            .font(.caption).foregroundStyle(RecordTimeColor.deadline(date))
                     }
                 }
             }

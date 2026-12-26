@@ -132,7 +132,7 @@ private struct FlowDetailLine: View {
                     HStack(spacing: 7) {
                         Text(item.date, style: .date)
                         Text(subtitle)
-                    }.font(.caption).foregroundStyle(.secondary)
+                    }.font(.caption).foregroundStyle(RecordTimeColor.metadata)
                 }
                 Spacer(minLength: 0)
                 NevenActionIcon.forward.image(14).foregroundStyle(.tertiary)

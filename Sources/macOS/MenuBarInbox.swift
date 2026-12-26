@@ -252,7 +252,7 @@ private struct MenuBarInboxView: View {
                                         Text(label)
                                             .font(.system(size: 11).monospacedDigit())
                                             .fixedSize(horizontal: true, vertical: false)
-                                            .foregroundStyle(task.deadlineIsOverdue ? Color.orange : accent)
+                                            .foregroundStyle(task.deadlineColor())
                                     }
                                 }
                                 .frame(minHeight: 32)

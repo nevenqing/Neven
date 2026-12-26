@@ -777,11 +777,19 @@ struct QuickCaptureView: View {
         return Button {
             controller.showingDatePicker.toggle()
         } label: {
-            (schedule.recurrence == nil ? NevenActionIcon.calendar : .recurrence).label(label ?? "设置日期")
-                .font(.system(size: 12, weight: .medium))
-                .foregroundStyle(schedule.date == nil ? SuishouTheme.workspaceSecondaryText : SuishouTheme.workspaceUpcoming)
-                .padding(.horizontal, 8).frame(height: 26)
-                .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 6))
+            Label {
+                Text(label ?? "设置日期")
+            } icon: {
+                if schedule.recurrence == nil {
+                    NevenActionIcon.calendar.image(NevenActionIcon.menuSide)
+                } else {
+                    NevenActionIcon.recurrence.image(NevenActionIcon.menuSide).foregroundStyle(RecordTimeColor.metadata)
+                }
+            }
+            .font(.system(size: 12))
+            .foregroundStyle(RecordTimeColor.deadline(schedule.date))
+            .padding(.horizontal, 8).frame(height: 26)
+            .background(SuishouTheme.workspaceEntry, in: RoundedRectangle(cornerRadius: 6))
         }
         .buttonStyle(WorkspaceControlStyle())
         .accessibilityLabel("设置日期")
@@ -1091,8 +1099,9 @@ struct CaptureTextEditor: NSViewRepresentable {
             if supportsMarkdown { QuickCaptureMarkdown.style(editor, range: content, fontSize: fontSize) }
         }
         if let highlight, NSMaxRange(highlight) <= content.length {
-            layout.addTemporaryAttribute(.foregroundColor, value: NSColor.systemBlue, forCharacterRange: highlight)
-            layout.addTemporaryAttribute(.backgroundColor, value: NSColor.systemBlue.withAlphaComponent(0.17), forCharacterRange: highlight)
+            let accent = RecordTimeColor.scheduledNative
+            layout.addTemporaryAttribute(.foregroundColor, value: accent, forCharacterRange: highlight)
+            layout.addTemporaryAttribute(.backgroundColor, value: accent.withAlphaComponent(0.17), forCharacterRange: highlight)
         }
     }
 

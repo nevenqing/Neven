@@ -30,7 +30,8 @@ struct WeekPlanView: View {
     #if os(macOS)
     let menuActions: (Capture) -> [RecordMenuAction]
     let requestDeletion: (UUID) -> Void
-    #elseif os(iOS)
+    private var now: Date { .now }
+    #else
     let now: Date
     #endif
 
@@ -279,6 +280,7 @@ struct WeekPlanView: View {
                 VStack(alignment: .leading, spacing: 3) {
                     Text(title).font(.callout.weight(.medium)).multilineTextAlignment(.leading)
                         .lineLimit(2).strikethrough(task.completed)
+                        .foregroundStyle(task.completed ? RecordTimeColor.metadata : Color.primary)
                     HStack(spacing: 4) {
                         if let item, item.appearance?.isDefault == false {
                             SidebarIcon.topic(item.symbol).glyph(14, selected: false).foregroundStyle(tint)
@@ -288,23 +290,17 @@ struct WeekPlanView: View {
                         }
                         let clock = task.deadlineSuffix.trimmingCharacters(in: .whitespaces)
                         if !clock.isEmpty {
-                            #if os(iOS)
-                            let style = PhonePalette.deadlineStyle(for: task, now: now, calendar: calendar)
                             Text(clock).monospacedDigit().layoutPriority(1)
-                                .fontWeight(style.weight).foregroundStyle(style.color)
-                            #else
-                            Text(clock).monospacedDigit().layoutPriority(1)
-                            #endif
+                                .foregroundStyle(task.deadlineColor(now: now, calendar: calendar))
                         }
                         if let item { Text(item.name).lineLimit(1) }
                     }
-                    .font(.caption).foregroundStyle(.secondary)
+                    .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                 }
                 .padding(.horizontal, 6).padding(.vertical, 5)
                 .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
                 .background(landed == task.id ? Color.accentColor.opacity(0.18) : tint.opacity(0.075),
                             in: RoundedRectangle(cornerRadius: 8))
-                .opacity(task.completed ? 0.55 : 1)
                 .contentShape(Rectangle())
             }
             .buttonStyle(.plain)

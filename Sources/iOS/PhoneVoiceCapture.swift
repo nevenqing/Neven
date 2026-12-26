@@ -800,7 +800,7 @@ struct PhoneVoiceCapture: View {
                 Button("重试") { Task { await mic.open(store, target: target) } }.buttonStyle(.borderedProminent)
             case .draft:
                 if let draft = mic.draft {
-                    Text(draft.date.formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(.secondary)
+                    Text(draft.date.formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(RecordTimeColor.metadata)
                 }
                 Text(mic.message).font(.callout).multilineTextAlignment(.center)
                 HStack(spacing: 14) {

@@ -9,9 +9,12 @@
 /* Begin PBXBuildFile section */
 		E9C010000000000000000011 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
 		E9C020000000000000000011 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		E9C026120000000000000011 /* RecordTimeColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C026120000000000000001; };
 		E9C010000000000000000012 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
 		E9C020000000000000000012 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		E9C026120000000000000012 /* RecordTimeColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C026120000000000000001; };
 		E9C020000000000000000013 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		E9C026120000000000000013 /* RecordTimeColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C026120000000000000001; };
 		E9C020000000000000000014 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
 		E9C010000000000000000022 /* NevenSymbols.xcassets in Resources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000002; };
@@ -117,6 +120,7 @@
 /* Begin PBXFileReference section */
 		E9C010000000000000000001 /* NevenIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NevenIcons.swift; sourceTree = "<group>"; };
 		E9C020000000000000000001 /* NevenActionIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NevenActionIcon.swift; sourceTree = "<group>"; };
+		E9C026120000000000000001 /* RecordTimeColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordTimeColor.swift; sourceTree = "<group>"; };
 		E9C010000000000000000002 /* NevenSymbols.xcassets */ = {isa = PBXFileReference; lastKnownFileType = folder.assetcatalog; path = NevenSymbols.xcassets; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000045 /* LICENSE */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../ThirdParty/markdown-it/LICENSE"; sourceTree = SOURCE_ROOT; };
 		A20000000000000000000044 /* markdown-it.min.js */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.javascript; path = "../ThirdParty/markdown-it/markdown-it.min.js"; sourceTree = SOURCE_ROOT; };
@@ -400,6 +404,7 @@
 				A2000000000000000000AD31 /* BrowseViews.swift */,
 				E9C010000000000000000001 /* NevenIcons.swift */,
 				E9C020000000000000000001 /* NevenActionIcon.swift */,
+				E9C026120000000000000001 /* RecordTimeColor.swift */,
 				A20000000000000000000090 /* TaskCompletionMotion.swift */,
 				A20000000000000000000019 /* CollectionReadingPosition.swift */,
 				A20000000000000000000005 /* Classifier.swift */,
@@ -692,6 +697,7 @@
 				A10000000000000000000005 /* Classifier.swift in Sources */,
 				E9C010000000000000000011 /* NevenIcons.swift in Sources */,
 				E9C020000000000000000011 /* NevenActionIcon.swift in Sources */,
+				E9C026120000000000000011 /* RecordTimeColor.swift in Sources */,
 				A10000000000000000000006 /* CaptureDeadline.swift in Sources */,
 				A10000000000000000000007 /* TaskRecurrence.swift in Sources */,
 				A10000000000000000000008 /* MainlandChinaHolidays.swift in Sources */,
@@ -729,6 +735,7 @@
 				B0000000000000000000000F /* Classifier.swift in Sources */,
 				E9C010000000000000000012 /* NevenIcons.swift in Sources */,
 				E9C020000000000000000012 /* NevenActionIcon.swift in Sources */,
+				E9C026120000000000000012 /* RecordTimeColor.swift in Sources */,
 				EAAC11000000000000000004 /* BrandMark.swift in Sources */,
 				EAAC12000000000000000004 /* AIEyes.swift in Sources */,
 			);
@@ -741,6 +748,7 @@
 				F10000000000000000000004 /* TodayAttributes.swift in Sources */,
 				F10000000000000000000005 /* TodayWidget.swift in Sources */,
 				E9C020000000000000000013 /* NevenActionIcon.swift in Sources */,
+				E9C026120000000000000013 /* RecordTimeColor.swift in Sources */,
 				EAAC11000000000000000005 /* BrandMark.swift in Sources */,
 				EAAC12000000000000000005 /* AIEyes.swift in Sources */,
 			);

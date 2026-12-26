@@ -479,7 +479,8 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
       body.inline #raw { min-height:140px; overflow:hidden; }
       #raw { font-size:max(16px,.94rem); padding:4px 0; background:transparent; vertical-align:top; }
       #preview { display:none; }
-      #note::highlight(deadline) { color:var(--accent); background-color:rgba(66,128,255,.18); }
+      \#(RecordTimeColor.highlightCSS)
+      #note::highlight(deadline) { color:var(--record-date); background-color:color-mix(in srgb, var(--record-date) 16%, transparent); }
       .md-table { font-size:max(14px,.85rem); line-height:1.5; overscroll-behavior-x:contain; }
       th,td { padding:.6em .5em; min-width:5.3em; }
       .markdown-check input { width:1.1rem; height:1.1rem; vertical-align:-.16rem; }

@@ -403,7 +403,7 @@ struct DiaryJourneyView<Rows: View>: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(DiaryStory.body(item)).lineSpacing(3).textSelection(.enabled)
                             Text(([item.time].compactMap { $0 } + item.sources).joined(separator: " · "))
-                                .font(.caption).foregroundStyle(.secondary)
+                                .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                         }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
                     }
                 } label: {
@@ -423,21 +423,21 @@ struct DiaryJourneyView<Rows: View>: View {
                 HStack(alignment: .top, spacing: 0) {
                     if !typeSize.isAccessibilitySize {
                         Text(moment.time ?? "").font(.footnote.monospacedDigit())
-                            .foregroundStyle(moment.stop != nil ? Color.accentColor : .secondary)
+                            .foregroundStyle(RecordTimeColor.metadata)
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: 45, height: 28, alignment: .trailing)
                     }
                     DiaryMarker(symbol: moment.markerSymbol).frame(width: 38, height: 28)
                     VStack(alignment: .leading, spacing: 4) {
                         if typeSize.isAccessibilitySize, let time = moment.time {
-                            Text(time).font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                            Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                         }
                         if let stop = moment.stop {
                             stopHeader(stop, count: moment.recordings)
                         } else if let event = moment.event {
                             if let place = moment.place {
                                 NevenActionIcon.location.label("同期停留 · " + place)
-                                    .font(.caption).foregroundStyle(.secondary)
+                                    .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
                             if event.members.count > 1 || !event.related.isEmpty {
                                 DiaryEventView(event: event) { rows($0, false) }
@@ -446,9 +446,9 @@ struct DiaryJourneyView<Rows: View>: View {
                             }
                         } else {
                             if let place = moment.place {
-                                Text(place).font(.caption).foregroundStyle(.secondary)
+                                Text(place).font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             } else {
-                                Text("照片").font(.caption).foregroundStyle(.secondary)
+                                Text("照片").font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
                             DiaryPhotoStrip(photos: moment.images)
                         }
@@ -478,7 +478,7 @@ struct DiaryJourneyView<Rows: View>: View {
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) { details(stop, count: count) }
                 VStack(alignment: .leading, spacing: 3) { details(stop, count: count) }
-            }.font(.caption).foregroundStyle(.secondary)
+            }.font(.caption).foregroundStyle(RecordTimeColor.metadata)
         }.contentShape(Rectangle())
         if stop.start >= 0 {
             Button {
@@ -508,7 +508,7 @@ private struct DiaryEventView<Rows: View>: View {
         VStack(alignment: .leading, spacing: 4) {
             if let interval {
                 Text((event.byTime ? "时段摘录" : "录音摘录") + " · " + interval)
-                    .font(.caption.monospacedDigit()).foregroundStyle(.secondary)
+                    .font(.caption.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                     .frame(minHeight: 22)
             }
             // The disclosure stays under the finger when originals appear.

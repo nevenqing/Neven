@@ -217,10 +217,12 @@ struct InlineCaptureView: View {
                                     precision: inferred?.precision ?? controller.datePrecision ?? .allDay,
                                     recurrence: controller.taskRecurrence ?? inferred?.recurrence(in: controller.draft))
         let date = schedule.label
+        let dateColor = RecordTimeColor.deadline(schedule.date)
         let summary = [date, schedule.recurrence?.label].compactMap { $0 }.joined(separator: "，")
         return Button { controller.showingDatePicker.toggle() } label: {
             HStack(spacing: 0) {
                 (schedule.recurrence == nil ? NevenActionIcon.calendar : .recurrence).control()
+                    .foregroundStyle(schedule.recurrence == nil ? dateColor : RecordTimeColor.metadata)
                 if let date {
                     ViewThatFits(in: .horizontal) {
                         Text(date).font(.system(size: 12)).fixedSize().padding(.trailing, 4)
@@ -228,7 +230,7 @@ struct InlineCaptureView: View {
                     }
                 }
             }
-            .foregroundStyle(date == nil ? SuishouTheme.workspaceSecondaryText : SuishouTheme.workspaceUpcoming)
+            .foregroundStyle(dateColor)
         }
         .accessibilityLabel("设置日期和重复").accessibilityValue(summary)
         .accessibilityIdentifier("inlineCaptureDate")

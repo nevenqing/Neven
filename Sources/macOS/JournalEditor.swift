@@ -206,8 +206,8 @@ struct JournalItemRow: View {
 
     private var time: some View {
         Text(entry.timeLabel ?? "")
-            .font(.system(size: 12, weight: .medium).monospacedDigit())
-            .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+            .font(.system(size: 12).monospacedDigit())
+            .foregroundStyle(RecordTimeColor.metadata)
             .frame(height: 20)
             .accessibilityLabel(entry.timeLabel.map { "发生时间 \($0)" } ?? "未记录时间")
     }
@@ -296,7 +296,7 @@ struct JournalEvidenceDisclosure: View {
                         HStack(alignment: .top, spacing: 6) {
                             JournalSourceIcon(source: entry.source, evidence: [entry])
                             if let time = entry.displayTime {
-                                Text(time).monospacedDigit().fixedSize()
+                                Text(time).monospacedDigit().fixedSize().foregroundStyle(RecordTimeColor.metadata)
                             }
                             VStack(alignment: .leading, spacing: 3) {
                                 Text(entry.sentence).lineSpacing(2).textSelection(.enabled)
@@ -363,7 +363,7 @@ struct JournalOtherRecords: View {
                                     .buttonStyle(.link)
                                     .accessibilityIdentifier("journalPromoteOther")
                             }
-                            .font(.system(size: 12)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                            .font(.system(size: 12)).foregroundStyle(RecordTimeColor.metadata)
                             Text(entry.sentence).font(.system(size: 14)).lineSpacing(2)
                                 .textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
                             if entry.item.evidence.count > 1 {
@@ -457,7 +457,7 @@ struct JournalTaskSheet: View {
             }
             if hasDate { DatePicker("日期", selection: $date, displayedComponents: .date) }
             VStack(alignment: .leading, spacing: 4) {
-                Text("来自 \(draft.day) 的日记").font(.caption)
+                Text("来自 \(draft.day) 的日记").font(.caption).foregroundStyle(RecordTimeColor.metadata)
                 Text(draft.quotation).lineLimit(4)
             }
             .foregroundStyle(SuishouTheme.workspaceSecondaryText)

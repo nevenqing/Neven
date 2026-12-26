@@ -141,7 +141,7 @@ struct DiaryPhotoStrip: View {
             .sheet(item: $preview) { item in
                 VStack {
                     HStack {
-                        Text(item.time).monospacedDigit()
+                        Text(item.time).monospacedDigit().foregroundStyle(RecordTimeColor.metadata)
                         Spacer()
                         Button("完成") { preview = nil }.keyboardShortcut(.cancelAction)
                     }

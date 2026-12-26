@@ -43,6 +43,7 @@ struct IslandActionIntent: LiveActivityIntent {
 // body, or any file URLs in an activity (the total payload is limited to 4 KB).
 struct TodayAttributes: ActivityAttributes {
     struct Item: Codable, Hashable, Sendable {
+        static let overdueLabel = "已过期"
         let title: String
         let time: String
         var id: UUID?

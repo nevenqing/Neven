@@ -2,6 +2,13 @@ import SwiftUI
 import ImageIO
 import AVFoundation
 
+extension Capture {
+    func deadlineColor(now: Date = .now, calendar: Calendar = .current) -> Color {
+        guard kind == .task, !completed, archivedTaskStatus == nil else { return RecordTimeColor.metadata }
+        return RecordTimeColor.deadline(dueDate, now: now, calendar: calendar)
+    }
+}
+
 enum TaskCalendarPeriod: String, CaseIterable {
     case month = "月视图"
     case week = "周计划"
@@ -301,7 +308,7 @@ struct CaptureTile: View {
                 Text(summary).font(.callout).foregroundStyle(.secondary).lineLimit(kind == nil ? 3 : 2)
             }
             Spacer(minLength: 0)
-            Text(record.createdAt, style: .date).font(.caption).foregroundStyle(.secondary).lineLimit(1)
+            Text(record.createdAt, style: .date).font(.caption).foregroundStyle(RecordTimeColor.metadata).lineLimit(1)
         }
         .multilineTextAlignment(.leading)
         .frame(maxWidth: .infinity, minHeight: 118, alignment: .topLeading)

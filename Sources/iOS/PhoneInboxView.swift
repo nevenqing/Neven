@@ -1664,8 +1664,8 @@ private struct PhoneHeldVoiceIndicator: View {
             for span in result.intent.timeRanges {
                 guard let range = Range(span, in: mic.liveText),
                       let attr = Range<AttributedString.Index>(range, in: value) else { continue }
-                value[attr].foregroundColor = PhonePalette.accent
-                value[attr].backgroundColor = PhonePalette.accent.opacity(0.12)
+                value[attr].foregroundColor = RecordTimeColor.scheduled
+                value[attr].backgroundColor = RecordTimeColor.scheduled.opacity(0.12)
             }
         }
         return value
@@ -1679,7 +1679,7 @@ private struct PhoneHeldVoiceIndicator: View {
             if let task = tasks.last, let date = task.date {
                 Divider().frame(height: 12)
                 NevenActionIcon.calendar.label(Capture.deadlineLabel(for: date) + task.precision.suffix(for: date), size: 17)
-                    .foregroundStyle(PhonePalette.accent)
+                    .fontWeight(.regular).foregroundStyle(RecordTimeColor.deadline(date))
             }
         }
         .monospacedDigit()
@@ -2434,7 +2434,7 @@ private struct PhoneRecordList: View {
             Button(action: fold) {
                 Text(name)
                     .font(.callout.weight(.semibold))
-                    .foregroundStyle(overdue ? PhonePalette.deadlineOverdue : PhonePalette.ink)
+                    .foregroundStyle(PhonePalette.ink)
                     .frame(maxWidth: .infinity, minHeight: 46, alignment: .leading)
                     .contentShape(Rectangle())
             }
@@ -2535,7 +2535,7 @@ private struct PhoneRecordRow: View {
     private func topicLabel(_ value: InboxClassificationItem) -> some View {
         HStack(spacing: 4) {
             if let look = value.appearance, !look.isDefault {
-                value.phoneCategoryIcon.glyph(15, selected: false).foregroundStyle(look.tint ?? PhonePalette.tertiaryText)
+                value.phoneCategoryIcon.glyph(15, selected: false).foregroundStyle(look.tint ?? RecordTimeColor.metadata)
             }
             Text(value.name)
         }
@@ -2572,7 +2572,7 @@ private struct PhoneRecordRow: View {
                         VStack(alignment: .leading, spacing: 5) {
                             Text(text.title)
                                 .font(.system(size: titleSize)).lineSpacing(2)
-                                .foregroundStyle(muted ? PhonePalette.finished : PhonePalette.ink)
+                                .foregroundStyle(muted ? RecordTimeColor.metadata : PhonePalette.ink)
                                 .strikethrough(record.kind == .task && record.completed)
                                 .animation(reduceCompletionMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
                                 .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
@@ -2584,7 +2584,7 @@ private struct PhoneRecordRow: View {
                                             .foregroundStyle(record.taskPriority == 3 ? PhonePalette.overdue : PhonePalette.accent)
                                     }
                                     if let tags = record.taskTags {
-                                        Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(PhonePalette.secondaryText)
+                                        Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(RecordTimeColor.metadata)
                                     }
                                 }.font(.caption).lineLimit(1)
                             }
@@ -2605,7 +2605,7 @@ private struct PhoneRecordRow: View {
                                         topicLabel(topic).lineLimit(1).frame(maxWidth: .infinity,
                                             alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
                                     }
-                                }.font(.footnote).foregroundStyle(PhonePalette.tertiaryText)
+                                }.font(.footnote).foregroundStyle(RecordTimeColor.metadata)
                             }
                         }
                         .padding(.top, 11)
@@ -2634,7 +2634,7 @@ private struct PhoneRecordRow: View {
                         if let topic {
                             Button(action: open) {
                                 topicLabel(topic).font(.footnote)
-                                    .foregroundStyle(PhonePalette.tertiaryText)
+                                    .foregroundStyle(RecordTimeColor.metadata)
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, minHeight: 44,
                                            alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
@@ -2650,7 +2650,7 @@ private struct PhoneRecordRow: View {
             if canSchedule && !dated {
                 Button(action: schedule) {
                     NevenActionIcon.calendar.image(19)
-                        .foregroundStyle(PhonePalette.tertiaryText)
+                        .foregroundStyle(RecordTimeColor.metadata)
                         .frame(width: 44, height: 44)
                         .contentShape(Rectangle())
                 }
@@ -2682,18 +2682,17 @@ private struct PhoneRecordRow: View {
     }
 
     private func deadline(_ day: Date) -> some View {
-        let style = PhonePalette.deadlineStyle(for: record, now: now, calendar: calendar)
         let label = muted && !justCompleted ? Capture.deadlineLabel(for: day)
             : Capture.relativeDeadlineLabel(for: day, today: now, calendar: calendar) + record.deadlineSuffix
         return HStack(spacing: 8) {
-            Text(label).fontWeight(style.weight).monospacedDigit()
+            Text(label).monospacedDigit()
             if record.taskRecurrence != nil && (!muted || justCompleted) {
                 NevenActionIcon.recurrence.image(15)
-                    .foregroundStyle(PhonePalette.tertiaryText).accessibilityHidden(true)
+                    .foregroundStyle(RecordTimeColor.metadata).accessibilityHidden(true)
             }
         }
         .font(.footnote)
-        .foregroundStyle(style.color)
+        .foregroundStyle(record.deadlineColor(now: now, calendar: calendar))
         .frame(minWidth: 52, minHeight: 44, alignment: .leading)
         .contentShape(Rectangle())
     }
@@ -3495,23 +3494,6 @@ enum PhonePalette {
     static let checkOutline = adaptive(light: 0x94958f, dark: 0x949595)
     static let tabSelection = adaptive(light: 0xebeae6, dark: 0x3a3a3b)
 
-    // Keep deadlines in sync with the Mac workspace, independent of button and error colors.
-    static let deadlineOverdue = adaptive(light: 0xa44232, dark: 0xff918b)
-    static let deadlineToday = adaptive(light: 0x2855b8, dark: 0x94b9ff)
-    static let deadlineFuture = adaptive(light: 0x405f91, dark: 0x9cb3d6)
-    static let deadlineInactive = adaptive(light: 0x676963, dark: 0xb7b5ae)
-
-    static func deadlineStyle(for record: Capture, now: Date, calendar: Calendar) -> (color: Color, weight: Font.Weight) {
-        guard !record.completed, record.archivedTaskStatus == nil, let date = record.dueDate else {
-            return (deadlineInactive, .medium)
-        }
-        switch calendar.compare(date, to: now, toGranularity: .day) {
-        case .orderedAscending: return (deadlineOverdue, .semibold)
-        case .orderedSame: return (deadlineToday, .semibold)
-        case .orderedDescending: return (deadlineFuture, .medium)
-        }
-    }
-
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
         Color(uiColor: UIColor { traits in
             let rgb = traits.userInterfaceStyle == .dark ? dark : light
@@ -3797,7 +3779,7 @@ struct PhoneTrashView: View {
                             VStack(alignment: .leading, spacing: 5) {
                                 Text(entry.record.phoneTitle).lineLimit(2)
                                 Text(entry.record.category.label + " · " + expiry(entry))
-                                    .font(.caption).foregroundStyle(PhonePalette.secondaryText)
+                                    .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
                             Spacer(minLength: 0)
                             Button {
@@ -4256,9 +4238,13 @@ private struct PhoneNewEntry: View {
         if category == .task {
             Button { markdown.dismissKeyboard(); scheduling = true } label: {
                 HStack(spacing: 7) {
-                    (suggested.recurrence == nil ? NevenActionIcon.calendar : .recurrence).image()
+                    if suggested.recurrence == nil {
+                        NevenActionIcon.calendar.image()
+                    } else {
+                        NevenActionIcon.recurrence.image().foregroundStyle(RecordTimeColor.metadata)
+                    }
                     if let dateLabel = suggested.label {
-                        Text(dateLabel).font(.subheadline.weight(.medium)).fixedSize()
+                        Text(dateLabel).font(.subheadline).fixedSize()
                     }
                 }
                 .padding(.horizontal, 10)
@@ -4269,7 +4255,7 @@ private struct PhoneNewEntry: View {
             .accessibilityValue([suggested.label ?? (automatic ? "自动识别" : "无日期"),
                                  suggested.recurrence?.label].compactMap { $0 }.joined(separator: "，"))
             .accessibilityIdentifier("phoneEntryDate")
-            .foregroundStyle(suggested.date == nil ? PhonePalette.icon : PhonePalette.accent)
+            .foregroundStyle(RecordTimeColor.deadline(suggested.date))
             if suggested.precision == .time && PhoneTodayActivity.canCountDown(suggested.date) {
                 Button { countdown.toggle() } label: {
                     NevenActionIcon.timer.image().frame(width: 44, height: 44)
@@ -4598,13 +4584,13 @@ private struct PhoneDiaryPreview: View {
             ForEach(group) { line in
                 HStack(alignment: .top, spacing: 10) {
                     if !embedded {
-                        Text(line.time ?? "").font(.footnote.monospacedDigit()).foregroundStyle(.secondary)
+                        Text(line.time ?? "").font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             .frame(width: 46, alignment: .leading).padding(.top, 2)
                         DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources))
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(line.sentence).font(.callout).lineSpacing(3).textSelection(.enabled)
-                        Text(line.sources.joined(separator: " · ")).font(.caption).foregroundStyle(.secondary)
+                        Text(line.sources.joined(separator: " · ")).font(.caption).foregroundStyle(RecordTimeColor.metadata)
                     }
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, embedded ? 3 : 0)
             }
@@ -5177,7 +5163,7 @@ private struct PhoneDiary: View {
                     HStack(alignment: .top, spacing: 8) {
                         if !embedded && !stacked {
                             Text(line.time ?? "").font(.footnote.monospacedDigit())
-                                .foregroundStyle(PhonePalette.secondaryText).lineLimit(1).minimumScaleFactor(0.8)
+                                .foregroundStyle(RecordTimeColor.metadata).lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 46, alignment: .trailing).padding(.top, 3)
                             DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources)).padding(.top, 1)
                         }
@@ -5185,13 +5171,13 @@ private struct PhoneDiary: View {
                         let handled = suggestedID.map { store.hasProcessed($0) } ?? false
                         VStack(alignment: .leading, spacing: 7) {
                             if !embedded && stacked, let time = line.time {
-                                Text(time).font(.footnote.monospacedDigit()).foregroundStyle(PhonePalette.secondaryText)
+                                Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             }
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
                             Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                                .font(.footnote).foregroundStyle(RecordTimeColor.metadata)
                             if lens == .records && DiaryLens.isCapture(line.sources) {
                                 Button {
                                     if let id = DiaryJourney.original(line.id, day: day, records: store.records) {
@@ -5328,13 +5314,13 @@ private struct PhoneDiaryComposer: View {
             } label: {
                 HStack(spacing: 7) {
                     NevenActionIcon.calendar.image(18)
-                    Text(dayLabel).font(.subheadline.weight(.medium))
+                    Text(dayLabel).font(.subheadline)
                     if draft.timed { Text(draft.date, style: .time).font(.subheadline.monospacedDigit()) }
                 }
                 .fixedSize().padding(.horizontal, 10).frame(minHeight: 44).contentShape(Rectangle())
             }
             .accessibilityIdentifier("phoneDiaryWhen")
-            .foregroundStyle(PhonePalette.accent)
+            .foregroundStyle(RecordTimeColor.scheduled)
             Menu {
                 Picker("类型", selection: $draft.category) {
                     Text("工作").tag("工作")

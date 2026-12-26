@@ -705,7 +705,7 @@ struct WeChatJournalView: View {
                 VStack(alignment: .leading, spacing: 4) {
                     Text([entry.timeLabel, entry.sources.first, item.section.rawValue]
                         .compactMap { $0 }.joined(separator: " · "))
-                        .foregroundStyle(SuishouTheme.workspaceSecondaryText).font(.caption)
+                        .foregroundStyle(RecordTimeColor.metadata).font(.caption)
                     Text(entry.sentence).textSelection(.enabled)
                     if item.evidence.count > 1 {
                         JournalEvidenceDisclosure(entries: entry.evidence, reveal: !searchTerms.isEmpty)

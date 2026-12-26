@@ -197,7 +197,7 @@ struct PhoneEditorTimestamp: View {
         }
         .font(.footnote)
         .monospacedDigit()
-        .foregroundStyle(PhonePalette.secondaryText)
+        .foregroundStyle(RecordTimeColor.metadata)
         .accessibilityElement(children: .ignore)
         .accessibilityLabel("最后修改时间")
         .accessibilityValue(expanded)
@@ -598,10 +598,11 @@ struct PhoneRecordView: View {
             failure = nil
         })
         let completed = record.kind == .task && record.completed && !titleFocused
+        let archived = record.archivedTaskStatus != nil && !titleFocused
         return TextField("标题", text: title, axis: .vertical)
             .font(PhoneEditorLayout.title)
             .textFieldStyle(.plain)
-            .foregroundStyle(completed ? Color.clear : PhonePalette.ink)
+            .foregroundStyle(completed ? Color.clear : archived ? RecordTimeColor.metadata : PhonePalette.ink)
             .submitLabel(.done)
             .focused($titleFocused)
             .onChange(of: titleFocused) { _, focused in
@@ -617,7 +618,7 @@ struct PhoneRecordView: View {
                 if completed {
                     Text(title.wrappedValue)
                         .font(PhoneEditorLayout.title).strikethrough()
-                        .foregroundStyle(PhonePalette.finished)
+                        .foregroundStyle(RecordTimeColor.metadata)
                         .allowsHitTesting(false).accessibilityHidden(true)
                 }
             }
@@ -709,7 +710,7 @@ struct PhoneRecordView: View {
             }
         }
         .font(.subheadline)
-        .foregroundStyle(PhonePalette.secondaryText)
+        .foregroundStyle(RecordTimeColor.metadata)
     }
 
     private func scheduleDescription(_ record: Capture) -> String {
@@ -720,10 +721,9 @@ struct PhoneRecordView: View {
     }
 
     private func scheduleLabel(_ record: Capture) -> some View {
-        let style = PhonePalette.deadlineStyle(for: record, now: now, calendar: calendar)
         // A navigation title has only one line. Keep time and recurrence
         // readable before spending space on the weekday or calendar icon.
-        return ViewThatFits(in: .horizontal) {
+        ViewThatFits(in: .horizontal) {
             if let day = record.dueDate {
                 let sameYear = calendar.isDate(day, equalTo: now, toGranularity: .year)
                 let long: Date.FormatStyle = sameYear
@@ -734,12 +734,12 @@ struct PhoneRecordView: View {
                 let zh = Locale(identifier: "zh_Hans_CN")
                 let time = record.deadlineSuffix
                 let brief = day.formatted(short.locale(zh)) + time
-                deadlineText(day.formatted(long.locale(zh)) + time, rule: record.taskRecurrence, weight: style.weight)
-                deadlineText(brief, rule: record.taskRecurrence, weight: style.weight, showCalendar: false)
+                deadlineText(day.formatted(long.locale(zh)) + time, rule: record.taskRecurrence)
+                deadlineText(brief, rule: record.taskRecurrence, showCalendar: false)
                 HStack(spacing: 5) {
-                    Text(brief).fontWeight(style.weight).monospacedDigit()
+                    Text(brief).monospacedDigit()
                     if record.taskRecurrence != nil {
-                        NevenActionIcon.recurrence.image(16).foregroundStyle(PhonePalette.secondaryText)
+                        NevenActionIcon.recurrence.image(16).foregroundStyle(RecordTimeColor.metadata)
                     }
                 }
                 .minimumScaleFactor(0.8)
@@ -747,25 +747,24 @@ struct PhoneRecordView: View {
                 NevenActionIcon.calendar.image()
             }
         }
-        .foregroundStyle(style.color)
+        .foregroundStyle(record.deadlineColor(now: now, calendar: calendar))
         .lineLimit(1)
         .multilineTextAlignment(.leading)
         .frame(minWidth: 44, minHeight: 44)
         .contentShape(Rectangle())
     }
 
-    private func deadlineText(_ title: String, rule: TaskRecurrence?, weight: Font.Weight,
-                              showCalendar: Bool = true) -> some View {
+    private func deadlineText(_ title: String, rule: TaskRecurrence?, showCalendar: Bool = true) -> some View {
         HStack(spacing: 5) {
             if showCalendar { NevenActionIcon.calendar.image(20) }
-            Text(title).fontWeight(weight).monospacedDigit()
+            Text(title).monospacedDigit()
             if let rule {
                 HStack(spacing: 3) {
                     NevenActionIcon.recurrence.image(16)
                     Text(rule.label)
                 }
                 .font(.footnote)
-                .foregroundStyle(PhonePalette.secondaryText)
+                .foregroundStyle(RecordTimeColor.metadata)
             }
         }
         .fixedSize(horizontal: true, vertical: false)
@@ -1075,19 +1074,24 @@ private struct PhoneRecordOptions: View {
 
     private var dateButton: some View {
         let schedule = displayedSchedule
-        let title = [schedule.label ?? "无日期", schedule.recurrence?.label].compactMap { $0 }.joined(separator: " · ")
+        var title = AttributedString(schedule.label ?? "无日期")
+        if let rule = schedule.recurrence {
+            var repeatLabel = AttributedString(" · " + rule.label)
+            repeatLabel.foregroundColor = RecordTimeColor.metadata
+            title += repeatLabel
+        }
         return Button { showingConversionDate = true } label: {
             HStack {
                 Text("任务日期").foregroundStyle(PhonePalette.ink)
                 Spacer()
                 Text(title).multilineTextAlignment(.trailing)
-                    .foregroundStyle(schedule.date == nil ? PhonePalette.secondaryText : PhonePalette.accent)
                 NevenActionIcon.calendar.image(18)
             }
+            .foregroundStyle(RecordTimeColor.deadline(schedule.date))
             .contentShape(Rectangle())
         }
         .accessibilityLabel("任务日期")
-        .accessibilityValue(title)
+        .accessibilityValue(Text(title))
         .accessibilityIdentifier("phoneConversionDate")
     }
 

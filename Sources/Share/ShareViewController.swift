@@ -322,7 +322,10 @@ private struct ShareTaskDateRow: View {
                         if selected.hasTime { Text(date, style: .time) }
                         else if let period { Text(period) }
                         NevenActionIcon.down.image(16)
-                    }.frame(minHeight: 44)
+                    }
+                    .font(.callout)
+                    .foregroundStyle(RecordTimeColor.deadline(date, calendar: calendar))
+                    .frame(minHeight: 44)
                 }.accessibilityIdentifier("shareEditDate")
                 Button { draft.taskDate = .init(date: nil) } label: {
                     NevenActionIcon.clear.image(19).foregroundStyle(.secondary)
