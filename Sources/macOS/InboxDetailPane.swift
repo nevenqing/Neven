@@ -696,6 +696,7 @@ struct InboxDetailPane: View {
     }
 
     private var deadlineControls: some View {
+        let style = draft.workspaceDeadlineStyle
         let dateLabel = draft.workspaceDeadline.map { DeadlineText(date: $0.date, precision: $0.precision) }
         let spokenDate = dateLabel?.full ?? "未设置"
         let spokenValue = draft.taskRecurrence.map { spokenDate + "，" + $0.label } ?? spokenDate
@@ -719,8 +720,8 @@ struct InboxDetailPane: View {
                         .foregroundStyle(SuishouTheme.muted)
                 }
             }
-            .font(.system(size: 13, weight: .medium))
-            .foregroundStyle(draft.workspaceDeadlineColor)
+            .font(.system(size: 13, weight: style.weight))
+            .foregroundStyle(style.color)
             .padding(.horizontal, 5)
             .frame(minHeight: 28)
         }

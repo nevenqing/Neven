@@ -51,8 +51,8 @@ enum SuishouTheme {
     static let workspaceSecondaryText = adaptive(0x676963, 0xb7b5ae)
     // Small deadline labels also sit on selected rows and under the hover overlay.
     static let workspaceOverdue = adaptive(0xa44232, 0xff918b)
-    static let workspaceToday = adaptive(0x3c5981, 0xaac3e3)
-    static let workspaceFutureDate = adaptive(0x5f625d, 0xb7b5ae)
+    static let workspaceToday = adaptive(0x2855b8, 0x94b9ff)
+    static let workspaceFutureDate = adaptive(0x405f91, 0x9cb3d6)
     static let workspaceUpcoming = adaptive(0x4263eb, 0x89a6ff)
     static let workspaceReview = adaptive(0x13745f, 0x74d8b7)
     static let railIcon = adaptive(0x696b69, 0xb3b3ae)
