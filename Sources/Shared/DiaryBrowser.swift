@@ -474,6 +474,10 @@ private struct DiaryScrollActivity: ViewModifier {
     @ViewBuilder func body(content: Content) -> some View {
         if #available(iOS 18, macOS 15, *) {
             content.onScrollPhaseChange { _, phase in
+                #if os(iOS)
+                // A very short flick can go straight from tracking to inertia.
+                if phase == .decelerating { change(true) }
+                #endif
                 if phase == .interacting { change(true) }
                 if phase == .idle { change(false) }
             }
@@ -511,6 +515,13 @@ struct DiaryStream<Detail: View, Recap: View>: View {
         let yesterday = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: now) ?? now)
         let months = DiaryReading.monthStarts(days)
         GeometryReader { bounds in
+            #if os(iOS)
+            // PhoneModuleBar.clearance already reduces the proposed viewport.
+            // Subtracting the safe area again loses the last day after a bounce.
+            let bottom = bounds.size.height - endPadding
+            #else
+            let bottom = bounds.size.height - endPadding - bounds.safeAreaInsets.bottom
+            #endif
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -536,8 +547,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                                 GeometryReader { box in
                                     let rect = box.frame(in: .named(viewport))
                                     Color.clear.preference(key: DiaryTopDay.self,
-                                        value: DiaryTopDay.candidate(day, in: days, rect: rect,
-                                            bottom: bounds.size.height - endPadding - bounds.safeAreaInsets.bottom))
+                                        value: DiaryTopDay.candidate(day, in: days, rect: rect, bottom: bottom))
                                 }
                             }
                             .id(day)

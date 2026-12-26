@@ -1583,7 +1583,7 @@ import XCTest
     link.tap()
     XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
-  func testDiaryRecordingGroup() {
+  func testDiaryRecordingGroup() throws {
     start("journalDetail")
     verify("journalRecordings")
     XCTAssertEqual(node("journalRecordings").value as? String, "已收起")
@@ -1593,6 +1593,24 @@ import XCTest
     XCTAssertTrue(app.debugDescription.contains("讨论了手表录音的交互细节"))
     touch("journalRecordings")
     XCTAssertEqual(node("journalRecordings").value as? String, "已收起")
+    // Preview another week without selecting it. A small vertical gesture
+    // within this long day must restore the original week without a day jump.
+    let active = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'diaryWeek-' AND selected == true"))
+    let before = active.firstMatch.identifier
+    let format = DateFormatter()
+    format.locale = Locale(identifier: "en_US_POSIX")
+    format.timeZone = TimeZone(identifier: "Asia/Shanghai")
+    format.dateFormat = "yyyy-MM-dd"
+    let day = try XCTUnwrap(format.date(from: String(before.suffix(10))))
+    let preceding = "diaryWeek-" + format.string(from: day.addingTimeInterval(-7 * 86400))
+    node("diaryWeek").swipeRight()
+    // The pager can retain off-screen neighbours in the accessibility tree.
+    XCTAssertTrue(node(preceding).isHittable)
+    let start = node("journalTimeline").coordinate(withNormalizedOffset: .init(dx: 0.23, dy: 0.64))
+    start.press(forDuration: 0.06, thenDragTo: start.withOffset(CGVector(dx: 0, dy: -56)),
+                withVelocity: .slow, thenHoldForDuration: 0.25)
+    XCTAssertTrue(node(before).isHittable)
+    XCTAssertTrue(node(before).isSelected)
   }
   func testDiaryNavigation() {
     start("journal")
@@ -1623,6 +1641,9 @@ import XCTest
     let afterSwipe = String(selected.firstMatch.identifier.suffix(10))
     XCTAssertLessThan(afterSwipe, yesterday)
     XCTAssertTrue(node("diarySection-" + afterSwipe).exists)
+    node("journalTimeline").swipeUp(velocity: .fast)
+    XCTAssertEqual(selected.firstMatch.identifier, "diaryWeek-" + date(-44))
+    XCTAssertTrue(node("diarySection-" + date(-44)).isHittable)
     touch("diaryToday")
     XCTAssertTrue(node("diaryWeek-" + today).isSelected)
     touch("phoneDiaryToggle")
