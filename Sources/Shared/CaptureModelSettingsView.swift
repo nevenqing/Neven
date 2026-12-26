@@ -217,9 +217,9 @@ struct CaptureModelSettingsView: View {
             }
             Section {
                 LabeledContent("语音录入与分段转写", value: "Apple 语音识别")
-                LabeledContent("手表实时转写", value: CaptureModelPreferences.liveSpeechConfig() == nil ? "本机" : "DeepSeek")
+                LabeledContent("手表实时转写", value: CaptureModelPreferences.liveSpeechConfig() == nil ? "本机" : "本机 + DeepSeek 校正")
             } footer: {
-                Text("连接 DeepSeek 后，可在日记的全天记录转写页切换。单独开启后，仅在查看时发送实时语音片段，按时长计费。")
+                Text("本机先出字。可在日记的全天记录转写页开启 DeepSeek 校正，仅在查看时发送新的语音片段，按上传时长计费。")
             }
         }
         .disabled(switching != nil)

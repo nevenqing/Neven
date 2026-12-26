@@ -744,6 +744,16 @@ struct Cases {
         try await send(.leave)
         precondition(engine.sink == nil && engine.isRecording)
         try await send(.listen)
+        session.failInteractive = true
+        for offset in 1...3 {
+            engine.sink?(WatchVoiceRecording(isAmbient: true), offset, Data(repeating: 0, count: 34))
+            try await Task.sleep(for: .milliseconds(15))
+        }
+        precondition(engine.sink == nil && engine.isRecording)
+        session.failInteractive = false
+        try await send(.listen)
+        precondition(engine.sink != nil && engine.isRecording)
+        print("PASS temporary radio errors resume on a fresh phone lease without restarting the recording")
         engine.sink?(WatchVoiceRecording(isAmbient: true), 0, Data())
         try await Task.sleep(for: .milliseconds(15))
         try await send(.listen)

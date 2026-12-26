@@ -39,6 +39,9 @@ enum WatchDayAudio {
         // so older phones can still decode the same independent messages.
         private let converter: AVAudioConverter
         private let output: AVAudioPCMBuffer
+        // A shorter packet feeds progressive dictation promptly. Bitrate and
+        // the archival stream are unchanged. No encoder exists outside a lease.
+        private let packetBytes = 200 * 34  // 0.8 seconds
         private var data = Data()
         private var predictor = 0
         private var index = 0
@@ -54,7 +57,7 @@ enum WatchDayAudio {
             converter.sampleRateConverterQuality = AVAudioQuality.medium.rawValue
             self.converter = converter
             self.output = output
-            data.reserveCapacity(350 * 34)
+            data.reserveCapacity(packetBytes)
         }
 
         private static let steps = [
@@ -95,10 +98,10 @@ enum WatchDayAudio {
             var packet: Data?
             for i in 0..<Int(output.frameLength) {
                 encode(samples[i])
-                if position == 0 && data.count == 350 * 34 {
+                if position == 0 && data.count == packetBytes {
                     packet = data
                     data = Data()
-                    data.reserveCapacity(350 * 34)
+                    data.reserveCapacity(packetBytes)
                 }
             }
             return packet

@@ -383,6 +383,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func finish(_ recording: WatchVoiceRecording) {
         let id = recording.id
         guard isFinished(id) else { return }
+        if recording.isAmbient { dayLive.forget(id) }
         acknowledge(recording)
         do {
             try spool.remove(id)
@@ -422,16 +423,21 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                     text = try await Self.transcribe(spool.audio(for: id))
                 } catch TranscriptionError.empty {
                     try Task.checkCancellation()
-                    observe(recording, .empty)
-                    dayLive.complete(recording, text: "")
-                    rememberDiscard(id, empty: true)
-                    finish(recording)
-                    return
+                    let recovered = recording.isAmbient ? dayLive.revised(id, original: "") : ""
+                    guard !recovered.isEmpty else {
+                        observe(recording, .empty)
+                        dayLive.complete(recording, text: "")
+                        rememberDiscard(id, empty: true)
+                        finish(recording)
+                        return
+                    }
+                    text = recovered
                 }
                 try Task.checkCancellation()
                 if recording.isAmbient {
-                    dayLive.complete(recording, text: text)
-                    try saveDay(recording, text: text, scope: scope)
+                    let final = dayLive.revised(id, original: text)
+                    dayLive.complete(recording, text: final)
+                    try saveDay(recording, text: final, scope: scope)
                     finish(recording)
                     return
                 }

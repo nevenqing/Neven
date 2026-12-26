@@ -1,6 +1,69 @@
 import Foundation
+import AVFoundation
+
+private final class PreviewDictation: DayLocalSpeech {
+    var update: (@MainActor @Sendable (String) -> Void)?
+    var failure: (@MainActor @Sendable () -> Void)?
+    var frames = 0
+    var cancelled = false
+
+    func append(_ buffer: AVAudioPCMBuffer) { frames += Int(buffer.frameLength) }
+    func cancel() { cancelled = true }
+}
 
 @main @MainActor struct VoicePhoneTests {
+    static func verifyHybrid(_ state: WatchDayState) async throws {
+        let dictation = PreviewDictation()
+        var calls = 0
+        var lease: UUID?
+        var sizes: [Int] = []
+        let live = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) },
+                                makeSpeech: { dictation.update = $0; dictation.failure = $1; return dictation },
+                                transcribe: { _, pcm in
+            calls += 1
+            sizes.append(pcm.count)
+            return "蓝色的按钮用来暂停录音。"
+        })
+        live.send = { lease = $0.previewID }
+        live.receive(state)
+        live.setWatching(true)
+        let clip = WatchVoiceRecording(startedAt: state.start, isAmbient: true)
+        func packet(_ offset: Int, quiet: Bool = false) -> WatchDayPacket {
+            .init(session: state.session, clip: clip.id, start: clip.startedAt, offset: offset,
+                  bytes: Data(repeating: quiet ? 0 : 0x33, count: 6800), previewID: lease!)
+        }
+        precondition(live.status(at: Date()) == "正在连接手表")
+        precondition(live.accept(packet(1, quiet: true)) && live.status(at: Date()) == "正在收音")
+        precondition(live.accept(packet(2)))
+        dictation.update?("蓝色的按纽")
+        precondition(live.lines.last?.text == "蓝色的按纽" && calls == 0 && !live.correcting)
+        precondition(live.status(at: Date()) == "正在识别")
+        precondition(live.accept(packet(3)) && live.correcting)
+        dictation.update?("蓝色的按纽用来暂停录音。下面还有一句。")
+        precondition(live.lines.last!.text.hasSuffix("下面还有一句。") && calls == 0)
+        try await Task.sleep(for: .milliseconds(20))
+        precondition(calls == 1 && sizes == [51200] && dictation.frames == 38400 && !live.correcting)
+        precondition(live.lines.last?.text == "蓝色的按钮用来暂停录音。下面还有一句。")
+        dictation.update?("蓝色的按纽用来暂停录音。下一句话继续变长。")
+        precondition(live.lines.last?.text == "蓝色的按钮用来暂停录音。下一句话继续变长。")
+        precondition(live.status(at: Date(timeIntervalSinceNow: 6)) == "实时连接中断")
+        let obsolete = dictation.update
+        live.setWatching(false)
+        obsolete?("迟到的错误结果")
+        precondition(dictation.cancelled && lease == nil)
+        let archive = "之前的内容。蓝色的按纽用来暂停录音。最后的记录。"
+        let corrected = live.revised(clip.id, original: archive)
+        precondition(corrected == "之前的内容。蓝色的按钮用来暂停录音。最后的记录。")
+        precondition(live.revised(clip.id, original: "") == "蓝色的按钮用来暂停录音。")
+        precondition(live.revised(UUID(), original: archive) == archive)
+        precondition(live.revised(clip.id, original: "完全无关的话题") == "完全无关的话题")
+        live.complete(clip, text: corrected)
+        precondition(live.lines.last?.text == corrected && live.lines.last?.final == true)
+        live.forget(clip.id)
+        precondition(live.revised(clip.id, original: archive) == archive)
+        print("PASS local first, correction with growing tail, archive prefix/suffix, session isolation, stale callback, release and connection state")
+    }
+
     static func verifyEngines() async throws {
         typealias Link = PhoneWatchVoiceInbox.Connection
         precondition(Link.paired.ready && Link.live.ready && !Link.unpaired.ready && !Link.checking.ready)
@@ -400,7 +463,8 @@ import Foundation
         var requests = [WatchDayRequest]()
         var sizes = [Int]()
         var hold = false
-        let cloud = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) }, transcribe: { _, pcm in
+        let cloud = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) },
+                                 makeSpeech: { _, _ in PreviewDictation() }, transcribe: { _, pcm in
             sizes.append(pcm.count)
             if hold {
                 try? await Task.sleep(for: .seconds(2))
@@ -435,7 +499,9 @@ import Foundation
         try await Task.sleep(for: .milliseconds(15))
         precondition(cloud.lines.map(\.text) == ["蓝色气球"] && sizes.count == 3)
         cloud.setWatching(false)
+        let local = PreviewDictation()
         let failing = PhoneDayLive(configuration: { CaptureModelConfig(provider: .deepSeek) },
+                                   makeSpeech: { local.update = $0; local.failure = $1; return local },
                                    transcribe: { _, _ in throw URLError(.timedOut) })
         failing.send = { requests.append($0) }
         failing.receive(running)
@@ -443,8 +509,13 @@ import Foundation
         precondition(failing.accept(asrPacket(1, requests.last!.previewID!)))
         try await Task.sleep(for: .milliseconds(15))
         failing.renew()
+        precondition(!failing.unavailable && failing.cloudFailed && requests.last?.action == .listen)
+        local.update?("网络超时时继续出字")
+        precondition(failing.lines.last?.text == "网络超时时继续出字")
+        local.failure?()
         precondition(failing.unavailable && requests.last?.action == .leave)
-        print("PASS live ASR: silent audio excluded, partial replacement, old lease rejection, late cancellation, no retry on failure")
+        print("PASS live ASR: silent audio excluded, partial replacement, old lease rejection, late cancellation, independent fallback")
+        try await verifyHybrid(running)
 
         // Force the actual atomic store write to fail after initialization.
         let blocked = Fixture.base.appendingPathComponent("blocked.json")

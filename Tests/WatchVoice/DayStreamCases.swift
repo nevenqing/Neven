@@ -123,15 +123,15 @@ import Foundation
                     input.floatChannelData![0][i] = Float(sin(2 * .pi * 523 * Double(block * 4096 + i) / rate) * 0.2)
                 }
                 if let bytes = encoder.append(input) {
-                    precondition(bytes.count == 11900)
+                    precondition(bytes.count == 6800)
                     let decoded = WatchDayAudio.decode(bytes)!
                     let samples = decoded.floatChannelData![0]
-                    let crossings = (1..<22400).filter { samples[$0-1] < 0 && samples[$0] >= 0 }.count
-                    precondition(abs(Double(crossings) / 1.4 - 523) < 3)
+                    let crossings = (1..<12800).filter { samples[$0-1] < 0 && samples[$0] >= 0 }.count
+                    precondition(abs(Double(crossings) / 0.8 - 523) < 3)
                     packetCount += 1
                 }
             }
-            precondition(packetCount == 2 && !encoder.failed)
+            precondition(packetCount == 3 && !encoder.failed)
             print("PASS \(rate) Hz microphone → independent IMA4 packets → 523 Hz")
         }
 
@@ -159,18 +159,20 @@ import Foundation
         precondition(full.count == 3 && full[1].id == mark.id)
         let lengths = try full.map { try AVAudioFile(forReading: live.audio(for: $0.id)).length }
         precondition(lengths == [52 * 2400, 22 * 2400, 60 * 2400])
-        precondition(packets.values.map(\.offset) == [1, 2, 1])
-        precondition(packets.values.map(\.clip) == [full[0].id, full[0].id, full[2].id])
+        let initial = packets.values.prefix { $0.clip == full[0].id }
+        let resumed = packets.values.dropFirst(initial.count)
+        precondition((3...4).contains(initial.count) && initial.map(\.offset) == Array(1...initial.count))
+        precondition(resumed.map(\.offset) == [1, 2, 3] && resumed.allSatisfy { $0.clip == full[2].id })
         for packet in packets.values {
             let copy = WatchDayPacket.decode(packet.metadata)!
             precondition(copy.session == session && copy.clip == packet.clip && copy.offset == packet.offset)
             let decoded = WatchDayAudio.decode(copy.bytes)!
             let frames = Int(decoded.frameLength)
-            precondition(frames >= 22400 && frames < 25000)
+            precondition(frames == 12800)
             let waves = decoded.floatChannelData![0]
             let rises = (1..<frames).filter { waves[$0-1] < 0 && waves[$0] >= 0 }.count
             precondition(abs(Double(rises) * 16000 / Double(frames) - 440) < 5)
         }
-        print("PASS 1.4s IMA4 preview only while subscribed, 321600 original frames intact, no marked audio, expired without leave")
+        print("PASS 0.8s IMA4 preview only while subscribed, 321600 original frames intact, no marked audio, expired without leave")
     }
 }

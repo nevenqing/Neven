@@ -184,7 +184,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         let previous = flights.count
         flights = flights.filter { time.timeIntervalSince($0.value) < 6 }
         sendFailures += previous - flights.count
-        guard !packet.bytes.isEmpty, sendFailures < 3 else { blockPreview(); return }
+        // Only a codec failure is permanent. After a transient radio failure,
+        // wait for a fresh phone lease instead of disabling the whole day.
+        guard !packet.bytes.isEmpty else { blockPreview(); return }
+        guard sendFailures < 3 else { leavePreview(); return }
         guard flights.count < 2 else { return }
         let id = UUID()
         flights[id] = time
@@ -199,7 +202,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             Task { @MainActor in
                 guard let self, self.flights.removeValue(forKey: id) != nil else { return }
                 self.sendFailures += 1
-                if self.sendFailures >= 3 { self.blockPreview() }
+                if self.sendFailures >= 3 { self.leavePreview() }
             }
         })
     }
