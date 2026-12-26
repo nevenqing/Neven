@@ -31,6 +31,26 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         var ready: Bool { self == .paired || self == .live }
     }
     @Published private(set) var watchLink: Connection = .checking
+    let dayLive = PhoneDayLive()
+    private var subscription: WatchDayRequest?
+
+    private func requestDay(_ request: WatchDayRequest) {
+        guard connection.activationState == .activated else { dayLive.commandFailed(request); return }
+        if request.action.subscription {
+            let changed = subscription?.action != request.action || subscription?.session != request.session
+            subscription = request
+            // The companion may be recording in the background and not
+            // interactively reachable from iOS. Carry the short lease beside
+            // the most recent receipts. Never enqueue remote controls.
+            if changed || !connection.isReachable {
+                publishFeedback(force: true)
+            }
+        }
+        guard connection.isReachable else { dayLive.commandFailed(request); return }
+        connection.sendMessage(request.metadata, replyHandler: nil) { [weak self] _ in
+            Task { @MainActor in self?.dayLive.commandFailed(request) }
+        }
+    }
 
     func checkLink() {
         #if os(iOS)
@@ -115,6 +135,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         self.store = store
         self.sync = sync
         super.init()
+        dayLive.send = { [weak self] in self?.requestDay($0) }
         if let data = UserDefaults.standard.data(forKey: retryKey),
            let prior = try? JSONDecoder().decode([UUID: Retry].self, from: data) {
             // A legacy "empty" retry could also have been a timeout or a missing
@@ -253,6 +274,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         guard activeID != id, let recording = pendingItems.first(where: { $0.id == id }),
               !isFinished(id) else { return false }
         rememberDiscard(id)
+        dayLive.complete(recording, text: "")
         observe(recording, .cancelled)
         finish(recording)
         refreshItems()
@@ -400,12 +422,14 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 } catch TranscriptionError.empty {
                     try Task.checkCancellation()
                     observe(recording, .empty)
+                    dayLive.complete(recording, text: "")
                     rememberDiscard(id, empty: true)
                     finish(recording)
                     return
                 }
                 try Task.checkCancellation()
                 if recording.isAmbient {
+                    dayLive.complete(recording, text: text)
                     try saveDay(recording, text: text, scope: scope)
                     finish(recording)
                     return
@@ -490,8 +514,11 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         let feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
                                           needsAttention: attention, transcribing: activeID, discarded: removed,
                                           noSpeech: noSpeech, testUntil: recordingTest?.until)
-        let payload = feedback.metadata
+        var payload = feedback.metadata
         guard !payload.isEmpty else { return }
+        if let subscription, subscription.expires > Date() {
+            payload.merge(subscription.metadata) { _, new in new }
+        }
         do {
             try connection.updateApplicationContext(payload)
             lastFeedback = feedback
@@ -504,6 +531,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func reconcileWatch() {
         checkLink()
         guard connection.activationState == .activated else { return }
+        if let state = WatchDayState.decode(connection.receivedApplicationContext) { dayLive.receive(state) }
+        dayLive.link(connection.isReachable)
         queriedIDs = WatchVoiceQuery(metadata: connection.receivedApplicationContext)?.ids ?? []
         refreshItems()
         publishFeedback(force: true)
@@ -688,6 +717,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
         Task { @MainActor [weak self] in
             self?.checkLink()
+            self?.dayLive.link(session.isReachable)
             if session.isReachable {
                 self?.reconcileWatch()
                 self?.resumeDueRecordings()
@@ -700,6 +730,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let state = WatchDayState.decode(applicationContext) {
+            Task { @MainActor [weak self] in self?.dayLive.receive(state) }
+        }
         guard let query = WatchVoiceQuery(metadata: applicationContext) else { return }
         Task { @MainActor [weak self] in
             guard let self else { return }
@@ -718,6 +751,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if let state = WatchDayState.decode(message) {
+            Task { @MainActor [weak self] in self?.dayLive.receive(state) }
+            return
+        }
         if let signal = WatchVoiceSignal.decode(message) {
             Task { @MainActor [weak self] in
                 let stage: RecordingTest.Stage = switch signal.phase {
@@ -748,6 +785,14 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 } catch { status = "等待接收完整录音" }
             }
             resumePending()
+        }
+    }
+
+    nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any],
+                             replyHandler: @escaping ([String: Any]) -> Void) {
+        guard let packet = WatchDayPacket.decode(message) else { replyHandler(["watching": false]); return }
+        Task { @MainActor [weak self] in
+            replyHandler(["watching": self?.dayLive.accept(packet) == true])
         }
     }
 

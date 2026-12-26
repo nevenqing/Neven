@@ -67,6 +67,113 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var sessionID: UUID?
     var dayElapsed: TimeInterval { stream?.stats.seconds ?? 0 }
 
+    // State is independent of both the quick-capture progress and terminal
+    // receipts. An interactive command can only target this exact session.
+    private var lastDay: WatchDayState?
+    private var lastControl = Date.distantPast
+    private var lastSubscription = Date.distantPast
+    private var listeningUntil = Date.distantPast
+    private var flights: [UUID: Date] = [:]
+
+    private var limited: Bool {
+        let battery = WKInterfaceDevice.current().batteryLevel
+        return (battery >= 0 && battery <= 0.20) || ProcessInfo.processInfo.isLowPowerModeEnabled
+    }
+
+    private func state(ended: Bool = false) -> WatchDayState? {
+        guard let sessionID, let dayStartedAt else { return lastDay }
+        return .init(session: sessionID, start: dayStartedAt, elapsed: dayElapsed,
+                     phase: ended ? .ended : dayPaused ? .paused : markedClip == nil ? .recording : .marked,
+                     limited: limited)
+    }
+
+    private func publishDay(ended: Bool = false, interactiveOnly: Bool = false) {
+        guard let value = state(ended: ended) else { return }
+        lastDay = value
+        if ended || value.limited { leavePreview() }
+        guard connection.activationState == .activated else { return }
+        if !interactiveOnly {
+            var payload = connection.applicationContext
+            payload.merge(value.metadata) { _, new in new }
+            try? connection.updateApplicationContext(payload)
+        }
+        if connection.isReachable {
+            connection.sendMessage(value.metadata, replyHandler: nil) { _ in }
+        }
+    }
+
+    private func dayLinkChanged() {
+        guard connection.activationState == .activated else { return }
+        // An interrupted previous process has no live engine.
+        if sessionID == nil, lastDay == nil, let prior = WatchDayState.decode(connection.applicationContext), prior.active {
+            lastDay = .init(session: prior.session, start: prior.start, elapsed: prior.elapsed, phase: .ended, limited: false)
+        }
+        if !connection.isReachable { leavePreview() }
+        if dayStartedAt != nil || lastDay != nil { publishDay() }
+        if let request = WatchDayRequest.decode(connection.receivedApplicationContext), request.action.subscription {
+            handleDay(request)
+        }
+    }
+
+    private func leavePreview() {
+        guard listeningUntil != .distantPast else { return }
+        listeningUntil = .distantPast
+        stream?.preview(until: .distantPast, send: nil)
+        flights.removeAll()
+    }
+
+    private func handleDay(_ request: WatchDayRequest) {
+        guard let current = state(), current.session == request.session else { return }
+        guard request.accepts(current, after: request.action.subscription ? lastSubscription : lastControl, now: Date()) else {
+            if !request.action.subscription { publishDay(interactiveOnly: true) }
+            return
+        }
+        if request.action.subscription { lastSubscription = request.sent }
+        else { lastControl = request.sent }
+        switch request.action {
+        case .pause, .resume: toggleDayPause()
+        case .stop: endDay()
+        case .status: publishDay(interactiveOnly: true)
+        case .leave: leavePreview()
+        case .listen:
+            guard connection.isReachable, !current.limited else {
+                leavePreview()
+                publishDay(interactiveOnly: true)
+                return
+            }
+            let first = listeningUntil <= Date()
+            listeningUntil = request.expires
+            stream?.preview(until: request.expires) { [weak self] entry, offset, data in
+                let packet = WatchDayPacket(session: request.session, clip: entry.id,
+                                            start: entry.startedAt, offset: offset, bytes: data)
+                Task { @MainActor [weak self] in self?.sendPreview(packet) }
+            }
+            if first || current.phase != .recording { publishDay(interactiveOnly: true) }
+        }
+    }
+
+    private func sendPreview(_ packet: WatchDayPacket) {
+        guard sessionID == packet.session, dayStartedAt != nil, !dayPaused, markedClip == nil,
+              Date() < listeningUntil else { return }
+        guard connection.isReachable, !limited else { leavePreview(); return }
+        // No retry queue for preview bytes. Missing words are repaired by
+        // the complete original clip, including after a connection loss.
+        let time = Date()
+        flights = flights.filter { time.timeIntervalSince($0.value) < 6 }
+        guard flights.count < 2 else { return }
+        let id = UUID()
+        flights[id] = time
+        connection.sendMessage(packet.metadata, replyHandler: { [weak self] reply in
+            let watching = reply["watching"] as? Bool == true
+            Task { @MainActor in
+                guard let self, self.flights.removeValue(forKey: id) != nil else { return }
+                if !watching && self.lastSubscription <= time { self.leavePreview() }
+            }
+        }, errorHandler: { [weak self] _ in
+            Task { @MainActor in self?.flights[id] = nil }
+        })
+    }
+
     func begin() { start(allDay: false) }
     func beginDay() { start(allDay: true) }
 
@@ -130,6 +237,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 }
                 guard dayStartedAt != nil else { continue }
                 let battery = WKInterfaceDevice.current().batteryLevel
+                if lastDay?.limited != limited { publishDay() }
                 if battery >= 0, battery <= 0.15, dayMessage == nil {
                     dayMessage = "电量较低，留意续航"
                     WKInterfaceDevice.current().play(.notification)
@@ -156,6 +264,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         startedAt = nil
         dayStartedAt = start
         WKInterfaceDevice.current().isBatteryMonitoringEnabled = true
+        publishDay()
     }
 
     private func showSingle(_ clip: WatchVoiceRecording) {
@@ -186,6 +295,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             markedClip = nil
             stream.mark(nil)
             awaitTransfer(clip)
+            publishDay()
             WKInterfaceDevice.current().play(.stop)
         } else if !dayPaused {
             let clip = WatchVoiceRecording()
@@ -194,6 +304,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             status = .ready
             stream.mark(clip)
             markedClip = clip
+            publishDay()
             signal(.began, clip)
             WKInterfaceDevice.current().play(.start)
         }
@@ -223,11 +334,13 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             stream.pause()
             dayPaused = true
         }
+        publishDay()
     }
 
     func endDay(_ message: String = "全天记录已结束") {
         guard dayStartedAt != nil else { return }
         if markedClip != nil { toggleMark() }
+        publishDay(ended: true)
         finishSession()
         dayMessage = message
         deliverPending()
@@ -399,7 +512,14 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         if connection.activationState == .activated {
             let query = WatchVoiceQuery(ids: all.reversed().map(\.id))
             let previous = WatchVoiceQuery(metadata: connection.applicationContext)?.ids ?? []
-            if previous != query.ids { try? connection.updateApplicationContext(query.metadata) }
+            if previous != query.ids {
+                var payload = query.metadata
+                if let value = state() {
+                    lastDay = value
+                    payload.merge(value.metadata) { _, new in new }
+                }
+                try? connection.updateApplicationContext(payload)
+            }
         }
         guard !all.isEmpty else { hasPendingTransfers = false; return }
         // Keep the watch copy until a terminal receipt. If iPhone already
@@ -498,11 +618,11 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, activationDidCompleteWith activationState: WCSessionActivationState, error: Error?) {
-        Task { @MainActor [weak self] in self?.deliverPending() }
+        Task { @MainActor [weak self] in self?.dayLinkChanged(); self?.deliverPending() }
     }
 
     nonisolated func sessionReachabilityDidChange(_ session: WCSession) {
-        Task { @MainActor [weak self] in self?.deliverPending() }
+        Task { @MainActor [weak self] in self?.dayLinkChanged(); self?.deliverPending() }
     }
 
     nonisolated func session(_ session: WCSession, didFinish fileTransfer: WCSessionFileTransfer, error: Error?) {
@@ -516,10 +636,17 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     }
 
     nonisolated func session(_ session: WCSession, didReceiveMessage message: [String: Any]) {
+        if let request = WatchDayRequest.decode(message) {
+            Task { @MainActor [weak self] in self?.handleDay(request) }
+            return
+        }
         self.session(session, didReceiveUserInfo: message)
     }
 
     nonisolated func session(_ session: WCSession, didReceiveApplicationContext applicationContext: [String: Any]) {
+        if let request = WatchDayRequest.decode(applicationContext), request.action.subscription {
+            Task { @MainActor [weak self] in self?.handleDay(request) }
+        }
         self.session(session, didReceiveUserInfo: applicationContext)
     }
 

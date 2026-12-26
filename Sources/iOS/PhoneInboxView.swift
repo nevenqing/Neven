@@ -797,7 +797,7 @@ struct PhoneInboxView: View {
 
     @ViewBuilder private var navigation: some View {
         if page == .journal {
-            PhoneDiary(sync: folderSync, store: store, linkedDay: $linkedJournalDay, now: now,
+            PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, now: now,
                        showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewRecord: { id in
                 viewSavedRecord(id)
                 feedback = nil
@@ -4479,6 +4479,7 @@ private struct PhoneDiaryPlans<Content: View>: View {
 }
 
 private struct PhoneDiary: View {
+    @State private var showingTranscript = false
     @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
     @Environment(\.scenePhase) private var calendarPhase
     @State private var example: PhoneDiaryExample?
@@ -4489,6 +4490,7 @@ private struct PhoneDiary: View {
     @State private var missingOriginal = false
     @ObservedObject var sync: CaptureFolderSync
     let store: CaptureStore
+    let live: PhoneDayLive
     @Binding var linkedDay: String?
     let now: Date
     let showInsight: (ContextInsightRequest) -> Void
@@ -4621,6 +4623,14 @@ private struct PhoneDiary: View {
         .onChange(of: visible) { _, dates in
             if !dates.contains(reading.selected), let first = dates.first { open(first) }
         }
+        .sheet(isPresented: $showingTranscript) {
+            DayTranscriptView(live: live) { text, task in
+                guard store.add(text, kindOverride: task ? .task : .thought, inferDueDate: task,
+                                quickMemoText: task ? nil : text, origin: .watchVoice) != nil else { return false }
+                sync.syncNow()
+                return true
+            }
+        }
         .sheet(item: $taskDraft) { draft in
             let target = PhoneBrowseScope(page: .task, catalog: sync.browseCatalog, selection: InboxSmartFilter.taskAll.rawValue,
                                           now: now, calendar: .current)
@@ -4709,7 +4719,9 @@ private struct PhoneDiary: View {
                        !DiaryBrowser.calendar.isDate(date, equalTo: month, toGranularity: .weekOfYear) {
                         withAnimation(foldAnimation) { month = date }
                     }
-                }) { day, proxy in
+                }, todayHeader: allowsEmpty && !searching ? AnyView(
+                    DayRecordingCard(live: live) { showingTranscript = true }
+                ) : nil) { day, proxy in
                     timeline(day, days: days, proxy: proxy)
                 } recap: { day in
                     let lines = days[day] ?? []

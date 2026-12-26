@@ -1640,6 +1640,29 @@ import XCTest
     link.tap()
     XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
   }
+  func testDiaryLive() {
+    start("journalLive")
+    touch("diaryLiveCard")
+    verify("dayLivePause")
+    XCTAssertTrue(app.textViews.matching(NSPredicate(format: "value CONTAINS '第10段'")).firstMatch.waitForExistence(timeout: 4))
+    node("dayLiveTranscript").swipeDown()
+    touch("dayLiveFollow")
+    touch("dayLivePause")
+    XCTAssertTrue(app.buttons["继续"].exists || node("dayLivePause").label.contains("继续"))
+    touch("dayLivePause")
+    XCTAssertTrue(node("dayLivePause").label.contains("暂停"))
+    touch("dayLiveStop")
+    verify("结束录音")
+    touch("取消")
+    touch("dayLiveDone")
+    touch("diaryLiveCard")
+    touch("dayLiveStop")
+    touch("结束录音")
+    XCTAssertFalse(node("dayLivePause").exists)
+    touch("dayLiveDone")
+    XCTAssertFalse(node("diaryLiveCard").exists)
+  }
+
   func testDiaryRecordingGroup() throws {
     start("journalDetail")
     verify("journalRecordings")

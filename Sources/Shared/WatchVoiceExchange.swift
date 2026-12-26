@@ -187,3 +187,79 @@ struct WatchVoiceSignal: Codable, Sendable {
         return try? JSONDecoder().decode(Self.self, from: data)
     }
 }
+
+// The replaceable day state travels beside (never instead of) receipt queries.
+// Commands are session-scoped and expire. Only a preview subscription can be
+// delivered by background context, never a delayed pause, resume or stop.
+struct WatchDayState: Codable, Equatable, Sendable {
+    enum Phase: String, Codable { case recording, marked, paused, ended }
+    let session: UUID
+    let start: Date
+    let elapsed: TimeInterval
+    let phase: Phase
+    let limited: Bool
+    var updated = Date()
+
+    var active: Bool { phase != .ended }
+    func duration(at now: Date) -> TimeInterval {
+        elapsed + ((phase == .recording || phase == .marked) ? max(0, now.timeIntervalSince(updated)) : 0)
+    }
+    var metadata: [String: Any] { ["dot.day.state": (try? JSONEncoder().encode(self)) ?? Data()] }
+    static func decode(_ payload: [String: Any]) -> Self? {
+        guard let data = payload["dot.day.state"] as? Data, data.count < 1024,
+              let value = try? JSONDecoder().decode(Self.self, from: data),
+              value.elapsed >= 0, value.start <= value.updated,
+              value.updated.timeIntervalSinceNow < 30 else { return nil }
+        return value
+    }
+}
+
+struct WatchDayRequest: Codable, Sendable {
+    enum Action: String, Codable {
+        case listen, leave, pause, resume, stop, status
+        var subscription: Bool { self == .listen || self == .leave }
+    }
+    let session: UUID
+    let action: Action
+    var sent = Date()
+    var expires: Date { sent.addingTimeInterval(action.subscription ? 18 : 6) }
+    var metadata: [String: Any] { ["dot.day.request": (try? JSONEncoder().encode(self)) ?? Data()] }
+    static func decode(_ payload: [String: Any]) -> Self? {
+        guard let data = payload["dot.day.request"] as? Data, data.count < 1024,
+              let value = try? JSONDecoder().decode(Self.self, from: data) else { return nil }
+        return value
+    }
+    func accepts(_ state: WatchDayState, after latest: Date, now: Date) -> Bool {
+        guard state.active, state.session == session, sent > latest,
+              sent.timeIntervalSince(now) < 5, expires > now else { return false }
+        switch action {
+        case .pause: return state.phase == .recording
+        case .resume: return state.phase == .paused
+        case .stop: return state.phase != .marked
+        default: return true
+        }
+    }
+}
+
+// Best-effort side channel. Never a WatchVoiceRecording, a queue item or a
+// receipt. A final file replaces the preview by original clip ID.
+struct WatchDayPacket: Sendable {
+    let session: UUID
+    let clip: UUID
+    let start: Date
+    let offset: Int
+    let bytes: Data
+    var metadata: [String: Any] {
+        ["dot.day.ima4": bytes, "session": session.uuidString, "clip": clip.uuidString,
+         "start": start.timeIntervalSince1970, "offset": offset]
+    }
+    static func decode(_ payload: [String: Any]) -> Self? {
+        guard let data = payload["dot.day.ima4"] as? Data, !data.isEmpty, data.count <= 34 * 768,
+              data.count.isMultiple(of: 34),
+              let session = (payload["session"] as? String).flatMap(UUID.init(uuidString:)),
+              let clip = (payload["clip"] as? String).flatMap(UUID.init(uuidString:)),
+              let start = payload["start"] as? Double, start.isFinite,
+              let offset = payload["offset"] as? Int, offset >= 0 else { return nil }
+        return Self(session: session, clip: clip, start: Date(timeIntervalSince1970: start), offset: offset, bytes: data)
+    }
+}

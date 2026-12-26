@@ -17,7 +17,8 @@ final class PhoneLiveSpeech: Sendable {
     private let output: AsyncStream<String>.Continuation
     private let worker: Task<Void, Never>
 
-    init(format: AVAudioFormat, update: @escaping @MainActor @Sendable (String) -> Void) {
+    init(format: AVAudioFormat, update: @escaping @MainActor @Sendable (String) -> Void,
+         onFailure: (@MainActor @Sendable () -> Void)? = nil) {
         let (audio, input) = AsyncStream<Frame>.makeStream(bufferingPolicy: .bufferingOldest(64))
         let (result, output) = AsyncStream<String>.makeStream(bufferingPolicy: .bufferingNewest(1))
         self.input = input
@@ -27,7 +28,10 @@ final class PhoneLiveSpeech: Sendable {
             defer { input.finish(); output.finish() }
             guard #available(iOS 26, macOS 26, *), !Task.isCancelled,
                   let text = try? await Self.recognize(audio, format: format, update: update),
-                  !Task.isCancelled, !text.isEmpty else { return }
+                  !Task.isCancelled, !text.isEmpty else {
+                if !Task.isCancelled { await onFailure?() }
+                return
+            }
             output.yield(text)
         }
     }

@@ -635,7 +635,10 @@ struct Cases {
         recorder.endDay()
         let sent = session.outstandingFileTransfers.compactMap { WatchVoiceRecording(metadata: $0.file.metadata) }
             .filter { $0.id == old.id }
-        precondition(sent.count == 1 && sent[0].isAmbient && sent[0].startedAt == old.startedAt)
+        // WC serializes Unix seconds. Converting twice across Date's 2001
+        // reference epoch can round the original instant by a fraction of a µs.
+        precondition(sent.count == 1 && sent[0].isAmbient &&
+                     abs(sent[0].startedAt.timeIntervalSince(old.startedAt)) < 0.000001)
         precondition(!Fixture.sessionActive)
         try await ack(old)
         precondition(ids.isEmpty)
@@ -708,5 +711,45 @@ struct Cases {
         recorder.endDay()
         precondition(WatchDayStream.stops == baseline + 2 && !Fixture.sessionActive && recorder.dayStartedAt == nil)
         print("PASS day controls never stop or restart engine on marks, paused stays private")
+        try await verifyPhoneControls()
+    }
+
+    static func verifyPhoneControls() async throws {
+        session.isReachable = true
+        recorder.beginDay()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        let active = WatchDayState.decode(session.applicationContext)!
+        let engine = Fixture.lastAudio!
+        precondition(active.phase == .recording && engine.sink == nil)
+        func send(_ action: WatchDayRequest.Action, _ when: Date = Date(), via: Route = .message) async throws {
+            try await deliver(WatchDayRequest(session: active.session, action: action, sent: when).metadata, via: via)
+        }
+        try await send(.listen, .distantPast)
+        precondition(engine.sink == nil)
+        try await send(.listen, via: .context)
+        precondition(engine.sink != nil && engine.previewEnd.timeIntervalSinceNow > 10)
+        try await send(.pause, via: .context) // Never replay a queued control.
+        try await send(.stop, Date(timeIntervalSinceNow: -30))
+        precondition(!recorder.dayPaused && engine.isRecording)
+        try await send(.pause)
+        precondition(recorder.dayPaused && WatchDayState.decode(session.applicationContext)?.phase == .paused)
+        try await send(.pause)
+        precondition(recorder.dayPaused)
+        try await send(.resume)
+        precondition(!recorder.dayPaused && engine.isRecording)
+        recorder.toggleMark()
+        try await send(.stop)
+        precondition(recorder.markedClip != nil && WatchDayState.decode(session.applicationContext)?.phase == .marked)
+        recorder.toggleMark()
+        try await send(.leave)
+        precondition(engine.sink == nil && engine.isRecording)
+        try await send(.stop)
+        precondition(!engine.isRecording && WatchDayState.decode(session.applicationContext)?.phase == .ended)
+        recorder.beginDay()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        try await send(.stop)
+        precondition(recorder.dayStartedAt != nil && Fixture.lastAudio?.isRecording == true)
+        recorder.endDay()
+        print("PASS watch: expiring preview, session-only controls, duplicate pause, protected marks and delayed stop")
     }
 }

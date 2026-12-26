@@ -497,6 +497,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
     var firstRecord: String? = nil
     var summaryLines: (String) -> [DiaryBrowser.Line] = { _ in [] }
     var scrolling: (Bool) -> Void = { _ in }
+    var todayHeader: AnyView? = nil
     @ViewBuilder let detail: (String, ScrollViewProxy) -> Detail
     @ViewBuilder let recap: (String) -> Recap
     @Namespace private var viewport
@@ -531,7 +532,10 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                                     Text(String(day.prefix(4)) + "年" + String(Int(day.dropFirst(5).prefix(2)) ?? 0) + "月")
                                         .font(.headline).foregroundStyle(.secondary).padding(.top, 12)
                                 }
-                                daySection(day, proxy: proxy, relative: day == today ? "今天" : day == yesterday ? "昨天" : nil)
+                                VStack(spacing: 0) {
+                                    if day == today { todayHeader }
+                                    daySection(day, proxy: proxy, relative: day == today ? "今天" : day == yesterday ? "昨天" : nil)
+                                }
                                 if day == days.last, day == firstRecord, let date = DiaryBrowser.date(day) {
                                     let c = DiaryBrowser.calendar.dateComponents([.year, .month, .day], from: date)
                                     Text("记录始于 \(String(c.year!))年\(c.month!)月\(c.day!)日")

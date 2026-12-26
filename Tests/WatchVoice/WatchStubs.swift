@@ -129,6 +129,12 @@ final class WCSession {
 }
 
 final class WatchDayStream {
+    var previewEnd = Date.distantPast
+    var sink: DaySegmentWriter.Preview?
+    func preview(until: Date, send: DaySegmentWriter.Preview?) {
+        previewEnd = until
+        sink = send
+    }
     static var starts = 0
     static var stops = 0
     static var marks: [UUID?] = []
@@ -181,5 +187,6 @@ final class WatchDayStream {
 }
 
 enum DaySegmentWriter {
+    typealias Preview = @Sendable (WatchVoiceRecording, Int, Data) -> Void
     static func recover(in spool: WatchVoiceSpool) {}
 }

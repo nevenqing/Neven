@@ -66,6 +66,7 @@
 		A10000000000000000000013 /* CaptureSyncSettings.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000013 /* CaptureSyncSettings.swift */; };
 		A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */; };
 		A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		A13000000000000000000034 /* WatchDayAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23000000000000000000034 /* WatchDayAudio.swift */; };
 		EAAC11000000000000000002 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
 		EAAC11000000000000000004 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
 		EAAC11000000000000000005 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
@@ -77,6 +78,7 @@
 		A100000000000000000000E9 /* WatchDayStream.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E9 /* WatchDayStream.swift */; };
 		A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000037 /* WatchVoiceWidget.swift */; };
 		A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000034 /* WatchVoiceExchange.swift */; };
+		A13000000000000000000038 /* WatchDayAudio.swift in Sources */ = {isa = PBXBuildFile; fileRef = A23000000000000000000034 /* WatchDayAudio.swift */; };
 		EAAC11000000000000000003 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001 /* BrandMark.swift */; };
 		A10000000000000000000039 /* SuishouWatch.app in Embed Watch Content */ = {isa = PBXBuildFile; fileRef = A20000000000000000000038 /* SuishouWatch.app */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
 		A1000000000000000000003A /* SuishouWatchWidget.appex in Embed App Extensions */ = {isa = PBXBuildFile; fileRef = A20000000000000000000039 /* SuishouWatchWidget.appex */; settings = {ATTRIBUTES = (RemoveHeadersOnCopy, ); }; };
@@ -85,6 +87,7 @@
 		B0000000000000000000000B /* PhoneShareReceiver.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000002 /* PhoneShareReceiver.swift */; };
 		B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */ = {isa = PBXBuildFile; fileRef = B00000000000000000000003 /* PhoneVoiceCapture.swift */; };
 		F88931A1FA42000000000001 /* PhoneLiveSpeech.swift in Sources */ = {isa = PBXBuildFile; fileRef = F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */; };
+		F88931A1FA43000000000001 /* PhoneDayLive.swift in Sources */ = {isa = PBXBuildFile; fileRef = F88931A1FA43000000000002 /* PhoneDayLive.swift */; };
 		AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */; };
 		AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */; };
 		AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */ = {isa = PBXBuildFile; fileRef = AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */; };
@@ -164,6 +167,7 @@
 		A20000000000000000000013 /* CaptureSyncSettings.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureSyncSettings.swift; sourceTree = "<group>"; };
 		A20000000000000000000033 /* PhoneWatchVoiceInbox.swift */ = {isa = PBXFileReference; path = PhoneWatchVoiceInbox.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000034 /* WatchVoiceExchange.swift */ = {isa = PBXFileReference; path = WatchVoiceExchange.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
+		A23000000000000000000034 /* WatchDayAudio.swift */ = {isa = PBXFileReference; path = WatchDayAudio.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		EAAC11000000000000000001 /* BrandMark.swift */ = {isa = PBXFileReference; path = BrandMark.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		EAAC12000000000000000001 /* AIEyes.swift */ = {isa = PBXFileReference; path = AIEyes.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
 		A20000000000000000000035 /* SuishouWatchApp.swift */ = {isa = PBXFileReference; path = SuishouWatchApp.swift; lastKnownFileType = sourcecode.swift; sourceTree = "<group>";};
@@ -183,6 +187,7 @@
 		B00000000000000000000002 /* PhoneShareReceiver.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneShareReceiver.swift"; sourceTree = SOURCE_ROOT; };
 		B00000000000000000000003 /* PhoneVoiceCapture.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneVoiceCapture.swift"; sourceTree = SOURCE_ROOT; };
 		F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneLiveSpeech.swift"; sourceTree = SOURCE_ROOT; };
+		F88931A1FA43000000000002 /* PhoneDayLive.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/PhoneDayLive.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskPlanner.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskAnalysis.swift"; sourceTree = SOURCE_ROOT; };
 		AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = "../Sources/iOS/VoiceTaskReview.swift"; sourceTree = SOURCE_ROOT; };
@@ -362,6 +367,7 @@
 			isa = PBXGroup;
 			children = (
 				A20000000000000000000034 /* WatchVoiceExchange.swift */,
+				A23000000000000000000034 /* WatchDayAudio.swift */,
 				EAAC11000000000000000001 /* BrandMark.swift */,
 				EAAC12000000000000000001 /* AIEyes.swift */,
 				A20000000000000000000004 /* CaptureStore.swift */,
@@ -442,6 +448,7 @@
 				B00000000000000000000002 /* PhoneShareReceiver.swift */,
 				B00000000000000000000003 /* PhoneVoiceCapture.swift */,
 				F88931A1FA42000000000002 /* PhoneLiveSpeech.swift */,
+				F88931A1FA43000000000002 /* PhoneDayLive.swift */,
 				AF97C010C34B8B64ED34AF01 /* VoiceTaskPlanner.swift */,
 				AF97C010C34B8B64ED34AF02 /* VoiceTaskAnalysis.swift */,
 				AF97C010C34B8B64ED34AF03 /* VoiceTaskReview.swift */,
@@ -616,6 +623,7 @@
 			files = (
 				B0000000000000000000000C /* PhoneVoiceCapture.swift in Sources */,
 				F88931A1FA42000000000001 /* PhoneLiveSpeech.swift in Sources */,
+				F88931A1FA43000000000001 /* PhoneDayLive.swift in Sources */,
 				AF97C010C34B8B64ED34AB01 /* VoiceTaskPlanner.swift in Sources */,
 				AF97C010C34B8B64ED34AB02 /* VoiceTaskAnalysis.swift in Sources */,
 				AF97C010C34B8B64ED34AB03 /* VoiceTaskReview.swift in Sources */,
@@ -627,6 +635,7 @@
 				B0000000000000000000000A /* SharedCapture.swift in Sources */,
 				A10000000000000000000033 /* PhoneWatchVoiceInbox.swift in Sources */,
 				A10000000000000000000034 /* WatchVoiceExchange.swift in Sources */,
+				A13000000000000000000034 /* WatchDayAudio.swift in Sources */,
 				EAAC11000000000000000002 /* BrandMark.swift in Sources */,
 				EAAC12000000000000000002 /* AIEyes.swift in Sources */,
 				A10000000000000000000001 /* SuishouPhoneApp.swift in Sources */,
@@ -692,6 +701,7 @@
 				A10000000000000000000036 /* WatchVoiceRecorder.swift in Sources */,
 				A100000000000000000000E9 /* WatchDayStream.swift in Sources */,
 				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
+				A13000000000000000000038 /* WatchDayAudio.swift in Sources */,
 				EAAC11000000000000000003 /* BrandMark.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

@@ -380,6 +380,26 @@ struct PhoneInboxSnapshots: App {
             prefs.set(try! JSONEncoder().encode([entry.id: DeferredRetry()]), forKey: "watchVoice.retries.v1")
         }
         watch = PhoneWatchVoiceInbox(store: store, sync: sync)
+        if scene == "journalLive" {
+            let live = watch.dayLive
+            let id = UUID(), start = Date().addingTimeInterval(-500)
+            live.send = { [weak live] request in
+                let phase: WatchDayState.Phase
+                switch request.action {
+                case .pause: phase = .paused
+                case .resume: phase = .recording
+                case .stop: phase = .ended
+                default: return
+                }
+                live?.receive(.init(session: id, start: start, elapsed: 500, phase: phase, limited: false))
+            }
+            live.link(true)
+            live.receive(.init(session: id, start: start, elapsed: 500, phase: .recording, limited: false))
+            for index in 0..<10 {
+                live.complete(.init(startedAt: start.addingTimeInterval(Double(index * 48)), isAmbient: true),
+                              text: "第\(index + 1)段，今天我们讨论了日记时间轴的展示。先验证一下手表录音的文字能否自动跟随。")
+            }
+        }
         if scene == "watchVoiceDelete" { watch.loadFixtureRecordings() }
     }
 

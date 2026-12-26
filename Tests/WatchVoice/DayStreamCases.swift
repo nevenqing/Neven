@@ -111,5 +111,43 @@ import Foundation
         let saved = switched.pending().first { $0.id == early.id }
         precondition(saved?.isAmbient == true && saved?.startedAt == early.startedAt)
         print("PASS promotion before first microphone buffer keeps original metadata")
+
+        final class Packets: @unchecked Sendable {
+            var values: [WatchDayPacket] = []
+        }
+        let packets = Packets()
+        let session = UUID()
+        let live = WatchVoiceSpool(root: root.appendingPathComponent("live"))
+        writer = DaySegmentWriter(spool: live, ready: { _ in }, failed: { preconditionFailure("preview affected archive") })
+        index = 0
+        add(20, 200)
+        writer.preview(until: base.addingTimeInterval(10)) { clip, offset, data in
+            precondition(clip.isAmbient)
+            packets.values.append(.init(session: session, clip: clip.id, start: clip.startedAt, offset: offset, bytes: data))
+        }
+        add(32, 440)
+        let mark = WatchVoiceRecording(startedAt: base.addingTimeInterval(5.2))
+        writer.mark(mark)
+        add(22, 900)
+        writer.mark(nil)
+        add(60, 440)
+        writer.seal()
+        let full = live.pending()
+        precondition(full.count == 3 && full[1].id == mark.id)
+        let lengths = try full.map { try AVAudioFile(forReading: live.audio(for: $0.id)).length }
+        precondition(lengths == [52 * 2400, 22 * 2400, 60 * 2400])
+        precondition(packets.values.map(\.offset) == [1, 2, 1])
+        precondition(packets.values.map(\.clip) == [full[0].id, full[0].id, full[2].id])
+        for packet in packets.values {
+            let copy = WatchDayPacket.decode(packet.metadata)!
+            precondition(copy.session == session && copy.clip == packet.clip && copy.offset == packet.offset)
+            let decoded = WatchDayAudio.decode(copy.bytes)!
+            let frames = Int(decoded.frameLength)
+            precondition(frames >= 22400 && frames < 25000)
+            let waves = decoded.floatChannelData![0]
+            let rises = (1..<frames).filter { waves[$0-1] < 0 && waves[$0] >= 0 }.count
+            precondition(abs(Double(rises) * 16000 / Double(frames) - 440) < 5)
+        }
+        print("PASS 1.4s IMA4 preview only while subscribed, 321600 original frames intact, no marked audio, expired without leave")
     }
 }

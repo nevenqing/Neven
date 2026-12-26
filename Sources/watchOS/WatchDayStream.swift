@@ -30,6 +30,9 @@ final class WatchDayStream: @unchecked Sendable {
 
     func mark(_ clip: WatchVoiceRecording?) { writer.mark(clip) }
     func promoteToDay(_ single: WatchVoiceRecording) throws { try writer.promoteToDay(single) }
+    func preview(until: Date, send: DaySegmentWriter.Preview?) {
+        writer.preview(until: until, send: send)
+    }
     func pause() {
         engine.pause()
         writer.pause()
@@ -68,7 +71,20 @@ final class DaySegmentWriter: @unchecked Sendable {
     private var failedOnce = false
     private var accepting = true
     private var progress = Stats()
+    typealias Preview = @Sendable (WatchVoiceRecording, Int, Data) -> Void
+    private var previewUntil = Date.distantPast
+    private var previewSink: Preview?
+    private var encoder: WatchDayAudio.Encoder?
+    private var offset = 0
     var stats: Stats { queue.sync { progress } }
+
+    func preview(until: Date, send: Preview?) {
+        queue.async { [self] in
+            previewUntil = until
+            previewSink = send
+            if send == nil { encoder = nil }
+        }
+    }
 
     init(spool: WatchVoiceSpool, ready: @escaping @Sendable (WatchVoiceRecording) -> Void,
          failed: @escaping @Sendable () -> Void) {
@@ -177,6 +193,18 @@ final class DaySegmentWriter: @unchecked Sendable {
         progress.seconds += length
         progress.lastInput = now
         progress.level = min(1, Double(peak) * 6)
+        if let sink = previewSink, mark == nil, let entry, entry.isAmbient {
+            if now >= previewUntil {
+                encoder = nil
+                previewSink = nil
+            } else {
+                if encoder == nil { encoder = WatchDayAudio.Encoder(pcm.format) }
+                if let data = encoder?.append(pcm) {
+                    offset += 1
+                    sink(entry, offset, data)
+                }
+            }
+        }
         // Prefer a speech break; bound offline loss and phone transcription time.
         if mark == nil && ((duration >= 45 && silent >= 0.45) || duration >= 75) { close() }
     }
@@ -202,6 +230,8 @@ final class DaySegmentWriter: @unchecked Sendable {
     }
 
     private func close(notify: Bool = true) {
+        encoder = nil
+        offset = 0
         guard let clip = entry else { return }
         entry = nil
         output = nil // flush AAC and its container before publishing
