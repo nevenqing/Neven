@@ -1064,6 +1064,23 @@ enum InboxSnapshots {
         await exchange(mobile)
         let group = mobile.browseCatalog?.sections["task"]?.first { $0.id == section }
         precondition(group?.items == [.init(id: topic, name: "产品研发")])
+        let orange = TopicAppearance(icon: "briefcase", color: "orange")
+        try mobile.styleSidebarTopic(group!.items[0], in: .task, look: orange)
+        await exchange(mobile)
+        await exchange(reopened)
+        let updated = restored.topics(in: .task).first!
+        precondition(updated.name == "产品研发" && updated.symbol == "briefcase" && updated.appearance?.color == "orange")
+        precondition(restored.styleTopic(updated, in: .task, look: .init(icon: "book", color: "teal")))
+        precondition(!restored.styleTopic(updated, in: .task, look: .init()))
+        await exchange(reopened)
+        await exchange(mobile)
+        let received = mobile.browseCatalog!.sections["task"]!.first { $0.id == section }!.items[0]
+        precondition(received.symbol == "book" && received.appearance?.color == "teal")
+        try mobile.styleSidebarTopic(received, in: .task, look: .init())
+        await exchange(mobile)
+        await exchange(reopened)
+        precondition(InboxClassificationStore(directory: mac.localDirectory).topics(in: .task).first?.appearance?.isDefault == true)
+        print("PASS sidebar appearance on phone → Mac → phone, stale draft, reset and relaunch")
 
         let unfiled = InboxSmartFilter.taskUnsorted.rawValue
         precondition(!mobile.reorderSidebar(unfiled, in: .task, section: section, before: topic))

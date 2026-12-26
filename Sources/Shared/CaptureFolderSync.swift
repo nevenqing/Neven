@@ -777,16 +777,33 @@ final class CaptureFolderSync: ObservableObject {
         try createSidebarItem(name, in: category, parent: nil)
     }
 
-    func createSidebarTopic(_ name: String, in category: CaptureCategory, sectionID: String?) throws -> String {
-        try createSidebarItem(name, in: category, parent: sectionID ?? category.rawValue + ".topics")
+    func createSidebarTopic(_ name: String, in category: CaptureCategory, sectionID: String?,
+                            appearance: TopicAppearance? = nil) throws -> String {
+        try createSidebarItem(name, in: category, parent: sectionID ?? category.rawValue + ".topics", appearance: appearance)
     }
 
-    private func createSidebarItem(_ name: String, in category: CaptureCategory, parent: String?) throws -> String {
+    func styleSidebarTopic(_ item: InboxClassificationItem, in category: CaptureCategory,
+                           look: TopicAppearance) throws {
+        guard localBrowseCatalog == nil else { throw CaptureFolderError.localSaveFailed }
+        if sidebarQueueUnavailable { loadSidebarQueue() }
+        guard var catalog = browseCatalog,
+              let current = catalog.sections[category.rawValue]?.flatMap(\.items).first(where: { $0.id == item.id }),
+              current.smart == nil, current.appearance == item.appearance else { throw SidebarAddition.Issue.missingSection }
+        guard let saved = look.saved(after: current.appearance), saved != current.appearance else { return }
+        let change = SidebarAddition(styling: item.id, in: category, appearance: saved)
+        try saveSidebarQueue(pendingSidebar + [change])
+        SidebarAddition.apply([change], to: &catalog.sections)
+        updateBrowseCatalog(catalog)
+        schedule()
+    }
+
+    private func createSidebarItem(_ name: String, in category: CaptureCategory, parent: String?,
+                                   appearance: TopicAppearance? = nil) throws -> String {
         guard localBrowseCatalog == nil else { throw CaptureFolderError.localSaveFailed }
         if sidebarQueueUnavailable { loadSidebarQueue() }
         var catalog = browseCatalog ?? CaptureBrowseCatalog().unifiedNotes
         let entry = try SidebarAddition(name, in: category, sectionID: parent,
-                                        groups: catalog.sections[category.rawValue] ?? [])
+                                        groups: catalog.sections[category.rawValue] ?? [], appearance: appearance)
         try saveSidebarQueue(pendingSidebar + [entry])
         SidebarAddition.apply([entry], to: &catalog.sections)
         updateBrowseCatalog(catalog)

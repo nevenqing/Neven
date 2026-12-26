@@ -431,19 +431,32 @@ struct CaptureSyncFlow {
         let old = CaptureBrowseCatalog().unifiedNotes
         try mac.sync(old)
         sync.connect(to: phone.exchange.folder)
-        let extra = try sync.createSidebarTopic("计划", in: .idea, sectionID: section)
+        let look = TopicAppearance(icon: "book", color: "teal")
+        let extra = try sync.createSidebarTopic("计划", in: .idea, sectionID: section, appearance: look)
+        let originalTopic = sync.browseCatalog!.sections["idea"]!.last!.items.first { $0.id == topic }!
+        try sync.styleSidebarTopic(originalTopic, in: .idea, look: .init(icon: "star", color: "orange"))
         precondition(sync.reorderSidebar(extra, in: .idea, section: section, before: topic))
         await sync.flushPendingChanges()
         let observed = try mac.exchange.exchange(mac.document, localBrowseCatalog: old)
-        precondition(observed.sidebarAdditions.count == 4)
+        precondition(observed.sidebarAdditions.count == 5)
         var catalog = old
         SidebarAddition.apply(observed.sidebarAdditions.reversed(), to: &catalog.sections)
         catalog.mergeOrders(observed.browseCatalog?.sidebarOrders ?? [:])
         catalog.sidebarReceipts = Set(observed.sidebarAdditions.map(\.id))
+        let styled = catalog.sections["idea"]!.last!.items
+        precondition(styled.first?.appearance == look && styled.last?.symbol == "star")
+        let reset = TopicAppearance().saved(after: styled.last?.appearance)!
+        let index = catalog.sections["idea"]!.count - 1
+        catalog.sections["idea"]![index].items[1].appearance = reset
+        SidebarAddition.apply(observed.sidebarAdditions, to: &catalog.sections)
+        precondition(catalog.sections["idea"]!.last?.items.last?.appearance == reset)
         try mac.sync(catalog)
         sync.syncNow()
         await sync.flushPendingChanges()
         precondition(sync.browseCatalog?.sections["idea"]?.last?.items.map(\.id) == [extra, topic])
+        precondition(sync.browseCatalog?.sections["idea"]?.last?.items.last?.appearance == reset)
+        precondition(sync.browseCatalog?.sections["idea"]?.last?.items.first?.appearance == look)
+        print("PASS topic style creation, simultaneous reorder, offline edit, replay and desktop reset")
         let delivered = try mac.exchange.exchange(mac.document, localBrowseCatalog: catalog)
         precondition(delivered.sidebarAdditions.isEmpty)
 
@@ -721,6 +734,21 @@ struct CaptureSyncFlow {
         store.clearError()
         precondition(store.rescheduleTask(first.id, to: tomorrow))
         precondition(saved(first.id).dueDate == timed(tomorrow) && saved(first.id).taskRecurrenceAnchor == previous)
+        let before = saved(first.id)
+        precondition(store.moveWeekTask(first.id, revision: before.updatedAt, to: tomorrow) == nil)
+        precondition(store.moveWeekTask(first.id, revision: before.updatedAt, to: nil) == nil)
+        let move = store.moveWeekTask(first.id, revision: before.updatedAt, to: today)!
+        precondition(saved(first.id).dueDate == timed(today) && saved(first.id).taskRecurrence == rule)
+        precondition(saved(first.id).taskRecurrenceAnchor == previous && saved(first.id).taskMarkdown == before.taskMarkdown)
+        precondition(store.moveWeekTask(first.id, revision: before.updatedAt, to: previous) == nil)
+        precondition(store.undoPostponement(move) && saved(first.id).dueDate == timed(tomorrow))
+        let noDate = store.add("待安排", kindOverride: .task, inferDueDate: false)!
+        let dragged = store.moveWeekTask(noDate.id, revision: noDate.updatedAt, to: today)!
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.first { $0.id == noDate.id }?.dueDate == today)
+        precondition(store.undoPostponement(dragged) && saved(noDate.id).dueDate == nil)
+        print("PASS weekly move, no-op, stale drag, protected recurrence, unscheduled, sync and undo")
         print("PASS scoped postponement, time and recurrence, sync, undo and stale edits")
     }
 

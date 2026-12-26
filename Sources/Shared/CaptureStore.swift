@@ -894,6 +894,24 @@ final class CaptureStore: ObservableObject {
         return task == previous || update(task, preserveDueDate: true, preserveLink: true)
     }
 
+    // The drag carries only the identity and revision at lift time. Commit once on drop.
+    func moveWeekTask(_ id: UUID, revision: Date, to day: Date?,
+                      calendar: Calendar = .current) -> TaskPostponement? {
+        var next = document
+        guard let i = next.records.firstIndex(where: { $0.id == id }) else { return nil }
+        let original = next.records[i]
+        guard original.kind == .task, !original.completed, original.archivedTaskStatus == nil,
+              original.updatedAt == revision, day != nil || original.taskRecurrence == nil,
+              original.dueDate.map(calendar.startOfDay(for:)) != day.map(calendar.startOfDay(for:)) else { return nil }
+        if let day, let end = original.taskRecurrence?.endDate,
+           calendar.compare(day, to: end, toGranularity: .day) == .orderedDescending { return nil }
+        next.records[i].applyWorkspaceSchedule(day, recurrence: original.taskRecurrence, calendar: calendar)
+        let stamp = timestamp(after: revision)
+        next.records[i].updatedAt = stamp
+        guard commit(next) else { return nil }
+        return TaskPostponement(originals: [id: original], revisions: [id: stamp])
+    }
+
     // Commit the visible group once. If another device changed it while the sheet
     // was open, leave the entire group as it is and ask for a fresh selection.
     func postponeOverdue(_ selection: [UUID: Date], to date: Date,
@@ -942,7 +960,7 @@ final class CaptureStore: ObservableObject {
             restored += 1
         }
         guard restored == undo.count else {
-            errorMessage = "有任务在顺延后发生变化，已保留最新内容，未撤销这批改动。"
+            errorMessage = "任务已更新，已保留最新内容，未撤销改期。"
             return false
         }
         return commit(next)

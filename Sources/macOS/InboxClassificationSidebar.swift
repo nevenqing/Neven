@@ -66,7 +66,9 @@ struct SidebarItemLabel: View {
         let emoji = leadingEmoji
         HStack(spacing: 9) {
             Group {
-                if let emoji {
+                if item.smart == nil && module == nil && item.symbol != "folder" {
+                    Image(systemName: item.symbol).font(.system(size: 15, weight: .medium))
+                } else if let emoji {
                     Text(String(emoji)).font(.system(size: 14))
                 } else {
                     let icon = module.map(SidebarIcon.module) ?? item.smart?.sidebarIcon ?? .folder
@@ -74,7 +76,7 @@ struct SidebarItemLabel: View {
                 }
             }
             .frame(width: 18, height: 18)
-            .foregroundStyle(active ? SuishouTheme.workspaceUpcoming : SuishouTheme.ink.opacity(0.78))
+            .foregroundStyle(item.appearance?.tint ?? (active ? SuishouTheme.workspaceUpcoming : SuishouTheme.ink.opacity(0.78)))
             .accessibilityHidden(true)
             Text(emoji == nil ? item.name : String(item.name.dropFirst()).trimmingCharacters(in: .whitespaces))
                 .font(.system(size: 13.5, weight: active ? .semibold : .medium))
@@ -150,6 +152,7 @@ struct InboxClassificationSidebar: View {
 
     @State private var revealedSections: Set<String> = []
     @State private var edit: ClassificationEdit?
+    @State private var editingLook: InboxClassificationItem?
     @Namespace private var dragSpace
     @State private var frames: [String: CGRect] = [:]
     @State private var hoveredItemID: String?
@@ -282,12 +285,15 @@ struct InboxClassificationSidebar: View {
         }
         .foregroundStyle(SuishouTheme.ink)
         .background(SuishouTheme.sidebar)
+        .sheet(item: $editingLook) { item in
+            EditTopicAppearance(item: item) { model.styleTopic(item, in: category, look: $0) }
+        }
         .sheet(item: $edit) { request in
-            ClassificationNameEditor(request: request) { name in
+            ClassificationNameEditor(request: request) { name, look in
                 switch request {
                 case .addSection: return model.addSection(name, in: category)
                 case .addTopic(let section):
-                    guard let id = model.addTopic(name, to: section, in: category) else { return false }
+                    guard let id = model.addTopic(name, to: section, in: category, appearance: look) else { return false }
                     selection = id
                     return true
                 case .renameSection(let id, _), .renameItem(let id, _):
@@ -410,7 +416,10 @@ struct InboxClassificationSidebar: View {
             .accessibilityAddTraits(active ? .isSelected : [])
             .help(item.name)
             .contextMenu {
-                if item.smart == nil { NevenActionIcon.compose.button("重命名分类…") { edit = .renameItem(item.id, item.name) } }
+                if item.smart == nil {
+                    NevenActionIcon.compose.button("重命名分类…") { edit = .renameItem(item.id, item.name) }
+                    Button("图标与颜色…", systemImage: "paintpalette") { editingLook = item }
+                }
                 if !section.isUnfiledSection, let i = section.items.firstIndex(where: { $0.id == item.id }) {
                     NevenActionIcon.up.button("上移分类") { model.moveItem(item.id, to: section.id, before: section.items[i - 1].id, in: category) }
                         .disabled(i == 0)
@@ -614,13 +623,14 @@ struct InboxClassificationSidebar: View {
 
 private struct ClassificationNameEditor: View {
     let request: ClassificationEdit
-    let save: (String) -> Bool
+    let save: (String, TopicAppearance?) -> Bool
+    @State private var look = TopicAppearance()
     @State private var name: String
     @State private var failed = false
     @Environment(\.dismiss) private var dismiss
     @FocusState private var focused: Bool
 
-    init(request: ClassificationEdit, save: @escaping (String) -> Bool) {
+    init(request: ClassificationEdit, save: @escaping (String, TopicAppearance?) -> Bool) {
         self.request = request
         self.save = save
         _name = State(initialValue: request.name)
@@ -632,6 +642,7 @@ private struct ClassificationNameEditor: View {
             TextField("名称", text: $name)
                 .focused($focused)
                 .onSubmit(submit)
+            if case .addTopic = request { TopicAppearancePicker(look: $look) }
             if failed { Text("未能保存，请重试。").font(.caption).foregroundStyle(.red) }
             HStack {
                 Spacer()
@@ -642,12 +653,12 @@ private struct ClassificationNameEditor: View {
             }
         }
         .padding(20)
-        .frame(width: 300)
+        .frame(width: 360)
         .onAppear { focused = true }
     }
 
     private func submit() {
         guard !name.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return }
-        if save(name) { dismiss() } else { failed = true }
+        if save(name, look.saved(after: nil)) { dismiss() } else { failed = true }
     }
 }

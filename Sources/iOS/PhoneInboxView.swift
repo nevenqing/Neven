@@ -31,12 +31,14 @@ private struct PhoneBrowseScope: Equatable {
     let catalog: CaptureBrowseCatalog?
     let selection: String?
     var time: InboxSmartFilter?
+    var plannedDay: Date?
     var searchCategory: CaptureCategory?
     var key: String { page.rawValue + "/" + (item?.id ?? "") }
 
     // A task filter changes the proposed date (or disables date recognition).
     // Keep the unfiltered key unchanged so existing drafts remain accessible.
     var entryDraftKey: String {
+        if let plannedDay { return key + "/week/" + String(Int(calendar.startOfDay(for: plannedDay).timeIntervalSince1970)) }
         guard page == .task, let time else { return key }
         return key + "/" + time.rawValue
     }
@@ -89,7 +91,7 @@ private struct PhoneBrowseScope: Equatable {
             if filter == .taskTomorrow || filter == .taskNextSeven { day = calendar.date(byAdding: .day, value: 1, to: today) }
         }
         return .init(category: category, topicID: selected?.smart == nil ? selected?.id : nil,
-                     fallbackDay: day, inferDate: filter != .taskUndated)
+                     fallbackDay: plannedDay ?? day, inferDate: plannedDay != nil || filter != .taskUndated)
     }
 
     var displayTitle: String { title + (time.map { " · " + $0.title } ?? "") }
@@ -194,15 +196,16 @@ private final class PhoneListCache {
 private final class PhoneListContent {
     let memos: [QuickMemoPeriod.Group]
     private let catalog: CaptureBrowseCatalog?
-    private let topicNames: [String: [String: String]]
+    private let topicNames: [String: [String: InboxClassificationItem]]
     private let currentTopic: String?
 
-    func topic(for record: Capture) -> String? {
+    func topic(for record: Capture) -> InboxClassificationItem? {
         guard let id = catalog?.topicID(for: record), currentTopic != id else { return nil }
         return topicNames[record.category.rawValue]?[id]
     }
 
     private var groups: [PhoneListGroup: [Capture]]
+    lazy var planningTasks = groups.values.flatMap { $0 }
     private var sortedGroups = Set<PhoneListGroup>()
     var isEmpty: Bool { groups.isEmpty && memos.isEmpty }
 
@@ -211,14 +214,14 @@ private final class PhoneListContent {
         catalog = scope.catalog
         currentTopic = selected?.smart == nil ? selected?.id : nil
         topicNames = scope.catalog?.sections.mapValues { groups in
-            Dictionary(groups.flatMap(\.items).map { ($0.id, $0.name) }, uniquingKeysWith: { first, _ in first })
+            Dictionary(groups.flatMap(\.items).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         } ?? [:]
         let names = topicNames
         let dates = scope.dates
         let matches = records.lazy.filter { record in
             guard scope.matches(record, in: selected, dates: dates) else { return false }
             guard !terms.isEmpty else { return true }
-            let topic = scope.catalog?.topicID(for: record).flatMap { names[record.category.rawValue]?[$0] }
+            let topic = scope.catalog?.topicID(for: record).flatMap { names[record.category.rawValue]?[$0]?.name }
             return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
         }
         if scope.page == .idea || scope.page == .collection {
@@ -319,6 +322,34 @@ struct PhoneInboxView: View {
         let scope: PhoneBrowseScope
     }
     @State private var creation: EntryRequest?
+    @State private var planningWeek = false
+    @State private var planDay = Date()
+    private var showingWeek: Bool { planningWeek && page == .task && !searching }
+
+    private var planningScope: PhoneBrowseScope {
+        let selected = scope.item
+        let id = selected?.smart == nil || selected?.smart?.isUnsorted == true ? selected?.id : InboxSmartFilter.taskAll.rawValue
+        var result = PhoneBrowseScope(page: .task, catalog: folderSync.browseCatalog, selection: id, now: now, calendar: calendar)
+        result.plannedDay = planDay
+        return result
+    }
+
+    private var weekPlan: some View {
+        let target = planningScope
+        var scope = target
+        scope.plannedDay = nil  // Paging within a topic doesn't change membership.
+        let topics = Dictionary(target.sections.flatMap(\.items).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let tasks = listCache.list(store.records, revision: store.recordsRevision, scope: scope,
+                                   terms: [], placement: completionMotion.placement).planningTasks
+        return WeekPlanView(store: store, records: tasks, selectedDay: $planDay,
+                            topic: { task in target.catalog?.topicID(for: task).flatMap { topics[$0] } },
+                            open: { path.append($0.id) }, create: { day in
+            planDay = day
+            var draft = target
+            draft.plannedDay = day
+            creation = EntryRequest(scope: draft)
+        })
+    }
     @State private var linkedJournalDay: String?
     @State private var diaryReading = DiaryReading()
     @State private var diaryCategory = ""
@@ -410,7 +441,7 @@ struct PhoneInboxView: View {
             // on a replaced stack, which interrupts the in-flight indicator.
             if showsModuleBar && !showingMemo {
                 VStack(spacing: 0) {
-                    if page != .journal && !searching {
+                    if page != .journal && !searching && !showingWeek {
                         addButton
                             .padding(.trailing, 20)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -420,8 +451,16 @@ struct PhoneInboxView: View {
                             .opacity(creation == nil ? 1 : 0)
                             .animation(reduceMotion ? nil : .easeOut(duration: 0.1), value: creation != nil)
                     }
-                    moduleBar
-                        .allowsHitTesting(heldVoice == nil)
+                    HStack(spacing: 0) {
+                        moduleBar
+                            .allowsHitTesting(heldVoice == nil)
+                        if showingWeek {
+                            // Keep voice capture available without covering Sunday's drop zone or the backlog.
+                            addButton
+                                .padding(.trailing, 16)
+                                .opacity(creation == nil ? 1 : 0)
+                        }
+                    }
                 }
                 .padding(.bottom, 4)
                 .transition(.opacity)
@@ -722,6 +761,7 @@ struct PhoneInboxView: View {
     }
 
     private func selectCategory(_ id: String) {
+        if let filter = InboxSmartFilter(rawValue: id), !filter.isUnsorted && filter != .taskAll { planningWeek = false }
         if scope.item?.id != id {
             selections[page] = id
             groupVisibility = [:]
@@ -746,51 +786,62 @@ struct PhoneInboxView: View {
         }
     }
 
+    private var weekTitle: String {
+        let item = planningScope.item
+        return item?.smart == .taskAll ? "周计划" : "周计划 · " + planningScope.title
+    }
+
     private var recordsNavigation: some View {
         NavigationStack(path: $path) {
             let scope = searching ? searchScope : self.scope
             let terms = searchTerms
             let memoryKey = searching ? "search/" + searchType.rawValue : scope.key + "/" + (scope.time?.rawValue ?? "")
-            PhoneRecordList(
-                memory: memory, memoryKey: memoryKey,
-                content: listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
-                                        placement: completionMotion.placement),
-                placement: completionMotion.placement,
-                page: scope.page,
-                selectedFilter: scope.time ?? scope.item?.smart,
-                searching: !terms.isEmpty,
-                now: now,
-                calendar: calendar,
-                visibility: $groupVisibility,
-                reveal: reveal,
-                emptyState: PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
-                emptyAction: handleEmptyAction,
-                open: { id in
-                    memory.selected[memoryKey] = id
-                    if store.records.first(where: { $0.id == id })?.category == .idea {
-                        openMemo(id)
-                    } else {
-                        searchFocused = false
-                        path.append(id)
-                    }
-                },
-                complete: {
-                    postponed = nil
-                    feedback = nil
-                    reveal = nil
-                    completionMotion.toggle($0, store: store, reduceMotion: reduceMotion)
-                },
-                edit: { rowAction = $0 },
-                remove: { id in
-                    if store.delete(id) {
-                        postponed = nil
-                        feedback = nil
-                        reveal = nil
-                        PhoneFeedback.confirm()
-                    }
-                },
-                postpone: postponeTasks
-            )
+            Group {
+                if showingWeek {
+                    weekPlan
+                } else {
+                    PhoneRecordList(
+                        memory: memory, memoryKey: memoryKey,
+                        content: listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
+                                                placement: completionMotion.placement),
+                        placement: completionMotion.placement,
+                        page: scope.page,
+                        selectedFilter: scope.time ?? scope.item?.smart,
+                        searching: !terms.isEmpty,
+                        now: now,
+                        calendar: calendar,
+                        visibility: $groupVisibility,
+                        reveal: reveal,
+                        emptyState: PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
+                        emptyAction: handleEmptyAction,
+                        open: { id in
+                            memory.selected[memoryKey] = id
+                            if store.records.first(where: { $0.id == id })?.category == .idea {
+                                openMemo(id)
+                            } else {
+                                searchFocused = false
+                                path.append(id)
+                            }
+                        },
+                        complete: {
+                            postponed = nil
+                            feedback = nil
+                            reveal = nil
+                            completionMotion.toggle($0, store: store, reduceMotion: reduceMotion)
+                        },
+                        edit: { rowAction = $0 },
+                        remove: { id in
+                            if store.delete(id) {
+                                postponed = nil
+                                feedback = nil
+                                reveal = nil
+                                PhoneFeedback.confirm()
+                            }
+                        },
+                        postpone: postponeTasks
+                    )
+                }
+            }
             // A newly selected section starts at the top of its own list.
             .id(memoryKey)
             .transition(.opacity)
@@ -811,7 +862,7 @@ struct PhoneInboxView: View {
                 if searching { searchBar }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
-            .navigationTitle(searching && searchType != .all ? "搜索" : scope.displayTitle)
+            .navigationTitle(showingWeek ? weekTitle : searching && searchType != .all ? "搜索" : scope.displayTitle)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarTitleMenu {
                 if let notice, !notice.actions.isEmpty {
@@ -820,7 +871,13 @@ struct PhoneInboxView: View {
                 if searching {
                     searchChoices
                 } else {
-                    timeMenu(scope)
+                    if page == .task {
+                        Button(showingWeek ? "返回列表" : "周计划", systemImage: showingWeek ? "list.bullet" : "calendar") {
+                            if !planningWeek { planDay = scope.entryTarget.fallbackDay ?? Date() }
+                            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { planningWeek.toggle() }
+                        }.accessibilityIdentifier("phoneWeekPlan")
+                    }
+                    if !showingWeek { timeMenu(scope) }
                 }
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
@@ -835,7 +892,10 @@ struct PhoneInboxView: View {
                     }
                 }
                 ToolbarItemGroup(placement: .topBarTrailing) {
-                    if !searching && page.category != nil {
+                    if showingWeek {
+                        Button { planningWeek = false } label: { Label("返回列表", systemImage: "list.bullet") }
+                            .tint(PhonePalette.ink)
+                    } else if !searching && page.category != nil {
                         PhoneInsightButton { openConversation(scope, terms: terms) }
                     }
                     Button(action: toggleSearch) {
@@ -963,6 +1023,7 @@ struct PhoneInboxView: View {
     }
 
     private func viewSavedRecord(_ id: UUID) {
+        planningWeek = false
         feedback = nil
         guard let record = store.records.first(where: { $0.id == id }),
               let targetPage = PhonePage(rawValue: record.category.rawValue) else { return }
@@ -1072,6 +1133,7 @@ struct PhoneInboxView: View {
         // Changing modules preserves the current navigation surface. Only a
         // category choice or an explicit dismissal leaves the drawer.
         guard page != tab else { return }
+        planningWeek = false
         if page == .journal {
             diaryQueryFocused = false
         }
@@ -1166,7 +1228,7 @@ struct PhoneInboxView: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            if !searchFocused && !searching {
+            if !searchFocused && !searching && !showingWeek {
                 // Reserve scroll clearance without anchoring the actual plus
                 // to a navigation stack's keyboard-adjusted safe area.
                 Color.clear.frame(height: 78).allowsHitTesting(false).accessibilityHidden(true)
@@ -1184,7 +1246,7 @@ struct PhoneInboxView: View {
             case .journal: break
             case .memo, .idea, .all, .task, .collection:
                 searchFocused = false
-                creation = EntryRequest(scope: scope)
+                creation = EntryRequest(scope: showingWeek ? planningScope : scope)
             }
         }
         .id(page)
@@ -1194,7 +1256,7 @@ struct PhoneInboxView: View {
     // plus until lift, then hand the very same session to the sheet.
     private func startVoice(holding: Bool) {
         guard !showingPhoneVoice else { return }
-        let target = scope.entryTarget
+        let target = (showingWeek ? planningScope : scope).entryTarget
         guard holding else {
             voiceRequest = PhoneVoiceRequest(target: target)
             return
@@ -2074,7 +2136,7 @@ private struct PhoneRecordRow: View {
     let record: Capture
     let justCompleted: Bool
     @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
-    let topic: String?
+    let topic: InboxClassificationItem?
     let now: Date
     let calendar: Calendar
     let open: () -> Void
@@ -2083,6 +2145,15 @@ private struct PhoneRecordRow: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 16.5
     @ScaledMetric(relativeTo: .body) private var firstLine: CGFloat = 21
+
+    private func topicLabel(_ value: InboxClassificationItem) -> some View {
+        HStack(spacing: 4) {
+            if let look = value.appearance, !look.isDefault {
+                Image(systemName: value.symbol).foregroundStyle(look.tint ?? PhonePalette.tertiaryText)
+            }
+            Text(value.name)
+        }
+    }
 
     private var canComplete: Bool { record.category == .task && record.archivedTaskStatus == nil }
     private var muted: Bool { record.completed || record.archivedTaskStatus != nil }
@@ -2145,7 +2216,7 @@ private struct PhoneRecordRow: View {
                                         NevenActionIcon.attachment.image(15).accessibilityLabel("有附件")
                                     }
                                     if let topic {
-                                        Text(topic).lineLimit(1).frame(maxWidth: .infinity,
+                                        topicLabel(topic).lineLimit(1).frame(maxWidth: .infinity,
                                             alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
                                     }
                                 }.font(.footnote).foregroundStyle(PhonePalette.tertiaryText)
@@ -2176,7 +2247,7 @@ private struct PhoneRecordRow: View {
                         }
                         if let topic {
                             Button(action: open) {
-                                Text(topic).font(.footnote)
+                                topicLabel(topic).font(.footnote)
                                     .foregroundStyle(PhonePalette.tertiaryText)
                                     .lineLimit(1)
                                     .frame(maxWidth: .infinity, minHeight: 44,
@@ -2184,7 +2255,7 @@ private struct PhoneRecordRow: View {
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PhonePressStyle())
-                            .accessibilityLabel("分类，" + topic)
+                            .accessibilityLabel("分类，" + topic.name)
                         }
                     }
                 }
@@ -2461,7 +2532,7 @@ struct PhoneMoveSheet: View {
                     let items = section.items.filter { $0.smart == nil }
                     if !items.isEmpty {
                         Section {
-                            ForEach(items) { item in destination(item.id, name: item.name) }
+                            ForEach(items) { item in destination(item.id, name: item.name, item: item) }
                         } header: {
                             if !section.isUngrouped {
                                 Text(section.name)
@@ -2488,13 +2559,13 @@ struct PhoneMoveSheet: View {
         .presentationDetents([.medium, .large])
     }
 
-    private func destination(_ id: String?, name: String) -> some View {
+    private func destination(_ id: String?, name: String, item: InboxClassificationItem? = nil) -> some View {
         let selected = catalog?.topicID(for: record) == id
         return Button {
             if selected || save(id) { dismiss() } else { failed = true }
         } label: {
             HStack(spacing: 10) {
-                PhoneCategoryLabel(name: name, symbol: id == nil ? "tray" : "folder", active: selected)
+                PhoneCategoryLabel(name: name, symbol: item?.symbol ?? "tray", active: selected, tint: item?.appearance?.tint)
                 Spacer(minLength: 4)
                 if selected {
                     NevenActionIcon.check.image(17)
@@ -2519,6 +2590,7 @@ private struct PhoneCategoryLabel: View {
     let active: Bool
     var filter: InboxSmartFilter? = nil
     var module: NevenModule? = nil
+    var tint: Color? = nil
     @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 20
 
     private var leadingEmoji: Character? {
@@ -2534,7 +2606,7 @@ private struct PhoneCategoryLabel: View {
         let title = emoji == nil ? name : String(name.dropFirst()).trimmingCharacters(in: .whitespaces)
         HStack(spacing: 11) {
             Group {
-                if let emoji {
+                if let emoji, symbol == "folder" {
                     Text(String(emoji)).font(.system(size: glyphSize))
                 } else if let icon = module.map(SidebarIcon.module) ?? filter?.sidebarIcon {
                     icon.glyph(glyphSize, selected: active)
@@ -2544,7 +2616,7 @@ private struct PhoneCategoryLabel: View {
                     SidebarIcon.symbol(symbol).glyph(glyphSize, selected: active)
                 }
             }
-            .foregroundStyle(active ? PhonePalette.accent : PhonePalette.icon)
+            .foregroundStyle(tint ?? (active ? PhonePalette.accent : PhonePalette.icon))
             .frame(width: glyphSize * 1.2, height: glyphSize * 1.2)
             .accessibilityHidden(true)
             if !title.isEmpty {
@@ -2589,6 +2661,8 @@ private struct PhoneSidebarNameSheet: View {
     @FocusState private var focused: Bool
     @State private var name = ""
     @State private var sectionID: String?
+    @State private var look = TopicAppearance()
+    @State private var editingLook = false
     @State private var failure: String?
     @State private var saved = false
 
@@ -2609,7 +2683,17 @@ private struct PhoneSidebarNameSheet: View {
                         .onSubmit(save)
                         .onChange(of: name) { failure = nil }
                         .accessibilityIdentifier("phoneSidebarName")
-                    if addition == .topic { sectionPicker }
+                    if addition == .topic {
+                        sectionPicker
+                        Button { focused = false; editingLook = true } label: {
+                            HStack {
+                                Label("图标与颜色", systemImage: look.icon)
+                                    .foregroundStyle(look.tint ?? PhonePalette.ink)
+                                Spacer()
+                                Image(systemName: "chevron.right").font(.caption).foregroundStyle(.secondary)
+                            }
+                        }
+                    }
                 } footer: {
                     if let failure {
                         Text(failure).foregroundStyle(PhonePalette.overdue)
@@ -2637,7 +2721,13 @@ private struct PhoneSidebarNameSheet: View {
         .tint(PhonePalette.accent)
         // A second, large detent lets the keyboard promote and then shrink
         // the sheet while typing, moving the confirmation button under a tap.
-        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(addition == .topic ? 230 : 180)])
+        .presentationDetents(typeSize.isAccessibilitySize ? [.large] : [.height(addition == .topic ? 285 : 180)])
+        .sheet(isPresented: $editingLook) {
+            EditTopicAppearance(item: .init(id: "", name: title.isEmpty ? "新建分类" : title, appearance: look)) {
+                look = $0
+                return true
+            }
+        }
         .interactiveDismissDisabled(!title.isEmpty)
         .onAppear {
             let groups = sections
@@ -2683,7 +2773,7 @@ private struct PhoneSidebarNameSheet: View {
         do {
             let id = switch addition {
             case .section: try sync.createSidebarSection(title, in: category)
-            case .topic: try sync.createSidebarTopic(title, in: category, sectionID: sectionID)
+            case .topic: try sync.createSidebarTopic(title, in: category, sectionID: sectionID, appearance: look.saved(after: nil))
             }
             saved = true
             PhoneFeedback.confirm()
@@ -2750,6 +2840,7 @@ private struct PhoneCategoryList: View {
     let sync: CaptureFolderSync
     @ScaledMetric(relativeTo: .subheadline) private var folderSize: CGFloat = 18
     @Namespace private var drawerSpace
+    @State private var editingTopic: InboxClassificationItem?
     @State private var frames: [String: CGRect] = [:]
     @GestureState private var drag: (id: String, location: CGPoint)?
 
@@ -2929,6 +3020,16 @@ private struct PhoneCategoryList: View {
                 if let id { proxy.scrollTo(id, anchor: .center) }
             }
             .overlay { GeometryReader { geo in iconLayer(geo.size, proxy: proxy) } }
+            .sheet(item: $editingTopic) { item in
+                EditTopicAppearance(item: item) { look in
+                    guard let category = page.category else { return false }
+                    do {
+                        try sync.styleSidebarTopic(item, in: category, look: look)
+                        PhoneFeedback.confirm()
+                        return true
+                    } catch { return false }
+                }
+            }
             .coordinateSpace(name: drawerSpace)
             .id(page)
         }
@@ -2941,7 +3042,7 @@ private struct PhoneCategoryList: View {
             select(item.id)
         } label: {
             HStack(spacing: 8) {
-                PhoneCategoryLabel(name: item.name, symbol: item.symbol, active: active, filter: item.smart)
+                PhoneCategoryLabel(name: item.name, symbol: item.symbol, active: active, filter: item.smart, tint: item.appearance?.tint)
                     .lineLimit(typeSize.isAccessibilitySize ? nil : 2)
                 Spacer(minLength: 4)
                 if count > 0, item.smart?.isUnsorted != true {
@@ -2963,6 +3064,11 @@ private struct PhoneCategoryList: View {
         .accessibilityValue(item.smart?.isUnsorted == true ? "" : "\(count) 条")
         .accessibilityAddTraits(active ? .isSelected : [])
         .accessibilityIdentifier("phoneCategory-" + item.id)
+        .contextMenu {
+            if item.smart == nil {
+                Button("图标与颜色", systemImage: "paintpalette") { editingTopic = item }
+            }
+        }
     }
 }
 
@@ -3651,6 +3757,13 @@ private struct PhoneNewEntry: View {
         target.sections.flatMap(\.items).filter { $0.smart == nil }
     }
 
+    private var destinationButton: some View {
+        CaptureDestinationMenu(category: category, topics: topics, selection: $topicID, expanded: $choosingTopic)
+            .accessibilityIdentifier(choosingTopic ? "phoneEntryTopics" : "phoneEntryTopic")
+    }
+
+    @State private var choosingTopic = false
+
     @ViewBuilder private func entryTools(_ suggested: TaskSchedule) -> some View {
         if category == .task {
             Button { markdown.dismissKeyboard(); scheduling = true } label: {
@@ -3684,8 +3797,7 @@ private struct PhoneNewEntry: View {
                 .accessibilityLabel("粘贴链接或文字")
                 .accessibilityIdentifier("phoneEntryPaste")
         }
-        CaptureDestinationMenu(category: category, topics: topics, selection: $topicID)
-            .accessibilityIdentifier("phoneEntryTopic")
+        destinationButton
         PhoneMarkdownFormatMenu(session: markdown, includeLists: category != .idea, prepare: {})
             .accessibilityIdentifier("phoneNewRecordFormat")
         if category == .idea {
@@ -3729,7 +3841,7 @@ private struct PhoneNewEntry: View {
                     .frame(height: 72)
             }
         } tools: {
-            entryTools(proposed)
+            if choosingTopic { destinationButton } else { entryTools(proposed) }
         }
         .disabled(saving)
         .onChange(of: proposed.date) { _, date in

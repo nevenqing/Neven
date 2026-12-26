@@ -2,7 +2,7 @@ import SwiftUI
 
 enum TaskCalendarPeriod: String, CaseIterable {
     case month = "月视图"
-    case week = "周视图"
+    case week = "周计划"
 
     fileprivate var calendar: Calendar {
         var calendar = Calendar.current
@@ -56,6 +56,7 @@ struct TaskCalendarView: View {
     @Binding var selectedDay: Date
     let period: TaskCalendarPeriod
     let topicID: (Capture) -> String?
+    var topicColor: (String) -> Color? = { _ in nil }
     let openTask: (Capture) -> Void
     let createTask: (Date) -> Void
     let menuActions: (Capture) -> [RecordMenuAction]
@@ -90,7 +91,7 @@ struct TaskCalendarView: View {
                         TaskCalendarDayCell(
                             date: date, tasks: tasks, selected: calendar.isDate(selectedDay, inSameDayAs: date),
                             visibleMonth: period == .week || calendar.isDate(selectedDay, equalTo: date, toGranularity: .month),
-                            height: height, topicID: topicID,
+                            height: height, topicID: topicID, topicColor: topicColor,
                             select: { selectedDay = date }, openTask: openTask, createTask: { createTask(date) },
                             menuActions: menuActions, requestDeletion: requestDeletion
                         )
@@ -110,6 +111,7 @@ private struct TaskCalendarDayCell: View {
     let visibleMonth: Bool
     let height: CGFloat
     let topicID: (Capture) -> String?
+    var topicColor: (String) -> Color? = { _ in nil }
     let select: () -> Void
     let openTask: (Capture) -> Void
     let createTask: () -> Void
@@ -253,6 +255,7 @@ private struct TaskCalendarDayCell: View {
 
     private func tint(for task: Capture) -> Color {
         guard let topic = topicID(task) else { return Self.unfiledTint }
+        if let color = topicColor(topic) { return color }
         // Category IDs survive renaming and reordering. Swift's randomized hash does not survive relaunch.
         let hash = topic.utf8.reduce(UInt32(2166136261)) { ($0 ^ UInt32($1)) &* 16777619 }
         return Self.topicTints[Int(hash) % Self.topicTints.count]

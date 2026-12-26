@@ -631,6 +631,7 @@ final class QuickCaptureController: ObservableObject {
 }
 
 struct QuickCaptureView: View {
+    @State private var choosingTopic = false
     @ObservedObject var controller: QuickCaptureController
 
     private var inputHint: String {
@@ -645,16 +646,19 @@ struct QuickCaptureView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                BrandMark(ink: SuishouTheme.ink)
+                if !choosingTopic {
+                    BrandMark(ink: SuishouTheme.ink)
                     .frame(width: 26, height: 26)
-                Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
-                Spacer()
-                Button { controller.expanded.toggle() } label: {
-                    (controller.expanded ? NevenActionIcon.collapse : .expand).image()
-                        .frame(width: 26, height: 26)
-                }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
+                    Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
+                    Spacer()
+                    Button { controller.expanded.toggle() } label: {
+                        (controller.expanded ? NevenActionIcon.collapse : .expand).image()
+                            .frame(width: 26, height: 26)
+                    }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
+                }
                 CaptureDestinationMenu(category: controller.categoryOverride, topics: controller.destinations,
-                                       selection: $controller.destinationID)
+                                       selection: $controller.destinationID, expanded: $choosingTopic)
+                    .onChange(of: choosingTopic) { _, open in if !open { controller.focusInput() } }
                 Button(action: controller.addAttachments) {
                     NevenActionIcon.attachment.label(controller.selectingAttachments ? "添加中…" : "添加附件")
                         .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)

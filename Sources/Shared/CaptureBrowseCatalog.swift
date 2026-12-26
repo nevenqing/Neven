@@ -142,11 +142,40 @@ enum InboxSmartFilter: String, CaseIterable {
     }
 }
 
+// Keep a dated default as well, so an older offline edit cannot revive a reset.
+struct TopicAppearance: Codable, Sendable, Equatable {
+    var icon = "folder"
+    var color = "default"
+    private var revision = Date()
+    private var tie = UUID()
+
+    init(icon: String = "folder", color: String = "default") {
+        self.icon = icon
+        self.color = color
+    }
+
+    var isDefault: Bool { icon == "folder" && color == "default" }
+
+    func saved(after old: Self?) -> Self? {
+        guard let old else { return isDefault ? nil : Self(icon: icon, color: color) }
+        guard old.icon != icon || old.color != color else { return old }
+        var next = Self(icon: icon, color: color)
+        next.revision = max(next.revision, old.revision.addingTimeInterval(0.001))
+        return next
+    }
+
+    func supersedes(_ old: Self?) -> Bool {
+        guard let old else { return true }
+        return revision == old.revision ? tie.uuidString > old.tie.uuidString : revision > old.revision
+    }
+}
+
 struct InboxClassificationItem: Codable, Identifiable, Equatable, Sendable {
     let id: String
     var name: String
     var smart: InboxSmartFilter? { InboxSmartFilter(rawValue: id) }
-    var symbol: String { smart?.symbol ?? "folder" }
+    var appearance: TopicAppearance? = nil
+    var symbol: String { smart?.symbol ?? appearance?.icon ?? "folder" }
     // Dropping a record on the unfiled row clears its topic. The row itself stays pinned.
     var isFilingDestination: Bool { smart?.isUnsorted ?? true }
 }
@@ -591,6 +620,17 @@ struct SidebarAddition: Codable, Equatable, Sendable, Identifiable {
     let category: CaptureCategory
     let name: String
     let sectionID: String? // nil creates a section, otherwise creates a topic
+    private var appearance: TopicAppearance?
+    private var styleTarget: String?
+
+    init(styling topic: String, in category: CaptureCategory, appearance: TopicAppearance) {
+        id = UUID()
+        self.category = category
+        name = "" // Older peers skip this operation rather than inserting a new row.
+        sectionID = nil
+        styleTarget = topic
+        self.appearance = appearance
+    }
 
     enum Issue: LocalizedError {
         case empty, duplicateSection, duplicateTopic, missingSection, invalidCategory
@@ -607,7 +647,7 @@ struct SidebarAddition: Codable, Equatable, Sendable, Identifiable {
     }
 
     init(_ title: String, in category: CaptureCategory, sectionID: String?,
-         groups: [InboxClassificationSection]) throws {
+         groups: [InboxClassificationSection], appearance: TopicAppearance? = nil) throws {
         guard CaptureCategory.filingDestinations.contains(category) else { throw Issue.invalidCategory }
         let title = title.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty else { throw Issue.empty }
@@ -624,15 +664,26 @@ struct SidebarAddition: Codable, Equatable, Sendable, Identifiable {
         self.category = category
         self.name = title
         self.sectionID = sectionID
+        self.appearance = sectionID == nil ? nil : appearance
     }
 
     static func apply(_ entries: [Self], to sections: inout [String: [InboxClassificationSection]]) {
         // A parent and its children may arrive together in any order.
-        for entry in entries where entry.sectionID == nil {
+        for entry in entries where entry.styleTarget == nil && entry.sectionID == nil {
             entry.insert(into: &sections[entry.category.rawValue, default: []])
         }
-        for entry in entries where entry.sectionID != nil {
+        for entry in entries where entry.styleTarget == nil && entry.sectionID != nil {
             entry.insert(into: &sections[entry.category.rawValue, default: []])
+        }
+        // Style changes may precede creation in the transport. Never recreate a deleted topic.
+        for entry in entries {
+            guard let target = entry.styleTarget, let look = entry.appearance,
+                  CaptureCategory.filingDestinations.contains(entry.category) else { continue }
+            let key = entry.category.rawValue
+            guard let i = sections[key]?.firstIndex(where: { $0.items.contains { $0.id == target } }),
+                  let j = sections[key]?[i].items.firstIndex(where: { $0.id == target && $0.smart == nil }),
+                  look.supersedes(sections[key]?[i].items[j].appearance) else { continue }
+            sections[key]?[i].items[j].appearance = look
         }
     }
 
@@ -645,7 +696,7 @@ struct SidebarAddition: Codable, Equatable, Sendable, Identifiable {
             groups.append(.init(id: key, name: name, items: []))
             return
         }
-        let item = InboxClassificationItem(id: key, name: name)
+        let item = InboxClassificationItem(id: key, name: name, appearance: appearance)
         if let index = groups.firstIndex(where: { $0.id == sectionID && !$0.reserved }) {
             groups[index].items.append(item)
             groups[index].collapsed = false

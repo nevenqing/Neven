@@ -572,6 +572,55 @@ import XCTest
     }
   }
 
+  func testTopicAppearance() {
+    start("tasks")
+    touch("phoneBrowseCategories")
+    let reading = node("phoneCategory-reading")
+    func editStyle() {
+        XCTAssertTrue(reading.waitForExistence(timeout: 5))
+        reading.press(forDuration: 0.8)
+        touch("图标与颜色")
+        verify("恢复默认")
+    }
+    editStyle()
+    touch("靛蓝")
+    touch("团队")
+    touch("完成")
+    XCTAssertTrue(node("恢复默认").waitForNonExistence(timeout: 4))
+    editStyle()
+    XCTAssertTrue(app.buttons["靛蓝"].firstMatch.isSelected)
+    XCTAssertTrue(app.buttons["团队"].firstMatch.isSelected)
+    touch("恢复默认")
+    XCTAssertTrue(app.buttons["默认"].firstMatch.isSelected)
+    XCTAssertTrue(app.buttons["文件夹"].firstMatch.isSelected)
+    touch("完成")
+  }
+
+  func testWeekPlanDrag() {
+    start("tasks")
+    menuAction("phoneWeekPlan", "周计划", via: .title("全部待办"))
+    let backlog = verifyRow("设计心理学")
+    XCTAssertFalse(node("phoneNewRecord").frame.intersects(backlog.frame))
+    touch("weekAdd-周一")
+    typeInEntry("WeekMove")
+    touch("phoneSaveNewRecord")
+    let source = verifyRow("WeekMove")
+    let target = node("weekAdd-周二")
+    XCTAssertTrue(target.waitForExistence(timeout: 5))
+    let left = source.frame.midX
+    XCTAssertLessThan(left, target.frame.minX)
+    let destination = target.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .withOffset(CGVector(dx: -48, dy: 48))
+    source.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+        .press(forDuration: 0.75, thenDragTo: destination, withVelocity: .slow, thenHoldForDuration: 0.35)
+    let undo = app.buttons["撤销"].firstMatch
+    XCTAssertTrue(undo.waitForExistence(timeout: 3), app.debugDescription)
+    XCTAssertGreaterThan(verifyRow("WeekMove").frame.midX, left + 60)
+    undo.tap()
+    XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+    XCTAssertEqual(verifyRow("WeekMove").frame.midX, left, accuracy: 3)
+  }
+
   func testEntryDestination() {
     start("tasks")
     _ = openEntryFromCenter()
@@ -581,6 +630,7 @@ import XCTest
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 8))
     app.typeText("Draft")
     menuAction("阅读清单", "阅读清单", via: .button("phoneEntryTopic"))
+    XCTAssertTrue(app.keyboards.firstMatch.exists)
     XCTAssertEqual(topic.value as? String, "阅读清单")
     tapOutsideEntry()
     _ = openEntryFromCenter()

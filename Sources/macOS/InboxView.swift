@@ -1331,7 +1331,12 @@ struct InboxView: View {
 
     private func calendarWorkspace(width: CGFloat) -> some View {
         let results = listResults
-        let records = results.records
+        let allWeek = calendarPeriod == .week && selection.flatMap(InboxSmartFilter.init(rawValue:)).map { !$0.isUnsorted } == true
+        let weekSelection = allWeek ? InboxSmartFilter.taskAll.rawValue : selection
+        let records = calendarPeriod == .week
+            ? listIndex.scopedRecords(in: .task, selection: weekSelection, order: "task/" + (weekSelection ?? "all"),
+                                      model: classifications)
+            : results.records
         let record = selectedRecord
         let detailWidth = min(380, max(310, width / 3))
         let dockDetail = width - detailWidth >= 640
@@ -1339,8 +1344,8 @@ struct InboxView: View {
         return ZStack(alignment: .trailing) {
             VStack(spacing: 0) {
                 TaskCalendarToolbar(
-                    categoryTitle: allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
-                    selectedDay: $calendarDay, period: $calendarPeriod, undated: records.filter { $0.dueDate == nil },
+                    categoryTitle: allWeek ? "全部待办" : allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
+                    selectedDay: $calendarDay, period: $calendarPeriod, undated: calendarPeriod == .week ? [] : records.filter { $0.dueDate == nil },
                     overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
                     onOpen: openRecord, onList: { showTaskList() },
                     onSearch: { showTaskList(search: true) }
@@ -1348,11 +1353,19 @@ struct InboxView: View {
                     classificationColumn(.task).frame(width: 205, height: 400)
                 }
                 addRecordStrip
-                TaskCalendarView(
-                    records: records, selectedDay: $calendarDay, period: calendarPeriod,
-                    topicID: classifications.topicID(for:), openTask: openRecord,
-                    createTask: createCalendarTask, menuActions: recordMenuActions, requestDeletion: requestDeletion
-                )
+                if calendarPeriod == .week {
+                    WeekPlanView(store: store, records: records, selectedDay: $calendarDay,
+                                 topic: { classifications.topicID(for: $0).flatMap { classifications.item($0, in: .task) } },
+                                 open: openRecord, create: createCalendarTask, menuActions: recordMenuActions,
+                                 requestDeletion: requestDeletion)
+                } else {
+                    TaskCalendarView(
+                        records: records, selectedDay: $calendarDay, period: calendarPeriod,
+                        topicID: classifications.topicID(for:), topicColor: { classifications.item($0, in: .task)?.appearance?.tint },
+                        openTask: openRecord, createTask: createCalendarTask, menuActions: recordMenuActions,
+                        requestDeletion: requestDeletion
+                    )
+                }
             }
             .padding(.trailing, dockDetail && record != nil ? detailWidth + 1 : 0)
             .frame(maxWidth: .infinity, maxHeight: .infinity)
@@ -2857,15 +2870,20 @@ struct InboxView: View {
             .foregroundStyle(record.completed ? SuishouTheme.workspaceSecondaryText : SuishouTheme.ink)
             .animation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
         if let topic = classifications.topicID(for: record),
-           topic != selection || searchAll, classifications.hasItem(topic, in: record.category) {
-            let name = classifications.title(in: record.category, selection: topic)
+           topic != selection || searchAll, let category = classifications.item(topic, in: record.category) {
             // Drop the secondary label before truncating the title on narrow lists.
             ViewThatFits(in: .horizontal) {
                 HStack(spacing: 8) {
                     headline.fixedSize()
                     Spacer(minLength: 0)
-                    Text(name).font(.system(size: 11)).lineLimit(1).fixedSize()
-                        .foregroundStyle(SuishouTheme.workspaceSecondaryText)
+                    HStack(spacing: 3) {
+                        if let look = category.appearance, !look.isDefault {
+                            Image(systemName: category.symbol).foregroundStyle(look.tint ?? SuishouTheme.workspaceSecondaryText)
+                        }
+                        Text(category.name)
+                    }
+                    .font(.system(size: 11)).lineLimit(1).fixedSize()
+                    .foregroundStyle(SuishouTheme.workspaceSecondaryText)
                 }
                 headline
             }

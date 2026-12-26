@@ -1,0 +1,370 @@
+import SwiftUI
+import UniformTypeIdentifiers
+
+// An internal drag cannot paste a task's contents into another app.
+private struct WeekTaskDrag: Codable, Transferable {
+    let id: UUID
+    let revision: Date
+
+    static var transferRepresentation: some TransferRepresentation {
+        CodableRepresentation(contentType: UTType(exportedAs: "com.neven.suishouinbox.week-task"))
+            .visibility(.ownProcess)
+    }
+}
+
+private struct WeekSlot: Identifiable {
+    let day: Date?
+    let name: String
+    let records: [Capture]
+    var id: Date? { day }
+}
+
+struct WeekPlanView: View {
+    @ObservedObject var store: CaptureStore
+    let records: [Capture]
+    @Binding var selectedDay: Date
+    let topic: (Capture) -> InboxClassificationItem?
+    let open: (Capture) -> Void
+    let create: (Date) -> Void
+    #if os(macOS)
+    let menuActions: (Capture) -> [RecordMenuAction]
+    let requestDeletion: (UUID) -> Void
+    #endif
+
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var undo: TaskPostponement?
+    @State private var message = ""
+    @State private var noticeID = UUID()
+    @State private var expanded = Set<Date?>()
+    @State private var landed: UUID?
+
+    private var calendar: Calendar {
+        var value = Calendar.current
+        value.firstWeekday = 2
+        return value
+    }
+
+    private var slots: [WeekSlot] {
+        let cal = calendar
+        guard let week = cal.dateInterval(of: .weekOfYear, for: selectedDay) else { return [] }
+        let tasks = records.filter { record in
+            guard record.kind == .task, record.archivedTaskStatus == nil else { return false }
+            guard let due = record.dueDate else { return !record.completed }
+            return due >= week.start && due < week.end
+        }
+        let groups = Dictionary(grouping: tasks) { $0.dueDate.map(cal.startOfDay(for:)) }
+        let days = ["周一", "周二", "周三", "周四", "周五", "周六", "周日"]
+        var result = days.enumerated().compactMap { i, name -> WeekSlot? in
+            guard let day = cal.date(byAdding: .day, value: i, to: week.start) else { return nil }
+            let ordered = (groups[day] ?? []).sorted {
+                if $0.completed != $1.completed { return !$0.completed }
+                return ($0.dueDate ?? day) < ($1.dueDate ?? day)
+            }
+            return WeekSlot(day: day, name: name, records: ordered)
+        }
+        result.append(.init(day: nil, name: "无日期", records: groups[nil] ?? []))
+        return result
+    }
+
+    private var motion: Animation? { reduceMotion ? nil : .snappy(duration: 0.24, extraBounce: 0.04) }
+
+    var body: some View {
+        let groups = slots
+        VStack(spacing: 0) {
+            #if os(iOS)
+            if let start = groups.first?.day, let end = groups.dropLast().last?.day {
+                weekHeader(start, end)
+            }
+            ScrollView {
+                LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 10, alignment: .top),
+                                         count: typeSize.isAccessibilitySize ? 1 : 2), spacing: 10) {
+                    ForEach(groups) { group in card(group) }
+                }
+                .padding(.horizontal, 12).padding(.vertical, 8)
+            }
+            .background(PhonePalette.canvas)
+            #else
+            GeometryReader { proxy in
+                ScrollView([.horizontal, .vertical]) {
+                    VStack(spacing: 10) {
+                        HStack(alignment: .top, spacing: 7) {
+                            ForEach(groups.prefix(7)) { group in
+                                card(group).frame(maxWidth: .infinity)
+                            }
+                        }
+                        if let backlog = groups.last {
+                            card(backlog)
+                        }
+                    }
+                    .frame(width: max(7 * 113 + 42, proxy.size.width - 24))
+                    .padding(12)
+                }
+            }
+            #endif
+        }
+        .overlay(alignment: .bottom) {
+            if !message.isEmpty {
+                HStack(spacing: 14) {
+                    Text(message).lineLimit(2)
+                    if let undo {
+                        Button("撤销") {
+                            withAnimation(motion) {
+                                if store.undoPostponement(undo) { notify("") }
+                                else { notify("任务已更新，无法撤销") }
+                            }
+                        }.foregroundStyle(Color.accentColor).fontWeight(.semibold)
+                    }
+                }
+                .font(.callout)
+                .padding(.horizontal, 16).padding(.vertical, 10)
+                .background(.regularMaterial, in: Capsule())
+                .shadow(color: .black.opacity(0.08), radius: 8, y: 3)
+                #if os(iOS)
+                .padding(.bottom, 72)
+                #else
+                .padding(.bottom, 8)
+                #endif
+                .transition(.opacity)
+            }
+        }
+        .task(id: noticeID) {
+            guard !message.isEmpty else { return }
+            do {
+                try await Task.sleep(for: .milliseconds(750))
+                withAnimation(motion) { landed = nil }
+                try await Task.sleep(for: .seconds(5))
+                withAnimation(motion) { message = ""; undo = nil }
+            } catch {}
+        }
+        .onChange(of: groups.first?.day) { expanded = [] }
+    }
+
+    #if os(iOS)
+    private func weekHeader(_ start: Date, _ end: Date) -> some View {
+        HStack(spacing: 0) {
+            Text("\(dayText(start)) – \(dayText(end))")
+                .font(.subheadline.weight(.semibold)).monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
+            Spacer(minLength: 2)
+            Button { step(-1) } label: { Image(systemName: "chevron.left").frame(width: 44, height: 44) }
+                .accessibilityLabel("上一周")
+            Button("本周") { withAnimation(motion) { selectedDay = Date() } }.frame(minHeight: 44)
+            Button { step(1) } label: { Image(systemName: "chevron.right").frame(width: 44, height: 44) }
+                .accessibilityLabel("下一周")
+        }
+        .padding(.leading, 16).padding(.trailing, 6).background(PhonePalette.canvas)
+    }
+
+    private func step(_ offset: Int) {
+        if let date = calendar.date(byAdding: .weekOfYear, value: offset, to: selectedDay) {
+            withAnimation(motion) { selectedDay = date }
+        }
+    }
+    #endif
+
+    private func dayText(_ date: Date) -> String {
+        let cal = calendar
+        let prefix = cal.isDate(date, equalTo: .now, toGranularity: .year) ? "" : "\(cal.component(.year, from: date))年"
+        return "\(prefix)\(cal.component(.month, from: date))月\(cal.component(.day, from: date))日"
+    }
+
+    private func card(_ slot: WeekSlot) -> some View {
+        #if os(macOS)
+        let limit = slot.day == nil ? 8 : Int.max
+        let minimum: CGFloat = slot.day == nil ? 94 : 154
+        #else
+        let limit = 3
+        let minimum: CGFloat = 114
+        #endif
+        let count = expanded.contains(slot.day) ? slot.records.count : min(limit, slot.records.count)
+        let selected = slot.day.map { calendar.isDate($0, inSameDayAs: selectedDay) } == true
+        return WeekDropSurface(selected: selected, accept: { move($0, to: slot.day) }) {
+            VStack(alignment: .leading, spacing: 4) {
+                HStack(spacing: 2) {
+                    if let day = slot.day {
+                        Button { selectedDay = day } label: {
+                            HStack(spacing: 4) {
+                                Text(slot.name)
+                                Text("\(calendar.component(.day, from: day))").monospacedDigit()
+                                    .foregroundStyle(calendar.isDateInToday(day) ? Color.white : .secondary)
+                                    .frame(minWidth: 24, minHeight: 24)
+                                    .background(calendar.isDateInToday(day) ? Color.accentColor : .clear, in: Circle())
+                            }.frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
+                        }
+                        .accessibilityLabel(dayText(day) + slot.name)
+                        .accessibilityAddTraits(selected ? .isSelected : [])
+                        Button { create(day) } label: {
+                            Image(systemName: "plus").foregroundStyle(Color.accentColor)
+                            #if os(iOS)
+                                .frame(width: 44, height: 44)
+                            #else
+                                .frame(width: 24, height: 26)
+                            #endif
+                                .contentShape(Rectangle())
+                        }
+                        .accessibilityLabel("添加\(slot.name)任务")
+                        .accessibilityIdentifier("weekAdd-" + slot.name)
+                    } else {
+                        Text(slot.name)
+                        Spacer()
+                        Image(systemName: "tray").foregroundStyle(.secondary)
+                    }
+                }
+                .font(.subheadline.weight(.semibold)).buttonStyle(.plain)
+                Divider()
+                if slot.records.isEmpty {
+                    Text("拖到这里").font(.caption).foregroundStyle(.tertiary)
+                        .frame(maxWidth: .infinity, minHeight: 48)
+                } else {
+                    #if os(macOS)
+                    if slot.day == nil {
+                        LazyVGrid(columns: [GridItem(.adaptive(minimum: 172), spacing: 6)]) {
+                            rows(slot, count)
+                        }
+                    } else { rows(slot, count) }
+                    #else
+                    rows(slot, count)
+                    #endif
+                    if slot.records.count > limit {
+                        Button(expanded.contains(slot.day) ? "收起" : "还有 \(slot.records.count - count) 项") {
+                            withAnimation(motion) {
+                                if !expanded.insert(slot.day).inserted { expanded.remove(slot.day) }
+                            }
+                        }
+                        .buttonStyle(.plain).font(.caption).foregroundStyle(.secondary).padding(.vertical, 4)
+                    }
+                }
+            }
+            .frame(maxWidth: .infinity, minHeight: minimum, alignment: .topLeading)
+        }
+    }
+
+    private func rows(_ slot: WeekSlot, _ count: Int) -> some View {
+        ForEach(slot.records.prefix(count)) { task in
+            let item = topic(task)
+            let tint = item?.appearance?.tint ?? Color.secondary
+            let title = task.taskDisplayTitle
+            let button = Button {
+                if let day = slot.day { selectedDay = day }
+                open(task)
+            } label: {
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.callout.weight(.medium)).multilineTextAlignment(.leading)
+                        .lineLimit(2).strikethrough(task.completed)
+                    HStack(spacing: 4) {
+                        if let item, item.appearance?.isDefault == false {
+                            Image(systemName: item.symbol).foregroundStyle(tint)
+                        }
+                        if task.taskRecurrence != nil { Image(systemName: "repeat") }
+                        let clock = task.deadlineSuffix.trimmingCharacters(in: .whitespaces)
+                        if !clock.isEmpty { Text(clock).monospacedDigit().layoutPriority(1) }
+                        if let item { Text(item.name).lineLimit(1) }
+                    }
+                    .font(.caption).foregroundStyle(.secondary)
+                }
+                .padding(.horizontal, 6).padding(.vertical, 5)
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
+                .background(landed == task.id ? Color.accentColor.opacity(0.18) : tint.opacity(0.075),
+                            in: RoundedRectangle(cornerRadius: 8))
+                .opacity(task.completed ? 0.55 : 1)
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("weekTask-" + task.id.uuidString)
+            .help(title)
+            #if os(macOS)
+            .recordContextMenu(id: task.id, menuActions(task), onDelete: requestDeletion)
+            #endif
+            if task.completed {
+                button
+            } else {
+                let drag = WeekTaskDrag(id: task.id, revision: task.updatedAt)
+                button.draggable(drag) {
+                    Label(title, systemImage: "calendar").lineLimit(2)
+                        .font(.callout.weight(.medium)).padding(12).frame(maxWidth: 220)
+                        .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 13))
+                }
+                .accessibilityHint("拖动到另一天改期")
+                .accessibilityAction(named: "推迟一天") {
+                    _ = move(drag, to: calendar.date(byAdding: .day, value: 1, to: slot.day ?? selectedDay))
+                }
+            }
+        }
+    }
+
+    private func notify(_ text: String, undo: TaskPostponement? = nil, id: UUID? = nil) {
+        self.undo = undo
+        message = text
+        noticeID = UUID()
+        landed = id
+    }
+
+    private func move(_ drag: WeekTaskDrag, to day: Date?) -> Bool {
+        guard let record = records.first(where: { $0.id == drag.id }), record.updatedAt == drag.revision,
+              !record.completed else { notify("任务已更新，请重新拖动"); return false }
+        if day.map(calendar.startOfDay(for:)) == record.dueDate.map(calendar.startOfDay(for:)) { return false }
+        if let rule = record.taskRecurrence {
+            guard let day else { notify("重复任务需要保留日期"); return false }
+            if let end = rule.endDate, calendar.compare(day, to: end, toGranularity: .day) == .orderedDescending {
+                notify("超出重复任务的结束日期")
+                return false
+            }
+        }
+        return withAnimation(motion) {
+            guard let token = store.moveWeekTask(drag.id, revision: drag.revision, to: day) else {
+                notify("改期未保存，请重试")
+                return false
+            }
+            if let day { selectedDay = day }
+            // records still represents the previous render here. Keep a newly
+            // dropped row visible even when the target was folded.
+            if let slot = slots.first(where: { $0.day == day }), slot.records.count >= 3 {
+                expanded.insert(day)
+            }
+            notify(day.map { "已移至" + dayText($0) } ?? "已移至无日期", undo: token, id: drag.id)
+            #if os(iOS)
+            PhoneFeedback.confirm()
+            #endif
+            return true
+        }
+    }
+}
+
+private struct WeekDropSurface<Content: View>: View {
+    let selected: Bool
+    let accept: (WeekTaskDrag) -> Bool
+    @ViewBuilder let content: () -> Content
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @State private var targeted = false
+
+    var body: some View {
+        let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+        content()
+            .padding(9)
+            #if os(iOS)
+            .background(PhonePalette.surface, in: shape)
+            #else
+            .background(SuishouTheme.paper, in: shape)
+            #endif
+            .background(.primary.opacity(0.04), in: shape)
+            .overlay {
+                shape.fill(Color.accentColor.opacity(targeted ? 0.09 : 0))
+                    .overlay(shape.strokeBorder(targeted || selected ? Color.accentColor : .secondary.opacity(0.16),
+                                                lineWidth: targeted ? 2 : 1))
+                    .allowsHitTesting(false)
+            }
+            .scaleEffect(targeted && !reduceMotion ? 1.016 : 1)
+            .animation(reduceMotion ? nil : .snappy(duration: 0.16), value: targeted)
+            .contentShape(Rectangle())
+            .dropDestination(for: WeekTaskDrag.self) { items, _ in
+                targeted = false
+                guard items.count == 1, let drag = items.first else { return false }
+                return accept(drag)
+            } isTargeted: { hovering in
+                #if os(iOS)
+                if hovering && !targeted { UISelectionFeedbackGenerator().selectionChanged() }
+                #endif
+                targeted = hovering
+            }
+    }
+}

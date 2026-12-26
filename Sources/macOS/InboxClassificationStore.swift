@@ -48,10 +48,10 @@ final class InboxClassificationStore: ObservableObject {
         var updatedSidebarLabels: Bool?
         var separatedImportedTaskHistory: Bool?
 
-        var itemNames: [String: [String: String]] {
+        var itemsByID: [String: [String: InboxClassificationItem]] {
             sections.mapValues { groups in
-                groups.reduce(into: [:]) { names, section in
-                    for item in section.items { names[item.id] = item.name }
+                groups.reduce(into: [:]) { items, section in
+                    for item in section.items { items[item.id] = item }
                 }
             }
         }
@@ -108,11 +108,11 @@ final class InboxClassificationStore: ObservableObject {
     private(set) var revision: UInt64 = 0
     @Published private var document = Document.initial {
         didSet {
-            itemNames = document.itemNames
+            itemsByID = document.itemsByID
             revision &+= 1
         }
     }
-    private lazy var itemNames = document.itemNames
+    private lazy var itemsByID = document.itemsByID
     @Published private(set) var errorMessage: String?
     @Published private(set) var undoDeletion: DeletedInboxClassification?
     private var deletionHistory: [UUID] = []
@@ -394,8 +394,12 @@ final class InboxClassificationStore: ObservableObject {
         }
     }
 
+    func item(_ id: String, in category: CaptureCategory) -> InboxClassificationItem? {
+        itemsByID[category.rawValue]?[id]
+    }
+
     func hasItem(_ id: String, in category: CaptureCategory) -> Bool {
-        itemNames[category.rawValue]?[id] != nil
+        item(id, in: category) != nil
     }
 
     func effectiveSelection(in category: CaptureCategory, selection: String?) -> String {
@@ -418,7 +422,7 @@ final class InboxClassificationStore: ObservableObject {
 
     func title(in category: CaptureCategory, selection: String?) -> String {
         let id = effectiveSelection(in: category, selection: selection)
-        return itemNames[category.rawValue]?[id] ?? "全部" + category.label
+        return item(id, in: category)?.name ?? "全部" + category.label
     }
 
     func counts(for records: [Capture], in category: CaptureCategory, now: Date = Date(), calendar: Calendar = .current) -> [String: Int] {
@@ -545,13 +549,14 @@ final class InboxClassificationStore: ObservableObject {
     }
 
     @discardableResult
-    func addTopic(_ name: String, to sectionID: String?, in category: CaptureCategory, assigning record: Capture? = nil) -> String? {
+    func addTopic(_ name: String, to sectionID: String?, in category: CaptureCategory, assigning record: Capture? = nil,
+                  appearance: TopicAppearance? = nil) -> String? {
         let title = name.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !title.isEmpty, record == nil || record?.category == category else { return nil }
         let id = UUID().uuidString
         let saved = change { doc in
             let key = category.rawValue
-            let item = InboxClassificationItem(id: id, name: title)
+            let item = InboxClassificationItem(id: id, name: title, appearance: appearance)
             if let sectionID {
                 guard let index = doc.sections[key]?.firstIndex(where: { $0.id == sectionID && !$0.reserved }) else { return false }
                 doc.sections[key]?[index].items.append(item)
@@ -564,6 +569,19 @@ final class InboxClassificationStore: ObservableObject {
             return true
         }
         return saved ? id : nil
+    }
+
+    func styleTopic(_ item: InboxClassificationItem, in category: CaptureCategory, look: TopicAppearance) -> Bool {
+        editSections(in: category) { groups in
+            for i in groups.indices {
+                if let j = groups[i].items.firstIndex(where: { $0.id == item.id && $0.smart == nil }) {
+                    guard groups[i].items[j].appearance == item.appearance else { return false }
+                    groups[i].items[j].appearance = look.saved(after: item.appearance)
+                    return true
+                }
+            }
+            return false
+        }
     }
 
     @discardableResult
@@ -881,7 +899,7 @@ final class InboxClassificationStore: ObservableObject {
             let items = section.items.filter { $0.smart == nil }
             if !items.isEmpty {
                 actions.append(RecordMenuAction(section.name, children: items.map { item in
-                    RecordMenuAction.command(item.name, icon: .symbol("folder"), checked: current == item.id) { self.move(record, to: item.id) }
+                    RecordMenuAction.command(item.name, icon: .symbol(item.symbol), checked: current == item.id) { self.move(record, to: item.id) }
                 }))
             }
         }

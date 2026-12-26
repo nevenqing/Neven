@@ -54,6 +54,7 @@ struct InlineSubmitButton: View {
 @MainActor
 struct InlineCaptureView: View {
     @ObservedObject var controller: QuickCaptureController
+    @State private var choosingTopic = false
     let category: CaptureCategory
     let focusID: UUID
     let dismiss: () -> Void
@@ -123,6 +124,7 @@ struct InlineCaptureView: View {
         .onChange(of: controller.showingDatePicker) { _, open in
             if !open { input.focus() }
         }
+        .onChange(of: choosingTopic) { _, open in if !open { input.focus() } }
         .onDisappear { controller.showingDatePicker = false }
     }
 
@@ -134,14 +136,20 @@ struct InlineCaptureView: View {
     }
 
     private func toolbar(deadline: CaptureClassifier.DeadlineMatch?) -> some View {
-        ViewThatFits(in: .horizontal) {
-            HStack(spacing: NevenActionIcon.spacing) {
-                editingTools(deadline: deadline)
+        Group {
+            if choosingTopic {
                 filingTools
-            }
-            VStack(alignment: .leading, spacing: 2) {
-                HStack(spacing: NevenActionIcon.spacing) { editingTools(deadline: deadline) }
-                filingTools
+            } else {
+                ViewThatFits(in: .horizontal) {
+                    HStack(spacing: NevenActionIcon.spacing) {
+                        editingTools(deadline: deadline)
+                        filingTools
+                    }
+                    VStack(alignment: .leading, spacing: 2) {
+                        HStack(spacing: NevenActionIcon.spacing) { editingTools(deadline: deadline) }
+                        filingTools
+                    }
+                }
             }
         }
         .buttonStyle(WorkspaceControlStyle())
@@ -167,7 +175,7 @@ struct InlineCaptureView: View {
     private var filingTools: some View {
         HStack(spacing: NevenActionIcon.spacing) {
             CaptureDestinationMenu(category: category, topics: controller.destinations,
-                                   selection: $controller.destinationID)
+                                   selection: $controller.destinationID, expanded: $choosingTopic)
             Spacer(minLength: 0)
             if showDetail {
                 tool(.expand, "保存并在详情中继续编辑") {
