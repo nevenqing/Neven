@@ -1,3 +1,4 @@
+import AppKit
 import Combine
 import Foundation
 
@@ -14,7 +15,8 @@ final class WeChatJournalSchedule: ObservableObject {
     static let shared = WeChatJournalSchedule(
         defaults: .standard, store: .shared,
         launchAgent: WorkspaceConfiguration.current.localJournalSourcesEnabled
-            ? WeChatJournalLaunchAgent.forCurrentBundle() : nil
+            ? WeChatJournalLaunchAgent.forCurrentBundle() : nil,
+        notify: { day, body in await JournalAlerts.shared.send(day: day, body: body) }
     )
 
     private struct Progress: Codable {
@@ -30,6 +32,7 @@ final class WeChatJournalSchedule: ObservableObject {
         // Keep retries and late imports on the same authorization as the
         // first attempt. Store only a random identifier, never credentials.
         var journalGrants: [String: String]?
+        var morningReview: JournalMorning.Review?
     }
 
     @Published private(set) var enabled: Bool
@@ -54,11 +57,28 @@ final class WeChatJournalSchedule: ObservableObject {
     private var started = false
     private var worker: Task<Void, Never>?
     private var processingDay = false
+    private let notify: @MainActor (String, String) async -> JournalMorning.Delivery
+    private var reviewing = false
+    private var checkingPermission = false
+    @Published private(set) var notificationsAllowed: Bool?
+    var hasMorningReview: Bool { JournalMorning.wakes(start: minuteOfDay).count > 1 }
+
+    func prepareMorningAlerts() {
+        guard enabled, supportsBackgroundLaunch, hasMorningReview, NSApp.isActive,
+              !checkingPermission, notificationsAllowed != true else { return }
+        checkingPermission = true
+        Task {
+            defer { checkingPermission = false }
+            notificationsAllowed = await JournalAlerts.shared.prepare()
+        }
+    }
 
     init(defaults: UserDefaults, store: WeChatJournalStore,
          launchAgent: WeChatJournalLaunchAgent? = nil, now: @escaping () -> Date = { .now },
          localJournalSourcesEnabled: Bool = WorkspaceConfiguration.current.localJournalSourcesEnabled,
+         notify: @escaping @MainActor (String, String) async -> JournalMorning.Delivery = { _, _ in .unavailable },
          refreshFeishu: (@MainActor (String) async -> Bool)? = nil) {
+        self.notify = notify
         self.defaults = defaults
         self.store = store
         self.now = now
@@ -169,7 +189,7 @@ final class WeChatJournalSchedule: ObservableObject {
             worker = nil
             startWorkerIfNeeded()
         }
-        if enabled { refreshBackgroundLaunch() }
+        if enabled { refreshBackgroundLaunch(); prepareMorningAlerts() }
     }
 
     func setSources(_ selection: Sources) {
@@ -292,6 +312,7 @@ final class WeChatJournalSchedule: ObservableObject {
             save(Progress(session: UUID(), firstDay: yesterday, nextDay: yesterday, pending: [:],
                           reviewDay: yesterday, nextReviewAt: current.addingTimeInterval(reviewInterval), checksSourceCoverage: true))
             startWorkerIfNeeded()
+            prepareMorningAlerts()
         } else {
             worker?.cancel()
             worker = nil
@@ -345,18 +366,83 @@ final class WeChatJournalSchedule: ObservableObject {
         guard started, enabled, worker == nil else { return }
         worker = Task {
             while !Task.isCancelled {
-                _ = await processNextDay()
+                await processWorkerTick()
                 let current = now()
                 let nextWake = Calendar.current.nextDate(after: current, matching: wakeTime, matchingPolicy: .nextTime)
                 let due = lastDueDay(at: current)
                 let retry = progress?.pending.filter { $0.key <= due }.values.min()?.timeIntervalSince(current) ?? 120
                 let backlog = progress.map { $0.nextDay <= due } ?? false
-                let delay = min(max(0.2, nextWake?.timeIntervalSince(current) ?? 120),
+                let reviewDelay = nextCheckpoint(after: current)?.timeIntervalSince(current) ?? 120
+                let delay = min(max(0.2, reviewDelay), max(0.2, nextWake?.timeIntervalSince(current) ?? 120),
                                 store.isWorking ? 10 : (backlog ? 2 : min(120, max(2, retry))))
                 do { try await Task.sleep(for: .seconds(delay)) }
                 catch { return }
             }
         }
+    }
+
+    private func nextCheckpoint(after date: Date) -> Date? {
+        guard sources != .local else { return nil }
+        let start = calendar.startOfDay(for: date)
+        return JournalMorning.checkpoints.lazy.map { start.addingTimeInterval(Double($0 * 60)) }
+            .first { $0 > date }
+    }
+
+    // Check saved status, never count entries: an empty day can be complete.
+    private func missingSources(_ key: String) -> [String] {
+        guard let documents = store.documents else { return ["日记"] }
+        if documents.unsavedDays.contains(key) { return ["日记保存"] }
+        guard let page = documents.days[key], let status = page.generation else { return ["日记"] }
+        var result = [String]()
+        if sources.usesWeChat && status.waitingForWeChat { result.append("微信") }
+        if sources.usesFeishu && (status.waitingForFeishu || page.coverage["飞书"]?.hasPrefix("读取未完成") == true) {
+            result.append("飞书")
+        }
+        if status.waitingForLocal == true { result.append("本机记录") }
+        return result
+    }
+
+    // Run on the existing serialized worker. Sleep/restart coalesces missed
+    // checkpoints into one; only the regular queue can read sources or call AI.
+    func processWorkerTick() async {
+        guard !reviewing, !processingDay, !store.isWorking, !Task.isCancelled, var state = progress else { return }
+        let current = now()
+        let today = calendar.startOfDay(for: current)
+        let target = day(before: today)
+        let key = dateParser.string(from: target)
+        let minute = Int(current.timeIntervalSince(today)) / 60
+        let prior = state.morningReview
+        // Permission can be granted after a background wake. Recheck the current
+        // sources before sending, never replay yesterday's stale warning.
+        let newlyAuthorized = prior?.notification == .unavailable && notificationsAllowed == true
+        guard sources != .local, target >= state.firstDay,
+              let checkpoint = JournalMorning.checkpoints.last(where: { $0 <= minute }),
+              prior?.day != key || (prior?.minute ?? 0) < checkpoint || newlyAuthorized,
+              lastDueDay(at: today.addingTimeInterval(Double(checkpoint * 60 - 1))) == target else {
+            await processNextDay()
+            return
+        }
+        reviewing = true
+        defer { reviewing = false }
+        // Repair an orphaned failure without resetting a live retry's backoff
+        // or an import's debounce. The cursor handles first-time generation.
+        if state.nextDay > target, !missingSources(key).isEmpty,
+           state.pending[target].map({ $0 > current.addingTimeInterval(15 * 60) }) ?? true {
+            state.pending[target] = current
+            save(state)
+        }
+        await processNextDay(prefer: target)
+        guard !Task.isCancelled, let latest = progress, latest.session == state.session,
+              latest.nextDay > target, calendar.isDate(now(), inSameDayAs: today) else { return }
+        let missing = missingSources(key)
+        var delivery: JournalMorning.Delivery?
+        if checkpoint == JournalMorning.deadline, !missing.isEmpty {
+            delivery = await notify(key, JournalMorning.message(day: key, missing: missing, retry: latest.pending[target]))
+        }
+        guard !Task.isCancelled, var updated = progress, updated.session == state.session else { return }
+        if delivery == .unavailable && !checkingPermission { notificationsAllowed = false }
+        updated.morningReview = .init(day: key, minute: checkpoint, missing: missing, notification: delivery)
+        save(updated)
     }
 
     private func lastDueDay(at current: Date) -> Date {
@@ -366,7 +452,7 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     @discardableResult
-    func processNextDay() async -> Bool {
+    func processNextDay(prefer preferred: Date? = nil) async -> Bool {
         guard var state = progress, !processingDay, !store.isWorking, !Task.isCancelled else { return false }
         let current = now()
         let yesterday = lastDueDay(at: current)
@@ -386,6 +472,8 @@ final class WeChatJournalSchedule: ObservableObject {
         let next: Date
         if state.nextDay <= yesterday {
             next = state.nextDay
+        } else if let preferred, preferred <= yesterday, let retry = state.pending[preferred], retry <= current {
+            next = preferred
         } else if let queued = state.pending.filter({ $0.key <= yesterday && $0.value <= current })
             .min(by: { ($0.value, $0.key) < ($1.value, $1.key) }) {
             next = queued.key

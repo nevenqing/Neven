@@ -41,10 +41,32 @@ actor WeChatJournalLaunchAgent {
         let Minute: Int
     }
 
+    // Previous releases wrote a single dictionary. Continue to recognize our
+    // installed job when upgrading, including when disabling the schedule.
+    private struct CalendarTimes: Codable, Equatable {
+        let times: [CalendarTime]
+
+        init(_ minutes: [Int]) {
+            times = minutes.map { CalendarTime(Hour: $0 / 60, Minute: $0 % 60) }
+        }
+
+        init(from decoder: Decoder) throws {
+            let box = try decoder.singleValueContainer()
+            if let one = try? box.decode(CalendarTime.self) { times = [one] }
+            else { times = try box.decode([CalendarTime].self) }
+        }
+
+        func encode(to encoder: Encoder) throws {
+            var box = encoder.singleValueContainer()
+            if times.count == 1 { try box.encode(times[0]) }
+            else { try box.encode(times) }
+        }
+    }
+
     private struct Job: Codable, Equatable {
         let Label: String
         let ProgramArguments: [String]
-        let StartCalendarInterval: CalendarTime
+        let StartCalendarInterval: CalendarTimes
         let RunAtLoad: Bool?
         let AssociatedBundleIdentifiers: [String]
         let LimitLoadToSessionType: String
@@ -86,7 +108,7 @@ actor WeChatJournalLaunchAgent {
         guard (0..<1440).contains(minuteOfDay) else { throw Failure("日记后台启动时间无效。") }
         if enabled, !fm.isExecutableFile(atPath: helper) { throw Failure("安装包里缺少日记后台启动程序。") }
         let desired = Job(Label: Self.label, ProgramArguments: [helper],
-                          StartCalendarInterval: CalendarTime(Hour: minuteOfDay / 60, Minute: minuteOfDay % 60),
+                          StartCalendarInterval: CalendarTimes(JournalMorning.wakes(start: minuteOfDay)),
                           RunAtLoad: true,
                           AssociatedBundleIdentifiers: [Self.bundleID], LimitLoadToSessionType: "Aqua", ProcessType: "Background")
         var existing: Job?

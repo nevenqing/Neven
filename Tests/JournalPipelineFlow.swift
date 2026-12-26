@@ -56,6 +56,7 @@ struct JournalPipelineFlowTest {
         let old = try JSONDecoder().decode(CaptureBrowseCatalog.DiaryStatus.self, from: Data(
             #"{"waitingForWeChat":true,"waitingForFeishu":false,"latestWeChatDay":"2024-09-09"}"#.utf8))
         precondition(old.detail == "微信待补全 · 微信记录截至 2024-09-09")
+        try await JournalMorningFlow.run(root)
         try await verifyServiceConsent(root)
         let provider = FixtureProvider()
         try await WorkspaceIntelligence.$provider.withValue(provider) {

@@ -22,7 +22,11 @@ struct JournalDailyLaunchTest {
     }
 
     static func main() async throws {
+        NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         precondition(WeChatJournalLaunchAgent.forCurrentBundle() == nil)
+        precondition(JournalMorning.wakes(start: 405) == [405, 450, 480])
+        precondition(JournalMorning.wakes(start: 449) == [449, 450, 480])
+        precondition(JournalMorning.wakes(start: 480) == [480])
         let fm = FileManager.default
         let root = fm.temporaryDirectory.appendingPathComponent(UUID().uuidString, isDirectory: true)
         defer { try? fm.removeItem(at: root) }
@@ -46,6 +50,14 @@ struct JournalDailyLaunchTest {
         let changed = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: Any]
         precondition(changed["StartCalendarInterval"] as? [String: Int] == ["Hour": 10, "Minute": 15])
         precondition(fake.calls.filter { $0 == "bootstrap" }.count == 2)
+        // Migrate the single wake dictionary in place; a second launch is idempotent.
+        try await agent.reconcile(enabled: true, minuteOfDay: 30)
+        let upgraded = try PropertyListSerialization.propertyList(from: Data(contentsOf: file), format: nil) as! [String: Any]
+        precondition(upgraded["StartCalendarInterval"] as? [[String: Int]] == [
+            ["Hour": 0, "Minute": 30], ["Hour": 6, "Minute": 45],
+            ["Hour": 7, "Minute": 30], ["Hour": 8, "Minute": 0]])
+        try await agent.reconcile(enabled: true, minuteOfDay: 30)
+        precondition(fake.calls.filter { $0 == "bootstrap" }.count == 3)
         try await agent.reconcile(enabled: false)
         precondition(fake.path == nil && !fm.fileExists(atPath: file.path))
         fake.denyBootstrap = true

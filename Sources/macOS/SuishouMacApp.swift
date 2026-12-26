@@ -276,6 +276,7 @@ private final class InboxReopenHandler: NSObject, NSApplicationDelegate {
     private var checkedJournalAccess = false
 
     func applicationDidBecomeActive(_ notification: Notification) {
+        WeChatJournalSchedule.shared.prepareMorningAlerts()
         guard !checkedJournalAccess, WeChatJournalSchedule.shared.enabled,
               let grant = JournalModelAccess.active() else { return }
         checkedJournalAccess = true

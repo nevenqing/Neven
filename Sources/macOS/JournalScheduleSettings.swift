@@ -38,9 +38,17 @@ struct JournalAutomationSettings: View {
                 }
             } footer: {
                 if schedule.enabled {
-                    Text(schedule.supportsBackgroundLaunch
-                        ? "按 Mac 本机时间运行。资料未到齐时会自动重试。"
-                        : "请保持 括号清单 运行，错过的日期会在下次打开时补齐。")
+                    if schedule.supportsBackgroundLaunch {
+                        Text("按 Mac 本机时间运行。资料未到齐时会自动重试。")
+                        if schedule.hasMorningReview {
+                            Text("每天北京时间 06:45、07:30 在本机复核，跳过开始时间前的检查。08:00 仍未完成时才通知。")
+                            if schedule.notificationsAllowed == false {
+                                Text("系统通知未开启。日记会继续自动补跑。").foregroundStyle(.orange)
+                            }
+                        }
+                    } else {
+                        Text("请保持括号清单运行，错过的日期会在下次打开时补齐。")
+                    }
                 }
             }
             if let day = documents.days.lazy.compactMap({ $0.value.generation == nil ? nil : $0.key }).max(),
