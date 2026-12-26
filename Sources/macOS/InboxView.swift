@@ -1591,6 +1591,7 @@ struct InboxView: View {
             .accessibilityIdentifier("contextFlow")
             .contextMenu { profileActions }
             .offset(y: 5)
+            .padding(.bottom, 12)
             WorkspaceModuleList(axis: .vertical, spacing: 9, order: $moduleOrder, defaults: defaults) { id in
                 if let entry = entries.first(where: { $0.id == id }) {
                     railButton(entry.label, module: entry.module, active: module == id && !searchAll,
