@@ -34,8 +34,78 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private var cleanup: [UUID: WatchVoiceStatus] = [:]
     private var progressTimeout: Task<Void, Never>?
 
+    // Visible controls and the face share a single recorder. A repeated face tap
+    // reveals the active take, never stops it or resumes a deliberately paused day.
+    func startFromFace() {
+        guard !isStarting, startedAt == nil, markedClip == nil, !dayPaused else { return }
+        if dayStartedAt == nil { begin() } else { toggleMark() }
+    }
+
+    @Published private(set) var todayCount: Int?
+    private var countDate = Date.distantPast
+    private var counter = WatchDayCounter()
+    private var lastCheckpoint = Date.distantPast
+    var currentCount: Int? { Calendar.current.isDateInToday(countDate) ? todayCount : nil }
+
+    func todaySeconds(at now: Date) -> Int {
+        var current = counter
+        if let sessionID, dayStartedAt != nil { current.update(sessionID, elapsed: dayElapsed, at: now) }
+        return Calendar.current.isDate(current.at, inSameDayAs: now) ? Int(current.seconds) : 0
+    }
+
+    private func updateFace() {
+        #if os(watchOS)
+        let now = Date()
+        if let sessionID, dayStartedAt != nil {
+            counter.update(sessionID, elapsed: dayElapsed, at: now)
+            UserDefaults.standard.set(try? JSONEncoder().encode(counter), forKey: "watch.day.counter")
+        }
+        lastCheckpoint = now
+        WatchFaceBridge.update(.init(day: dayStartedAt == nil ? .idle : dayPaused ? .paused : .active,
+                                     quick: startedAt != nil && !isPaused || markedClip != nil,
+                                     count: currentCount, date: now))
+        #endif
+    }
+
+    func loadReview(_ request: WatchReviewRequest) async -> WatchReviewPage? {
+        // A cold launch can race activation of the watch session.
+        for _ in 0..<12 {
+            if connection.activationState == .activated && connection.isReachable { break }
+            do { try await Task.sleep(for: .milliseconds(120)) } catch { return nil }
+        }
+        guard !Task.isCancelled, connection.activationState == .activated, connection.isReachable else { return nil }
+        // A missing phone reply should not leave a spinner on the wrist for a minute.
+        let replies = AsyncStream<WatchReviewPage> { continuation in
+            let timeout = Task {
+                do { try await Task.sleep(for: .seconds(6)) } catch { return }
+                continuation.finish()
+            }
+            continuation.onTermination = { _ in timeout.cancel() }
+            connection.sendMessage(request.metadata, replyHandler: {
+                if let page = WatchReviewPage.decode($0) { continuation.yield(page) }
+                continuation.finish()
+            }, errorHandler: { _ in continuation.finish() })
+        }
+        var iterator = replies.makeAsyncIterator()
+        let page = await iterator.next()
+        if let page, page.date >= countDate {
+            countDate = page.date
+            if todayCount != page.count { todayCount = page.count }
+            updateFace()
+        }
+        return page
+    }
+
     override init() {
         super.init()
+        #if os(watchOS)
+        if let data = UserDefaults.standard.data(forKey: "watch.day.counter"),
+           let saved = try? JSONDecoder().decode(WatchDayCounter.self, from: data) { counter = saved }
+        let prior = WatchFaceBridge.readStatus()
+        todayCount = prior.count
+        countDate = prior.date
+        updateFace()
+        #endif
         DaySegmentWriter.recover(in: spool)
         connection.delegate = self
         connection.activate()
@@ -99,6 +169,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func publishDay(ended: Bool = false, interactiveOnly: Bool = false) {
         guard let value = state(ended: ended) else { return }
         lastDay = value
+        if !interactiveOnly { updateFace() }
         if value.phase != .recording || value.limited { leavePreview() }
         guard connection.activationState == .activated else { return }
         if !interactiveOnly {
@@ -308,6 +379,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                     interruptSession("麦克风中断，请重新开启")
                     return
                 }
+                if Date().timeIntervalSince(lastCheckpoint) > 240 { updateFace() }
                 guard dayStartedAt != nil else { continue }
                 let battery = WKInterfaceDevice.current().batteryLevel
                 if listeningUntil <= Date() { leavePreview() }
@@ -345,6 +417,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func showSingle(_ clip: WatchVoiceRecording) {
         recording = clip
         startedAt = clip.startedAt
+        updateFace()
         signal(.began, clip)
     }
 
@@ -448,6 +521,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         guard let stream, recording != nil, !isPaused else { return }
         stream.pause()
         isPaused = true
+        updateFace()
     }
 
     @discardableResult
@@ -458,6 +532,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             try stream.resume()
             resumedAt = Date()
             isPaused = false
+            updateFace()
             return true
         } catch {
             return false
@@ -476,6 +551,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         isPaused = false
         dayStartedAt = nil
         dayPaused = false
+        updateFace()
         try? AVAudioSession.sharedInstance().setActive(false)
         WKInterfaceDevice.current().play(.stop)
     }
@@ -751,6 +827,12 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     private func receive(_ feedback: WatchVoiceFeedback) {
         if let lastFeedback, feedback.updatedAt <= lastFeedback.updatedAt { return }
         lastFeedback = feedback
+        if let count = feedback.todayCount, feedback.updatedAt >= countDate {
+            let previous = currentCount
+            countDate = feedback.updatedAt
+            if todayCount != count { todayCount = count }
+            if previous != currentCount { updateFace() }
+        }
         if feedback.testUntil != nil, let recording { signal(.began, recording) }
         // Progress updates repeat historical receipts. Remember only
         // confirmed absences in this snapshot. Active takes and errors retry.

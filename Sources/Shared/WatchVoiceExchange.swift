@@ -145,6 +145,7 @@ struct WatchVoiceFeedback: Codable, Sendable {
     let transcribing: UUID?
     let updatedAt: Date
     let testUntil: Date?
+    var todayCount: Int? = nil
 
     init(saved: [UUID], savedTasks: Set<UUID> = [], pending: [UUID], needsAttention: [UUID],
          transcribing: UUID?, updatedAt: Date = Date(), discarded: [UUID] = [], noSpeech: Set<UUID> = [],
@@ -296,5 +297,63 @@ struct WatchDayPacket: Sendable {
               let offset = payload["offset"] as? Int, offset >= 0 else { return nil }
         return Self(session: session, clip: clip, start: Date(timeIntervalSince1970: start), offset: offset, bytes: data,
                     previewID: (payload["previewID"] as? String).flatMap(UUID.init(uuidString:)))
+    }
+}
+
+// Only a count travels with the background receipts. Visible text is fetched by the
+// foreground watch on demand, without retaining a transcription in the complication.
+struct WatchReviewRequest: Codable, Sendable {
+    var id: UUID? = nil
+    var offset: Int = 0
+    private static let key = "bracket.review.request.v1"
+    var metadata: [String: Any] { [Self.key: (try? JSONEncoder().encode(self)) ?? Data()] }
+    static func decode(_ payload: [String: Any]) -> Self? {
+        guard let data = payload[key] as? Data, data.count < 512,
+              let result = try? JSONDecoder().decode(Self.self, from: data), result.offset >= 0 else { return nil }
+        return result
+    }
+}
+
+struct WatchReviewPage: Codable, Sendable {
+    struct Row: Codable, Sendable, Identifiable {
+        let id: UUID
+        let date: Date
+        let task: Bool
+        let text: String
+    }
+    let date: Date
+    let count: Int
+    var rows: [Row] = []
+    var next: Int? = nil
+    private static let key = "bracket.review.page.v1"
+    var metadata: [String: Any] {
+        guard let data = try? JSONEncoder().encode(self), data.count < 50000 else { return [:] }
+        return [Self.key: data]
+    }
+    static func decode(_ payload: [String: Any]) -> Self? {
+        guard let data = payload[key] as? Data, data.count < 50000,
+              let page = try? JSONDecoder().decode(Self.self, from: data),
+              Calendar.current.isDateInToday(page.date), page.rows.count <= 12, page.count >= page.rows.count,
+              page.rows.allSatisfy({ Calendar.current.isDateInToday($0.date) }) else { return nil }
+        return page
+    }
+}
+
+/// One local counter per day. Progress is based on captured audio, excluding pauses;
+/// session checkpoints make the same heartbeat or stop safe to process twice.
+struct WatchDayCounter: Codable {
+    var at: Date = .distantPast
+    var seconds: TimeInterval = 0
+    var session: UUID?
+    var elapsed: TimeInterval = 0
+
+    mutating func update(_ id: UUID, elapsed total: TimeInterval, at date: Date) {
+        let calendar = Calendar.current
+        if !calendar.isDate(at, inSameDayAs: date) { seconds = 0 }
+        let delta = max(0, total - (session == id ? elapsed : 0))
+        seconds += min(delta, date.timeIntervalSince(calendar.startOfDay(for: date)))
+        elapsed = total
+        session = id
+        at = date
     }
 }

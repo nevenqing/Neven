@@ -28,6 +28,16 @@ struct Cases {
     }
 
     static func verifyProtocol() throws {
+        var counter = WatchDayCounter()
+        let sessionID = UUID()
+        let start = Calendar.current.startOfDay(for: Date())
+        counter.update(sessionID, elapsed: 90, at: start.addingTimeInterval(-10))
+        counter.update(sessionID, elapsed: 115, at: start.addingTimeInterval(15))
+        precondition(counter.seconds == 15)
+        counter.update(sessionID, elapsed: 115, at: start.addingTimeInterval(75))
+        counter.update(UUID(), elapsed: 6, at: start.addingTimeInterval(81))
+        precondition(counter.seconds == 21)
+        print("PASS face counter handles midnight, pauses and repeated stop")
         let sample = (0..<300).map { _ in UUID() }
         let query = WatchVoiceQuery(ids: sample)
         let parsed = WatchVoiceQuery(metadata: query.metadata)!
@@ -673,6 +683,14 @@ struct Cases {
         try await verifyDiscardReceipts()
         try await verifySetup()
         try await verifySwitching()
+        recorder.startFromFace()
+        recorder.startFromFace()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        let faceTake = recorder.startedAt
+        recorder.startFromFace()
+        precondition(faceTake != nil && recorder.startedAt == faceTake)
+        recorder.stop()
+        print("PASS face capture is start-only and idempotent")
         let baseline = WatchDayStream.starts
         precondition(WatchDayStream.stops == baseline)
         await recorder.quickCaptureGesture { recorder.deliverPending() }
@@ -696,6 +714,7 @@ struct Cases {
             precondition(recorder.markedClip == nil)
             await recorder.quickCaptureGesture { recorder.deliverPending() }
             let id = recorder.markedClip!.id
+            recorder.startFromFace()
             recorder.deliverPending()
             precondition(recorder.markedClip?.id == id)
             recorder.toggleDayPause()
@@ -705,6 +724,7 @@ struct Cases {
             precondition(WatchDayStream.starts == baseline + 2 && WatchDayStream.stops == baseline + 1 && Fixture.sessionActive)
         }
         recorder.toggleDayPause()
+        recorder.startFromFace()
         await recorder.quickCaptureGesture { preconditionFailure("paused day must stay private") }
         precondition(recorder.markedClip == nil && recorder.dayPaused)
         recorder.toggleDayPause()

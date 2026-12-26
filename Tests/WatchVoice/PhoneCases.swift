@@ -386,6 +386,18 @@ private final class PreviewDictation: DayLocalSpeech {
         restarted.endRecordingTest()
         try await tell(.began)
         precondition(restarted.recordingTest == nil && wc.updates.last?.testUntil == nil)
+        let summary = restarted.review(.init())
+        precondition(summary.count == wc.updates.last?.todayCount)
+        precondition(summary.rows.first?.text == fullText && summary.rows.first?.task == false)
+        precondition(summary.rows.contains { $0.task && $0.id == take.id })
+        precondition(!summary.rows.contains { $0.id == late.id || $0.id == old || $0.id == blank.id })
+        let detail = WatchReviewRequest(id: take.id)
+        let decoded = WatchReviewRequest.decode(detail.metadata)!
+        precondition(WatchReviewPage.decode(restarted.review(decoded).metadata)?.rows.first?.text == command)
+        precondition(restarted.review(.init(id: old)).rows.isEmpty)
+        precondition(restarted.review(.init(id: late.id)).rows.isEmpty)
+        precondition(WatchReviewRequest.decode(WatchReviewRequest(offset: -1).metadata) == nil)
+        print("PASS on-demand review scoped to today’s saved watch captures and original task wording")
         print("PASS setup trial binds one fresh ID and ignores replay, late arrivals and empty results")
 
         precondition(DayRecordingDigest.entries("我明天把验证码发给你。我负责联系 123456789。", at: recorded).isEmpty)

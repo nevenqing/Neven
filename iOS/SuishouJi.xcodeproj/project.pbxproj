@@ -7,6 +7,11 @@
 	objects = {
 
 /* Begin PBXBuildFile section */
+		BEAC00000000000000000014 /* BrandMark.swift in Sources */ = {isa = PBXBuildFile; fileRef = EAAC11000000000000000001; };
+		BEAC00000000000000000013 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
+		BEAC00000000000000000012 /* WatchFaceControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000001; };
+		BEAC00000000000000000011 /* WatchFaceControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000001; };
+		BEAC00000000000000000010 /* WatchFaceControls.swift in Sources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000001; };
 		E9C010000000000000000011 /* NevenIcons.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C010000000000000000001; };
 		E9C020000000000000000011 /* NevenActionIcon.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C020000000000000000001; };
 		E9C026120000000000000011 /* RecordTimeColor.swift in Sources */ = {isa = PBXBuildFile; fileRef = E9C026120000000000000001; };
@@ -108,6 +113,7 @@
 		F10000000000000000000002 /* PhoneTodayActivity.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000002 /* PhoneTodayActivity.swift */; };
 		F100000000000000000000D9 /* WatchRecordingGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000D9; };
 		F100000000000000000000FC /* BackTapGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000FC; };
+		BEAC00000000000000000031 /* BracketModular.watchface in Resources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000032; };
 		F100000000000000000000DA /* GestureShortcuts.plist in Resources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000DA; };
 		F100000000000000000000B7 /* PhoneProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000B7 /* PhoneProfile.swift */; };
 		F100000000000000000000C9 /* PhoneDiaryVisits.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000C9 /* PhoneDiaryVisits.swift */; };
@@ -118,6 +124,7 @@
 /* End PBXBuildFile section */
 
 /* Begin PBXFileReference section */
+		BEAC00000000000000000001 /* WatchFaceControls.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchFaceControls.swift; sourceTree = "<group>"; };
 		E9C010000000000000000001 /* NevenIcons.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NevenIcons.swift; sourceTree = "<group>"; };
 		E9C020000000000000000001 /* NevenActionIcon.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NevenActionIcon.swift; sourceTree = "<group>"; };
 		E9C026120000000000000001 /* RecordTimeColor.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecordTimeColor.swift; sourceTree = "<group>"; };
@@ -207,6 +214,7 @@
 		F20000000000000000000002 /* PhoneTodayActivity.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneTodayActivity.swift; sourceTree = "<group>"; };
 		F200000000000000000000D9 /* WatchRecordingGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WatchRecordingGuide.swift; sourceTree = "<group>"; };
 		F200000000000000000000FC /* BackTapGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackTapGuide.swift; sourceTree = "<group>"; };
+		BEAC00000000000000000032 /* BracketModular.watchface */ = {isa = PBXFileReference; lastKnownFileType = file; path = BracketModular.watchface; sourceTree = SOURCE_ROOT; };
 		F200000000000000000000DA /* GestureShortcuts.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = GestureShortcuts.plist; sourceTree = SOURCE_ROOT; };
 		F200000000000000000000B7 /* PhoneProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneProfile.swift; sourceTree = "<group>"; };
 		F200000000000000000000C9 /* PhoneDiaryVisits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDiaryVisits.swift; sourceTree = "<group>"; };
@@ -352,6 +360,7 @@
 				F20000000000000000000002 /* PhoneTodayActivity.swift */,
 				F200000000000000000000D9 /* WatchRecordingGuide.swift */,
 				F200000000000000000000FC /* BackTapGuide.swift */,
+				BEAC00000000000000000032 /* BracketModular.watchface */,
 				F200000000000000000000DA /* GestureShortcuts.plist */,
 				F200000000000000000000B7 /* PhoneProfile.swift */,
 				F200000000000000000000C9 /* PhoneDiaryVisits.swift */,
@@ -403,6 +412,7 @@
 				A2000000000000000000AD21 /* WeekPlanView.swift */,
 				A2000000000000000000AD31 /* BrowseViews.swift */,
 				E9C010000000000000000001 /* NevenIcons.swift */,
+				BEAC00000000000000000001 /* WatchFaceControls.swift */,
 				E9C020000000000000000001 /* NevenActionIcon.swift */,
 				E9C026120000000000000001 /* RecordTimeColor.swift */,
 				A20000000000000000000090 /* TaskCompletionMotion.swift */,
@@ -609,6 +619,7 @@
 				E9C010000000000000000021 /* NevenSymbols.xcassets in Resources */,
 				A10000000000000000000045 /* LICENSE in Resources */,
 				A10000000000000000000044 /* markdown-it.min.js in Resources */,
+				BEAC00000000000000000031 /* BracketModular.watchface in Resources */,
 				F100000000000000000000DA /* GestureShortcuts.plist in Resources */,
 				A10000000000000000000043 /* MarkdownDocument.js in Resources */,
 			);
@@ -696,6 +707,7 @@
 				A10000000000000000000019 /* CollectionReadingPosition.swift in Sources */,
 				A10000000000000000000005 /* Classifier.swift in Sources */,
 				E9C010000000000000000011 /* NevenIcons.swift in Sources */,
+				BEAC00000000000000000010 /* WatchFaceControls.swift in Sources */,
 				E9C020000000000000000011 /* NevenActionIcon.swift in Sources */,
 				E9C026120000000000000011 /* RecordTimeColor.swift in Sources */,
 				A10000000000000000000006 /* CaptureDeadline.swift in Sources */,
@@ -714,6 +726,7 @@
 				A10000000000000000000038 /* WatchVoiceExchange.swift in Sources */,
 				A13000000000000000000038 /* WatchDayAudio.swift in Sources */,
 				EAAC11000000000000000003 /* BrandMark.swift in Sources */,
+				BEAC00000000000000000011 /* WatchFaceControls.swift in Sources */,
 				E9C020000000000000000014 /* NevenActionIcon.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -722,6 +735,9 @@
 			isa = PBXSourcesBuildPhase;
 			buildActionMask = 2147483647;
 			files = (
+				BEAC00000000000000000012 /* WatchFaceControls.swift in Sources */,
+				BEAC00000000000000000013 /* NevenActionIcon.swift in Sources */,
+				BEAC00000000000000000014 /* BrandMark.swift in Sources */,
 				A10000000000000000000037 /* WatchVoiceWidget.swift in Sources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;

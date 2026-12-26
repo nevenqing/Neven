@@ -37,6 +37,7 @@ enum NevenActionIcon: String, CaseIterable {
     case refresh = "arrow.clockwise", sun = "sun.max", checked = "checkmark.circle.fill", empty = "circle"
     case boxEmpty = "square", boxDone = "checkmark.square", boxChecked = "checkmark.square.fill"
     case tap = "hand.tap", meal = "fork.knife", moon, skip = "forward.end", replay = "arrow.counterclockwise"
+    case dayWave = "waveform.circle", dayPause = "pause.circle"
     case cloudWarning = "exclamationmark.icloud"
     case screenshot = "viewfinder", share = "square.and.arrow.up", command, drag = "cursorarrow"
     case quote = "text.quote", person, group = "person.2", meeting = "video"
@@ -663,6 +664,16 @@ enum NevenActionIcon: String, CaseIterable {
             box(2.5, 4, 19, 16, 3.5)
             c.addLines(between: [.init(x: 10, y: 8), .init(x: 16, y: 12), .init(x: 10, y: 16)])
             c.fillPath()
+        case .dayWave, .dayPause:
+            c.strokeEllipse(in: .init(x: 2.2, y: 2.2, width: 19.6, height: 19.6))
+            if self == .dayPause {
+                line(9.8, 8.6, 9.8, 15.4)
+                line(14.2, 8.6, 14.2, 15.4)
+            } else {
+                line(8, 10.1, 8, 13.9)
+                line(12, 7, 12, 17)
+                line(16, 9, 16, 15)
+            }
         case .microphone:
             box(8.5, 2, 7, 12, 3.5)
             c.addArc(center: .init(x: 12, y: 10.5), radius: 7, startAngle: 0, endAngle: .pi, clockwise: false)

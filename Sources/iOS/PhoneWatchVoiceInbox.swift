@@ -1,5 +1,6 @@
 import AVFoundation
 import BackgroundTasks
+import Combine
 import Speech
 import SwiftUI
 import UIKit
@@ -143,6 +144,42 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         if test != recordingTest { recordingTest = test }
     }
 
+    private var reviewChanges: AnyCancellable?
+    private var reviewRevision: UInt64?
+    private var reviewDate = Date.distantPast
+    private var todayVoice: [Capture] = []
+
+    private func refreshReview(at now: Date) {
+        guard reviewRevision != store.recordsRevision || !Calendar.current.isDate(reviewDate, inSameDayAs: now) else { return }
+        let start = Calendar.current.startOfDay(for: now)
+        todayVoice = store.records.filter {
+            $0.origin == .watchVoice && $0.archivedTaskStatus == nil && $0.createdAt >= start && $0.createdAt <= now
+        }.sorted { $0.createdAt > $1.createdAt }
+        reviewRevision = store.recordsRevision
+        reviewDate = now
+    }
+
+    func review(_ request: WatchReviewRequest, at now: Date = Date()) -> WatchReviewPage {
+        refreshReview(at: now)
+        var page = WatchReviewPage(date: now, count: todayVoice.count)
+        func content(_ item: Capture) -> String {
+            if item.kind == .task { return item.originalTaskInput ?? item.text }
+            return item.unifiedNoteText
+        }
+        if let id = request.id {
+            guard let item = todayVoice.first(where: { $0.id == id }) else { return page }
+            let remainder = content(item).dropFirst(request.offset)
+            let part = String(remainder.prefix(4000))
+            page.rows = [.init(id: id, date: item.createdAt, task: item.kind == .task, text: part)]
+            if remainder.count > part.count { page.next = request.offset + part.count }
+        } else {
+            page.rows = todayVoice.prefix(12).map {
+                .init(id: $0.id, date: $0.createdAt, task: $0.kind == .task, text: String(content($0).prefix(90)))
+            }
+        }
+        return page
+    }
+
     private let store: CaptureStore
     private let sync: CaptureFolderSync
     nonisolated private let spool = WatchVoiceSpool.local
@@ -190,6 +227,8 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             }
         }
         if WCSession.isSupported() {
+            reviewChanges = store.$records.dropFirst().debounce(for: .milliseconds(600), scheduler: RunLoop.main)
+                .sink { [weak self] _ in self?.publishFeedback() }
             connection.delegate = self
             connection.activate()
         }
@@ -535,7 +574,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         }
         let pending = pendingItems.map(\.id)
         let attention = pending.filter { retries[$0] != nil && $0 != activeID }
-        if !force, let old = lastFeedback, old.saved == saved, old.pending == pending,
+        let now = Date()
+        refreshReview(at: now)
+        if !force, let old = lastFeedback, old.todayCount == todayVoice.count,
+           Calendar.current.isDate(old.updatedAt, inSameDayAs: now), old.saved == saved, old.pending == pending,
            (old.discarded ?? []) == removed, old.needsAttention == attention, old.transcribing == activeID { return }
         let tasks: Set<UUID>
         if let old = lastFeedback, old.saved == saved {
@@ -544,9 +586,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             let ids = Set(saved)
             tasks = Set(store.records.lazy.filter { $0.kind == .task && ids.contains($0.id) }.map(\.id))
         }
-        let feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
+        var feedback = WatchVoiceFeedback(saved: saved, savedTasks: tasks, pending: pending,
                                           needsAttention: attention, transcribing: activeID, discarded: removed,
                                           noSpeech: noSpeech, testUntil: recordingTest?.until)
+        feedback.todayCount = todayVoice.count
         var payload = feedback.metadata
         guard !payload.isEmpty else { return }
         if let subscription, subscription.expires > Date() {
@@ -830,6 +873,10 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             Task { @MainActor [weak self] in
                 replyHandler(self?.controlReply(for: invitation.session, ticket: invitation) ?? [:])
             }
+            return
+        }
+        if let request = WatchReviewRequest.decode(message) {
+            Task { @MainActor [weak self] in replyHandler(self?.review(request).metadata ?? [:]) }
             return
         }
         guard let packet = WatchDayPacket.decode(message) else { replyHandler(["watching": false]); return }

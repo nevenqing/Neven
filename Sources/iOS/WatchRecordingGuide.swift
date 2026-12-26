@@ -1,3 +1,4 @@
+import ClockKit
 import SwiftUI
 import UIKit
 
@@ -43,7 +44,7 @@ private enum RecordingMethod: String, CaseIterable {
     case face, fingers, siri
     var title: String {
         switch self {
-        case .face: "从表盘录音"
+        case .face: "专属表盘"
         case .fingers: "双指互点录音"
         case .siri: "Siri 录音"
         }
@@ -57,7 +58,7 @@ private enum RecordingMethod: String, CaseIterable {
     }
     var summary: String {
         switch self {
-        case .face: "轻点图标，选择录音方式"
+        case .face: "全天记录 · 记一条 · 今日回顾"
         case .fingers: "互点两下开始，再互点两下结束"
         case .siri: "在手表上说「切换 括号清单 录音」"
         }
@@ -73,29 +74,35 @@ private struct WatchRecordingGuide: View {
 
     var body: some View {
         List {
-            Section {
-                VStack(spacing: 8) {
-                    if reduceMotion || phase != .active {
-                        demo(1)
-                    } else {
-                        TimelineView(.animation(minimumInterval: 1 / 24)) { time in
-                            demo(time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5))
+            if method == .face {
+                BracketFaceGuide(connection: inbox.watchLink)
+            } else {
+                Section {
+                    VStack(spacing: 8) {
+                        if reduceMotion || phase != .active {
+                            demo(1)
+                        } else {
+                            TimelineView(.animation(minimumInterval: 1 / 24)) { time in
+                                demo(time.date.timeIntervalSinceReferenceDate.truncatingRemainder(dividingBy: 5))
+                            }
                         }
+                        Text(method.summary).font(.headline).multilineTextAlignment(.center)
                     }
-                    Text(method.summary).font(.headline).multilineTextAlignment(.center)
+                    .frame(maxWidth: .infinity)
+                    .listRowBackground(Color.clear)
+                    .listRowInsets(.init(top: 4, leading: 8, bottom: 4, trailing: 8))
                 }
-                .frame(maxWidth: .infinity)
-                .listRowBackground(Color.clear)
-                .listRowInsets(.init(top: 4, leading: 8, bottom: 4, trailing: 8))
             }
             switch method {
             case .face:
                 Section {
-                    step(1, "把录音放到表盘", "长按表盘，点「编辑」，滑到「复杂功能」。选一个位置，添加「括号清单 录音」。")
-                    step(2, "选择录音方式", "轻点表盘或手表 App 图标，选「单次录音」。首次使用请允许麦克风，看到计时后再说话。需要连续记录时，选「全天录音」并确认。")
-                    step(3, "结束单次录音", "点红色停止键，或保持录音页亮屏，拇指和食指快速互点两次。全天录音时，互点两下只控制速记，全天录音会继续。")
+                    step(1, "选择表盘", "可用当前表盘，或在 Watch App 的表盘图库添加「模块」。长按手表表盘，点「编辑」，滑到「复杂功能」。")
+                    step(2, "放入按钮", "依次点底部三个位置，在「括号清单」中选「全天记录」「记一条」「今日回顾」，按下表冠保存。")
+                    step(3, "试试记一条", "点麦克风，首次使用请允许录音。看到计时后说话，点红色停止键保存。")
+                } header: {
+                    Text("手动添加")
                 } footer: {
-                    Text("互点结束需要支持此手势的手表，且已在手表「设置 → 手势」打开互点两下。使用辅助触控时，请改用「双指互点录音」方案。")
+                    Text("也可只选一个按钮，或用「括号清单 录音」从手表主页选择。回顾正文需要连接 iPhone。")
                 }
             case .fingers:
                 Section {
@@ -170,7 +177,7 @@ private struct WatchRecordingGuide: View {
         let pulses = [first, 0.87, last, 3.85]
         let pulse = reduceMotion ? 0 : max(0, 1 - (pulses.map { abs(t - $0) }.min() ?? 1) / 0.17)
         return HStack(spacing: 24) {
-            (t > 3.1 && method == .face ? RecordingMethod.fingers.icon : method.icon)
+            method.icon
                 .glyph(34, selected: false)
                 .scaleEffect(1 - pulse * 0.19)
                 .frame(width: 56, height: 56).background(PhonePalette.selection, in: Circle())
@@ -186,20 +193,129 @@ private struct WatchRecordingGuide: View {
                         }
                     }
                     Circle().fill(.red).frame(width: 6).offset(y: 21)
-                } else if method == .face && t < 1.13 {
-                    VStack(spacing: 4) {
-                        ForEach(["单次录音", "全天录音"], id: \.self) { label in
-                            Text(label).font(.system(size: 9, weight: .medium)).foregroundStyle(.white)
-                                .frame(width: 52, height: 19)
-                                .background(label == "单次录音" ? PhonePalette.action : Color.white.opacity(0.15), in: Capsule())
-                        }
-                    }
                 } else {
                     (t >= 3.85 ? NevenActionIcon.check : .microphone).image(25)
                         .foregroundStyle(.white)
                 }
             }.frame(width: 64, height: 74)
         }.frame(height: 86).accessibilityHidden(true)
+    }
+}
+
+private struct BracketFaceGuide: View {
+    let connection: PhoneWatchVoiceInbox.Connection
+    @State private var installing = false
+    @State private var feedback: String?
+    private let slots: [WatchFaceAction] = [.day, .quick, .review]
+
+    var body: some View {
+        Section {
+            VStack(spacing: 12) {
+                facePreview
+                Text("模块表盘 · 布局示例").font(.footnote).foregroundStyle(.secondary)
+            }
+            .frame(maxWidth: .infinity)
+            .listRowInsets(.init(top: 4, leading: 8, bottom: 6, trailing: 8))
+            .listRowBackground(Color.clear)
+        }
+        Section {
+            if connection.ready {
+                Button {
+                    addFace()
+                } label: {
+                    HStack {
+                        if installing { ProgressView() }
+                        Text(installing ? "正在打开…" : "添加专属表盘")
+                            .font(.body.weight(.semibold))
+                    }
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                }
+                .tint(PhonePalette.action)
+                .disabled(installing)
+                .accessibilityIdentifier("watchFaceAdd")
+                if let feedback {
+                    Text(feedback).font(.footnote).foregroundStyle(.secondary)
+                }
+            } else {
+                Text(connection == .missing ? "请先在 Watch App 里安装括号清单。" :
+                     connection == .checking ? "正在检查手表连接…" : "请先在 Watch App 里配对 Apple Watch。")
+                    .foregroundStyle(.secondary)
+            }
+        } footer: {
+            Text("在系统页面确认添加。开发版可能无法导入或缺少按钮，可按下方说明编辑已有表盘。")
+        }
+        Section {
+            ForEach(slots) { action in
+                HStack(spacing: 14) {
+                    WatchFaceGlyph(action: action, size: 27, count: 3)
+                        .foregroundStyle(action == .quick ? PhonePalette.action : Color.primary)
+                        .frame(width: 42, height: 42)
+                        .background(action == .quick ? PhonePalette.selection : Color.secondary.opacity(0.09), in: Circle())
+                    VStack(alignment: .leading, spacing: 4) {
+                        HStack(spacing: 8) {
+                            Text(action.title).font(.body.weight(.medium))
+                            Text(position(action)).font(.caption).foregroundStyle(.secondary)
+                        }
+                        Text(action.hint).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                    }
+                }
+                .padding(.vertical, 3)
+                .accessibilityElement(children: .combine)
+            }
+        } header: { Text("三个位置，随你选择") }
+    }
+
+    private func addFace() {
+        guard !installing, connection.ready else { return }
+        guard let url = Bundle.main.url(forResource: "BracketModular", withExtension: "watchface") else {
+            feedback = "请在 Watch App 的表盘图库中选择「模块」。"
+            return
+        }
+        installing = true
+        feedback = nil
+        CLKWatchFaceLibrary().addWatchFace(at: url) { error in
+            installing = false
+            if let error {
+                feedback = "系统未能打开表盘。可在 Watch App 的表盘图库里选择「模块」。"
+                if (error as NSError).code == NSUserCancelledError { feedback = nil }
+            } else {
+                feedback = "请在 Watch App 确认添加。若按钮不全，可按下方位置补齐。"
+            }
+        }
+    }
+
+    private func position(_ action: WatchFaceAction) -> String {
+        switch action {
+        case .day: "左下"
+        case .quick: "底部居中"
+        case .review: "右下"
+        case .home: ""
+        }
+    }
+
+    private var facePreview: some View {
+        VStack(alignment: .trailing, spacing: 0) {
+            Text("23 周五").font(.system(size: 14, weight: .medium)).foregroundStyle(.red)
+                .padding(.trailing, 6)
+            Text("10:09").font(.system(size: 40, weight: .medium, design: .rounded))
+            Spacer(minLength: 10)
+            HStack(spacing: 11) {
+                ForEach(slots) { action in
+                    WatchFaceGlyph(action: action, size: 31, count: 3)
+                        .foregroundStyle(action == .quick ? Color(red: 0.43, green: 0.67, blue: 1) : .white)
+                        .frame(width: 44, height: 44)
+                        .background(.white.opacity(0.13), in: Circle())
+                }
+            }
+        }
+        .foregroundStyle(.white)
+        .frame(width: 154, height: 156)
+        .padding(.horizontal, 14).padding(.vertical, 25)
+        .background(.black, in: RoundedRectangle(cornerRadius: 43, style: .continuous))
+        .overlay(RoundedRectangle(cornerRadius: 43, style: .continuous).strokeBorder(.white.opacity(0.22), lineWidth: 2))
+        .padding(4)
+        .background(Color(white: 0.16), in: RoundedRectangle(cornerRadius: 47, style: .continuous))
+        .accessibilityHidden(true)
     }
 }
 
@@ -235,7 +351,7 @@ private struct RecordingTrial: View {
         case .waiting:
             if showHint { return "还没收到开始信号。若手表已在计时，请继续说话并结束录音。否则返回检查指令和手势。" }
             switch method {
-            case .face: return "请轻点表盘上的录音图标，选择「单次录音」。"
+            case .face: return "请轻点表盘上的「记一条」，或在手表的括号清单里点「记一条」。"
             case .fingers: return "请抬腕亮屏，拇指和食指快速互点两下。"
             case .siri: return "请对手表说「切换 括号清单 录音」。"
             }

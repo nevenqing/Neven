@@ -49,6 +49,9 @@ def check_repo():
 
 def allowed(name):
     path = Path(name)
+    # The reviewed system export contains no user recordings or personal photos.
+    if name == "iOS/BracketModular.watchface":
+        return True
     if name in ROOT_FILES:
         return True
     if any(x.startswith(".") or x in {"build", "xcuserdata", "DerivedData"} or
