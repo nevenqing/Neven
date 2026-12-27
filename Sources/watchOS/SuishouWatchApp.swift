@@ -49,7 +49,6 @@ private struct WatchVoiceView: View {
     @ObservedObject var recorder: WatchVoiceRecorder
 
     @Environment(\.scenePhase) private var phase
-    @State private var showReview = false
     @State private var pendingFace: WatchFaceAction?
     @State private var requestedAt = Date.distantPast
     @State private var confirmDay = false
@@ -79,14 +78,8 @@ private struct WatchVoiceView: View {
             openFaceIfReady()
         }
         .onChange(of: phase) { _, _ in openFaceIfReady() }
-        .sheet(isPresented: $showReview, onDismiss: openFaceIfReady) {
-            TodayReview(recorder: recorder)
-        }
         .onChange(of: recorder.startedAt) { _, start in
-            if start != nil { showReview = false; confirmDay = false }
-        }
-        .onChange(of: recorder.markedClip?.id) { _, id in
-            if id != nil { showReview = false }
+            if start != nil { confirmDay = false }
         }
         // Keep one feedback lifetime across the expanded and minimized panels.
         .onChange(of: recorder.status) { _, status in
@@ -116,7 +109,6 @@ private struct WatchVoiceView: View {
     private func openFaceIfReady() {
         guard phase == .active, let action = pendingFace else { return }
         if Date().timeIntervalSince(requestedAt) > 5 { pendingFace = nil; return }
-        if showReview && action != .review { showReview = false; return }
         pendingFace = nil
         minimizedDay = nil
         confirmDay = false
@@ -126,16 +118,15 @@ private struct WatchVoiceView: View {
                 confirmDay = true
             }
         case .quick: recorder.startFromFace()
-        case .review: showReview = true
         case .home: break
         }
     }
 
     private func home(recordingDay: Bool) -> some View {
         GeometryReader { bounds in
-            let gap = min(10, max(4, (bounds.size.height - 158) / 3))
-            let height = min(52, max(39, (bounds.size.height - 32 - 3 * gap) / 3))
-            VStack(spacing: gap) {
+            let gap = min(16, max(11, bounds.size.height * 0.09))
+            let height = min(56, max(44, (bounds.size.height - gap - 34) / 2))
+            VStack(spacing: 10) {
                 VStack(spacing: gap) {
                     if recordingDay {
                         Button { minimizedDay = nil } label: {
@@ -175,15 +166,6 @@ private struct WatchVoiceView: View {
                             Text("请先征得在场人同意。持续录音会加快耗电。iPhone 按你的设置在本机或通过 DeepSeek 转写，处理成功后删除录音。")
                         }
                     }
-                    Button { showReview = true } label: {
-                        HStack(spacing: 7) {
-                            WatchFaceGlyph(action: .review, size: 22, count: recorder.currentCount)
-                            Text("今日回顾").font(.body.weight(.medium))
-                        }
-                        .foregroundStyle(WatchPalette.glow)
-                        .frame(maxWidth: .infinity, minHeight: height)
-                        .contentShape(Rectangle())
-                    }.accessibilityIdentifier("watchReview")
                 }
                 CaptureHint(recorder: recorder, notice: notice)
             }
@@ -694,122 +676,5 @@ struct WatchRecordingShortcuts: AppShortcutsProvider {
         AppShortcut(intent: ToggleWatchRecording(),
                     phrases: ["切换\(.applicationName)录音"],
                     shortTitle: "速记开关", systemImageName: "mic.fill")
-    }
-}
-
-private struct TodayReview: View {
-    @ObservedObject var recorder: WatchVoiceRecorder
-    @Environment(\.scenePhase) private var phase
-    @State private var page: WatchReviewPage?
-    @State private var loaded = false
-    @State private var refresh = 0
-
-    var body: some View {
-        NavigationStack {
-            ScrollView {
-                VStack(alignment: .leading, spacing: 10) {
-                    let count = page?.count ?? recorder.currentCount
-                    HStack(spacing: 6) {
-                        WatchFaceGlyph(action: .review, size: 30, count: count)
-                            .foregroundStyle(WatchPalette.glow)
-                        Text(count.map { "已记 \($0) 条" } ?? "手表速记").font(.headline)
-                    }
-                    TimelineView(.periodic(from: .now, by: 10)) { context in
-                        let seconds = recorder.todaySeconds(at: context.date)
-                        if seconds > 0 || recorder.dayStartedAt != nil {
-                            let clock = Duration.seconds(seconds).formatted(.time(pattern: .hourMinuteSecond))
-                            Label { Text("全天 \(clock)").monospacedDigit() } icon: {
-                                WatchFaceGlyph(action: .day, size: 16, paused: recorder.dayPaused)
-                            }.font(.footnote).foregroundStyle(.secondary)
-                        }
-                    }
-                    if let page, Calendar.current.isDateInToday(page.date) {
-                        if page.rows.isEmpty {
-                            Text("今天还没有已保存的手表速记").font(.footnote).foregroundStyle(.secondary)
-                        } else {
-                            Text("最近记录").font(.caption).foregroundStyle(.secondary)
-                            ForEach(page.rows) { row in
-                                NavigationLink {
-                                    ReviewText(recorder: recorder, row: row)
-                                } label: {
-                                    VStack(alignment: .leading, spacing: 4) {
-                                        HStack(spacing: 6) {
-                                            Text(row.date, format: .dateTime.hour().minute()).monospacedDigit()
-                                            Text(row.task ? "任务" : "笔记")
-                                        }.font(.caption2).foregroundStyle(WatchPalette.glow)
-                                        Text(row.text).font(.footnote).lineLimit(2).privacySensitive()
-                                    }
-                                    .multilineTextAlignment(.leading)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
-                                }
-                            }
-                            if page.count > page.rows.count {
-                                Text("最近 12 条，更多请在 iPhone 查看").font(.caption2).foregroundStyle(.secondary)
-                            }
-                        }
-                    } else if loaded {
-                        Text("连接 iPhone 后查看文字").font(.footnote).foregroundStyle(.secondary)
-                    } else {
-                        ProgressView().frame(maxWidth: .infinity)
-                    }
-                    if loaded {
-                        Button("刷新") { refresh += 1 }.font(.footnote)
-                    }
-                }.frame(maxWidth: .infinity, alignment: .leading)
-            }
-            .navigationTitle("今日回顾")
-        }
-        .task(id: refresh) {
-            loaded = false
-            let value = await recorder.loadReview(.init())
-            guard !Task.isCancelled else { return }
-            page = value
-            loaded = true
-        }
-        .onChange(of: phase) { _, state in
-            if state == .active { refresh += 1 }
-            if state == .background { page = nil }
-        }
-        .onChange(of: recorder.todayCount) { _, _ in if loaded { refresh += 1 } }
-    }
-}
-
-private struct ReviewText: View {
-    @ObservedObject var recorder: WatchVoiceRecorder
-    let row: WatchReviewPage.Row
-    @State private var text = ""
-    @State private var failed = false
-    @State private var retry = 0
-    @State private var removed = false
-
-    var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 8) {
-                Text(row.date, format: .dateTime.hour().minute()).font(.footnote).foregroundStyle(WatchPalette.glow)
-                if removed {
-                    Text("这条记录已移除").foregroundStyle(.secondary)
-                } else {
-                    Text(text.isEmpty ? row.text : text).privacySensitive()
-                    if failed { Button("重新获取全文") { retry += 1 } }
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading)
-        }
-        .navigationTitle(row.task ? "任务" : "笔记")
-        .task(id: retry) {
-            failed = false
-            var offset = 0
-            var body = ""
-            while !Task.isCancelled {
-                guard let page = await recorder.loadReview(.init(id: row.id, offset: offset)) else {
-                    failed = true
-                    return
-                }
-                guard let part = page.rows.first, part.id == row.id else { removed = true; return }
-                body += part.text
-                text = body
-                guard let next = page.next, next > offset else { return }
-                offset = next
-            }
-        }
     }
 }

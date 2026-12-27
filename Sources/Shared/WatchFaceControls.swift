@@ -1,15 +1,15 @@
 import SwiftUI
 
 enum WatchFaceAction: String, CaseIterable, Identifiable {
-    case day, quick, review, home
+    case day, quick, home
     var id: String { rawValue }
-    var kind: String { self == .home ? "suishou.watch.record" : "suishou.watch." + rawValue }
+    // The shipped modular face and previously installed faces persist this kind.
+    var kind: String { self == .home ? "suishou.watch.review" : "suishou.watch." + rawValue }
     var title: String {
         switch self {
         case .day: "全天记录"
         case .quick: "记一条"
-        case .review: "今日回顾"
-        case .home: "括号清单 录音"
+        case .home: "括号清单"
         }
     }
 
@@ -17,8 +17,7 @@ enum WatchFaceAction: String, CaseIterable, Identifiable {
         switch self {
         case .day: "确认开启，或查看、暂停和结束全天录音。"
         case .quick: "点一下开始速记。全天录音时单独标记这一段。"
-        case .review: "查看今天的手表速记和全天录音时长。"
-        case .home: "打开括号清单，选择录音方式或回顾今天。"
+        case .home: "打开手表应用，自行选择录音方式。"
         }
     }
 }
@@ -28,7 +27,6 @@ struct WatchFaceGlyph: View {
     let action: WatchFaceAction
     let size: Int
     var paused = false
-    var count: Int? = nil
     var body: some View {
         let side = CGFloat(size)
         Group {
@@ -37,21 +35,12 @@ struct WatchFaceGlyph: View {
                 (paused ? NevenActionIcon.dayPause : .dayWave).image(size).unredacted()
             case .quick:
                 NevenActionIcon.microphone.image(size).unredacted()
-            case .review:
-                ZStack {
-                    Path(BrandMarkArt.path(in: CGRect(x: 0, y: 0, width: side, height: side))).fill()
-                    if let count {
-                        Text(count > 99 ? "99+" : String(count))
-                            .font(.system(size: side * (count > 99 ? 0.31 : count > 9 ? 0.4 : 0.5),
-                                          weight: .semibold, design: .rounded))
-                            .monospacedDigit().lineLimit(1).minimumScaleFactor(0.75)
-                            .frame(width: side * 0.58)
-                    } else {
-                        Path(BrandMarkArt.path(in: CGRect(x: 0, y: 0, width: side, height: side), brush: true)).fill()
-                    }
-                }
             case .home:
-                Image("BracketMonogram").resizable().scaledToFit()
+                #if os(watchOS)
+                Image("BracketMonogram").resizable().scaledToFit().unredacted()
+                #else
+                BrandMark()
+                #endif
             }
         }
         .frame(width: side, height: side)
@@ -67,19 +56,17 @@ struct WatchFaceStatus: Codable, Equatable {
     enum Day: String, Codable { case idle, active, paused }
     var day = Day.idle
     var quick = false
-    var count: Int?
     var date = Date()
 
     func valid(at now: Date) -> Self {
         var copy = self
-        if !Calendar.current.isDate(date, inSameDayAs: now) { copy.count = nil }
         // Don't leave a crashed recording looking live on the face indefinitely.
         if now.timeIntervalSince(date) > 1800 { copy.quick = false; copy.day = .idle }
         return copy
     }
 }
 
-// A dedicated local access group shares only display flags, count and a per-install
+// A dedicated local access group shares only display flags and a per-install
 // launch token. No spoken text, audio or model credentials reach the extension.
 enum WatchFaceBridge {
     private static func query(_ account: String) -> [CFString: Any]? {
@@ -120,13 +107,11 @@ enum WatchFaceBridge {
             let prior = readStatus()
             let day = prior.day != status.day
             let quick = prior.quick != status.quick
-            let count = prior.count != status.count || !Calendar.current.isDate(prior.date, inSameDayAs: status.date)
             let renew = (status.day != .idle || status.quick) && status.date.timeIntervalSince(prior.date) >= 1200
-            guard day || quick || count || renew, let data = try? JSONEncoder().encode(status),
+            guard day || quick || renew, let data = try? JSONEncoder().encode(status),
                   write(data, account: "state", replace: true) else { return }
             if day || renew { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.day.kind) }
             if quick || renew { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.quick.kind) }
-            if count { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.review.kind) }
         }
     }
 

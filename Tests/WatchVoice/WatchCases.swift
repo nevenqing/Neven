@@ -28,16 +28,6 @@ struct Cases {
     }
 
     static func verifyProtocol() throws {
-        var counter = WatchDayCounter()
-        let sessionID = UUID()
-        let start = Calendar.current.startOfDay(for: Date())
-        counter.update(sessionID, elapsed: 90, at: start.addingTimeInterval(-10))
-        counter.update(sessionID, elapsed: 115, at: start.addingTimeInterval(15))
-        precondition(counter.seconds == 15)
-        counter.update(sessionID, elapsed: 115, at: start.addingTimeInterval(75))
-        counter.update(UUID(), elapsed: 6, at: start.addingTimeInterval(81))
-        precondition(counter.seconds == 21)
-        print("PASS face counter handles midnight, pauses and repeated stop")
         let sample = (0..<300).map { _ in UUID() }
         let query = WatchVoiceQuery(ids: sample)
         let parsed = WatchVoiceQuery(metadata: query.metadata)!

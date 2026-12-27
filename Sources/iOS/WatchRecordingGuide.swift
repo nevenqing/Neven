@@ -58,7 +58,7 @@ private enum RecordingMethod: String, CaseIterable {
     }
     var summary: String {
         switch self {
-        case .face: "全天记录 · 记一条 · 今日回顾"
+        case .face: "全天记录 · 记一条 · 打开应用"
         case .fingers: "互点两下开始，再互点两下结束"
         case .siri: "在手表上说「切换 括号清单 录音」"
         }
@@ -97,12 +97,12 @@ private struct WatchRecordingGuide: View {
             case .face:
                 Section {
                     step(1, "选择表盘", "可用当前表盘，或在 Watch App 的表盘图库添加「模块」。长按手表表盘，点「编辑」，滑到「复杂功能」。")
-                    step(2, "放入按钮", "依次点底部三个位置，在「括号清单」中选「全天记录」「记一条」「今日回顾」，按下表冠保存。")
+                    step(2, "放入按钮", "依次点底部三个位置，在「括号清单」中选「全天记录」「记一条」「括号清单」，按下表冠保存。")
                     step(3, "试试记一条", "点麦克风，首次使用请允许录音。看到计时后说话，点红色停止键保存。")
                 } header: {
                     Text("手动添加")
                 } footer: {
-                    Text("也可只选一个按钮，或用「括号清单 录音」从手表主页选择。回顾正文需要连接 iPhone。")
+                    Text("也可以只放常用的按钮。点括号图标打开应用，不会自动录音。")
                 }
             case .fingers:
                 Section {
@@ -206,7 +206,7 @@ private struct BracketFaceGuide: View {
     let connection: PhoneWatchVoiceInbox.Connection
     @State private var installing = false
     @State private var feedback: String?
-    private let slots: [WatchFaceAction] = [.day, .quick, .review]
+    private let slots: [WatchFaceAction] = WatchFaceAction.allCases
 
     var body: some View {
         Section {
@@ -247,7 +247,7 @@ private struct BracketFaceGuide: View {
         Section {
             ForEach(slots) { action in
                 HStack(spacing: 14) {
-                    WatchFaceGlyph(action: action, size: 27, count: 3)
+                    WatchFaceGlyph(action: action, size: 27)
                         .foregroundStyle(action == .quick ? PhonePalette.action : Color.primary)
                         .frame(width: 42, height: 42)
                         .background(action == .quick ? PhonePalette.selection : Color.secondary.opacity(0.09), in: Circle())
@@ -288,8 +288,7 @@ private struct BracketFaceGuide: View {
         switch action {
         case .day: "左下"
         case .quick: "底部居中"
-        case .review: "右下"
-        case .home: ""
+        case .home: "右下"
         }
     }
 
@@ -301,13 +300,14 @@ private struct BracketFaceGuide: View {
             Spacer(minLength: 10)
             HStack(spacing: 11) {
                 ForEach(slots) { action in
-                    WatchFaceGlyph(action: action, size: 31, count: 3)
+                    WatchFaceGlyph(action: action, size: 31)
                         .foregroundStyle(action == .quick ? Color(red: 0.43, green: 0.67, blue: 1) : .white)
                         .frame(width: 44, height: 44)
                         .background(.white.opacity(0.13), in: Circle())
                 }
             }
         }
+        .environment(\.colorScheme, .dark)
         .foregroundStyle(.white)
         .frame(width: 154, height: 156)
         .padding(.horizontal, 14).padding(.vertical, 25)
