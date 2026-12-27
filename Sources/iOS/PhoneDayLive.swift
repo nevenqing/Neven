@@ -75,10 +75,17 @@ enum DaySpeechRevision {
 @MainActor
 final class PhoneDayLive: ObservableObject {
     struct Line: Identifiable, Equatable {
+        enum Source: String {
+            case local = "本机"
+            case corrected = "本机 + DeepSeek"
+            case precision = "DeepSeek 整段"
+            case fallback = "整段识别未完成 · 已用本机"
+        }
         let id: UUID
         let start: Date
         var text: String
         var final: Bool
+        var source: Source
     }
     @Published private(set) var state: WatchDayState?
     @Published private(set) var lines = [Line]()
@@ -86,9 +93,24 @@ final class PhoneDayLive: ObservableObject {
     @Published private(set) var lastPacket: Date?
     @Published private(set) var pendingControl: WatchDayRequest?
     var pending: WatchDayRequest.Action? { pendingControl?.action }
+    // A published recording state can arrive minutes after the watch went
+    // out of range. Only expose controls with a working interactive route.
+    func controlsAvailable(at now: Date) -> Bool {
+        guard state?.active == true else { return false }
+        if pending != nil { return true }
+        guard issue == nil else { return false }
+        return reachable || (watching && state?.phase == .recording &&
+                             now.timeIntervalSince(lastPacket ?? .distantPast) < 2.4)
+    }
     var controlHint: String? {
-        guard pending != nil else { return issue }
-        return reachable || (lastPacket?.timeIntervalSinceNow ?? -10) > -2 ? "等待手表确认…" : "正在连接手表…"
+        switch pending {
+        case .pause: return "正在暂停，等待手表确认…"
+        case .resume: return "正在继续，等待手表确认…"
+        case .beginMark: return "正在开始单次记录…"
+        case .saveMark: return "正在保存这一条…"
+        case .stop: return "正在结束，等待手表确认…"
+        default: return nil
+        }
     }
     @Published private(set) var issue: String?
     @Published private(set) var unavailable = false
@@ -144,7 +166,8 @@ final class PhoneDayLive: ObservableObject {
         guard let current else { return }
         let result = DaySpeechRevision.merge(localText, with: correctedText, live: true)
         guard !result.isEmpty else { return }
-        display(current.clip, at: current.start, text: priorText + result, final: false)
+        display(current.clip, at: current.start, text: priorText + result, final: false,
+                source: result == localText ? .local : .corrected)
     }
 
     private func remember(_ text: String, for clip: UUID) {
@@ -225,6 +248,7 @@ final class PhoneDayLive: ObservableObject {
         guard available != reachable else { return }
         reachable = available
         if available {
+            issue = nil
             if let pendingControl, pendingControl.expires > Date() { send?(pendingControl) }
             else if watching { renew() }
             else if let state, state.active { send?(.init(session: state.session, action: .status)) }
@@ -334,8 +358,7 @@ final class PhoneDayLive: ObservableObject {
     func commandFailed(_ request: WatchDayRequest) {
         guard let id = request.commandID, pendingControl?.commandID == id else { return }
         pendingControl = nil
-        issue = !reachable && (lastPacket?.timeIntervalSinceNow ?? -10) < -5
-            ? "暂时连不上手表，请抬腕后重试" : "手表未确认，请核对录音状态后重试"
+        issue = "手表未确认，请在 Apple Watch 上核对并操作"
         log.notice("Control timed out: \(request.action.rawValue, privacy: .public)")
         commandTimeout?.cancel()
     }
@@ -446,7 +469,7 @@ final class PhoneDayLive: ObservableObject {
         return !unavailable
     }
 
-    func complete(_ clip: WatchVoiceRecording, text: String) {
+    func complete(_ clip: WatchVoiceRecording, text: String, source: Line.Source = .local) {
         guard clip.isAmbient, clip.startedAt.timeIntervalSinceNow > -86400 else { return }
         if let state {
             guard clip.startedAt >= state.start,
@@ -455,12 +478,12 @@ final class PhoneDayLive: ObservableObject {
         if current?.clip == clip.id { resetSpeech() }
         confirmed[clip.id] = clip.startedAt
         if confirmed.count > 1024, let id = confirmed.min(by: { $0.value < $1.value })?.key { confirmed[id] = nil }
-        display(clip.id, at: clip.startedAt, text: text, final: true)
+        display(clip.id, at: clip.startedAt, text: text, final: true, source: source)
     }
 
-    private func display(_ id: UUID, at start: Date, text: String, final: Bool) {
+    private func display(_ id: UUID, at start: Date, text: String, final: Bool, source: Line.Source) {
         let clean = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        let line = Line(id: id, start: start, text: clean, final: final)
+        let line = Line(id: id, start: start, text: clean, final: final, source: source)
         if !final, lines.last?.text != clean, let heardAt {
             log.notice("Preview changed after \(Int(Date().timeIntervalSince(heardAt) * 1000), privacy: .public) ms since voiced packet")
             self.heardAt = nil
@@ -568,7 +591,7 @@ extension PhoneDayLive {
         }
         if cloudFailed { return "DeepSeek 暂不可用 · 本机转写中" }
         if localFailed { return "本机听写不可用 · 仅用 DeepSeek" }
-        if cloud == nil { return "本机转写" }
+        if cloud == nil { return panelPreview ? "本机实时预览" : "本机转写" }
         return correcting ? "本机转写 · DeepSeek 校正中" : "本机先出字 · DeepSeek 随后校正"
     }
 }
@@ -802,6 +825,25 @@ private struct DayRecordingControls: View {
     private var valid: Bool { live.state?.session == session && live.state?.active == true }
 
     var body: some View {
+        TimelineView(.periodic(from: .now, by: 1)) { tick in
+            if live.controlsAvailable(at: tick.date) {
+                controls
+            } else {
+                HStack(spacing: 7) {
+                    NevenActionIcon.watch.image(17).accessibilityHidden(true)
+                    Text(live.issue ?? "请在 Apple Watch 上操作录音")
+                        .multilineTextAlignment(.center)
+                }
+                .font(.subheadline.weight(.medium))
+                .foregroundStyle(live.issue == nil ? Color.secondary : .orange)
+                .frame(maxWidth: .infinity, minHeight: 46)
+                .accessibilityElement(children: .combine)
+                .accessibilityIdentifier(prefix + "WatchOnly")
+            }
+        }
+    }
+
+    private var controls: some View {
         let paused = live.state?.phase == .paused
         let marked = live.state?.phase == .marked
         return HStack(spacing: 8) {
@@ -825,9 +867,13 @@ private struct DayRecordingControls: View {
     private func action(_ title: String, _ icon: NevenActionIcon, _ tint: Color, _ id: String,
                         perform: @escaping () -> Void) -> some View {
         let primary = id == "Mark"
-        return Button { if valid { perform() } } label: {
+        let busy = (id == "Mark" && [.beginMark, .saveMark].contains(live.pending)) ||
+            (id == "Pause" && [.pause, .resume].contains(live.pending)) ||
+            (id == "Stop" && live.pending == .stop)
+        return Button { if valid && live.controlsAvailable(at: .now) { perform() } } label: {
             HStack(spacing: 4) {
-                icon.image(17)
+                if busy { ProgressView().controlSize(.small) }
+                else { icon.image(17) }
                 Text(title).lineLimit(1).minimumScaleFactor(0.8)
             }
             .font(.subheadline.weight(.semibold))
@@ -908,6 +954,79 @@ struct DayRecordingCard: View {
     }
 }
 
+// Both entrances edit the same device-local grant. Selecting a provider in
+// AI settings alone must never grant access to ambient audio.
+struct DaySpeechMenu: View {
+    var inSettings = false
+    var liveSession: PhoneDayLive? = nil
+    @AppStorage(CaptureModelPreferences.liveSpeechApprovalKey) private var preview = ""
+    @AppStorage(CaptureModelPreferences.daySpeechApprovalKey) private var grant = Data()
+    @State private var proposal: Proposal?
+
+    private struct Proposal: Identifiable {
+        let config: CaptureModelConfig
+        let high: Bool
+        let id = UUID()
+    }
+
+    var body: some View {
+        if let config = CaptureModelPreferences.workspaceConfig, config.provider == .deepSeek {
+            let high = !grant.isEmpty && CaptureModelPreferences.daySpeechConfig() != nil
+            let live = !preview.isEmpty && CaptureModelPreferences.liveSpeechConfig() != nil
+            let title = high ? "高精度" : live ? "实时校正" : "本机"
+            Menu {
+                Button {
+                    grant = Data()
+                    preview = ""
+                    liveSession?.refreshService()
+                } label: { (!high && !live ? NevenActionIcon.check : .phone).label("标准 · 本机转写") }
+                Button {
+                    if !live || high { proposal = Proposal(config: config, high: false) }
+                } label: { (live && !high ? NevenActionIcon.check : .cloud).label("标准 · DeepSeek 实时校正") }
+                Button {
+                    if !high { proposal = Proposal(config: config, high: true) }
+                } label: { (high ? NevenActionIcon.check : .cloud).label("高精度 · DeepSeek 整段转写") }
+                if let liveSession, liveSession.cloudFailed {
+                    Divider()
+                    Button("重试实时校正") { liveSession.retryCloud() }
+                }
+            } label: {
+                HStack(spacing: 4) {
+                    if inSettings {
+                        Text("全天录音").foregroundStyle(.primary)
+                        Spacer()
+                    }
+                    Text(title)
+                    NevenActionIcon.down.image(14)
+                }.font(inSettings ? .body : .subheadline)
+            }
+            .accessibilityIdentifier("dayLiveService")
+            .alert(item: $proposal) { request in
+                Alert(title: Text(request.high ? "开启高精度转写？" : "开启 DeepSeek 实时校正？"),
+                      message: Text(request.high
+                          ? "从下一个新分段起，iPhone 会将手表全天录音的完整分段发送给 DeepSeek，退出页面后也会继续。查看全文时另发实时短片段。可能包含他人语音，请先征得同意。按上传时长计费，可随时切回标准模式。"
+                          : "仅在转写全文页打开时，iPhone 会把新收到的手表语音短片段发给 DeepSeek 校正。可能包含他人语音，请先征得同意。片段可能重叠，按上传时长计费。退出后只用本机转写。"),
+                      primaryButton: .default(Text("同意并开启")) {
+                          guard request.config == CaptureModelPreferences.workspaceConfig,
+                                let id = request.config.approvalID else { return }
+                          if request.high {
+                              CaptureModelPreferences.enableDaySpeech(for: request.config)
+                              preview = ""
+                          } else {
+                              grant = Data()
+                              preview = id.uuidString
+                          }
+                          liveSession?.refreshService()
+                      }, secondaryButton: .cancel(Text("取消")))
+            }
+        } else if inSettings {
+            LabeledContent("全天录音", value: "本机")
+        } else {
+            Text("本机").font(.subheadline).foregroundStyle(.secondary)
+        }
+    }
+}
+
 struct DayTranscriptView: View {
     @ObservedObject var live: PhoneDayLive
     let save: (String, Bool) -> Bool
@@ -916,8 +1035,6 @@ struct DayTranscriptView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var following = true
     @State private var confirmEnd = false
-    @State private var confirmCloud = false
-    @AppStorage(CaptureModelPreferences.liveSpeechApprovalKey) private var liveApproval = ""
     @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
     @State private var endingSession: UUID?
     @State private var feedback: String?
@@ -940,35 +1057,7 @@ struct DayTranscriptView: View {
             .navigationBarTitleDisplayMode(.inline)
             .toolbar {
                 ToolbarItem(placement: .topBarLeading) {
-                    if CaptureModelPreferences.workspaceConfig?.provider == .deepSeek {
-                        Menu {
-                            Button {
-                                liveApproval = ""
-                                live.refreshService()
-                            } label: { (live.cloud == nil || live.cloudFailed ? NevenActionIcon.check : .phone).label("本机转写") }
-                            Button {
-                                if live.cloudFailed { live.retryCloud() }
-                                else if live.cloud == nil { confirmCloud = true }
-                            } label: { (live.cloud != nil && !live.cloudFailed ? NevenActionIcon.check : .cloud).label(live.cloudFailed ? "重试 DeepSeek 校正" : "本机转写 + DeepSeek 校正") }
-                        } label: {
-                            HStack(spacing: 4) {
-                                Text(live.cloud == nil || live.cloudFailed ? "本机" : "DeepSeek")
-                                NevenActionIcon.down.image(14)
-                            }.font(.subheadline)
-                        }
-                        .accessibilityIdentifier("dayLiveService")
-                        .alert("开启 DeepSeek 语音校正？", isPresented: $confirmCloud) {
-                            Button("开启") {
-                                guard let value = CaptureModelPreferences.workspaceConfig, value.provider == .deepSeek,
-                                      let id = value.approvalID else { return }
-                                liveApproval = id.uuidString
-                                live.refreshService()
-                            }
-                            Button("取消", role: .cancel) {}
-                        } message: {
-                            Text("本机先出字，DeepSeek 再识别语音进行校正。仅在此页处于前台时发送新收到的手表环境声音，可能包含他人说话。短片段会部分重叠，按上传时长计费。退出即停，设置保留至手动关闭或切换服务。")
-                        }
-                    }
+                    DaySpeechMenu(liveSession: live)
                 }
                 ToolbarItem(placement: .confirmationAction) {
                     Button("完成") { live.setWatching(false); dismiss() }.accessibilityIdentifier("dayLiveDone")
@@ -1007,9 +1096,15 @@ struct DayTranscriptView: View {
                         VStack(alignment: .leading, spacing: 6) {
                             HStack(spacing: 7) {
                                 Text(line.start, style: .time).monospacedDigit()
-                                if !line.final { Text("初稿").foregroundStyle(PhonePalette.accent) }
+                                if line.final {
+                                    Text(line.source.rawValue)
+                                        .foregroundStyle(line.source == .fallback ? Color.orange : .secondary)
+                                } else {
+                                    NevenActionIcon.waveform.image(15).foregroundStyle(PhonePalette.accent)
+                                        .accessibilityLabel("正在转写")
+                                }
                             }.font(.footnote).foregroundStyle(.secondary)
-                            TranscriptParagraph(text: line.text, selecting: { following = false }) { text, task in
+                            TranscriptParagraph(text: line.text, draft: !line.final, selecting: { following = false }) { text, task in
                                 feedback = save(text, task) ? (task ? "已存入任务" : "已存入笔记") : "保存失败，请重试"
                                 feedbackID = UUID()
                             }.privacySensitive()
@@ -1019,15 +1114,20 @@ struct DayTranscriptView: View {
                 }
                 .padding(.horizontal, 22).padding(.top, 20).padding(.bottom, 16)
             }
+            .defaultScrollAnchor(.bottom)
             .accessibilityIdentifier("dayLiveTranscript")
             .simultaneousGesture(DragGesture(minimumDistance: 10).onChanged { value in
-                if abs(value.translation.height) > 8 { following = false }
+                if value.translation.height > 8 { following = false }
             })
             .onAppear { proxy.scrollTo("tail", anchor: .bottom) }
             .onChange(of: live.lines.last) { _, line in
                 if let line, !line.final { live.didPresentPreview() }
                 if following { proxy.scrollTo("tail", anchor: .bottom) }
             }
+            .onChange(of: phase) { _, newPhase in
+                if newPhase == .active && following { proxy.scrollTo("tail", anchor: .bottom) }
+            }
+            .modifier(DayTranscriptAnchor(following: $following, proxy: proxy))
             .overlay {
                 if live.lines.isEmpty {
                     ContentUnavailableView {
@@ -1074,10 +1174,37 @@ struct DayTranscriptView: View {
     }
 }
 
+// UIKit lays out a revised paragraph after the text callback. Follow the
+// resulting height, including delayed inserts above the last paragraph.
+private struct DayTranscriptAnchor: ViewModifier {
+    @Binding var following: Bool
+    let proxy: ScrollViewProxy
+    @State private var scrolling = false
+
+    func body(content: Content) -> some View {
+        if #available(iOS 18, *) {
+            content
+                .onScrollPhaseChange { _, next, context in
+                    scrolling = next != .idle
+                    if next == .idle {
+                        let g = context.geometry
+                        if g.contentSize.height - g.visibleRect.maxY < 16 { following = true }
+                    }
+                }
+                .onScrollGeometryChange(for: CGFloat.self) { $0.contentSize.height } action: { _, _ in
+                    if following && !scrolling { proxy.scrollTo("tail", anchor: .bottom) }
+                }
+        } else {
+            content
+        }
+    }
+}
+
 // Use the system selection handles and Copy action. A highlighted phrase
 // stays stable even if the recognizer revises that paragraph underneath it.
 private struct TranscriptParagraph: UIViewRepresentable {
     let text: String
+    let draft: Bool
     let selecting: () -> Void
     let save: (String, Bool) -> Void
 
@@ -1120,6 +1247,7 @@ private struct TranscriptParagraph: UIViewRepresentable {
     }
     func updateUIView(_ view: UITextView, context: Context) {
         context.coordinator.parent = self
+        view.textColor = draft ? .secondaryLabel : .label
         if view.selectedRange.length == 0 && view.text != text { view.text = text }
     }
     func sizeThatFits(_ proposal: ProposedViewSize, uiView: UITextView, context: Context) -> CGSize? {

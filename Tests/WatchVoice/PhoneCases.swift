@@ -35,6 +35,8 @@ private final class PreviewDictation: DayLocalSpeech {
         precondition(live.status(at: Date()) == "正在连接手表")
         precondition(live.accept(packet(1, quiet: true)) && live.status(at: Date()) == "正在收音")
         precondition(live.accept(packet(2)))
+        precondition(live.controlsAvailable(at: .now))
+        precondition(!live.controlsAvailable(at: Date(timeIntervalSinceNow: 4)))
         dictation.update?("蓝色的按纽")
         precondition(live.lines.last?.text == "蓝色的按纽" && calls == 0 && !live.correcting)
         precondition(live.status(at: Date()) == "正在识别")
@@ -102,6 +104,58 @@ private final class PreviewDictation: DayLocalSpeech {
         cancelled.cancel()
         do { _ = try await cancelled.value; preconditionFailure() } catch is CancellationError {}
         print("PASS primary success, blank and timeout fallback, late response and cancellation isolation")
+    }
+
+    static func verifyFullSegment(_ inbox: PhoneWatchVoiceInbox, _ sync: FixtureSync) async throws {
+        let spool = WatchVoiceSpool.local
+        func create(_ entry: WatchVoiceRecording, silent: Bool = false) throws {
+            let url = try spool.makeRecording(entry)
+            let file = try AVAudioFile(forWriting: url, settings: [
+                AVFormatIDKey: kAudioFormatMPEG4AAC, AVSampleRateKey: 48000,
+                AVNumberOfChannelsKey: 1, AVEncoderBitRateKey: 32000
+            ])
+            let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 48000)!
+            buffer.frameLength = buffer.frameCapacity
+            for i in 0..<48000 { buffer.floatChannelData![0][i] = silent ? 0 : 0.1 * sin(Float(i) * 0.1) }
+            try file.write(from: buffer)
+        }
+        var config = CaptureModelConfig(provider: .deepSeek)
+        var fields = try JSONSerialization.jsonObject(with: JSONEncoder().encode(config)) as! [String: Any]
+        fields["approvalID"] = UUID().uuidString
+        let data = try JSONSerialization.data(withJSONObject: fields)
+        config = try JSONDecoder().decode(CaptureModelConfig.self, from: data)
+        Fixture.prefs.set(data, forKey: "com.neven.suishouinbox.capture-model.v1.deepSeek")
+        CaptureModelPreferences.select(config, in: Fixture.prefs)
+        defer { CaptureModelPreferences.select(nil, in: Fixture.prefs) }
+        let old = WatchVoiceRecording(startedAt: .now.addingTimeInterval(-10), isAmbient: true)
+        CaptureModelPreferences.enableDaySpeech(for: config, in: Fixture.prefs)
+        let fresh = WatchVoiceRecording(isAmbient: true)
+        let note = WatchVoiceRecording()
+        let silent = WatchVoiceRecording(isAmbient: true)
+        try create(old)
+        try create(note)
+        try create(fresh)
+        try create(silent, silent: true)
+        Fixture.blank.insert(silent.id)
+        sync.diaryScope = nil
+        inbox.resumePending()
+        try await complete(inbox)
+        precondition(Fixture.uploads == 1 && !Fixture.attempts.contains(fresh.id))
+        precondition(Fixture.attempts.contains(old.id) && Fixture.attempts.contains(note.id))
+        precondition(spool.pending().map(\.id) == [fresh.id])
+        sync.diaryScope = "synthetic"
+        inbox.retry(fresh.id)
+        try await complete(inbox)
+        precondition(sync.lines.last?.sentence == "今天确认了蓝色按钮的用途" && Fixture.uploads == 1)
+        let fallback = WatchVoiceRecording(isAmbient: true)
+        try create(fallback)
+        Fixture.rejectSegment = true
+        Fixture.transcripts[fallback.id] = "我今天参加了产品会议。"
+        inbox.resumePending()
+        try await complete(inbox)
+        precondition(Fixture.uploads == 2 && Fixture.attempts.contains(fallback.id))
+        precondition(sync.lines.last?.sentence == "我今天参加了产品会议" && spool.pending().isEmpty)
+        print("PASS full AAC segment, consent cutoff, silence, single note exclusion, single upload on diary retry, local fallback")
     }
 
     static func complete(_ inbox: PhoneWatchVoiceInbox) async throws {
@@ -459,6 +513,7 @@ private final class PreviewDictation: DayLocalSpeech {
         }
         wc.isReachable = false
         live.link(false)
+        precondition(!live.controlsAvailable(at: .now))
         let sent = wc.messages.count
         live.control(.stop)
         let abandoned = live.pendingControl!
@@ -573,6 +628,7 @@ private final class PreviewDictation: DayLocalSpeech {
         precondition(failing.unavailable && requests.last?.action == .leave)
         print("PASS live ASR: silent audio excluded, partial replacement, old lease rejection, late cancellation, independent fallback")
         try await verifyHybrid(running)
+        try await verifyFullSegment(afterDay, sync)
 
         // Force the actual atomic store write to fail after initialization.
         let blocked = Fixture.base.appendingPathComponent("blocked.json")

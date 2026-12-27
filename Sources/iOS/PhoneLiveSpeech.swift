@@ -139,6 +139,51 @@ final class PhoneLiveSpeech: Sendable {
         }
     }
 
+    // Decode one sealed Watch AAC segment on the cooperative pool. Stream
+    // through the converter in small chunks; never create a second audio file.
+    static func dayPCM(_ url: URL) async throws -> Data {
+        let file = try AVAudioFile(forReading: url)
+        let source = file.processingFormat
+        guard source.channelCount == 1, file.length > 0,
+              Double(file.length) <= source.sampleRate * 120,
+              let target = AVAudioFormat(standardFormatWithSampleRate: 16000, channels: 1),
+              let converter = Converter(from: source, to: target),
+              let input = AVAudioPCMBuffer(pcmFormat: source, frameCapacity: 8192)
+        else { throw CocoaError(.fileReadCorruptFile) }
+        let expected = Int((Double(file.length) * 16000 / source.sampleRate).rounded())
+        var data = Data()
+        data.reserveCapacity(expected * 2)
+        var audible = 0
+        var chunk = [Int16]()
+        var finished = false
+        while true {
+            try Task.checkCancellation()
+            let remaining = file.length - file.framePosition
+            let flush = finished || remaining <= 0
+            if !flush {
+                let count = AVAudioFrameCount(min(remaining, AVAudioFramePosition(input.frameCapacity)))
+                try file.read(into: input, frameCount: count)
+                // Some AAC decoders throw eofErr on a read past a short last buffer.
+                finished = input.frameLength < count
+            }
+            if let output = try converter.convert(flush || input.frameLength == 0 ? nil : input) {
+                guard let samples = output.floatChannelData?[0] else { throw CocoaError(.fileReadCorruptFile) }
+                chunk.removeAll(keepingCapacity: true)
+                for index in 0..<Int(output.frameLength) {
+                    let sample = samples[index]
+                    guard sample.isFinite else { throw CocoaError(.fileReadCorruptFile) }
+                    if abs(sample) > 0.001 { audible += 1 }
+                    chunk.append(Int16(min(1, max(-1, sample)) * 32767).littleEndian)
+                }
+                chunk.withUnsafeBytes { data.append(contentsOf: $0) }
+            }
+            if flush || input.frameLength == 0 { break }
+        }
+        guard abs(data.count / 2 - expected) <= 1024 else { throw CocoaError(.fileReadCorruptFile) }
+        // A quiet segment can still be checked by the local recognizers.
+        return audible >= 80 ? data : Data()
+    }
+
     /// Runs on the analyzer's serial input iterator, never on the audio thread.
     private final class Converter: @unchecked Sendable {
         private let converter: AVAudioConverter

@@ -194,6 +194,10 @@ enum CaptureModelService {
         try await client.transcribePreview(value, pcm16: pcm16)
     }
 
+    static func transcribeSegment(_ value: CaptureModelConfig, pcm16: Data, startedAt: Date) async throws -> String {
+        try await client.transcribeSegment(value, pcm16: pcm16, startedAt: startedAt)
+    }
+
     /// Bind the destination to the credential inside the Keychain, independently of editable preferences.
     fileprivate struct Credential: Codable, Sendable {
         let config: CaptureModelConfig
@@ -424,13 +428,25 @@ enum CaptureModelService {
             return data
         }
 
-        // Only the temporary 16 kHz mono preview. This path has no file URL,
-        // no custom endpoint and no access to the watch's archived recordings.
         func transcribePreview(_ value: CaptureModelConfig, pcm16: Data) async throws -> String {
-            func authorized() -> Bool { CaptureModelPreferences.liveSpeechConfig(in: defaults) == value }
+            try await recognizeSpeech(value, pcm16: pcm16, segmentStart: nil)
+        }
+
+        func transcribeSegment(_ value: CaptureModelConfig, pcm16: Data, startedAt: Date) async throws -> String {
+            try await recognizeSpeech(value, pcm16: pcm16, segmentStart: startedAt)
+        }
+
+        private func recognizeSpeech(_ value: CaptureModelConfig, pcm16: Data, segmentStart: Date?) async throws -> String {
+            func authorized() -> Bool {
+                if let segmentStart {
+                    return CaptureModelPreferences.daySpeechConfig(startedAt: segmentStart, in: defaults) == value
+                }
+                return CaptureModelPreferences.liveSpeechConfig(in: defaults) == value
+            }
             try Task.checkCancellation()
             guard authorized() else { throw Failure.changed }
-            guard !pcm16.isEmpty, pcm16.count.isMultiple(of: 2), pcm16.count <= 32000 * 8 else {
+            guard !pcm16.isEmpty, pcm16.count.isMultiple(of: 2),
+                  pcm16.count <= 32000 * (segmentStart == nil ? 8 : 120) else {
                 throw Failure.invalidResponse
             }
             let credential = try saved(.deepSeek)
@@ -456,17 +472,27 @@ enum CaptureModelService {
             body.append(contentsOf: "\r\n--\(boundary)--\r\n".utf8)
             var request = URLRequest(url: URL(string: "https://api.deepseek.com/v1/tools/asr")!)
             request.httpMethod = "POST"
-            request.timeoutInterval = 5
+            request.timeoutInterval = segmentStart == nil ? 5 : 18
             request.httpBody = body
             request.setValue("multipart/form-data; boundary=" + boundary, forHTTPHeaderField: "Content-Type")
             request.setValue("Bearer " + credential.key, forHTTPHeaderField: "Authorization")
             guard authorized() else { throw Failure.changed }
             let data = try await perform(request)
             guard authorized() else { throw Failure.changed }
-            struct Result: Decodable { let text: String }
+            struct Result: Decodable {
+                let text: String
+                let duration_ms: Double?
+            }
             guard let result = try? JSONDecoder().decode(Result.self, from: data),
                   !result.text.contains(credential.key) else { throw Failure.invalidResponse }
-            return result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            let text = result.text.trimmingCharacters(in: .whitespacesAndNewlines)
+            if segmentStart != nil {
+                let expected = Double(pcm16.count) / 32
+                guard let milliseconds = result.duration_ms, milliseconds > 0,
+                      abs(milliseconds - expected) <= max(100, expected * 0.02),
+                      text.contains(where: { $0.isLetter || $0.isNumber }) else { throw Failure.invalidResponse }
+            }
+            return text
         }
 
         private func request(_ credential: Credential, system: String, prompt: String, jsonObject: Bool) async throws -> String {

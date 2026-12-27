@@ -246,6 +246,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private var discardedIDs: [UUID] = []
     private var discarded = Set<UUID>()
     private let dayKey = "watchVoice.ambient.receipts.v1"
+    private let uploadKey = "watchVoice.ambient.sent.v1"
+    private var uploaded = Set(UserDefaults.standard.stringArray(forKey: "watchVoice.ambient.sent.v1") ?? [])
+    private var recentFinals = [UUID: String]()
     private var dayReceipts = [UUID]()
     private var dayProcessed = Set<UUID>()
     private func isSaved(_ id: UUID) -> Bool { store.hasProcessed(id) || dayProcessed.contains(id) }
@@ -448,7 +451,13 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func finish(_ recording: WatchVoiceRecording) {
         let id = recording.id
         guard isFinished(id) else { return }
-        if recording.isAmbient { dayLive.forget(id) }
+        if recording.isAmbient {
+            dayLive.forget(id)
+            recentFinals[id] = nil
+            if uploaded.remove(id.uuidString) != nil {
+                UserDefaults.standard.set(Array(uploaded), forKey: uploadKey)
+            }
+        }
         acknowledge(recording)
         do {
             try spool.remove(id)
@@ -456,6 +465,25 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         } catch {
             retries[id] = Retry(reason: "cleanup", after: Date().addingTimeInterval(60))
         }
+    }
+
+    // Never replay a paid upload during a diary write retry or a background
+    // expiration. Only IDs survive a restart; the original still has local ASR.
+    private func preciseText(_ recording: WatchVoiceRecording, config: CaptureModelConfig) async throws -> String? {
+        let id = recording.id
+        guard recording.isAmbient,
+              CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt) == config else { return nil }
+        if let text = recentFinals[id] { return text }
+        guard !uploaded.contains(id.uuidString) else { return nil }
+        let pcm = try await PhoneLiveSpeech.dayPCM(spool.audio(for: id))
+        try Task.checkCancellation()
+        guard !pcm.isEmpty, CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt) == config else { return nil }
+        uploaded.insert(id.uuidString)
+        UserDefaults.standard.set(Array(uploaded), forKey: uploadKey)
+        let text = try await CaptureModelService.transcribeSegment(config, pcm16: pcm, startedAt: recording.startedAt)
+        if recentFinals.count >= 32, let first = recentFinals.keys.first { recentFinals[first] = nil }
+        recentFinals[id] = text
+        return text
     }
 
     private func process(_ recording: WatchVoiceRecording, notify: Bool) async {
@@ -483,6 +511,19 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 }
                 #endif
                 let scope = sync.diaryScope
+                let precision = recording.isAmbient ? CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt) : nil
+                if let precision {
+                    let result = try? await preciseText(recording, config: precision)
+                    try Task.checkCancellation()
+                    if let result, CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt) == precision {
+                        // The sealed file has more context than a live revision.
+                        // Never splice a partial preview back into a complete result.
+                        dayLive.complete(recording, text: result, source: .precision)
+                        try saveDay(recording, text: result, scope: scope)
+                        finish(recording)
+                        return
+                    }
+                }
                 let text: String
                 do {
                     text = try await Self.transcribe(spool.audio(for: id))
@@ -501,7 +542,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
                 try Task.checkCancellation()
                 if recording.isAmbient {
                     let final = dayLive.revised(id, original: text)
-                    dayLive.complete(recording, text: final)
+                    dayLive.complete(recording, text: final, source: precision != nil ? .fallback : (final == text ? .local : .corrected))
                     try saveDay(recording, text: final, scope: scope)
                     finish(recording)
                     return

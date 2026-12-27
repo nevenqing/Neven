@@ -219,10 +219,12 @@ struct CaptureModelSettingsView: View {
                 }
             }
             Section {
-                LabeledContent("语音录入与分段转写", value: "Apple 语音识别")
-                LabeledContent("手表实时转写", value: CaptureModelPreferences.liveSpeechConfig() == nil ? "本机" : "本机 + DeepSeek 校正")
+                LabeledContent("单次录音与记一条", value: "Apple 语音识别")
+                DaySpeechMenu(inSettings: true).buttonStyle(.plain)
+            } header: {
+                Text("语音转写")
             } footer: {
-                Text("本机先出字。可在日记的全天记录转写页开启 DeepSeek 校正，仅在查看时发送新的语音片段，按上传时长计费。")
+                Text("默认由 iPhone 转写。连接 DeepSeek 后，实时校正仅在查看全文时发送短片段。高精度还会在后台发送新录音的完整分段，按上传时长计费。")
             }
         }
         .disabled(switching != nil)

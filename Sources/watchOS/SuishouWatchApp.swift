@@ -172,7 +172,7 @@ private struct WatchVoiceView: View {
                             Button("同意并开启") { recorder.beginDay() }
                             Button("取消", role: .cancel) {}
                         } message: {
-                            Text("请先征得在场人同意。持续录音会加快耗电，可随时暂停或结束。iPhone 本地转写并提取片段同步到日记，处理成功后删除录音。")
+                            Text("请先征得在场人同意。持续录音会加快耗电。iPhone 按你的设置在本机或通过 DeepSeek 转写，处理成功后删除录音。")
                         }
                     }
                     Button { showReview = true } label: {

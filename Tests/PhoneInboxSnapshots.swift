@@ -408,7 +408,17 @@ struct PhoneInboxSnapshots: App {
             prefs.set(try! JSONEncoder().encode([entry.id: DeferredRetry()]), forKey: "watchVoice.retries.v1")
         }
         watch = PhoneWatchVoiceInbox(store: store, sync: sync)
-        if scene == "journalLive" || scene == "liveToolbar" {
+        if scene == "journalLive" || scene == "liveToolbar" || scene == "liveOffline" {
+            // No Keychain entry, no packets and no connection to a real watch.
+            CaptureModelPreferences.select(nil, in: prefs)
+            if scene == "liveOffline" {
+                let metadata = try! JSONSerialization.data(withJSONObject: [
+                    "provider": "deepSeek", "model": "deepseek-flash",
+                    "baseURL": "https://api.deepseek.com", "approvalID": UUID().uuidString
+                ])
+                prefs.set(metadata, forKey: "com.neven.suishouinbox.capture-model.v1.deepSeek")
+                CaptureModelPreferences.select(try! JSONDecoder().decode(CaptureModelConfig.self, from: metadata), in: prefs)
+            }
             let live = watch.dayLive
             let id = UUID(), start = Date().addingTimeInterval(-500)
             live.send = { [weak live] request in
@@ -423,8 +433,7 @@ struct PhoneInboxSnapshots: App {
                 }
                 live?.receive(.init(session: id, start: start, elapsed: 500, phase: phase, limited: false, markID: phase == .marked ? UUID() : nil))
             }
-            // Simulate a watch on the face: controls still work over a callback.
-            live.link(scene != "journalLive")
+            live.link(scene != "liveOffline")
             live.receive(.init(session: id, start: start, elapsed: 500, phase: .recording, limited: false))
             for index in 0..<10 {
                 live.complete(.init(startedAt: start.addingTimeInterval(Double(index * 48)), isAmbient: true),

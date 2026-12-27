@@ -100,9 +100,27 @@ private extension CaptureModelService.Client {
         let words = try await api.transcribePreview(config, pcm16: audio)
         precondition(words == "蓝色气球")
         try await expect(.invalidResponse) { _ = try await offline.transcribePreview(config, pcm16: Data(count: 256002)) }
+        let start = Date()
+        let segment = Data(repeating: 56, count: 75 * 32000)
+        try await expect(.changed) { _ = try await offline.transcribeSegment(config, pcm16: segment, startedAt: start) }
+        CaptureModelPreferences.enableDaySpeech(for: config, now: start, in: defaults)
+        try await expect(.changed) { _ = try await offline.transcribeSegment(config, pcm16: segment, startedAt: start.addingTimeInterval(-1)) }
+        try await expect(.invalidResponse) { _ = try await offline.transcribeSegment(config, pcm16: Data(count: 120 * 32000 + 2), startedAt: start) }
+        let archive = Client(vault: memory.vault, suite: suite) { request in
+            precondition(request.url?.absoluteString == "https://api.deepseek.com/v1/tools/asr")
+            precondition(request.httpBody!.count > segment.count)
+            return (Data(#"{"text":"完整的转写。","duration_ms":75000}"#.utf8), try fixture(request).1)
+        }
+        let result = try await archive.transcribeSegment(config, pcm16: segment, startedAt: start)
+        precondition(result == "完整的转写。")
+        let partial = Client(vault: memory.vault, suite: suite) { request in
+            (Data(#"{"text":"丢失了大部分","duration_ms":1000}"#.utf8), try fixture(request).1)
+        }
+        try await expect(.invalidResponse) { _ = try await partial.transcribeSegment(config, pcm16: segment, startedAt: start) }
         CaptureModelPreferences.select(nil, in: defaults)
         CaptureModelPreferences.select(config, in: defaults)
         try await expect(.changed) { _ = try await offline.transcribePreview(config, pcm16: audio) }
+        try await expect(.changed) { _ = try await offline.transcribeSegment(config, pcm16: segment, startedAt: start) }
         print("PASS ASR consent isolation, bounded mono PCM16 WAV, response and revocation")
     }
 

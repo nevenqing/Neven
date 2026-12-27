@@ -1831,6 +1831,29 @@ import XCTest
     XCTAssertTrue(node("dayCapsule").waitForNonExistence(timeout: 4))
   }
 
+  func testRecordingOffline() {
+    start("liveOffline")
+    touch("dayCapsule")
+    verify("dayPanelWatchOnly")
+    XCTAssertFalse(node("dayPanelPause").exists)
+    touch("dayPanelRead")
+    verify("dayLiveWatchOnly")
+    XCTAssertFalse(node("dayLiveStop").exists)
+    touch("dayLiveService")
+    touch("高精度 · DeepSeek 整段转写")
+    verify("开启高精度转写？")
+    touch("取消")
+    XCTAssertTrue(node("dayLiveService").label.contains("本机"))
+    touch("dayLiveService")
+    touch("高精度 · DeepSeek 整段转写")
+    touch("同意并开启")
+    XCTAssertTrue(node("dayLiveService").label.contains("高精度"))
+    touch("dayLiveService")
+    touch("标准 · 本机转写")
+    XCTAssertTrue(node("dayLiveService").label.contains("本机"))
+    touch("dayLiveDone")
+  }
+
   func testRecordingToolbar() {
     start("liveToolbar")
     touch("dayCapsule")

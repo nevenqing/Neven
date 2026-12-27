@@ -12,6 +12,14 @@ enum Fixture {
     static var fallbacks: [UUID] = []
     static var failing = Set<UUID>()
     static var transcripts: [UUID: String] = [:]
+    static var uploads = 0
+    static var rejectSegment = false
+    @MainActor static func transcribeSegment(_ config: CaptureModelConfig, pcm16: Data, startedAt: Date) async throws -> String {
+        uploads += 1
+        precondition(abs(pcm16.count - 32000) < 2048)
+        if rejectSegment { throw URLError(.timedOut) }
+        return "今天确认了蓝色按钮的用途。"
+    }
 }
 class FixtureSync {
     var diaryScope: String? = "synthetic"

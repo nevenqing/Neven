@@ -365,7 +365,7 @@ extension CaptureBrowseCatalog.DiaryAddition {
     }
 }
 
-// Opt-in ambient speech stays on iPhone. Only short, attributable excerpts
+// Extract on iPhone after local or authorized cloud ASR. Only short excerpts
 // enter the journal queue. Never infer who spoke or execute a spoken command.
 enum DayRecordingDigest {
     private static func identifier(_ key: String) -> UUID {

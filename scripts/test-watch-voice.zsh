@@ -53,6 +53,9 @@ s=s[:s.index('    private static func transcribe')] + '''    private static func
 ''' +policy.replace('private static func recognize(', 'static func recognize(')+s[s.index('    nonisolated func session('):]
 s=s.replace('UserDefaults.standard','Fixture.prefs').replace('URL.cachesDirectory','Fixture.base').replace('ProcessInfo.processInfo.isLowPowerModeEnabled','false')
 s=s.replace('CaptureFolderSync','FixtureSync')
+s=s.replace('CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt)',
+            'CaptureModelPreferences.daySpeechConfig(startedAt: recording.startedAt, in: Fixture.prefs)')
+s=s.replace('CaptureModelService.transcribeSegment(', 'Fixture.transcribeSegment(')
 Path('Inbox.swift').write_text(s)
 Path('Shared.swift').write_text(p.replace('URL.applicationSupportDirectory','Fixture.base'))
 PY
