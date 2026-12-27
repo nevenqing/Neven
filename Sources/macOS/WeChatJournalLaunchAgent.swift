@@ -140,8 +140,9 @@ actor WeChatJournalLaunchAgent {
             try encoder.encode(desired).write(to: file, options: .atomic)
             try fm.setAttributes([.posixPermissions: 0o600], ofItemAtPath: file.path)
         }
-        let (code, _) = try command(["bootstrap", domain, file.path])
-        if code != 0, try !isLoaded() {
+        _ = try command(["bootstrap", domain, file.path])
+        // Confirm that launchd actually owns our file before showing success.
+        guard try isLoaded() else {
             throw Failure("系统未能启用日记后台作业。请在「系统设置 → 通用 → 登录项与扩展」检查后台权限。")
         }
     }

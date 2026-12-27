@@ -7,6 +7,7 @@ struct JournalDailyLaunchTest {
         var path: String?
         var calls: [String] = []
         var denyBootstrap = false
+        var silentlyIgnore = false
         func run(_ args: [String]) throws -> (Int32, String) {
             calls.append(args[0])
             switch args[0] {
@@ -14,6 +15,7 @@ struct JournalDailyLaunchTest {
             case "bootout": path = nil
             case "bootstrap":
                 if denyBootstrap { return (5, "") }
+                if silentlyIgnore { return (0, "") }
                 path = args[2]
             default: preconditionFailure()
             }
@@ -21,6 +23,7 @@ struct JournalDailyLaunchTest {
         }
     }
 
+    @MainActor
     static func main() async throws {
         NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         precondition(WeChatJournalLaunchAgent.forCurrentBundle() == nil)
@@ -88,6 +91,33 @@ struct JournalDailyLaunchTest {
             try await agent.reconcile(enabled: false)
             preconditionFailure("removed foreign job")
         } catch { precondition(fake.path == "/other/agent.plist" && fm.fileExists(atPath: file.path)) }
+        let suite = "LocalLaunch." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: defaults)
+        let mock = FakeLaunchd()
+        mock.silentlyIgnore = true
+        let personal = WeChatJournalLaunchAgent(app: app, directory: root.appendingPathComponent("LocalLaunch"),
+                                                uid: 501, command: mock.run)
+        let store = WeChatJournalStore(directory: root.appendingPathComponent("local-journal"))
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, launchAgent: personal,
+                                             localJournalSourcesEnabled: true)
+        schedule.setStartMinute(480)
+        schedule.setEnabled(true)
+        precondition(schedule.sources == .local && !schedule.backgroundRegistered)
+        for _ in 0..<100 where schedule.wakeError.isEmpty { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(!schedule.wakeError.isEmpty && !schedule.backgroundRegistered)
+        mock.silentlyIgnore = false
+        schedule.refreshBackgroundLaunch()
+        for _ in 0..<100 where !schedule.backgroundRegistered { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(schedule.backgroundRegistered && schedule.wakeError.isEmpty)
+        let registeredPath = mock.path!
+        schedule.setEnabled(false)
+        precondition(!schedule.backgroundRegistered)
+        for _ in 0..<100 where fm.fileExists(atPath: registeredPath) {
+            try await Task.sleep(for: .milliseconds(10))
+        }
+        precondition(!fm.fileExists(atPath: registeredPath))
         print("PASS daily wake, idempotency, cancellation, error recovery, foreign job and test isolation")
     }
 }

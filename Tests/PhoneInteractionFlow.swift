@@ -411,6 +411,27 @@ import XCTest
     XCTAssertFalse(pending.exists)
   }
 
+  func testFreshSyncGuide() {
+    start("emptyGuide")
+    touch("phoneTab-journal")
+    touch("phoneDiaryConnect")
+    verify("chooseSyncFolder")
+    XCTAssertFalse(node("verifySyncConnection").exists)
+    let guide = XCTAttachment(screenshot: app.screenshot())
+    guide.name = "First connection"
+    guide.lifetime = .keepAlways
+    add(guide)
+    touch("完成")
+    touch("phoneTab-idea")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    XCTAssertTrue(node("phoneProfileEdit").waitForExistence(timeout: 4))
+    XCTAssertTrue(node("phoneProfileEdit").label.contains("我的清单"))
+    touch("phoneDiarySources")
+    touch("phoneDiarySourcesConnect")
+    verify("chooseSyncFolder")
+  }
+
   func testProfileNickname() {
     start("notes")
     touch("phoneBrowseCategories")
@@ -421,7 +442,7 @@ import XCTest
     field.coordinate(withNormalizedOffset: .init(dx: 0.98, dy: 0.5)).tap()
     XCTAssertTrue(app.keyboards.firstMatch.waitForExistence(timeout: 5))
     let nickname = "Lyra"
-    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: "Neven".count) + nickname)
+    field.typeText(String(repeating: XCUIKeyboardKey.delete.rawValue, count: (field.value as? String)?.count ?? 0) + nickname)
     let edited = XCTNSPredicateExpectation(predicate: NSPredicate(format: "value == %@", nickname), object: field)
     XCTAssertEqual(XCTWaiter.wait(for: [edited], timeout: 4), .completed)
     touch("phoneProfileSave")

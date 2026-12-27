@@ -32,8 +32,17 @@ enum WeChatSubscriptionFlowTests {
         }
         let config = ["expected_source_id": "fixture", "data_dir": home.appendingPathComponent(".vchat/data").path,
                       "output_root": home.appendingPathComponent(".local/share/vchat-diary").path]
-        try write(".config/wechat-diary/config.json", String(decoding: try JSONEncoder().encode(config), as: UTF8.self))
+        typealias Publisher = JournalMaterialUpdater.Publisher
+        func issue() -> Publisher.SetupIssue? {
+            if case .failure(let reason) = Publisher.inspectInstallation(home: home) { return reason }
+            return nil
+        }
+        precondition(issue() == .missingTool)
         let scripts = ".local/share/wechat-diary/scripts/"
+        try write(scripts + "collect.py", "# fixture")
+        precondition(issue() == .missingAccount)
+        try write(".config/wechat-diary/config.json", String(decoding: try JSONEncoder().encode(config), as: UTF8.self))
+        precondition(issue() == .incomplete)
         try write(scripts + "refresh_cached.py", "# fixture")
         try write(scripts + "collect.py", """
         import datetime, json, pathlib, sys
@@ -49,8 +58,9 @@ enum WeChatSubscriptionFlowTests {
         (batch / 'manifest.json').write_text(json.dumps(receipt))
         (batch / 'messages.json').write_text('[]')
         """)
-        typealias Publisher = JournalMaterialUpdater.Publisher
+        precondition(issue() == nil)
         let tool = try Publisher.discover(home: home)
+        precondition(!fm.fileExists(atPath: tool.output.path), "检查安装不能运行更新工具")
         let date = Date.now.addingTimeInterval(-86400)
         let count = try await tool.run(date)
         precondition(count == 0 && tool.hasFreshBatch(date))
@@ -75,6 +85,7 @@ enum WeChatSubscriptionFlowTests {
         let changed = try Publisher.discover(home: home)
         precondition(changed.approval != tool.approval)
         try fm.setAttributes([.posixPermissions: 0o666], ofItemAtPath: home.appendingPathComponent(scripts + "collect.py").path)
+        precondition(issue() == .incomplete)
         do {
             _ = try Publisher.discover(home: home)
             preconditionFailure("不能自动执行其他用户可写的工具")

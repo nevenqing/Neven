@@ -128,6 +128,15 @@ struct WeChatSubscription: Codable, Sendable {
         return source.path == (published ? snapshots : daily).path
     }
 
+    // Counts, publication dates and bookmarks can change between checks. Only
+    // the same readable directory, format and identity can retain consent.
+    func refersToSameSource(as other: Self) -> Bool {
+        guard published == other.published, fingerprint == other.fingerprint,
+              ownerFingerprint == other.ownerFingerprint,
+              let here = try? resolve(), let there = try? other.resolve() else { return false }
+        return here.standardizedFileURL.path == there.standardizedFileURL.path
+    }
+
     private func resolve() throws -> URL {
         var stale = false
         guard let root = try? URL(resolvingBookmarkData: bookmark, options: [.withoutUI, .withoutMounting],

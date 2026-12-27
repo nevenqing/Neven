@@ -78,12 +78,18 @@ final class WeChatJournalSchedule: ObservableObject {
 
     private var initialRun = false
     private var initialMaterial: MaterialCheck?
-    var canEnableLocalUpdate: Bool { sources.usesWeChat && materialUpdater?.approval() != nil }
+    var canConfigureLocalUpdate: Bool { materialUpdater?.approval() != nil }
+    var canEnableLocalUpdate: Bool { sources.usesWeChat && canConfigureLocalUpdate }
+    var needsPublisherConfirmation: Bool {
+        updatesWeChatLocally && materialUpdater?.approval() != defaults.string(forKey: Self.publisherKey)
+    }
 
     @Published private(set) var enabled: Bool
     @Published private(set) var wakeError = ""
+    @Published private(set) var backgroundRegistered = false
     @Published private(set) var minuteOfDay: Int
     @Published private(set) var sources: Sources
+    let allowsChatSources: Bool
     var supportsBackgroundLaunch: Bool { launchAgent != nil }
     private let launchAgent: WeChatJournalLaunchAgent?
     private var registration: Task<Void, Never>?
@@ -108,7 +114,7 @@ final class WeChatJournalSchedule: ObservableObject {
     private var reviewing = false
     private var checkingPermission = false
     @Published private(set) var notificationsAllowed: Bool?
-    var hasMorningReview: Bool { JournalMorning.wakes(start: minuteOfDay).count > 1 }
+    var hasMorningReview: Bool { allowsChatSources && JournalMorning.wakes(start: minuteOfDay).count > 1 }
 
     private func checkFeishuIfDue() {
         guard enabled, sources.usesFeishu, maintenance == nil, now() >= nextMaintenance else { return }
@@ -123,7 +129,7 @@ final class WeChatJournalSchedule: ObservableObject {
 
     func prepareMorningAlerts() {
         checkFeishuIfDue()
-        guard enabled, supportsBackgroundLaunch, hasMorningReview, NSApp.isActive,
+        guard enabled, supportsBackgroundLaunch, hasMorningReview, NSApp?.isActive == true,
               !checkingPermission, notificationsAllowed != true else { return }
         checkingPermission = true
         Task {
@@ -144,6 +150,7 @@ final class WeChatJournalSchedule: ObservableObject {
          clearAlert: @escaping @MainActor (String) -> Void = { _ in },
          notify: @escaping @MainActor (String, String) async -> JournalMorning.Delivery = { _, _ in .unavailable },
          refreshFeishu: (@MainActor (String) async -> Bool)? = nil) {
+        allowsChatSources = localJournalSourcesEnabled
         self.materialUpdater = localJournalSourcesEnabled ? materialUpdater : nil
         self.maintainFeishu = maintainFeishu
         self.clearAlert = clearAlert
@@ -176,7 +183,10 @@ final class WeChatJournalSchedule: ObservableObject {
         if localJournalSourcesEnabled {
             let hasDocument = defaults.string(forKey: Self.documentKey)?.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty == false
             let saved = defaults.string(forKey: Self.sourcesKey).flatMap(Sources.init(rawValue:))
-            sources = saved.flatMap { $0 == .local ? nil : $0 } ?? (hasDocument ? .both : .wechat)
+            // New users can start immediately without a chat provider. Never
+            // reinterpret an existing plan (including pre-picker schedules).
+            let localFirst = fresh && defaults.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey)
+            sources = saved ?? (localFirst ? .local : (hasDocument ? .both : .wechat))
         } else {
             sources = .local
         }
@@ -191,7 +201,7 @@ final class WeChatJournalSchedule: ObservableObject {
         dateParser = parser
         progress = defaults.data(forKey: settingsKey).flatMap { try? JSONDecoder().decode(Progress.self, from: $0) }
         enabled = progress != nil
-        if sources.usesWeChat, self.materialUpdater != nil, defaults.string(forKey: Self.publisherKey) != nil {
+        if self.materialUpdater != nil, defaults.string(forKey: Self.publisherKey) != nil {
             updatesWeChatLocally = true
             materialStatus = progress?.material?.label ?? ""
         }
@@ -228,6 +238,7 @@ final class WeChatJournalSchedule: ObservableObject {
 
     func refreshBackgroundLaunch() {
         wakeError = ""
+        backgroundRegistered = false
         guard let launchAgent else { return }
         let previous = registration
         let desired = enabled
@@ -238,8 +249,11 @@ final class WeChatJournalSchedule: ObservableObject {
         registration = Task {
             await previous?.value
             guard revision == registrationRevision else { return }
-            do { try await launchAgent.reconcile(enabled: desired, minuteOfDay: minute, prepare: prepare) }
-            catch {
+            do {
+                try await launchAgent.reconcile(enabled: desired, minuteOfDay: minute, prepare: prepare)
+                guard revision == registrationRevision else { return }
+                backgroundRegistered = desired && enabled
+            } catch {
                 guard revision == registrationRevision else { return }
                 wakeError = desired ? "后台启动未启用。" + error.localizedDescription
                                     : "后台启动未能取消。" + error.localizedDescription
@@ -271,13 +285,18 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     func setSources(_ selection: Sources) {
-        guard sources != .local, selection != .local, sources != selection else { return }
+        guard allowsChatSources, sources != selection else { return }
+        let localChanged = (selection == .local) != (sources == .local)
         revokeJournalAccess()
         defaults.set(selection.rawValue, forKey: Self.sourcesKey)
         sources = selection
         nextMaintenance = .distantPast
         if !selection.usesFeishu { maintenance?.cancel() }
-        if !selection.usesWeChat { disablePublisher() }
+        if localChanged, defaults === UserDefaults.standard {
+            DiaryCalendarCoordinator.shared.journalSourcesDidChange()
+        }
+        // Pausing WeChat keeps the approved source. Only disconnecting or
+        // replacing that source revokes the publisher and folder bookmark.
         if enabled { refreshBackgroundLaunch() }
         guard var state = progress else { return }
         // Keep the backlog, but re-evaluate pending days and yesterday with the
@@ -300,10 +319,12 @@ final class WeChatJournalSchedule: ObservableObject {
     /// Called only after both app creation and user consent succeed. In
     /// particular, a migration must not reset the schedule's day cursor.
     func includeFeishu() {
-        guard sources != .local else { return }
+        guard allowsChatSources else { return }
         if !enabled {
             setSources(.feishu)
             setEnabled(true)
+        } else if sources == .local {
+            setSources(.feishu)
         } else if sources == .wechat {
             setSources(.both)
         }
@@ -316,10 +337,12 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     func includeWeChat() {
-        guard sources != .local else { return }
+        guard allowsChatSources else { return }
         if !enabled {
             setSources(.wechat)
             setEnabled(true)
+        } else if sources == .local {
+            setSources(.wechat)
         } else if sources == .feishu {
             setSources(.both)
         }
@@ -333,11 +356,18 @@ final class WeChatJournalSchedule: ObservableObject {
     /// Called once after the local check and user confirmation. Do not rewind
     /// older dates or overwrite the other channel's schedule on reconnect.
     func connectWeChat(_ binding: WeChatSubscription, time: Date, startIfDisabled: Bool = true) throws {
-        guard sources != .local else { throw WeChatSubscription.Issue.disabled }
-        try binding.commit(to: defaults)
-        disablePublisher()
-        revokeJournalAccess()
-        if !enabled && !startIfDisabled { return }
+        guard allowsChatSources else { throw WeChatSubscription.Issue.disabled }
+        if let prior = try? WeChatSubscription.load(from: defaults), prior.refersToSameSource(as: binding) {
+            try binding.processing(onDevice: prior.localOnly).commit(to: defaults)
+            if !startIfDisabled || (enabled && sources.usesWeChat) { return }
+        } else {
+            try binding.commit(to: defaults)
+            disablePublisher()
+            if sources.usesWeChat { revokeJournalAccess() }
+        }
+        // A preview may connect an additional channel while a previous plan
+        // is active. Apply that selection only when the user saves the plan.
+        if !startIfDisabled && (!enabled || !sources.usesWeChat) { return }
         if !enabled { setRunTime(time) }
         let replacing = enabled && sources.usesWeChat
         includeWeChat()
@@ -376,7 +406,7 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     func revokeJournalAccess() {
-        guard sources != .local else { return }
+        guard allowsChatSources else { return }
         defaults.removeObject(forKey: JournalModelAccess.key)
     }
 
@@ -417,7 +447,7 @@ final class WeChatJournalSchedule: ObservableObject {
         enabled = value
         if value {
             defaults.set(minuteOfDay, forKey: timeKey)
-            if sources != .local { defaults.set(sources.rawValue, forKey: Self.sourcesKey) }
+            if allowsChatSources { defaults.set(sources.rawValue, forKey: Self.sourcesKey) }
             let current = now()
             let yesterday = day(before: calendar.startOfDay(for: current))
             save(Progress(session: UUID(), firstDay: yesterday, nextDay: yesterday, pending: [:],
@@ -497,7 +527,7 @@ final class WeChatJournalSchedule: ObservableObject {
     }
 
     private func nextCheckpoint(after date: Date) -> Date? {
-        guard sources != .local else { return nil }
+        guard allowsChatSources else { return nil }
         let start = calendar.startOfDay(for: date)
         return JournalMorning.checkpoints.lazy.map { start.addingTimeInterval(Double($0 * 60)) }
             .first { $0 > date }
@@ -511,7 +541,8 @@ final class WeChatJournalSchedule: ObservableObject {
         var result = [String]()
         if sources.usesWeChat && (status.waitingForWeChat || missingMaterial(key, progress?.material)) { result.append("微信") }
         let chatMissing = sources.usesFeishu && (status.waitingForFeishu || page.coverage["飞书"]?.hasPrefix("读取未完成") == true)
-        let calendarMissing = status.waitingForFeishuCalendar == true && DiaryCalendarChoice.saved(defaults)?.provider == .feishu
+        let calendarMissing = sources != .local && status.waitingForFeishuCalendar == true
+            && DiaryCalendarChoice.saved(defaults)?.provider == .feishu
         if status.requiresFeishuLogin == true && (chatMissing || calendarMissing) {
             result.append("飞书（需重新授权）")
         } else {
@@ -548,7 +579,7 @@ final class WeChatJournalSchedule: ObservableObject {
         // Permission can be granted after a background wake. Recheck the current
         // sources before sending, never replay yesterday's stale warning.
         let newlyAuthorized = prior?.notification == .unavailable && notificationsAllowed == true
-        guard sources != .local, target >= state.firstDay,
+        guard allowsChatSources, target >= state.firstDay,
               let checkpoint = JournalMorning.checkpoints.last(where: { $0 <= minute }),
               prior?.day != key || (prior?.minute ?? 0) < checkpoint || newlyAuthorized,
               lastDueDay(at: today.addingTimeInterval(Double(checkpoint * 60 - 1))) == target else {
@@ -603,7 +634,7 @@ final class WeChatJournalSchedule: ObservableObject {
             save(state)
         }
         let next: Date
-        if state.nextDay < yesterday, sources != .local {
+        if state.nextDay < yesterday, allowsChatSources {
             // Catch up after several days asleep without putting the most recent
             // diary behind every missed export. Keep the earlier dates queued.
             var cursor = state.nextDay
@@ -656,9 +687,12 @@ final class WeChatJournalSchedule: ObservableObject {
         let activities = DiarySettings.enabled(defaults)
         guard !activities.isEmpty else { return }
         let choice = DiaryCalendarChoice.saved(defaults)
+        // A synced or previously selected Feishu calendar must not initiate
+        // network access or replace previously recorded plans in local mode.
+        let canReadPlans = calendarPlans && (sources != .local || choice?.provider != .feishu)
         var plans = [JournalCalendarPlan]()
         var unavailable: CalendarUnavailable?
-        if calendarPlans && activities.contains(.calendar) {
+        if canReadPlans && activities.contains(.calendar) {
             if let choice, choice.provider == .feishu {
                 do { plans = try await readCalendar(date, choice) }
                 catch is CancellationError { throw CancellationError() }
@@ -669,7 +703,7 @@ final class WeChatJournalSchedule: ObservableObject {
             }
         }
         try await documents.importLocalTimeline(day: dateParser.string(from: date), enabled: activities, plans: plans,
-                                                replaceCalendar: unavailable == nil && calendarPlans && choice != nil &&
+                                                replaceCalendar: unavailable == nil && canReadPlans && choice != nil &&
                                                    (choice?.provider == .feishu || (JournalCalendarReader.authorized && !selected.isEmpty))) {
             self.progress?.session == session && activities == DiarySettings.enabled(self.defaults)
                 && choice == DiaryCalendarChoice.saved(self.defaults)
@@ -823,7 +857,6 @@ final class WeChatJournalSchedule: ObservableObject {
 
 extension WeChatJournalSchedule {
     func rememberInitialUpdate(day: Date, pin: String, count: Int) {
-        guard !enabled else { return }
         initialMaterial = .init(day: dateParser.string(from: day), pin: pin, count: count, retries: 0, retryAt: nil)
     }
 
@@ -838,21 +871,21 @@ extension WeChatJournalSchedule {
             save(state)
         }
         JournalMaterialUpdater.forgetFolder(defaults)
-        if enabled { refreshBackgroundLaunch() }
+        if enabled && sources.usesWeChat { refreshBackgroundLaunch() }
     }
 
     func setLocalUpdate(_ value: Bool) throws {
         if value {
-            guard sources.usesWeChat, let pin = materialUpdater?.approval() else {
+            guard let pin = materialUpdater?.approval() else {
                 throw JournalMaterialUpdater.Failure.changed
             }
             defaults.set(pin, forKey: Self.publisherKey)
             updatesWeChatLocally = true
             materialStatus = "将在本机核对昨日素材"
-            if enabled { refreshBackgroundLaunch() }
+            if enabled && sources.usesWeChat { refreshBackgroundLaunch() }
         } else { disablePublisher() }
         // Invalidate the prior collection if approval changed while it ran.
-        if var state = progress {
+        if var state = progress, sources.usesWeChat {
             state.session = UUID()
             state.material = nil
             state.materialStart = nil
@@ -910,8 +943,9 @@ extension WeChatJournalSchedule {
         do {
             guard pin == updater.approval() else { throw JournalMaterialUpdater.Failure.changed }
             let count: Int
-            if force, let seed = initialMaterial, seed.day == key, seed.pin == pin, let messages = seed.count {
+            if let seed = initialMaterial, seed.day == key, seed.pin == pin, let messages = seed.count {
                 count = messages
+                initialMaterial = nil
             } else {
                 count = try await updater.collect(target, pin)
             }

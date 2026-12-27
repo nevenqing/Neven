@@ -1561,7 +1561,7 @@ struct InboxView: View {
     @ViewBuilder private var profileActions: some View {
         NevenActionIcon.chart.button(flowTitle, action: showContextFlow)
         Button { openSettings() } label: {
-            NevenActionIcon.settings.label("连接与设置…")
+            NevenActionIcon.settings.label(showSetupHint ? "初次使用 · 连接与设置…" : "连接与设置…")
         }.accessibilityIdentifier("openWorkspaceSetup")
         Divider()
         Button { quickCapture.show() } label: { NevenActionIcon.compose.label("快速记录") }

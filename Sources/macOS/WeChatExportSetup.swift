@@ -14,13 +14,16 @@ struct WeChatExportSetup: View {
     @State private var picker = false
     @State private var checkedDay: Date?
     @State private var candidate: JournalMaterialUpdater.Publisher?
+    @State private var setupIssue: JournalMaterialUpdater.Publisher.SetupIssue?
+    @State private var sameSource = false
+    @State private var supportsUpdates = false
     @State private var confirming = false
     @State private var accessNeeded = false
     @State private var refreshing = false
     private let prior: WeChatSubscription?
-    let connected: (WeChatSubscription) -> Void
+    let connected: (WeChatSubscription, Bool) -> Void
 
-    init(proposedRoot: URL? = nil, connected: @escaping (WeChatSubscription) -> Void) {
+    init(proposedRoot: URL? = nil, connected: @escaping (WeChatSubscription, Bool) -> Void) {
         self.connected = connected
         let prior = try? WeChatSubscription.load(from: .standard)
         self.prior = prior
@@ -31,7 +34,7 @@ struct WeChatExportSetup: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 16) {
-            NevenActionIcon.messages.label("连接微信来源", size: 20)
+            NevenActionIcon.messages.label(prior == nil ? "连接微信来源" : "管理微信来源", size: 20)
                 .font(.title2.bold())
             source.disabled(refreshing)
             if refreshing {
@@ -45,8 +48,16 @@ struct WeChatExportSetup: View {
                 HStack { ProgressView().controlSize(.small); Text("正在本机核对昨天的聊天记录…") }
             } else {
                 Text(hint).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-                Text("完成首次同步后点「重新检查」。AI 服务无法直接读取微信。")
-                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            }
+            if !refreshing, ready == nil, failure != nil || selected == nil, prior == nil {
+                if let setupIssue {
+                    Text(setupIssue.hint)
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
+                if candidate == nil {
+                    Text("已有按日导出？请选择包含各日期的上级文件夹。暂时没有资料，可关闭此窗口，先用本机记录。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                }
             }
             if !refreshing, let candidate, selected == nil || failure != nil {
                 if accessNeeded {
@@ -57,6 +68,7 @@ struct WeChatExportSetup: View {
                     }
                 }
                 Button("在本机更新昨天的素材…") { confirming = true }
+                    .disabled(schedule.preparing)
                     .confirmationDialog("运行本机的微信日记工具？", isPresented: $confirming) {
                         Button("仅更新昨天") {
                             refreshing = true
@@ -77,7 +89,7 @@ struct WeChatExportSetup: View {
                     }
                 }
                 Spacer()
-                Button("取消") { dismiss() }.keyboardShortcut(.cancelAction)
+                Button(ready == nil && !refreshing ? "关闭" : "取消") { dismiss() }.keyboardShortcut(.cancelAction)
                 Button("确认连接") { enable() }.buttonStyle(.borderedProminent)
                     .disabled(refreshing || ready == nil || failure != nil)
                     .accessibilityIdentifier("approveWeChatExport")
@@ -128,8 +140,8 @@ struct WeChatExportSetup: View {
             } else {
                 Text("来源 \(binding.fingerprint.prefix(8))").font(.caption).foregroundStyle(.secondary)
             }
-            if let prior, prior.fingerprint != binding.fingerprint {
-                Text("与之前的来源不同。请确认这是你的账号，已有日记会保留。")
+            if prior != nil && !sameSource {
+                Text("即将更换来源。请核对账号。已有日记保留，本机更新和使用 AI 整理微信需重新授权。")
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
             if binding.unresolvedGroups == true {
@@ -137,13 +149,21 @@ struct WeChatExportSetup: View {
                     .foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
             }
         }
-        Text("确认后默认在这台 Mac 摘录。要用 AI 整理，请再单独授权。能否自动更新，取决于本机来源工具。")
+        Text(sameSource ? "仍是原来的来源。确认后保留现有的更新和整理设置。"
+             : "确认后先在本机摘录。使用 AI 整理需单独授权。")
             .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        if !sameSource || !schedule.updatesWeChatLocally {
+            Text(supportsUpdates ? "已匹配本机更新工具。确认后可开启「在本机自动更新微信素材」。"
+                 : "仅能读取已发布的资料。请让外部工具每天更新，括号清单会等待新资料。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+        }
     }
 
     private var hint: String {
         if WeChatSubscription.hasBinding(in: .standard) { return "原来的文件夹已不可用，请重新选择。" }
         if WeChatSubscription.disconnected(in: .standard) { return "已断开。点「重新检查」查找本机来源。" }
+        if candidate != nil { return "已找到微信日记更新工具。可先更新一次，在本机检查昨天的记录。" }
+        if setupIssue == .missingAccount { return "尚未接入微信账号。" }
         return WeChatSubscription.missingSourceHint()
     }
 
@@ -161,6 +181,9 @@ struct WeChatExportSetup: View {
     private func retry() {
         ready = nil
         failure = nil
+        candidate = nil
+        setupIssue = nil
+        accessNeeded = false
         attempt = UUID()
     }
 
@@ -189,11 +212,16 @@ struct WeChatExportSetup: View {
                 return
             }
         } else {
-            candidate = nil
-            if !schedule.enabled, prior == nil, WorkspaceConfiguration.current.localJournalSourcesEnabled,
-               let tool = try? JournalMaterialUpdater.Publisher.discover(),
-               selected == nil || selected?.path == tool.output.path || selected?.path == tool.snapshots.path {
-                candidate = tool
+            if prior == nil && WorkspaceConfiguration.current.localJournalSourcesEnabled {
+                // An existing Feishu or local schedule does not publish WeChat
+                // material. A first, explicit one-off check is still useful.
+                switch JournalMaterialUpdater.Publisher.inspectInstallation() {
+                case .success(let tool):
+                    if selected == nil || selected?.path == tool.output.path || selected?.path == tool.snapshots.path {
+                        candidate = tool
+                    }
+                case .failure(let issue): setupIssue = issue
+                }
             }
         }
         guard let root = selected else { return }
@@ -206,6 +234,12 @@ struct WeChatExportSetup: View {
             let result = try await withTaskCancellationHandler { try await task.value } onCancel: { task.cancel() }
             try Task.checkCancellation()
             checkedDay = day
+            sameSource = prior?.refersToSameSource(as: result) == true
+            if let tool = candidate ?? (try? JournalMaterialUpdater.Publisher.discover()) {
+                supportsUpdates = result.matchesPublisher(account: tool.account, daily: tool.output, snapshots: tool.snapshots)
+            } else {
+                supportsUpdates = false
+            }
             ready = result
         } catch {
             if !Task.isCancelled { failure = error.localizedDescription }
@@ -216,7 +250,7 @@ struct WeChatExportSetup: View {
         guard let ready, checkedDay == Self.yesterday else { retry(); return }
         do {
             try schedule.connectWeChat(ready.processing(onDevice: true), time: schedule.runTime, startIfDisabled: false)
-            connected(ready)
+            connected(ready, sameSource)
             dismiss()
         } catch { failure = error.localizedDescription }
     }

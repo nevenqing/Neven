@@ -14,11 +14,15 @@ struct FeishuConnectRow: View {
     private var hasDocument: Bool { !document.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty }
     private var existing: Bool { account.mode == .native }
     private var usingPrevious: Bool { account.mode == .legacy }
+    private var needsAuthorization: Bool {
+        account.mode == .disconnected || account.requiresLogin || account.health == .needsLogin ||
+            account.health == .missingTool || (existing && hasDocument && !account.documentAccess)
+    }
     private var ready: Bool {
         account.health == .verified && !account.requiresLogin && (!existing || !hasDocument || account.documentAccess)
     }
     private var status: String {
-        if account.health == .differentAccount { return "飞书账号已变化，请切回原账号" }
+        if account.health == .differentAccount { return "请切回原飞书账号" }
         if account.requiresLogin || account.health == .needsLogin { return "需要重新授权" }
         if existing && hasDocument && !account.documentAccess { return "文档需要额外授权" }
         if account.checking { return "正在检查飞书连接…" }
@@ -32,6 +36,7 @@ struct FeishuConnectRow: View {
         return account.mode == .disconnected ? "尚未连接" : "飞书连接待验证"
     }
     private var action: String {
+        if usingPrevious { return "改用应用内授权…" }
         if existing { return "重新授权" }
         if account.hasClient { return "继续授权" }
         return "连接飞书"
@@ -45,7 +50,7 @@ struct FeishuConnectRow: View {
             Spacer()
             if account.checking {
                 ProgressView().controlSize(.small)
-            } else if ready || (account.mode != .disconnected && !account.requiresLogin) {
+            } else if !needsAuthorization {
                 if !ready {
                     Button("检查连接") { check() }
                 }
@@ -62,7 +67,9 @@ struct FeishuConnectRow: View {
                 Button(action) { start() }
                     .buttonStyle(.borderedProminent)
                     .accessibilityIdentifier("connectFeishuDiary")
-                if account.hasClient {
+                if usingPrevious {
+                    Button("重新检查") { check() }.controlSize(.small)
+                } else if account.hasClient {
                     Button("断开…") { disconnecting = true }.controlSize(.small)
                 }
             }
@@ -90,16 +97,22 @@ struct FeishuConnectRow: View {
         }
         if !account.checking {
             Group {
-                if ready {
-                    Text("开启飞书日记后自动检查连接，按需续期。")
+                if ready && !usingPrevious {
+                    Text("启用飞书来源后会自动续期。授权被撤销或失效时，需重新确认。")
+                } else if ready {
+                    Text("继续使用原有工具的登录状态。可在右侧菜单改用应用内授权。")
                 } else if account.health == .unavailable {
-                    Text(schedule.enabled ? "已保留连接，将自动重试。" : "已保留连接，请稍后重试。")
+                    Text(schedule.enabled && schedule.sources.usesFeishu ? "已保留连接，将自动重试。" : "已保留连接，请稍后重试。")
                 } else if usingPrevious && (account.health == .needsLogin || account.health == .differentAccount) {
                     Text("请在原连接中登录同一飞书账号，再检查连接。")
+                } else if usingPrevious && account.health == .missingTool {
+                    Text("未找到原来的飞书工具。可直接在这里授权，或恢复原工具后重新检查。")
                 } else if usingPrevious && account.health == .unchecked {
                     Text("检查连接只核对账号，不读取消息和日程。")
-                } else if !account.hasClient {
-                    Text("初次连接需在飞书中确认创建专用应用，再授权读取。")
+                } else if account.mode == .disconnected && account.hasClient {
+                    Text("已创建应用。用刚才的飞书账号继续授权即可。")
+                } else if account.mode == .disconnected {
+                    Text("无需安装命令行工具。用同一飞书账号先确认创建应用，再允许读取。部分组织需要管理员审批。")
                 }
             }.foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
         }
@@ -133,10 +146,10 @@ private struct FeishuPermissionSheet: View {
     var body: some View {
         VStack(spacing: 14) {
             if let step = account.challenge {
-                Text(step.registering ? "在飞书确认应用" : "允许读取日记来源")
+                Text(step.registering ? "确认日记应用" : "授权读取飞书")
                     .font(.title2.bold())
-                Text(step.registering ? "请用自己的飞书账号确认专用应用和权限范围。确认后，这里会自动切换到账号授权。"
-                     : "请使用同一个飞书账号确认授权。以后每天自动读取，无需每天扫码。")
+                Text(step.registering ? "用飞书扫码，确认「括号清单日记」及权限范围。完成后会自动进入账号授权。如需审批，请联系组织管理员。"
+                     : "用同一个飞书账号扫码并允许读取。完成后回到这里，点「检查昨天」核对结果。")
                     .multilineTextAlignment(.center).foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)
                 if let qr {

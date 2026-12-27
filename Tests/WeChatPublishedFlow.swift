@@ -37,6 +37,7 @@ enum WeChatPublishedFlowTests {
         NSTimeZone.default = TimeZone(identifier: "Asia/Shanghai")!
         defer { NSTimeZone.default = original }
         try await WorkspaceIntelligence.$provider.withValue(nil) {
+            try await localFirst(phase: phase, root: root.appendingPathComponent("fresh-local"), suite: suite + ".local")
             let times = ["install": "00:30:00", "wait": "00:30:00", "publish": "00:44:59",
                          "verify": "00:45:00", "disconnect": "00:46:00"]
             guard let time = times[phase] else { throw CocoaError(.fileReadUnknown) }
@@ -120,6 +121,69 @@ enum WeChatPublishedFlowTests {
             default: preconditionFailure()
             }
             precondition(defaults.synchronize())
+        }
+    }
+
+    /// Five fresh processes, a real capture store and real persisted diary
+    /// pages. No system launch agent, cloud account or chat transport.
+    private static func localFirst(phase: String, root: URL, suite: String) async throws {
+        let defaults = UserDefaults(suiteName: suite)!
+        let file = root.appendingPathComponent("captures.json")
+        let pages = root.appendingPathComponent("JournalPages")
+        let ticks = ["install": "11:00:00", "wait": "00:30:00", "publish": "06:45:00",
+                     "verify": "07:30:00", "disconnect": "08:00:00"]
+        let now = date(phase == "install" ? second : third, ticks[phase]!)
+        let existed = FileManager.default.fileExists(atPath: file.path)
+        precondition(existed == (phase != "install"))
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: existed, defaults: defaults)
+        let captures = CaptureStore(fileURL: file)
+        let documents = JournalDocumentStore(directory: pages)
+        documents.localRecords = { captures.readableRecords }
+        let store = WeChatJournalStore(directory: root.appendingPathComponent("Journals"),
+            documents: documents, loadDay: { _ in preconditionFailure("仅本机不应读微信") },
+            writeEvents: { _ in preconditionFailure("仅本机不应调用模型") })
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now },
+            maintainFeishu: { preconditionFailure("仅本机不应续期飞书") },
+            readCalendar: { _, _ in preconditionFailure("仅本机不应读取飞书日历") },
+            notify: { _, _ in preconditionFailure("完整日记不应告警") },
+            refreshFeishu: { _ in preconditionFailure("仅本机不应读飞书") })
+        precondition(schedule.allowsChatSources && schedule.sources == .local && schedule.minuteOfDay == 30)
+        precondition(!schedule.updatesWeChatLocally && JournalModelAccess.active(in: defaults) == nil)
+        if phase == "install" {
+            precondition(!schedule.enabled && captures.records.isEmpty && documents.days.isEmpty)
+            // An optional calendar choice arriving from a phone grants no
+            // permission to fetch external data in local-only mode.
+            defaults.set(try JSONEncoder().encode(DiaryCalendarChoice(provider: .feishu)), forKey: DiaryCalendarChoice.key)
+            captures.add("笔记验收", capturedAt: date(first, "09:00:00"), kindOverride: .thought)
+            captures.add("检查交付", capturedAt: date(first, "11:00:00"), kindOverride: .task)
+            let done = try await schedule.enableAndRunYesterday(grant: nil)
+            precondition(done && documents.days[first]?.items.count == 2)
+            documents.edit(first) {
+                $0.items[0].text = "用户改写"
+                $0.items.removeLast()
+            }
+            captures.add("手表验收", capturedAt: date(second, "11:00:00"), kindOverride: .thought, origin: .watchVoice)
+            captures.add("https://example.com", capturedAt: date(second, "17:55:00"), kindOverride: .article)
+        } else {
+            precondition(schedule.enabled && captures.records.count == 4)
+            await schedule.processWorkerTick()
+            let latest = JournalDocumentStore(directory: pages).days[second]
+            precondition(latest?.generation?.incomplete == false && latest?.items.count == 2)
+            precondition(latest?.items.allSatisfy { $0.evidence.first?.localOnly == true } == true)
+            precondition(schedule.retryDate(for: second) == nil)
+        }
+        let original = JournalDocumentStore(directory: pages).days[first]
+        precondition(original?.items.map(\.text) == ["用户改写"] && original?.pending.isEmpty == true)
+        precondition(defaults.synchronize())
+        if phase == "disconnect" {
+            let bytes = defaults.data(forKey: "journal.wechat.dailySchedule.v1")!
+            let state = try JSONSerialization.jsonObject(with: bytes) as! [String: Any]
+            let check = state["morningReview"] as! [String: Any]
+            precondition(check["day"] as? String == second && check["minute"] as? Int == 480)
+            precondition((check["missing"] as? [String])?.isEmpty == true)
+            schedule.setEnabled(false)
+            defaults.removePersistentDomain(forName: suite)
+            print("全新目录仅本机通过：笔记、任务首跑落盘，跨进程次日 00:30 收入手表和收藏，08:00 复核完整，保留手改与删除。")
         }
     }
 

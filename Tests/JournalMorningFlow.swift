@@ -76,6 +76,7 @@ enum JournalMorningFlow {
         }
         var schedule = restart()
         precondition(!schedule.enabled && schedule.minuteOfDay == 30 && !schedule.canEnableLocalUpdate)
+        precondition(schedule.sources == .local && schedule.allowsChatSources)
         let yesterday = DiaryBrowser.date(publisher.first)!
         let count = try publisher.collect(yesterday, approval: "fixture-pin")
         schedule.rememberInitialUpdate(day: yesterday, pin: "fixture-pin", count: count)
@@ -126,6 +127,74 @@ enum JournalMorningFlow {
         await tick(86400 + 600)
         precondition(publisher.calls.count == 3)
         print("通过：新用户首次试跑，次日 00:10 自动更新失败后 00:11 重试，00:30 微信、飞书、本机记录合并保存，重启和复核不重采。")
+    }
+
+    private static func reconnect(_ root: URL) async throws {
+        let suite = "Reconnect." + UUID().uuidString
+        let defaults = UserDefaults(suiteName: suite)!
+        defer { defaults.removePersistentDomain(forName: suite) }
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: defaults)
+        let publisher = DailyPublisher(root: root.appendingPathComponent("reconnect-export"))
+        let yesterday = DiaryBrowser.date(publisher.first)!
+        let now = yesterday.addingTimeInterval(34 * 3600)
+        var approval = "fixture-pin"
+        let updater = JournalMaterialUpdater(approval: {
+            WeChatSubscription.hasBinding(in: defaults) ? approval : nil
+        }, collect: { date, pin in try await publisher.collect(date, approval: pin) })
+        let pages = JournalDocumentStore(directory: root.appendingPathComponent("reconnect-pages"))
+        pages.localRecords = { [] }
+        let store = WeChatJournalStore(directory: root.appendingPathComponent("reconnect-chat"), documents: pages) { day in
+            try WeChatSubscription.load(from: defaults)!.read(day: day)
+        }
+        let schedule = WeChatJournalSchedule(defaults: defaults, store: store, now: { now },
+            localJournalSourcesEnabled: true, materialUpdater: updater, refreshFeishu: { _ in true })
+        schedule.setSources(.feishu)
+        let done = try await schedule.enableAndRunYesterday(grant: nil)
+        precondition(done)
+        let previous = defaults.data(forKey: "journal.wechat.dailySchedule.v1")
+        let count = try publisher.collect(yesterday, approval: approval)
+        schedule.rememberInitialUpdate(day: yesterday, pin: approval, count: count)
+        let binding = try WeChatSubscription.inspect(root: publisher.root, day: yesterday).processing(onDevice: true)
+        try schedule.connectWeChat(binding, time: now, startIfDisabled: false)
+        precondition(schedule.canConfigureLocalUpdate && !schedule.canEnableLocalUpdate)
+        try schedule.setLocalUpdate(true)
+        precondition(schedule.sources == .feishu && defaults.data(forKey: "journal.wechat.dailySchedule.v1") == previous)
+        schedule.setSources(.both)
+        await schedule.processWorkerTick()
+        precondition(publisher.calls.count == 1 && pages.days[publisher.first]?.items.count == 1)
+        let service = CaptureModelService.Client(vault: .init(read: { _ in nil }, write: { _, _ in }), suite: suite) { request in
+            let data = Data(#"{"choices":[{"message":{"content":"{\"ok\":true}"}}]}"#.utf8)
+            return (data, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
+        }
+        let verified = try await service.verify(.init(provider: .deepSeek), apiKey: UUID().uuidString)
+        let config = try await service.save(verified)
+        CaptureModelPreferences.select(config, in: defaults)
+        let grant = schedule.journalRequest(for: config)
+        try schedule.authorizeJournal(grant)
+        let before = defaults.data(forKey: "journal.wechat.dailySchedule.v1")
+        try schedule.connectWeChat(binding, time: now, startIfDisabled: false)
+        let reloaded = try WeChatSubscription.load(from: defaults)!
+        precondition(!reloaded.localOnly && JournalModelAccess.active(in: defaults) == grant)
+        precondition(schedule.updatesWeChatLocally && !schedule.needsPublisherConfirmation)
+        precondition(before == defaults.data(forKey: "journal.wechat.dailySchedule.v1"))
+        schedule.setSources(.local)
+        await schedule.processWorkerTick()
+        precondition(JournalModelAccess.active(in: defaults) == nil && publisher.calls.count == 1)
+        precondition(pages.days[publisher.first]?.items.count == 1)
+        schedule.setSources(.both)
+        await schedule.processWorkerTick()
+        precondition(schedule.updatesWeChatLocally && publisher.calls.count == 1)
+        approval = "changed"
+        precondition(schedule.needsPublisherConfirmation)
+        let other = DailyPublisher(root: root.appendingPathComponent("other-export"))
+        try other.publish(other.first)
+        let replacement = try WeChatSubscription.inspect(root: other.root, day: yesterday).processing(onDevice: true)
+        precondition(replacement.fingerprint == binding.fingerprint && !binding.refersToSameSource(as: replacement))
+        try schedule.authorizeJournal(schedule.journalRequest(for: config))
+        try schedule.connectWeChat(replacement, time: now, startIfDisabled: false)
+        precondition(!schedule.updatesWeChatLocally && JournalModelAccess.active(in: defaults) == nil)
+        schedule.setEnabled(false)
+        print("通过：先开飞书再接微信，预检不改计划，同源复核保留授权，暂停后恢复不重采，工具或目录变化需重新确认。")
     }
 
     private static func interruptedCalendar(_ root: URL) async throws {
@@ -192,6 +261,7 @@ enum JournalMorningFlow {
     static func run(_ root: URL) async throws {
         try await WorkspaceIntelligence.$provider.withValue(nil) {
             try await newInstallation(root)
+            try await reconnect(root)
         }
         try await interruptedCalendar(root)
         let suite = "JournalMorning." + UUID().uuidString

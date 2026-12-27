@@ -47,15 +47,7 @@ struct WorkspaceSettingsSidebar: View {
             return followsSystemAppearance ? "跟随系统" : "浅色"
         case .capture:
             return clipboard.isRecording ? "剪贴板已开启" : "剪贴板已关闭"
-        case .sync:
-            switch sync.state {
-            case .failed: return "同步失败"
-            case .syncing: return "正在同步"
-            case .ready: return sync.folderName == nil ? "仅本机" : "等待检查"
-            case .finished(let date):
-                if sync.hasPeerSnapshot == false { return "等待其他设备" }
-                return "已检查 " + date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .shortened)
-            }
+        case .sync: return sync.connectionSummary
         case .ai:
             return CaptureModelSettingsView.serviceSummary(provider, approval: approval, issue: modelIssue)
         case .tasks:
@@ -66,6 +58,8 @@ struct WorkspaceSettingsSidebar: View {
         case .schedule:
             if !schedule.enabled { return "已关闭" }
             if !schedule.wakeError.isEmpty { return "后台启动异常" }
+            if !schedule.supportsBackgroundLaunch { return "需保持运行" }
+            if schedule.sources.usesWeChat && schedule.localUpdateProblem != nil { return "微信更新待检查" }
             return String(format: "每天 %02d:%02d", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)
         }
     }

@@ -106,6 +106,40 @@ struct JournalMaterialUpdater {
         let python, script, output, snapshots: URL
         let account, approval: String
 
+        /// Diagnostics are read-only. Finding the tool neither grants access nor
+        /// proves it can update a particular account in the background.
+        enum SetupIssue: Error {
+            case missingTool, missingAccount, missingRuntime, incomplete
+
+            var hint: String {
+                switch self {
+                case .missingTool: "未找到微信日记更新工具。可改用已授权工具每天发布的 vchat 快照或按日导出。"
+                case .missingAccount: "已找到更新工具。请先在工具中连接自己的微信账号，完成首次同步后重新检查。"
+                case .missingRuntime: "更新工具缺少 Python 3 运行环境。请先修复工具安装，或使用每天更新的导出文件夹。"
+                case .incomplete: "更新工具或账号配置未通过检查。请在工具中重新确认账号，检查安装和文件权限。"
+                }
+            }
+        }
+
+        private static let configPath = ".config/wechat-diary/config.json"
+        private static let runtimePaths = ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
+
+        private static func entry(in base: URL) -> URL? {
+            [".local/share/wechat-diary", ".codex/skills/wechat-diary"]
+                .map { base.appendingPathComponent($0 + "/scripts/collect.py") }
+                .first { FileManager.default.fileExists(atPath: $0.path) }
+        }
+
+        static func inspectInstallation(home: URL = FileManager.default.homeDirectoryForCurrentUser) -> Result<Self, SetupIssue> {
+            let base = home.resolvingSymlinksInPath()
+            let fm = FileManager.default
+            guard entry(in: base) != nil else { return .failure(.missingTool) }
+            guard fm.fileExists(atPath: base.appendingPathComponent(configPath).path) else { return .failure(.missingAccount) }
+            guard runtimePaths.contains(where: fm.isExecutableFile(atPath:)) else { return .failure(.missingRuntime) }
+            do { return .success(try discover(home: base)) }
+            catch { return .failure(.incomplete) }
+        }
+
         static func digest(_ data: Data) -> String {
             SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
         }
@@ -123,7 +157,7 @@ struct JournalMaterialUpdater {
         static func discover(home: URL = FileManager.default.homeDirectoryForCurrentUser) throws -> Self {
             let fm = FileManager.default
             let base = home.resolvingSymlinksInPath()
-            let config = base.appendingPathComponent(".config/wechat-diary/config.json")
+            let config = base.appendingPathComponent(configPath)
             let raw = try trusted(config)
             struct Profile: Decodable { let output_root, data_dir, expected_source_id: String }
             let profile = try JSONDecoder().decode(Profile.self, from: raw)
@@ -131,11 +165,8 @@ struct JournalMaterialUpdater {
             let snapshots = base.appendingPathComponent(".vchat/data")
             guard !profile.expected_source_id.isEmpty, profile.output_root == output.path, profile.data_dir == snapshots.path,
                   output.resolvingSymlinksInPath().path == output.path, snapshots.resolvingSymlinksInPath().path == snapshots.path,
-                  let entry = [".local/share/wechat-diary", ".codex/skills/wechat-diary"]
-                    .map({ base.appendingPathComponent($0 + "/scripts/collect.py") })
-                    .first(where: { fm.fileExists(atPath: $0.path) }),
-                  let python = ["/usr/local/bin/python3", "/opt/homebrew/bin/python3", "/usr/bin/python3"]
-                    .first(where: fm.isExecutableFile(atPath:)) else { throw Failure.changed }
+                  let entry = entry(in: base),
+                  let python = runtimePaths.first(where: fm.isExecutableFile(atPath:)) else { throw Failure.changed }
             let helper = entry.deletingLastPathComponent().appendingPathComponent("refresh_cached.py")
             let executable = URL(fileURLWithPath: python).resolvingSymlinksInPath()
             let files = try [raw, trusted(entry), trusted(helper)].map(digest)

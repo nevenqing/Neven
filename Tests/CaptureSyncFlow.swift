@@ -234,12 +234,77 @@ struct CaptureSyncFlow {
         print("PASS live diary synchronization with acknowledgements, cache reload and no duplicate")
     }
 
+    static func verifyConnection(_ root: URL) async throws {
+        let one = UUID().uuidString, two = UUID().uuidString
+        let first = UserDefaults(suiteName: one)!, second = UserDefaults(suiteName: two)!
+        defer { first.removePersistentDomain(forName: one); second.removePersistentDomain(forName: two) }
+        let phone = Device(root, "phone"), mac = Device(root, "desktop")
+        let folder = phone.exchange.folder
+        let internalFolder = CaptureFolderExchange.snapshotDirectory(in: folder)
+        let assets = internalFolder.appendingPathComponent("附件")
+        let files = FileManager.default
+        try files.createDirectory(at: assets, withIntermediateDirectories: true)
+        let mobile = CaptureFolderSync(store: phone.store, preferences: first)
+        let desktop = CaptureFolderSync(store: mac.store, preferences: second, localBrowseCatalog: { .init() })
+        for wrongFolder in [internalFolder, assets] {
+            mobile.connect(to: wrongFolder)
+            guard case .failed = mobile.state else { preconditionFailure("内部目录不应允许连接") }
+            precondition(mobile.folderName == nil && mobile.diaryScope == nil)
+            precondition(!files.fileExists(atPath: CaptureFolderExchange.snapshotDirectory(in: wrongFolder).path))
+        }
+        let memo = phone.store.add("模拟手机笔记", kindOverride: .thought)!
+        mobile.connect(to: folder)
+        await mobile.flushPendingChanges()
+        precondition(mobile.connectionSummary == "等待 Mac" && mobile.transfer.verificationStarted != nil)
+        let anotherPhone = Device(root, "other-mobile")
+        try anotherPhone.sync()
+        mobile.syncNow()
+        await mobile.flushPendingChanges()
+        precondition(mobile.hasPeerSnapshot == true && !mobile.transfer.readCounterpart && !mobile.transfer.receivedReply)
+        desktop.connect(to: folder)
+        await desktop.flushPendingChanges()
+        precondition(desktop.transfer.readCounterpart && !desktop.transfer.receivedReply)
+        precondition(mac.store.records.first?.id == memo.id)
+        mobile.syncNow()
+        await mobile.flushPendingChanges()
+        precondition(mobile.transfer.receivedReply && !desktop.transfer.receivedReply)
+        desktop.syncNow()
+        await desktop.flushPendingChanges()
+        precondition(desktop.transfer.receivedReply)
+        let restarted = CaptureFolderSync(store: phone.store, preferences: first)
+        restarted.syncNow()
+        await restarted.flushPendingChanges()
+        precondition(restarted.transfer.receivedReply)
+        restarted.verifyConnection()
+        await restarted.flushPendingChanges()
+        precondition(!restarted.transfer.receivedReply, "先前的回执不能验证新的请求")
+        desktop.syncNow()
+        await desktop.flushPendingChanges()
+        restarted.syncNow()
+        await restarted.flushPendingChanges()
+        precondition(restarted.transfer.receivedReply)
+        let snapshots = try files.contentsOfDirectory(at: internalFolder, includingPropertiesForKeys: nil)
+            .filter { CaptureFolderExchange.snapshotDevice(at: $0) != nil }
+        let before = try snapshots.map { try Data(contentsOf: $0) }
+        for sync in [desktop, restarted, desktop] {
+            sync.syncNow()
+            await sync.flushPendingChanges()
+        }
+        let after = try snapshots.map { try Data(contentsOf: $0) }
+        precondition(before == after && mac.store.records.count == 1 && phone.store.records.count == 1)
+        restarted.disconnect()
+        precondition(restarted.transfer == .init() && restarted.connectionSummary == "仅本机")
+        desktop.disconnect()
+        print("PASS private folder selection, Mac ↔ iPhone setup, fresh replies, restart and idle file stability")
+    }
+
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try concurrentEdits(root.appendingPathComponent("parallel"))
         try diarySync(root.appendingPathComponent("diary"))
         try await liveDiarySync(root.appendingPathComponent("diary-delivery"))
+        try await verifyConnection(root.appendingPathComponent("fresh-connection"))
         insightModes()
         timeGroups()
         try scheduledClocks(root.appendingPathComponent("clock"))

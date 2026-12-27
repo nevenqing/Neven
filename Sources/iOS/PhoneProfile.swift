@@ -9,7 +9,8 @@ private final class PhoneLocalProfile: ObservableObject {
     private static let key = "phone.profile.v1"
 
     struct Details: Codable, Equatable {
-        var nickname = "Neven"
+        static let defaultName = "我的清单"
+        var nickname = Self.defaultName
         var portrait: Data?
     }
 
@@ -70,9 +71,12 @@ private struct ProfilePortrait: View {
         ZStack {
             if let image {
                 Image(uiImage: image).resizable().scaledToFill()
+            } else if name == PhoneLocalProfile.Details.defaultName {
+                Circle().fill(PhonePalette.surface)
+                BrandMark().frame(width: size * 0.72, height: size * 0.72)
             } else {
                 Circle().fill(PhonePalette.action.gradient)
-                Text(String(name.first ?? "N").uppercased())
+                Text(String(name.prefix(1)).uppercased())
                     .font(.system(size: size * 0.46, weight: .semibold, design: .rounded))
                     .foregroundStyle(.white).lineLimit(1).minimumScaleFactor(0.5).padding(4)
             }
@@ -80,20 +84,6 @@ private struct ProfilePortrait: View {
         .frame(width: size, height: size).clipShape(Circle())
         .overlay(Circle().strokeBorder(.primary.opacity(0.08), lineWidth: 0.5))
         .accessibilityHidden(true)
-    }
-}
-
-private extension CaptureFolderSync {
-    var profileStatus: String {
-        switch state {
-        case .syncing: return "正在同步"
-        case .failed: return "同步失败"
-        case .finished(let date):
-            if hasPeerSnapshot == false { return "等待其他设备" }
-            let time = date.formatted(date: Calendar.current.isDateInToday(date) ? .omitted : .numeric, time: .shortened)
-            return "已检查 " + time
-        case .ready: return folderName == nil ? "未设置" : "已开启"
-        }
     }
 }
 
@@ -203,14 +193,14 @@ struct PhoneProfileSheet: View {
                 }.listRowBackground(PhonePalette.surface)
                 Section("同步与设备") {
                     NavigationLink {
-                        CaptureSyncSettings(sync: sync).navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+                        CaptureSyncSettings(sync: sync).phonePage
                     } label: {
-                        row("同步", value: sync.profileStatus) { NevenActionIcon.cloud.image() }
+                        row("同步", value: sync.connectionSummary) { NevenActionIcon.cloud.image() }
                     }.accessibilityIdentifier("phoneSync")
                     NavigationLink {
                         PhoneWatchVoiceList(inbox: watch)
                     } label: {
-                        row("手表录音", value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? "无待处理" : "\(watch.pendingItems.count) 条待处理") {
+                        row("手表录音", value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? watch.watchLink.rawValue : "\(watch.pendingItems.count) 条待处理") {
                             NevenActionIcon.watch.image()
                         }
                     }.accessibilityIdentifier("phoneWatchVoice")

@@ -70,6 +70,27 @@ private enum LocalTimeline {
 }
 
 extension JournalDocumentStore {
+    /// Uses the actual timeline rules, without opening chats, reading calendars or writing a page.
+    func previewCaptures(on day: Date, enabled: Set<DiaryActivity>) async throws -> [JournalItem] {
+        guard let records = localRecords?() else { throw IdeaSortFailure("本机记录尚未就绪，请稍后重试。") }
+        let entries = try await LocalTimeline.entries(records, day: day, enabled: enabled)
+        try Task.checkCancellation()
+        let page = days[DiaryBrowser.key(day)]
+        var seen = Set<String>()
+        let existing = Dictionary((page?.items ?? []).map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
+        let items: [JournalItem] = entries.compactMap { entry in
+            guard seen.insert(entry.key).inserted else { return nil }
+            // A deleted/edited entry must not reappear with its original wording in the preview.
+            if let page, page.seenEvidence.contains(entry.key) {
+                return existing[entry.item.id]
+            }
+            var item = entry.item
+            if let section = localSection?(entry.record) { item.section = section }
+            return item
+        }
+        return JournalItem.chronological(items)
+    }
+
     func importLocalTimeline(day: String, enabled: Set<DiaryActivity> = Set(DiaryActivity.allCases),
                              plans: [JournalCalendarPlan] = [], live: Bool = false, replaceCalendar: Bool = false, authorized: () -> Bool = { true }) async throws {
         guard let date = DiaryBrowser.date(day), let records = localRecords?() else {

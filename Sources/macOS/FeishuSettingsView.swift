@@ -7,6 +7,8 @@ struct FeishuSettingsView: View {
     @State private var chatID = ""
     @State private var secret = ""
     @State private var setupError: String?
+    @State private var accountTool = FeishuAccountChatClient.findExecutable() != nil
+    private var needsTool: Bool { identity == .account && !accountTool }
 
     var body: some View {
         VStack(spacing: 0) {
@@ -18,6 +20,10 @@ struct FeishuSettingsView: View {
                 .background(.bar)
         }
         .tint(SuishouTheme.accent)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            accountTool = FeishuAccountChatClient.findExecutable() != nil
+        }
+        .onChange(of: identity) { _, _ in setupError = nil }
         .onAppear {
             identity = inbox.configuration?.resolvedIdentity ?? .account
             appID = inbox.configuration?.appID ?? ""
@@ -33,13 +39,28 @@ struct FeishuSettingsView: View {
                         Text(option.label).tag(option)
                     }
                 }
+                if needsTool {
+                    NevenActionIcon.warning.label("未检测到飞书命令行工具（lark-cli）").foregroundStyle(.orange)
+                    Text("指定会话收藏需要安装工具并登录飞书账号。只想生成日记，可直接去「自动日记」连接飞书，无需安装。")
+                        .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                    HStack {
+                        Link("查看安装说明", destination: URL(string: "https://github.com/larksuite/cli")!)
+                        Spacer()
+                        Button("重新检测") {
+                            accountTool = FeishuAccountChatClient.findExecutable() != nil
+                            setupError = accountTool ? nil : "仍未找到 lark-cli，请确认安装位置。"
+                        }
+                    }
+                } else if identity == .account {
+                    Text("已检测到 lark-cli。请先登录，再填写要收集的会话 ID。").foregroundStyle(.secondary)
+                }
                 if identity == .bot {
                     TextField("应用 ID", text: $appID, prompt: Text("cli_…"))
                     SecureField("应用密钥", text: $secret, prompt: Text(inbox.configuration == nil ? "App Secret" : "留空沿用已保存的密钥"))
                 }
-                TextField("会话 ID", text: $chatID, prompt: Text("oc_…"))
+                TextField("会话 ID", text: $chatID, prompt: Text("oc_…")).disabled(needsTool)
             } header: {
-                Text("飞书连接").font(.system(size: 17, weight: .semibold))
+                Text("飞书收藏").font(.system(size: 17, weight: .semibold))
             } footer: {
                 Text(identity == .account
                      ? "同步指定会话里成员和机器人发来的文字、链接和附件。通过 iPhone 快捷指令发到群里的链接也会存入收藏。"
@@ -90,7 +111,7 @@ struct FeishuSettingsView: View {
             }
             .buttonStyle(.borderedProminent)
             .fixedSize()
-            .disabled(chatID.isEmpty || (identity == .bot && appID.isEmpty))
+            .disabled(needsTool || chatID.isEmpty || (identity == .bot && appID.isEmpty))
         }
         .font(.system(size: 13))
     }

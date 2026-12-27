@@ -3,6 +3,7 @@ import SwiftUI
 /// Connection and verification controls live with their selected daily sources.
 @MainActor
 struct JournalConnectionSettings: View {
+    let selection: WeChatJournalSchedule.Sources
     @Binding var wechat: JournalSourceProbe?
     @Binding var feishu: JournalSourceProbe?
     let changed: () -> Void
@@ -10,6 +11,8 @@ struct JournalConnectionSettings: View {
     @State private var updateError: String?
     @State private var legacySource = false
     @State private var availableLocalUpdate = false
+    @State private var needsPublisherConfirmation = false
+    @State private var publisherHint: String?
     @State private var feishuRevision = 0
     @ObservedObject private var database = WeChatJournalDatabaseSettings.shared
     @AppStorage(WeChatJournalSchedule.documentKey) private var feishuDocument = ""
@@ -24,163 +27,140 @@ struct JournalConnectionSettings: View {
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
 
     var body: some View {
-        if schedule.sources.usesFeishu {
-            Section {
-                FeishuConnectRow(document: $feishuDocument) {
-                    schedule.revokeJournalAccess()
-                    invalidateFeishu()
-                }
-                if canCheckFeishu {
-                    YesterdayCheck(source: "飞书", result: $feishu, read: { date in
-                        await flight.maintainJournalConnection()
-                        try Task.checkCancellation()
-                        guard canCheckFeishu else { throw FeishuOAuth.Failure.authorization }
-                        return try await JournalSourceProbe.feishu(date, document: feishuDocument)
-                    })
-                    .id(feishuRevision)
-                    .disabled(flight.busy || flight.checking)
-                }
-            } header: {
-                Text("飞书来源")
-            } footer: {
-                Text("读取我发送和提及我的消息。填写文档后优先使用文档，日程按所选日历另行核对。")
-                    .font(.caption).foregroundStyle(.secondary)
+        if selection.usesFeishu { feishuSection }
+        if selection.usesWeChat { wechatSection }
+    }
+
+    private var feishuSection: some View {
+        Section {
+            FeishuConnectRow(document: $feishuDocument) {
+                if schedule.sources.usesFeishu { schedule.revokeJournalAccess() }
+                invalidateFeishu()
             }
-            .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
-            .onChange(of: canCheckFeishu) { _, usable in
-                if !usable { invalidateFeishu() }
+            if canCheckFeishu {
+                YesterdayCheck(source: "飞书", result: $feishu, read: { date in
+                    await flight.maintainJournalConnection()
+                    try Task.checkCancellation()
+                    guard canCheckFeishu else { throw FeishuOAuth.Failure.authorization }
+                    return try await JournalSourceProbe.feishu(date, document: feishuDocument)
+                })
+                .id(feishuRevision)
+                .disabled(flight.busy || flight.checking)
             }
+        } header: {
+            Text("飞书来源")
+        } footer: {
+            Text("读取我发送和提及我的消息。填写文档后优先使用文档，日程按所选日历另行核对。")
+                .font(.caption).foregroundStyle(.secondary)
         }
-        if schedule.sources.usesWeChat {
-            Section {
-                HStack {
-                    Text(sourceLabel)
-                        .lineLimit(2).truncationMode(.middle)
-                        .accessibilityIdentifier("activeWeChatJournalSource")
-                    Spacer()
-                    Button(subscribed ? "管理连接…" : "连接微信…") {
-                        proposedRoot = nil
-                        showingExportSetup = true
-                    }
-                    .accessibilityIdentifier("connectDailyWeChatExport")
-                    if subscribed {
-                        Button("断开…") { confirmingStop = true }
-                    }
+        .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
+        .onChange(of: canCheckFeishu) { _, usable in
+            if !usable { invalidateFeishu() }
+        }
+    }
+
+    private var wechatSection: some View {
+        Section {
+            HStack {
+                Text(sourceLabel)
+                    .lineLimit(2).truncationMode(.middle)
+                    .accessibilityIdentifier("activeWeChatJournalSource")
+                Spacer()
+                Button(subscribed ? "管理连接…" : "连接微信…") {
+                    proposedRoot = nil
+                    showingExportSetup = true
                 }
-                .sheet(isPresented: $showingExportSetup) {
-                    WeChatExportSetup(proposedRoot: proposedRoot) { binding in
-                        sourceChanged()
-                        // The sheet already checked the selected account and yesterday's window.
-                        wechat = .preview(count: binding.count, partial: binding.unresolvedGroups == true)
-                    }
+                .accessibilityIdentifier("connectDailyWeChatExport")
+                if subscribed {
+                    Button("断开…") { confirmingStop = true }
                 }
-                .confirmationDialog("停止读取微信来源？", isPresented: $confirmingStop, titleVisibility: .visible) {
-                    Button("断开微信日记", role: .destructive) {
-                        schedule.disconnectWeChat()
-                        sourceChanged()
-                    }
-                    Button("取消", role: .cancel) {}
-                } message: {
-                    Text("停止自动读取微信，保留已生成的日记、原文件和飞书计划。")
-                }
-                if !subscribed {
-                    DisclosureGroup("其他来源") {
-                        HStack {
-                            Button(hasFolder ? "更换导出文件夹…" : "选择其他格式…") {
-                                let changed = WeChatJournalSource.chooseFolder { root in
-                                    proposedRoot = root
-                                    showingExportSetup = true
-                                }
-                                if changed { folderChanged() }
-                            }
-                            .accessibilityIdentifier("chooseWeChatJournalExport")
-                            if hasFolder {
-                                Button("移除") {
-                                    WeChatJournalSource.clearFolder()
-                                    folderChanged()
-                                }.help("仅取消使用此导出文件夹，保留原文件")
-                            }
-                        }
-                        DisclosureGroup("其他数据库") {
-                            if let name = database.sourceName {
-                                Text(name).lineLimit(2).truncationMode(.middle)
-                            }
-                            HStack {
-                                Button(database.sourceName == nil ? "选择数据库…" : "更换数据库…") {
-                                    if database.chooseSource() { sourceChanged() }
-                                }
-                                .accessibilityIdentifier("chooseWeChatJournalDatabase")
-                                if database.sourceName != nil {
-                                    Button("移除数据库") {
-                                        if database.forgetSource() { sourceChanged() }
-                                    }
-                                }
-                            }
-                            if !database.status.isEmpty {
-                                Text(database.status).font(.caption).foregroundStyle(.secondary)
-                            }
-                        }
-                    }
-                }
-                if hasConnection {
-                    YesterdayCheck(source: "微信", result: $wechat, read: JournalSourceProbe.wechat)
-                        .id(sourceRevision)
-                    if availableLocalUpdate || schedule.updatesWeChatLocally {
-                        Toggle("在本机自动更新微信素材", isOn: Binding(
-                            get: { schedule.updatesWeChatLocally },
-                            set: { enabled in
-                                do {
-                                    try schedule.setLocalUpdate(enabled)
-                                    updateError = nil
-                                } catch {
-                                    updateError = error.localizedDescription
-                                    refresh()
-                                }
-                            }
-                        ))
-                        .toggleStyle(.switch)
-                        .accessibilityIdentifier("updateWeChatMaterialsOnMac")
-                        if !schedule.materialStatus.isEmpty {
-                            Text(schedule.materialStatus).foregroundStyle(.secondary)
-                                .fixedSize(horizontal: false, vertical: true)
-                        }
-                    }
-                    if let problem = schedule.localUpdateProblem, !schedule.preparing {
-                        HStack {
-                            if problem == .folder || problem == .failed {
-                                Button("允许读取微信文件夹…") {
-                                    do {
-                                        guard try JournalMaterialUpdater.requestFolderAccess() else { return }
-                                        updateError = nil
-                                        Task { await schedule.retryLocalUpdate() }
-                                    } catch { updateError = error.localizedDescription }
-                                }
-                            }
-                            if problem != .changed {
-                                Button("立即重试") { Task { await schedule.retryLocalUpdate() } }
-                            }
-                        }
-                    }
-                    if let updateError {
-                        Text(updateError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
-                    }
-                }
-            } header: {
-                Text("微信来源")
-            } footer: {
-                Text(updateDetail)
-                    .font(.caption).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
             }
-            .onAppear(perform: refresh)
-            .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-                refresh()
+            .sheet(isPresented: $showingExportSetup) {
+                WeChatExportSetup(proposedRoot: proposedRoot) { binding, sameSource in
+                    // The schedule owns the identity comparison. Rechecking an
+                    // unchanged binding must not disable the publisher or API.
+                    updateError = nil
+                    sourceRevision += 1
+                    if !sameSource { changed() }
+                    refresh()
+                    wechat = .preview(count: binding.count, partial: binding.unresolvedGroups == true)
+                }
             }
+            .confirmationDialog("停止读取微信来源？", isPresented: $confirmingStop, titleVisibility: .visible) {
+                Button("断开微信日记", role: .destructive) {
+                    schedule.disconnectWeChat()
+                    sourceChanged()
+                }
+                Button("取消", role: .cancel) {}
+            } message: {
+                Text("停止自动读取微信，保留已生成的日记、原文件和飞书计划。")
+            }
+            if !subscribed {
+                DisclosureGroup("其他来源") {
+                    HStack {
+                        Button(hasFolder ? "更换导出文件夹…" : "选择其他格式…") {
+                            let changed = WeChatJournalSource.chooseFolder { root in
+                                proposedRoot = root
+                                showingExportSetup = true
+                            }
+                            if changed { folderChanged() }
+                        }
+                        .accessibilityIdentifier("chooseWeChatJournalExport")
+                        if hasFolder {
+                            Button("移除") {
+                                WeChatJournalSource.clearFolder()
+                                folderChanged()
+                            }.help("仅取消使用此导出文件夹，保留原文件")
+                        }
+                    }
+                    DisclosureGroup("其他数据库") {
+                        if let name = database.sourceName {
+                            Text(name).lineLimit(2).truncationMode(.middle)
+                        }
+                        HStack {
+                            Button(database.sourceName == nil ? "选择数据库…" : "更换数据库…") {
+                                if database.chooseSource() { sourceChanged() }
+                            }
+                            .accessibilityIdentifier("chooseWeChatJournalDatabase")
+                            if database.sourceName != nil {
+                                Button("移除数据库") {
+                                    if database.forgetSource() { sourceChanged() }
+                                }
+                            }
+                        }
+                        if !database.status.isEmpty {
+                            Text(database.status).font(.caption).foregroundStyle(.secondary)
+                        }
+                    }
+                }
+            }
+            if hasConnection {
+                YesterdayCheck(source: "微信", result: $wechat, read: JournalSourceProbe.wechat)
+                    .id(sourceRevision)
+                updateControls
+                if let updateError {
+                    Text(updateError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
+                }
+            }
+        } header: {
+            Text("微信来源")
+        } footer: {
+            Text(updateDetail)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+        .onAppear(perform: refresh)
+        .onChange(of: schedule.sources) { _, _ in refresh() }
+        .onChange(of: schedule.localUpdateProblem) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
         }
     }
 
     private var canCheckFeishu: Bool {
         guard flight.mode != .disconnected, !flight.requiresLogin else { return false }
+        if flight.mode == .native, !flight.documentAccess,
+           !feishuDocument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty { return false }
         switch flight.health {
         case .needsLogin, .differentAccount, .missingTool: return false
         default: return true
@@ -193,15 +173,68 @@ struct JournalConnectionSettings: View {
 
     private var updateDetail: String {
         guard hasConnection else {
-            return "先用来源工具完成首次同步，再连接这台 Mac 上的微信快照或按日导出。"
+            return "需要已授权的 vchat 快照或按日导出。暂时没有来源，可先用本机记录生成日记。"
         }
+        if let publisherHint { return publisherHint }
+        if needsPublisherConfirmation { return "来源或工具有变化。确认无误后，重新允许本机更新。" }
         if schedule.updatesWeChatLocally {
-            return "生成前由这台 Mac 调用已配置的微信日记来源工具。资料没到齐时自动重试。"
+            return schedule.enabled && schedule.sources.usesWeChat
+                ? "每天生成前更新。资料未到齐时会自动重试。"
+                : "启用微信来源后，才会在每天生成前更新。"
         }
-        if availableLocalUpdate {
-            return "开启后，生成前会调用本机已配置的微信日记来源工具。关闭时只读取外部更新的资料。"
+        return "目前只读取已有资料。打开后，这台 Mac 会在每天生成前调用已配置的微信日记工具。"
+    }
+
+    @ViewBuilder private var updateControls: some View {
+        if availableLocalUpdate || schedule.updatesWeChatLocally {
+            Toggle("在本机自动更新微信素材", isOn: Binding(
+                get: { schedule.updatesWeChatLocally }, set: { configureLocalUpdate($0) }
+            ))
+            .toggleStyle(.switch)
+            .disabled(schedule.preparing)
+            .accessibilityIdentifier("updateWeChatMaterialsOnMac")
         }
-        return "需要来源工具每天更新。括号清单只读取已发布的资料，未更新时会等待补读。"
+        if needsPublisherConfirmation {
+            HStack {
+                NevenActionIcon.warning.label("本机更新待确认").foregroundStyle(.orange)
+                Spacer()
+                if availableLocalUpdate {
+                    Button("重新允许更新") { configureLocalUpdate(true) }.disabled(schedule.preparing)
+                } else {
+                    Button("重新检查") { refresh() }
+                }
+            }
+        } else if !schedule.updatesWeChatLocally && !availableLocalUpdate {
+            LabeledContent("每日更新", value: "需外部工具提供新资料")
+        } else if schedule.updatesWeChatLocally, schedule.enabled, schedule.sources.usesWeChat {
+            if !schedule.materialStatus.isEmpty {
+                Text(schedule.materialStatus)
+                    .foregroundStyle(schedule.localUpdateProblem == nil ? Color.secondary : Color.orange)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            if let problem = schedule.localUpdateProblem, !schedule.preparing {
+                HStack {
+                    if problem == .folder || problem == .failed {
+                        Button("允许读取微信文件夹…") {
+                            do {
+                                guard try JournalMaterialUpdater.requestFolderAccess() else { return }
+                                updateError = nil
+                                Task { await schedule.retryLocalUpdate() }
+                            } catch { updateError = error.localizedDescription }
+                        }
+                    }
+                    Button("立即重试") { Task { await schedule.retryLocalUpdate() } }
+                }
+            }
+        }
+    }
+
+    private func configureLocalUpdate(_ enabled: Bool) {
+        do {
+            try schedule.setLocalUpdate(enabled)
+            updateError = nil
+        } catch { updateError = error.localizedDescription }
+        refresh()
     }
 
     private func invalidateFeishu() {
@@ -218,7 +251,15 @@ struct JournalConnectionSettings: View {
             && !WeChatSubscription.disconnected(in: .standard)
             && WeChatSubscription.suggestedRoot() != nil
         // Keep disk checks off view redraws. setLocalUpdate revalidates before saving.
-        availableLocalUpdate = hasConnection && schedule.canEnableLocalUpdate
+        availableLocalUpdate = hasConnection && schedule.canConfigureLocalUpdate
+        needsPublisherConfirmation = schedule.needsPublisherConfirmation
+        publisherHint = nil
+        if hasConnection && !availableLocalUpdate {
+            switch JournalMaterialUpdater.Publisher.inspectInstallation() {
+            case .failure(let issue): publisherHint = issue.hint
+            case .success: publisherHint = "更新工具与当前账号或文件夹不匹配。请核对来源，或继续由外部工具更新。"
+            }
+        }
     }
 
     private func sourceChanged() {
@@ -227,7 +268,7 @@ struct JournalConnectionSettings: View {
             do { try schedule.setLocalUpdate(false) }
             catch { updateError = error.localizedDescription }
         }
-        schedule.revokeJournalAccess()
+        if schedule.sources.usesWeChat { schedule.revokeJournalAccess() }
         wechat = nil
         sourceRevision += 1
         changed()

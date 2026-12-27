@@ -156,6 +156,14 @@ struct DayRecordingPresence: Codable, Sendable, Equatable {
 struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
     private(set) var format = 1
     let document: CaptureDocument
+    // Optional v1 fields, so older readers still exchange records. A reply
+    // confirms that a peer read a probe, never delivery of every record.
+    struct Probe: Codable, Equatable, Sendable {
+        let id: UUID
+        let started: Date
+    }
+    var probe: Probe?
+    var probeReplies: [UUID]?
     // Only the revision clock crosses devices. An unacknowledged edit's
     // original text stays on its owner, never as another iCloud record.
     var editParents: [String: Date]?
@@ -261,6 +269,9 @@ struct CaptureTransfer: Equatable, Sendable {
     enum Phase: Sendable { case idle, uploading, downloading, uploadError, downloadError }
     var phase: Phase = .idle
     var peerModified: Date?
+    var readCounterpart = false
+    var verificationStarted: Date?
+    var receivedReply = false
 
     var pending: Bool { phase != .idle }
 
@@ -296,8 +307,17 @@ struct CaptureFolderExchange {
         localDirectory.appendingPathComponent("Attachments/同步附件", isDirectory: true)
     }
 
+    private static let snapshotFolder = "随手记同步数据"
+
     static func snapshotDirectory(in folder: URL) -> URL {
-        folder.appendingPathComponent("随手记同步数据", isDirectory: true)
+        folder.appendingPathComponent(snapshotFolder, isDirectory: true)
+    }
+
+    // Reject the data directory and its children before creating any files.
+    // Never silently broaden a user's grant to the enclosing directory.
+    static func selectionIssue(_ folder: URL) -> String? {
+        guard folder.standardizedFileURL.pathComponents.contains(snapshotFolder) else { return nil }
+        return "这是应用自动生成的内部文件夹。请返回「随手记同步数据」的上一级，选择两台设备共用的私人文件夹。"
     }
 
     static func snapshotDevice(at url: URL) -> UUID? {
@@ -308,7 +328,8 @@ struct CaptureFolderExchange {
     func exchange(_ document: CaptureDocument, localBrowseCatalog: CaptureBrowseCatalog?, mobileOrders: [String: SidebarOrder]? = nil,
                   mobileCalendar: DiaryCalendarChoice? = nil, recordingPresence: DayRecordingPresence? = nil,
                   sidebarAdditions: [SidebarAddition] = [],
-                  diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = []) throws -> Result {
+                  diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = [],
+                  probe: CaptureSyncSnapshot.Probe? = nil) throws -> Result {
         let scoped = folder.startAccessingSecurityScopedResource()
         defer { if scoped { folder.stopAccessingSecurityScopedResource() } }
 
@@ -328,6 +349,8 @@ struct CaptureFolderExchange {
         var orders = mobileOrders ?? [:]
         var latestCatalog: CaptureBrowseCatalog.Revision?
         var transfer = CaptureTransfer()
+        var replies: [UUID] = []
+        var acknowledgements = Set<UUID>()
         for url in inboxFiles where Self.snapshotDevice(at: url) != nil {
             let ownFile = url.lastPathComponent == own.lastPathComponent
             let status = try? url.resourceValues(forKeys: [.isUbiquitousItemKey, .ubiquitousItemDownloadingStatusKey,
@@ -355,6 +378,13 @@ struct CaptureFolderExchange {
                 previous = snapshot
             } else {
                 snapshots.append(snapshot.document)
+                // Only Mac publishes a browse catalog. A second phone (or an
+                // old copy of this Mac) cannot validate the Mac ↔ iPhone path.
+                if (snapshot.browseCatalog == nil) != (localBrowseCatalog == nil) {
+                    transfer.readCounterpart = true
+                    if let id = snapshot.probe?.id { replies.append(id) }
+                    if let received = snapshot.probeReplies { acknowledgements.formUnion(received) }
+                }
                 if let incoming = snapshot.recordingPresence, incoming.newer(than: peerRecording) {
                     peerRecording = incoming
                 }
@@ -479,6 +509,14 @@ struct CaptureFolderExchange {
             return CaptureBrowseCatalog.Revision(catalog: catalog, updatedAt: Date())
         }
         var snapshot = CaptureSyncSnapshot(merged, browseCatalog: ownCatalog)
+        // Reply in the regular exchange. With deterministic file order and
+        // unchanged probes, an idle round never causes another cloud write.
+        snapshot.probe = probe ?? previous?.probe
+        if !replies.isEmpty { snapshot.probeReplies = replies }
+        if let current = snapshot.probe {
+            transfer.verificationStarted = current.started
+            transfer.receivedReply = acknowledgements.contains(current.id)
+        }
         if localBrowseCatalog == nil {
             snapshot.calendarChoice = choice
             snapshot.recordingPresence = recordingPresence
@@ -978,6 +1016,32 @@ final class CaptureFolderSync: ObservableObject {
     private var openSession: UUID?
     private var presenter: CaptureSnapshotPresenter?
     private var presenterID: UUID?
+    private var pendingProbe: CaptureSyncSnapshot.Probe?
+
+    var connectionSummary: String {
+        switch state {
+        case .ready: return folderName == nil ? "仅本机" : "等待检查"
+        case .syncing: return "正在同步"
+        case .failed: return "同步失败"
+        case .finished:
+            switch transfer.phase {
+            case .uploadError, .downloadError: return "iCloud 传输异常"
+            case .uploading: return "等待上传"
+            case .downloading: return "正在下载"
+            case .idle: break
+            }
+            if !transfer.readCounterpart { return localBrowseCatalog == nil ? "等待 Mac" : "等待 iPhone" }
+            if transfer.receivedReply { return "已验证双向同步" }
+            if transfer.verificationStarted != nil { return "等待验证回复" }
+            return localBrowseCatalog == nil ? "已读取 Mac 更新" : "已读取 iPhone 更新"
+        }
+    }
+
+    func verifyConnection() {
+        guard folderName != nil, job == nil else { return }
+        pendingProbe = .init(id: UUID(), started: Date())
+        syncNow()
+    }
 
     init(store: CaptureStore, preferences: UserDefaults = .standard,
          localBrowseCatalog: (() -> CaptureBrowseCatalog)? = nil,
@@ -1010,6 +1074,10 @@ final class CaptureFolderSync: ObservableObject {
 
     func connect(to url: URL) {
         guard job == nil else { return }
+        if let issue = CaptureFolderExchange.selectionIssue(url) {
+            state = .failed(issue)
+            return
+        }
         let scoped = url.startAccessingSecurityScopedResource()
         defer { if scoped { url.stopAccessingSecurityScopedResource() } }
         do {
@@ -1041,7 +1109,7 @@ final class CaptureFolderSync: ObservableObject {
             hasPeerSnapshot = nil
             transfer = CaptureTransfer()
             observeFolder(url)
-            syncNow()
+            verifyConnection()
         } catch {
             state = .failed("无法使用这个文件夹，请在 iCloud 云盘里重新选择。")
         }
@@ -1059,6 +1127,7 @@ final class CaptureFolderSync: ObservableObject {
         updateBrowseCatalog(nil)
         loadSidebarQueue()
         folderName = nil
+        pendingProbe = nil
         recordingPresence = nil
         hasPeerSnapshot = nil
         transfer = CaptureTransfer()
@@ -1114,6 +1183,7 @@ final class CaptureFolderSync: ObservableObject {
         let sidebar = pendingSidebar
         if diaryQueueUnavailable { loadDiaryQueue() }
         let additions = pendingDiary
+        let probe = pendingProbe
         scheduled?.cancel()
         scheduled = nil
         transferRetry?.cancel()
@@ -1140,7 +1210,7 @@ final class CaptureFolderSync: ObservableObject {
                 let incoming = try await Task.detached(priority: .utility) {
                     try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
                         .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
-                                  recordingPresence: presence, sidebarAdditions: sidebar, diaryAdditions: additions)
+                                  recordingPresence: presence, sidebarAdditions: sidebar, diaryAdditions: additions, probe: probe)
                 }.value
                 if observeFolder(url) { scheduleIncoming() }
                 guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
@@ -1192,6 +1262,7 @@ final class CaptureFolderSync: ObservableObject {
                     }
                 }
                 if hasPeerSnapshot != incoming.hasPeerSnapshot { hasPeerSnapshot = incoming.hasPeerSnapshot }
+                pendingProbe = nil
                 if transfer != incoming.transfer { transfer = incoming.transfer }
                 if incoming.transfer.pending { retryPendingTransfer() }
                 else { retryIndex = 0 }

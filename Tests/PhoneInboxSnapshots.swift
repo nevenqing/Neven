@@ -293,10 +293,23 @@ struct PhoneInboxSnapshots: App {
         let fixture = Self.documents.appendingPathComponent(UUID().uuidString, isDirectory: true)
         try! FileManager.default.createDirectory(at: fixture, withIntermediateDirectories: true)
         let store = CaptureStore(fileURL: fixture.appendingPathComponent("records.json"))
+        if scene == "emptyGuide" || scene == "emptySyncPair" {
+            // Use a real empty profile, not the cached synthetic desktop catalog.
+            prefs.removeObject(forKey: "recordsSync.folderBookmark")
+            prefs.removeObject(forKey: "recordsSync.browseCatalog")
+        }
         if scene.hasPrefix("empty") {
             self.store = store
             sync = CaptureFolderSync(store: store)
             watch = PhoneWatchVoiceInbox(store: store, sync: sync)
+            if scene == "emptySyncPair" {
+                // Simulator-only stand-in for the user-confirmed folder. A Mac
+                // test peer can exchange real snapshots inside this fixture.
+                let folder = Self.documents.appendingPathComponent("同步验收", isDirectory: true)
+                try! FileManager.default.createDirectory(at: folder, withIntermediateDirectories: true)
+                _ = store.add("手机新用户验收笔记", kindOverride: .thought)
+                sync.connect(to: folder)
+            }
             return
         }
         let calendar = Calendar.current
@@ -424,6 +437,9 @@ struct PhoneInboxSnapshots: App {
     var body: some Scene {
         WindowGroup {
             PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
+                .task {
+                    if Self.scene == "emptySyncPair" { await sync.runWhileOpen() }
+                }
                 .sheet(isPresented: .constant(["screenshotShare", "webShare"].contains(Self.scene))) {
                     let share = Self.scene == "webShare"
                         ? SharedCapture(fragments: ["今天更新的分析报告"], urls: [URL(string: "https://example.org/article")!],

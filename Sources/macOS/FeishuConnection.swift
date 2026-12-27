@@ -27,7 +27,7 @@ struct FeishuVault {
         let result = SecItemUpdate(key as CFDictionary, attributes as CFDictionary)
         if result == errSecItemNotFound {
             var item = key
-            item[kSecAttrLabel as String] = "Neven · 飞书日记"
+            item[kSecAttrLabel as String] = "括号清单 · 飞书日记"
             item[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
             item[kSecValueData as String] = payload
             guard SecItemAdd(item as CFDictionary, nil) == errSecSuccess else { throw FeishuOAuth.Failure.storage }

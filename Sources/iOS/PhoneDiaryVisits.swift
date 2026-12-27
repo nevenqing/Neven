@@ -185,6 +185,7 @@ struct PhoneDiarySources: View {
     @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
     @State private var calendarAccess = EKEventStore.authorizationStatus(for: .event)
     @State private var askingCalendar = false
+    @State private var showingSync = false
 
     @State private var expanded = false
     private var choice: DiaryCalendarChoice {
@@ -269,8 +270,26 @@ struct PhoneDiarySources: View {
         }
     }
 
+    private var automaticDiary: some View {
+        Section {
+            if sync.folderName == nil {
+                Button { showingSync = true } label: {
+                    NevenActionIcon.cloud.label("连接 Mac", size: 22)
+                }
+                .accessibilityIdentifier("phoneDiarySourcesConnect")
+            } else {
+                LabeledContent("同步", value: sync.connectionSummary)
+            }
+        } header: {
+            Text("自动日记")
+        } footer: {
+            Text("在 Mac 点头像 → 连接与设置 → 自动日记，开启后即可用笔记、任务、收藏和手表录音生成日记。微信和飞书可稍后连接。")
+        }
+    }
+
     var body: some View {
         Form {
+            automaticDiary
             photos
             calendarSource
             Section {
@@ -299,11 +318,6 @@ struct PhoneDiarySources: View {
             } footer: {
                 Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。不持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
             }
-            Section("在 Mac 管理") {
-                NevenModule.diary.label("笔记、任务、收藏和手表录音", size: 22)
-                Text("在 Mac「自动日记」中选择来源。手表沿用现有录音方式，转写成功后按录音时间归入当天。")
-                    .font(.footnote).foregroundStyle(.secondary)
-            }
         }
         .onChange(of: phase, initial: true) { _, value in
             if value == .active {
@@ -312,6 +326,9 @@ struct PhoneDiarySources: View {
             }
         }
         .navigationTitle("日记来源").navigationBarTitleDisplayMode(.inline)
+        .sheet(isPresented: $showingSync) {
+            CaptureSyncSettings(sync: sync).phoneSheet(isPresented: $showingSync)
+        }
     }
 
     private var recent: String? {

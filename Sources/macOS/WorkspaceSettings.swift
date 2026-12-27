@@ -30,8 +30,11 @@ struct WorkspaceSettings: View {
         }
         .frame(width: 728, height: 528)
         .onAppear {
-            showHint = false
+            if page != .general { showHint = false }
             detectApplications()
+        }
+        .onChange(of: page) { _, newPage in
+            if newPage != .general { showHint = false }
         }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
             detectApplications()
@@ -51,6 +54,28 @@ struct WorkspaceSettings: View {
         switch page {
         case .general:
             Form {
+                if showHint {
+                    Section {
+                        HStack(spacing: 12) {
+                            BrandMark().frame(width: 38, height: 38)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("已经可以开始记录了").font(.headline)
+                                Text("笔记、任务和收藏默认保存在本机。无需登录，也不用先配置 AI。")
+                                    .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                            }
+                        }.padding(.vertical, 4)
+                        HStack {
+                            Text("想每天自动回顾？可以先看预览。")
+                            Spacer()
+                            Button("稍后") { showHint = false }
+                            Button("设置自动日记") { page = .schedule }
+                                .buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("firstDiarySetup")
+                        }
+                    } footer: {
+                        Text("想在手机上查看记录，可在「同步与设备」连接 iPhone。")
+                    }
+                }
                 Section("外观") {
                     Toggle("跟随系统外观", isOn: $followsSystemAppearance)
                     if !followsSystemAppearance { Text("使用浅色外观").foregroundStyle(.secondary) }

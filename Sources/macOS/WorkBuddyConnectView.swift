@@ -34,7 +34,7 @@ struct WorkBuddyConnectView: View {
                         Text("需要时下载约 100 MB 的腾讯 CodeBuddy 工具，校验签名后仅供 括号清单 使用，无需手动配置。")
                             .foregroundStyle(.secondary)
                     }
-                    Text("验证时会发送临时测试附件，可能消耗少量额度。验证通过后改用 WorkBuddy 执行任务。")
+                    Text("验证时会发送临时测试附件，可能消耗少量额度。通过后可拖入 WorkBuddy 对话，编辑后再发送。")
                         .foregroundStyle(.secondary)
                     if installed.workBuddy != nil {
                         Text("也可仅复制任务和附件路径，在 WorkBuddy 中粘贴并手动发送。")

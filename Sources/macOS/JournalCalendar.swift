@@ -160,13 +160,16 @@ struct DiaryActivitySettings: View {
             ForEach(DiaryCalendarChoice.Provider.allCases, id: \.self) { provider in
                 if provider != .feishu || WorkspaceConfiguration.current.allowsPersonalConnections {
                     Text(provider.rawValue).tag(provider)
+                        .disabled(provider == .feishu && schedule.sources == .local)
                 }
             }
         } label: { NevenActionIcon.calendar.label("日历") }
             .pickerStyle(.menu)
             .disabled(requesting)
             .onChange(of: enabled) { _, _ in message = ""; refresh() }
-        if calendars.choice.provider == .feishu {
+        if calendars.choice.provider == .feishu && schedule.sources == .local {
+            Text("仅本机模式已暂停读取飞书日历。原来的日历选择会保留。").foregroundStyle(.secondary)
+        } else if calendars.choice.provider == .feishu {
             DisclosureGroup("选择日历 · 已选 " + String(calendars.choice.ids.count), isExpanded: $expanded) {
                 ForEach(calendars.books) { book in
                     Toggle(book.name, isOn: Binding(get: { calendars.choice.ids.contains(book.id) }, set: { _ in
@@ -215,9 +218,7 @@ struct DiaryActivitySettings: View {
 
     var body: some View {
         Section {
-            ForEach(DiarySettings.captures, id: \.self) { activity in
-                SourceSwitch(activity: activity)
-            }
+            Self.captureSwitches
             calendarMenu
             LabeledContent {
                 Text("在 iPhone 头像 → 日记来源中开启停留和足迹地图").foregroundStyle(.secondary)
@@ -243,6 +244,12 @@ struct DiaryActivitySettings: View {
         .onAppear { refresh() }
         .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
         .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in refresh() }
+    }
+
+    static var captureSwitches: some View {
+        ForEach(DiarySettings.captures, id: \.self) { activity in
+            SourceSwitch(activity: activity)
+        }
     }
 
     private struct SourceSwitch: View {
@@ -378,9 +385,18 @@ final class DiaryCalendarCoordinator: ObservableObject {
         if periodic != nil { refresh() }
     }
 
+    func journalSourcesDidChange() {
+        if periodic != nil, choice.provider == .feishu { refresh() }
+    }
+
     func refresh() {
         worker?.cancel()
         let selected = choice
+        if selected.provider == .feishu, WeChatJournalSchedule.shared.sources == .local {
+            busy = false
+            issue = "仅本机模式下，已暂停读取飞书日历。"
+            return
+        }
         guard selected.provider != .off || selected.changed != .distantPast else { busy = false; return }
         busy = true
         worker = Task {

@@ -4868,10 +4868,8 @@ private struct PhoneDiary: View {
                 addedTask = PhoneSaveFeedback(recordID: task.id, message: "已添加任务", offersView: true)
             }
         }
-        .alert("请先开启同步", isPresented: $needsSync) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("在侧栏点头像 → 同步，选择与 Mac 相同的文件夹后即可补记。")
+        .sheet(isPresented: $needsSync) {
+            CaptureSyncSettings(sync: sync).phoneSheet(isPresented: $needsSync)
         }
         .sheet(isPresented: Binding(get: { adding != nil }, set: { if !$0 { adding = nil } })) {
             if let adding {
@@ -5133,7 +5131,27 @@ private struct PhoneDiary: View {
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if lens == .day {
-                let hint = sync.folderName == nil ? "在头像里的同步设置连接 Mac，即可查看日记。" : "还没有记录，点右下角的加号补记。"
+                let setup = empty && sync.folderName == nil && filters.isEmpty && searchText.isEmpty
+                if setup && day == DiaryBrowser.key(now) {
+                    Button { needsSync = true } label: {
+                        HStack(spacing: 12) {
+                            NevenActionIcon.cloud.image(22).foregroundStyle(PhonePalette.accent)
+                            VStack(alignment: .leading, spacing: 4) {
+                                Text("连接 Mac 查看日记").font(.headline).foregroundStyle(PhonePalette.ink)
+                                Text("Mac 负责自动生成日记。连接后可在 iPhone 上查看和补记。")
+                                    .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                                    .fixedSize(horizontal: false, vertical: true)
+                            }
+                            Spacer(minLength: 0)
+                            NevenActionIcon.forward.image(16).foregroundStyle(PhonePalette.tertiaryText)
+                        }
+                        .padding(16)
+                        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityIdentifier("phoneDiaryConnect")
+                }
+                let hint = setup ? nil : "还没有记录，点右下角的加号补记。"
                 let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
                 let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
                 DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", emptyHint: empty && sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil, jump: jump, showChat: { lens = .chat; open(day) }) { group, embedded in

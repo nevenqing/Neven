@@ -116,8 +116,13 @@ struct JournalLocalTimelineTest {
             } catch is IdeaSortFailure {}
             store.localRecords = { records }
             store.localSection = { $0.category == .task ? .work : nil }
+            let preview = try await store.previewCaptures(on: date, enabled: Set(DiaryActivity.allCases))
+            precondition(store.days[day] == nil && JournalDocumentStore(directory: dir).days[day] == nil)
+            let onlyNote = try await store.previewCaptures(on: date, enabled: [.note])
+            precondition(onlyNote.count == 1 && onlyNote.first?.text == "记下笔记「散步」")
             try await store.importLocalTimeline(day: day)
             let first = store.days[day]!
+            precondition(first.items == preview)
             precondition(first.items.map(\.timeLabel) == ["00:00", "08:00", "09:00", "12:00"])
             precondition(first.items[1].text == "用手表记录「散步」" && first.items.last?.text.contains("交付文档") == true)
             precondition(first.items.last?.section == .work && first.items[1].section == .life)
@@ -139,6 +144,9 @@ struct JournalLocalTimelineTest {
             try await loaded.importLocalTimeline(day: day)
             try await loaded.importLocalTimeline(day: day)
             let updated = loaded.days[day]!
+            let safePreview = try await loaded.previewCaptures(on: date, enabled: Set(DiaryActivity.allCases))
+            precondition(safePreview == updated.items)
+            print("通过：首次预览不写入或重复显示，保留编辑和删除，排除待确认项。")
             precondition(updated.items.count == 3 && updated.items[1].text == "用户改过")
             precondition(updated.pending.count == 1 && updated.pending[0].text.contains("迟到"))
         }

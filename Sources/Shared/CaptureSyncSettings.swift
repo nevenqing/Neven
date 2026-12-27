@@ -6,94 +6,33 @@ struct CaptureSyncSettings: View {
     @State private var choosingFolder = false
     @State private var pendingFolder: URL?
     @State private var confirmDisconnect = false
-    @State private var folderError = false
+    @State private var folderError: String?
 
     private var isSyncing: Bool { sync.state == .syncing }
+    private var showVerification: Bool {
+        if case .failed = sync.state { return false }
+        return sync.hasPeerSnapshot != nil
+    }
     #if os(iOS)
-    private let otherDevice = "在 Mac 点头像 → 连接与设置 → 同步与设备，选择同一个文件夹。"
+    private let peer = "Mac"
+    private let counterpartPath = "在 Mac 点头像 → 连接与设置 → 同步与设备"
     #else
-    private let otherDevice = "在 iPhone 打开 括号清单，点侧栏头像 → 同步，选择同一个文件夹。"
+    private let peer = "iPhone"
+    private let counterpartPath = "在 iPhone 点侧栏头像 → 同步"
     #endif
-
-    private var folderHint: String {
-        if sync.folderName == nil {
-            return "首次连接会合并已有内容。能访问该文件夹的人也能查看其中的记录和附件。"
-        }
-        if case .failed = sync.state {
-            return "可点「立即同步」重试。若需更换文件夹或重新授权，请先断开本机同步，再选择文件夹。"
-        }
-        if sync.hasPeerSnapshot == true {
-            return "打开 括号清单 时自动检查更新。其他设备何时收到最新内容取决于云盘传输和应用运行状态。"
-        }
-        return otherDevice + "请勿选自动生成的「随手记同步数据」子文件夹。"
-    }
-
-    @ViewBuilder private var transferStatus: some View {
-        switch sync.transfer.phase {
-        case .uploadError:
-            Text("本机已保存，iCloud 暂时无法上传").foregroundStyle(.orange)
-        case .downloadError:
-            Text("iCloud 暂时无法下载其他设备的更新").foregroundStyle(.orange)
-        case .uploading:
-            NevenActionIcon.clock.label("本机已保存，等待 iCloud 上传").foregroundStyle(.secondary)
-        case .downloading:
-            NevenActionIcon.clock.label("正在下载其他设备的更新").foregroundStyle(.secondary)
-        case .idle:
-            if let date = sync.transfer.peerModified {
-                LabeledContent("其他设备的同步文件", value: date.formatted(date: .abbreviated, time: .shortened))
-            } else if let seen = sync.hasPeerSnapshot {
-                (seen ? NevenActionIcon.done : .clock).label(seen ? "已读取其他设备的同步文件" : "尚未发现其他设备的同步文件")
-                    .foregroundStyle(.secondary)
-            }
-        }
-    }
 
     var body: some View {
         Form {
-            Section {
-                if let name = sync.folderName {
-                    LabeledContent("同步文件夹", value: name)
-                } else {
-                    NevenActionIcon.cloud.label("通过 iCloud 云盘同步")
-                        .font(.headline)
-                    Text("在 iCloud 云盘中选择或新建一个私人文件夹，例如「括号清单」。")
-                    Text(otherDevice)
-                        .foregroundStyle(.secondary)
-                }
-                switch sync.state {
-                case .ready: EmptyView()
-                case .syncing:
-                    HStack {
-                        ProgressView().controlSize(.small)
-                        Text("正在检查同步文件…")
-                    }
-                case .finished(let date):
-                    LabeledContent("本机最近检查", value: date.formatted(date: .omitted, time: .shortened))
-                    transferStatus
-                case .failed(let message):
-                    Text(message).foregroundStyle(.red)
-                }
-                if sync.folderName == nil {
-                    Button("选择 iCloud 云盘文件夹…") { choosingFolder = true }
-                        .disabled(isSyncing)
-                }
-            } footer: {
-                Text(folderHint)
-            }
-            if sync.folderName != nil {
-                Section {
-                    Button("立即同步", action: sync.syncNow)
-                    Button("断开本机同步", role: .destructive) { confirmDisconnect = true }
-                } footer: {
-                    Text("两端同时编辑时会尝试合并，无法合并的正文或附件改动可能生成副本。")
-                }
-                .disabled(isSyncing)
+            if let name = sync.folderName {
+                connection(name)
+            } else {
+                setup
             }
             #if os(macOS)
             Section("Apple Watch") {
                 DisclosureGroup("手表录音如何同步？") {
-                    Text("在配对的手表上打开 括号清单 并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
-                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许 括号清单 在后台刷新。")
+                    Text("在配对的手表上打开括号清单并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
+                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许括号清单在后台刷新。")
                     Text("在 iPhone 点侧栏头像 → 手表录音，查看转写进度。转写结果会作为笔记或任务同步到 Mac。")
                 }
             }
@@ -102,9 +41,11 @@ struct CaptureSyncSettings: View {
         .formStyle(.grouped)
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             switch result {
-            case .success(let url): pendingFolder = url
+            case .success(let url):
+                if let issue = CaptureFolderExchange.selectionIssue(url) { folderError = issue }
+                else { pendingFolder = url }
             case .failure(let error as CocoaError) where error.code == .userCancelled: break
-            case .failure: folderError = true
+            case .failure: folderError = "请在 iCloud 云盘里选择一个文件夹后重试。"
             }
         }
         .alert("连接所选同步文件夹？", isPresented: Binding(
@@ -114,7 +55,7 @@ struct CaptureSyncSettings: View {
             Button("连接并合并") { sync.connect(to: folder) }
             Button("取消", role: .cancel) {}
         } message: { folder in
-            Text("括号清单 会将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并。请确认这是私人文件夹，能访问它的人也能查看这些内容。")
+            Text("将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并，并验证双向同步。能访问此文件夹的人也能查看这些内容。")
         }
         .confirmationDialog("断开本机同步？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("断开同步", role: .destructive, action: sync.disconnect)
@@ -126,10 +67,137 @@ struct CaptureSyncSettings: View {
             Text("本机记录和云盘中的同步文件会保留。其他已连接设备仍可访问这些文件。")
             #endif
         }
-        .alert("无法选择同步文件夹", isPresented: $folderError) {
-            Button("好", role: .cancel) {}
-        } message: {
-            Text("请在 iCloud 云盘里选择一个文件夹后重试。")
+        .alert("请重新选择文件夹", isPresented: Binding(
+            get: { folderError != nil }, set: { if !$0 { folderError = nil } }
+        ), presenting: folderError) { _ in
+            Button("重新选择") { choosingFolder = true }
+            Button("取消", role: .cancel) {}
+        } message: { issue in Text(issue) }
+    }
+
+    private var setup: some View {
+        Section {
+            step(1, "选择私人文件夹", "在 iCloud 云盘新建「括号清单」。如果另一台设备已连接，直接选择它用的文件夹。")
+            Button("选择 iCloud 云盘文件夹…") { choosingFolder = true }
+                .accessibilityIdentifier("chooseSyncFolder")
+            if case .failed(let issue) = sync.state {
+                NevenActionIcon.warning.label(issue).foregroundStyle(.orange)
+            }
+            step(2, "在 \(peer) 上选同一个文件夹", counterpartPath + "。请选原文件夹，跳过里面自动生成的「随手记同步数据」。")
+            step(3, "验证双向同步", "让两端都打开括号清单。收到对方回复后，这里会显示结果，无需创建测试笔记。")
+        } header: {
+            Text("通过 iCloud 云盘同步")
+        } footer: {
+            Text("首次连接会合并已有内容。请勿选择与他人共享的文件夹。")
+        }
+    }
+
+    private func step(_ number: Int, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 10) {
+            Text(String(number))
+                .font(.caption.weight(.semibold)).foregroundStyle(.tint)
+                .frame(width: 21, height: 21).background(.tint.opacity(0.1), in: Circle())
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).fontWeight(.medium)
+                Text(detail).font(.callout).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+        }
+        .padding(.vertical, 3)
+        .accessibilityElement(children: .combine)
+    }
+
+    @ViewBuilder private func connection(_ name: String) -> some View {
+        Section {
+            LabeledContent("同步文件夹", value: name)
+            switch sync.state {
+            case .ready: Text("等待检查").foregroundStyle(.secondary)
+            case .syncing:
+                HStack {
+                    ProgressView().controlSize(.small)
+                    Text("正在检查同步文件…")
+                }
+            case .finished(let date):
+                LabeledContent("本机已写入 · 最近检查", value: date.formatted(date: .omitted, time: .shortened))
+                transferStatus
+            case .failed(let message):
+                NevenActionIcon.warning.label(message).foregroundStyle(.orange)
+            }
+            Button("立即同步", action: sync.syncNow).disabled(isSyncing)
+                .accessibilityIdentifier("syncNow")
+        } footer: {
+            if case .failed = sync.state {
+                Text("若需换文件夹或重新授权，请先断开本机同步，再重新选择。")
+            }
+        }
+        if showVerification {
+            Section {
+                verification(name)
+                Button(sync.transfer.verificationStarted == nil ? "验证双向同步" : "重新验证", action: sync.verifyConnection)
+                    .disabled(isSyncing)
+                    .accessibilityIdentifier("verifySyncConnection")
+            } header: {
+                Text("双向验证")
+            } footer: {
+                Text("验证只确认两端能交换文件。最新记录可能仍在传输。")
+            }
+        }
+        Section {
+            Button("断开本机同步", role: .destructive) { confirmDisconnect = true }
+                .disabled(isSyncing)
+        } footer: {
+            Text("两端同时编辑时会尝试合并，无法合并的正文或附件改动可能生成副本。")
+        }
+    }
+
+    @ViewBuilder private func verification(_ name: String) -> some View {
+        let status = sync.transfer
+        if status.receivedReply, let date = status.verificationStarted {
+            NevenActionIcon.done.label("已收到 \(peer) 的验证回复").foregroundStyle(.green)
+            LabeledContent("上次发起验证", value: date.formatted(date: .abbreviated, time: .shortened))
+        } else if status.readCounterpart {
+            NevenActionIcon.done.label("已读取 \(peer) 的同步文件")
+            if let requested = status.verificationStarted {
+                NevenActionIcon.clock.label("等待 \(peer) 回复").foregroundStyle(.secondary)
+                if Date().timeIntervalSince(requested) > 120 {
+                    Text("若一直未收到回复，请确认两端已更新，并检查 iCloud 云盘是否暂停同步。")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            Text("请打开两端最新版的括号清单，保持联网。").font(.callout).foregroundStyle(.secondary)
+        } else {
+            NevenActionIcon.clock.label("还没读到 \(peer) 的同步文件")
+            Text("\(counterpartPath)，选择 iCloud 云盘里的「\(name)」，保持两端都打开。")
+                .font(.callout).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        }
+    }
+
+    @ViewBuilder private var transferStatus: some View {
+        switch sync.transfer.phase {
+        case .uploadError: Text("iCloud 暂时无法上传").foregroundStyle(.orange)
+        case .downloadError: Text("iCloud 暂时无法下载其他设备的更新").foregroundStyle(.orange)
+        case .uploading: NevenActionIcon.clock.label("等待 iCloud 上传").foregroundStyle(.secondary)
+        case .downloading: NevenActionIcon.clock.label("正在下载其他设备的更新").foregroundStyle(.secondary)
+        case .idle: EmptyView()
         }
     }
 }
+
+#if os(iOS)
+extension CaptureSyncSettings {
+    var phonePage: some View {
+        self.navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+    }
+
+    func phoneSheet(isPresented: Binding<Bool>) -> some View {
+        NavigationStack {
+            phonePage.toolbar {
+                ToolbarItem(placement: .confirmationAction) {
+                    Button("完成") { isPresented.wrappedValue = false }
+                }
+            }
+        }
+    }
+}
+#endif

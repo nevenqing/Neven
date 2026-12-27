@@ -178,6 +178,8 @@ enum FeishuConnectionTests {
                 if step.registering {
                     let items = URLComponents(url: step.url, resolvingAgainstBaseURL: false)!.queryItems!
                     precondition(items.contains(.init(name: "user_code", value: "one")))
+                    precondition(items.contains(.init(name: "source", value: "括号清单")))
+                    precondition(items.contains(.init(name: "name", value: "括号清单日记")))
                     let addon = items.first { $0.name == "addons" }!.value!
                     precondition(addon.hasPrefix("H4sI") && !addon.contains("="))
                 }

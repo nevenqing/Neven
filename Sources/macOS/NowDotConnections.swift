@@ -47,12 +47,12 @@ struct NowDotConnections: View {
             }
         } header: {
             HStack {
-                Text("外部 AI 访问")
+                Text("允许智能体访问括号清单（可选）")
                 Spacer()
                 Button("最近访问") { history = true }.buttonStyle(.link).font(.caption)
             }
         } footer: {
-            Text("连接后可新增记录、读取自己新增的内容，并回传任务结果。读取已有内容需授权。")
+            Text("拖入草稿无需开启。连接后，智能体可以新增记录、读取自己新增的内容和回传结果。读取已有内容需另行授权。")
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { bridge.refresh() }

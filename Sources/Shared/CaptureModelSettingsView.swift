@@ -56,8 +56,11 @@ struct CaptureModelSettingsView: View {
     }
 
     private func resume(_ config: CaptureModelConfig) {
-        guard switching == nil, config != CaptureModelPreferences.config else { return }
-        guard config.approvalID != nil else { editing = config.provider; return }
+        guard switching == nil else { return }
+        guard config != CaptureModelPreferences.config, config.approvalID != nil else {
+            editing = config.provider
+            return
+        }
         switching = config.provider
         Task { @MainActor in
             defer { switching = nil; saved = Self.savedConnections() }
@@ -80,7 +83,7 @@ struct CaptureModelSettingsView: View {
         return HStack(spacing: 8) {
             Button { resume(config) } label: {
                 option(provider.name, symbol: .cloud, selected: current,
-                       detail: current ? model : hint + " · " + model)
+                       detail: current ? model + " · 点按检查连接" : hint + " · " + model)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("model-use-" + provider.rawValue)
@@ -321,11 +324,6 @@ struct CaptureModelSettingsView: View {
                 Section {
                     Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
                     Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
-                    if !lastIssue.isEmpty {
-                        NevenActionIcon.warning.label(lastIssue)
-                            .font(.callout).foregroundStyle(.secondary)
-                            .fixedSize(horizontal: false, vertical: true)
-                    }
                 } header: {
                     Text("自动处理新笔记")
                 } footer: {
@@ -544,7 +542,7 @@ private struct CaptureModelEditor: View {
                         .foregroundStyle(.secondary)
                 }.fixedSize(horizontal: false, vertical: true).id("result")
             } else {
-                NevenActionIcon.lock.label("只发送一条测试指令，不发送个人记录。")
+                NevenActionIcon.lock.label("只发送测试指令，不发送个人记录。服务商可能收取少量费用。")
                     .foregroundStyle(.secondary)
             }
         } header: {
@@ -737,6 +735,9 @@ private struct CaptureModelEditor: View {
                 } else {
                     let result = try await CaptureModelService.verify(draft, apiKey: key)
                     try Task.checkCancellation()
+                    if unchanged {
+                        UserDefaults.standard.removeObject(forKey: CaptureModelPreferences.lastIssueKey)
+                    }
                     verified = result
                 }
             } catch is CancellationError {

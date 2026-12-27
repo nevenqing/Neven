@@ -33,14 +33,14 @@ struct WorkspaceConnectionSettings: View {
         Form {
             if WorkspaceConfiguration.current.allowsPersonalConnections {
                 Section {
-                    option("仅手动处理", subtitle: "仍可右键复制任务文字", selected: !delivery) {
+                    option("仅手动处理", subtitle: "右键点任务即可复制文字", selected: !delivery) {
                         select(nil)
                     }
-                    option("Codex", subtitle: "拖入草稿，在 Codex 中编辑和发送", status: codexStatus,
+                    option("Codex", subtitle: "点按检查登录，登录成功后启用", status: codexStatus,
                            selected: target == .codex, enabled: detected.codex != nil) {
                         checking = true
                     }.accessibilityIdentifier("checkCodexLogin")
-                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "拖到最近对话或新建对话，编辑后再发送",
+                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "检查登录和附件，也可选择手动粘贴",
                            status: buddyStatus, selected: target == .workBuddy || target == .workBuddyApp) {
                         showingBuddy = true
                     }.accessibilityIdentifier("connectWorkBuddy")
@@ -50,7 +50,18 @@ struct WorkspaceConnectionSettings: View {
                         select(.doubaoWork)
                     }
                 } header: {
-                    Text("默认任务执行方式")
+                    HStack {
+                        Text("将内容交给桌面智能体")
+                        Spacer()
+                        Button("重新检测") {
+                            let tools = AIInstallations.scan()
+                            if tools.buddyCommand != detected.buddyCommand { verifiedTask = nil }
+                            if tools.codex != detected.codex || login != .signedIn {
+                                login = tools.codex == nil ? .notInstalled : .installed
+                            }
+                            detected = tools
+                        }.accessibilityIdentifier("scanDesktopAgents")
+                    }
                 } footer: {
                     VStack(alignment: .leading, spacing: 6) {
                         if delivery, let target, !detected.supportsTask(target) {
@@ -62,10 +73,12 @@ struct WorkspaceConnectionSettings: View {
                         if detected.codex == nil || login == .notConfirmed {
                             Link("安装或登录 Codex ↗", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
                         }
-                        if target?.opensDraft == true {
+                        if target == nil {
+                            Text("无需连接也能记录、整理和生成日记。安装智能体后，点「重新检测」，再选择要使用的工具。")
+                        } else if target?.opensDraft == true {
                             Text("复制任务和附件路径后打开应用，手动粘贴发送。此操作会替换剪贴板。")
-                        } else if target != nil {
-                            Text("拖动笔记、任务或收藏到右下角 AI，选择对话后可继续添加和编辑。")
+                        } else {
+                            Text("把笔记、任务或收藏拖到右下角 AI，再拖到目标对话。内容和附件进入草稿，等你确认发送。")
                         }
                     }.fixedSize(horizontal: false, vertical: true)
                 }
@@ -112,7 +125,11 @@ struct WorkspaceConnectionSettings: View {
                 (selected ? NevenActionIcon.checked : .empty).image(19)
                     .foregroundStyle(selected ? Color.accentColor : .secondary)
                     .accessibilityHidden(true)
-                Text(title).font(.system(size: 13, weight: .medium))
+                VStack(alignment: .leading, spacing: 3) {
+                    Text(title).font(.system(size: 13, weight: .medium))
+                    Text(subtitle).font(.callout).foregroundStyle(.secondary)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
                 Spacer(minLength: 4)
                 if !status.isEmpty {
                     Text(status).font(.system(size: 12))
