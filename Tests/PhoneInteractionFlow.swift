@@ -33,8 +33,16 @@ import XCTest
     }
     // Some system menus expose only the title. Look for both in the same query
     // so a missing identifier never consumes the action's short lifetime.
-    let item = app.descendants(matching: .any).matching(
-      NSPredicate(format: "identifier == %@ OR label == %@", id, label)).firstMatch
+    // Category names and dates also appear on rows behind the title menu.
+    let item: XCUIElement
+    if id.hasPrefix("phoneProject-") || id.hasPrefix("phoneTime-") {
+      item = app.buttons.matching(NSPredicate(
+        format: "identifier == %@ OR (label == %@ AND NOT (identifier BEGINSWITH 'phoneGroup-') AND NOT (identifier BEGINSWITH 'phoneMedia-'))",
+        id, label)).firstMatch
+    } else {
+      item = app.descendants(matching: .any).matching(
+        NSPredicate(format: "identifier == %@ OR label == %@", id, label)).firstMatch
+    }
     guard item.exists || item.waitForExistence(timeout: 3) else {
       add(XCTAttachment(screenshot: app.screenshot()))
       XCTFail("Missing \(label) in \(menu)\n\(app.debugDescription)", file: file, line: line)
@@ -664,18 +672,75 @@ import XCTest
     verifyBrowse("列表")
   }
 
+  private func chooseTitleCategory(_ title: String, _ label: String, _ id: String,
+                                   file: StaticString = #filePath, line: UInt = #line) {
+    menuAction("phoneProject-" + id, label, via: .title(title), file: file, line: line)
+    // The row we keep may still be visible during dismissal of the menu.
+    XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
+  }
+
+  func testNoteTitleCategories() {
+    start("categoryFlow")
+    chooseTitleCategory("全部笔记", "产品与设计", "design")
+    verifyRow("设计走查")
+    verifyRow("收集灵感的方式")
+    XCTAssertFalse(row(containing: "花市随想").exists)
+    menuAction("phoneTime-idea.today", "今天", via: .title("产品与设计"))
+    verifyFilteredTitle("产品与设计", "今天")
+    verifyRow("设计走查")
+    XCTAssertFalse(row(containing: "收集灵感的方式").exists)
+    menuAction("全部时间", "全部时间", via: .title("产品与设计"))
+    verifyRow("收集灵感的方式")
+    XCTAssertFalse(row(containing: "花市随想").exists)
+    chooseTitleCategory("产品与设计", "待分类", "idea.unsorted")
+    verifyRow("花市随想")
+    XCTAssertFalse(row(containing: "设计走查").exists)
+    chooseTitleCategory("待分类", "全部笔记", "idea.all")
+    verifyRow("设计走查")
+    verifyRow("花市随想")
+    switchBrowse("分类")
+    chooseTitleCategory("全部笔记", "户外旅行", "outdoor")
+    verifyBrowse("分类")
+    XCTAssertTrue(boardRow("徒步路线与海拔").waitForExistence(timeout: 4))
+    XCTAssertTrue(boardRow("设计走查").waitForNonExistence(timeout: 4))
+    touch("categoryCard-outdoor")
+    verifyBrowse("列表")
+    chooseTitleCategory("户外旅行", "阅读计划", "books")
+    verifyRow("重读《小王子》")
+    touch("phoneBoardBack")
+    verifyBrowse("分类")
+    XCTAssertTrue(boardRow("徒步路线与海拔").waitForExistence(timeout: 4))
+    XCTAssertFalse(boardRow("重读《小王子》").exists)
+  }
+
+  func testCollectionTitleCategories() {
+    start("categoryFlow")
+    touch("phoneTab-collection")
+    chooseTitleCategory("全部收藏", "去过的地方", "places")
+    verifyRow("杭州的秋天")
+    XCTAssertFalse(row(containing: "图标设计手册").exists)
+    chooseTitleCategory("去过的地方", "灵感库", "inspiration")
+    verifyRow("图标设计手册")
+    XCTAssertFalse(row(containing: "杭州的秋天").exists)
+    chooseTitleCategory("灵感库", "网页", "collection.web")
+    verifyRow("本月书单")
+    menuAction("phoneTime-collection.today", "今天", via: .title("网页"))
+    verifyFilteredTitle("网页", "今天")
+    verifyRow("本月书单")
+    XCTAssertFalse(row(containing: "杭州的秋天").exists)
+    chooseTitleCategory("网页", "全部收藏", "collection.all")
+    verifyRow("杭州的秋天")
+    verifyRow("图标设计手册")
+  }
+
   func testTaskProjectTitleMenu() throws {
     start("tasks")
-    func choose(_ title: String, _ label: String, _ id: String) {
-      menuAction("phoneProject-" + id, label, via: .title(title))
-      XCTAssertTrue(app.navigationBars[label].waitForExistence(timeout: 4), app.debugDescription)
-    }
     verifyBrowse("列表")
-    choose("全部待办", "阅读清单", "reading")
+    chooseTitleCategory("全部待办", "阅读清单", "reading")
     _ = verifyRow("设计心理学")
     XCTAssertFalse(row(containing: "产品评审记录").exists)
     switchBrowse("周度")
-    choose("阅读清单", "👨🏻‍💻 工作", "work")
+    chooseTitleCategory("阅读清单", "👨🏻‍💻 工作", "work")
     verify("weekAdd-周一")
     XCTAssertFalse(row(containing: "设计心理学").exists)
     switchBrowse("月度")
@@ -689,16 +754,16 @@ import XCTest
     let selected = "phoneMonthDay-" + format.string(from: next)
     XCTAssertTrue(node(selected).waitForExistence(timeout: 5), app.debugDescription)
     XCTAssertTrue(node(selected).isSelected)
-    choose("👨🏻‍💻 工作", "待分类", "task.unsorted")
+    chooseTitleCategory("👨🏻‍💻 工作", "待分类", "task.unsorted")
     XCTAssertTrue(node(selected).isSelected)
-    choose("待分类", "全部待办", "task.all")
+    chooseTitleCategory("待分类", "全部待办", "task.all")
     XCTAssertTrue(node(selected).isSelected)
-    choose("全部待办", "阅读清单", "reading")
+    chooseTitleCategory("全部待办", "阅读清单", "reading")
     menuAction("phoneTime-task.undated", "无日期", via: .title("阅读清单"))
     verifyFilteredTitle("阅读清单", "无日期")
     _ = verifyRow("设计心理学")
     switchBrowse("月度")
-    choose("阅读清单", "全部待办", "task.all")
+    chooseTitleCategory("阅读清单", "全部待办", "task.all")
     verify("phoneMonthAdd")
     switchBrowse("列表")
     _ = verifyRow("产品评审记录")

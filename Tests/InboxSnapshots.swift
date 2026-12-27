@@ -24,7 +24,8 @@ enum InboxSnapshots {
     }
 
     private static func resetLayout() {
-        for key in ["browse.tasks.view", "browse.tasks.period", "browse.notes.cards", "browse.collection.gallery",
+        for key in ["inbox.workspace.categoriesVisible", "browse.tasks.view", "browse.tasks.period",
+                    "browse.notes.cards", "browse.collection.gallery",
                     "browse.notes.categories", "browse.collection.categories"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
@@ -710,9 +711,14 @@ enum InboxSnapshots {
         window.contentView = host
         window.setContentSize(frame.size)
         window.orderBack(nil)
-        try await Task.sleep(for: .milliseconds(650))
-        let unfiledFrame = target.areas[filter.rawValue]!.frame
-        precondition(!unfiledFrame.isEmpty)
+        for _ in 0..<100 {
+            if let frame = target.areas[filter.rawValue]?.frame, !frame.isEmpty { break }
+            try await Task.sleep(for: .milliseconds(50))
+        }
+        guard let unfiledFrame = target.areas[filter.rawValue]?.frame, !unfiledFrame.isEmpty else {
+            try writeSnapshot(host, name: "missing-unfiled-" + category.rawValue)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
         precondition(models.effectiveSelection(in: category, selection: filter.rawValue) == filter.rawValue)
         precondition(models.counts(for: [record], in: category)[filter.rawValue] == nil)
         precondition(!models.deleteItem(filter.rawValue, in: category))
@@ -1161,6 +1167,41 @@ enum InboxSnapshots {
         precondition(mobile.browseCatalog?.containsTopic(topic, in: .task) == false)
         precondition(mobile.browseCatalog?.sections["task"]?.contains { $0.id == section } == false)
         print("PASS mobile section, topic and task in one sync, Mac restart, rename and stale replay after deletion")
+
+        // A board drop and its undo are independent assignment changes. Let
+        // the Mac consume each one before the next, as on two open devices.
+        let samples = [phone.add("插画笔记", kindOverride: .thought)!,
+                       phone.add("插画参考", kindOverride: .article)!,
+                       phone.add("画草图", kindOverride: .task)!]
+        var destinations: [CaptureCategory: String] = [:]
+        for record in samples {
+            let category = record.category
+            destinations[category] = try mobile.createSidebarTopic("绘画", in: category, sectionID: nil)
+        }
+        await exchange(mobile)
+        await exchange(reopened)
+        await exchange(mobile)
+        for undo in [false, true] {
+            for record in samples {
+                let target = destinations[record.category]!
+                precondition(phone.moveToTopic(record.id, category: record.category, topicID: undo ? nil : target,
+                                               catalog: mobile.browseCatalog))
+            }
+            await exchange(mobile)
+            await exchange(reopened)
+            await exchange(mobile)
+            let persisted = InboxClassificationStore(directory: mac.localDirectory)
+            for record in samples {
+                let expected = undo ? nil : destinations[record.category]!
+                let desktopRecord = mac.records.first { $0.id == record.id }!
+                let phoneRecord = phone.records.first { $0.id == record.id }!
+                precondition(desktopRecord.text == record.text && desktopRecord.category == record.category)
+                precondition(restored.topicID(for: desktopRecord) == expected)
+                precondition(persisted.topicID(for: desktopRecord) == expected)
+                precondition(mobile.browseCatalog!.resolvedTopicID(for: phoneRecord) == expected)
+            }
+        }
+        print("PASS phone category moves and undo round-trip to persisted Mac folders for notes, bookmarks and tasks")
     }
 
     static func checkAIEyes() {

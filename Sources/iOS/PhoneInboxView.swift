@@ -1091,10 +1091,8 @@ struct PhoneInboxView: View {
                 }
                 if searching {
                     searchChoices
-                } else if page == .task {
-                    taskTitleMenu(showingPlan ? planningScope : scope)
-                } else {
-                    timeMenu(scope)
+                } else if let category = page.category {
+                    categoryTitleMenu(showingPlan ? planningScope : scope, category: category)
                 }
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
@@ -1134,27 +1132,25 @@ struct PhoneInboxView: View {
         }
     }
 
-    // Project changes apply to the visible layout. A date/status shortcut
-    // opens the corresponding list, keeping the selected project in scope.
-    @ViewBuilder private func taskTitleMenu(_ target: PhoneBrowseScope) -> some View {
+    // Read the same sections as the drawer, including collapsed folders and
+    // collection types. Only standalone time shortcuts replace the selection.
+    @ViewBuilder private func categoryTitleMenu(_ target: PhoneBrowseScope, category: CaptureCategory) -> some View {
         let current = target.item
-        let scoped = current?.isFilingDestination == true
+        let scoped = !target.options.isEmpty
         let active = scoped ? target.time : current?.smart
         let sections = target.sections
         let overview = sections.first(where: \.isOverview)
+        let all = InboxSmartFilter.initial(for: category)
         Section {
-            taskProjectChoice(.init(id: InboxSmartFilter.taskAll.rawValue, name: InboxSmartFilter.taskAll.title),
-                              active: !scoped && active == .taskAll)
-            taskProjectChoice(.init(id: InboxSmartFilter.taskUnsorted.rawValue, name: InboxSmartFilter.taskUnsorted.title),
-                              active: current?.smart == .taskUnsorted)
+            categoryChoice(.init(id: all.rawValue, name: all.title), active: current?.smart == all)
+            if let unfiled = sections.first(where: \.isUnfiledSection)?.items.first {
+                categoryChoice(unfiled, active: current?.id == unfiled.id)
+            }
         }
-        ForEach(sections) { section in
-            let projects = section.items.filter { $0.smart == nil }
-            if !projects.isEmpty {
-                Section(section.isHeaderless ? "未分区" : section.name) {
-                    ForEach(projects) { project in
-                        taskProjectChoice(project, active: current?.id == project.id)
-                    }
+        ForEach(sections.filter { !$0.isPinned && !$0.items.isEmpty }) { section in
+            Section(section.isHeaderless ? "未分区" : section.name) {
+                ForEach(section.items) { item in
+                    categoryChoice(item, active: current?.id == item.id)
                 }
             }
         }
@@ -1167,15 +1163,17 @@ struct PhoneInboxView: View {
                 }
             }
             ForEach(overview?.items.compactMap(\.smart) ?? [], id: \.rawValue) { filter in
-                if filter != .taskAll && !filter.isUnsorted {
+                if filter != all && !filter.isUnsorted {
                     Toggle(isOn: Binding(get: { active == filter }, set: { enabled in
                         if scoped {
                             setTime(enabled ? filter : nil, in: target)
                         } else {
-                            selections[.task] = (enabled ? filter : .taskAll).rawValue
+                            selections[target.page] = (enabled ? filter : all).rawValue
                         }
-                        if taskLayout != .categories { taskLayout = .list }
-                        planAnchor = nil
+                        if category == .task {
+                            if taskLayout != .categories { taskLayout = .list }
+                            planAnchor = nil
+                        }
                         reveal = nil
                         groupVisibility = [:]
                     })) {
@@ -1187,46 +1185,31 @@ struct PhoneInboxView: View {
         }
     }
 
-    private func taskProjectChoice(_ project: InboxClassificationItem, active: Bool) -> some View {
+    private func categoryChoice(_ item: InboxClassificationItem, active: Bool) -> some View {
         Toggle(isOn: Binding(get: { active }, set: { enabled in
             guard enabled else { return }
-            selectCategory(project.id)
-        })) {
-            Label {
-                Text(project.name)
-            } icon: {
-                NevenActionIcon.named(project.symbol, size: NevenActionIcon.menuSide)
-                    .foregroundStyle(project.appearance?.tint ?? .primary)
-            }
-        }
-        .accessibilityIdentifier("phoneProject-" + project.id)
-    }
-
-    @ViewBuilder
-    private func timeMenu(_ scope: PhoneBrowseScope) -> some View {
-        if let category = scope.page.category {
-            // A time shortcut replaces another time shortcut. A topic, type or inbox
-            // stays selected while its own date restriction changes.
-            let standalone = scope.options.isEmpty
-            let options = standalone ? InboxSmartFilter.timeOptions(for: category, selection: nil) : scope.options
-            let current = standalone ? options.first { $0 == scope.item?.smart } : scope.time
-            Picker("按时间筛选", selection: Binding(get: { current }, set: { value in
-                guard current != value else { return }
+            if boardDetail != nil, item.isFilingDestination {
+                // Switching between folders inside a card keeps the way back
+                // to the original board and leaves its filter untouched.
+                boardDetail = BoardDetail(id: item.id, time: boardDetail?.time)
                 reveal = nil
                 groupVisibility = [:]
-                if standalone {
-                    selections[scope.page] = (value ?? .initial(for: category)).rawValue
-                } else {
-                    setTime(value, in: scope)
-                }
-            })) {
-                Text(standalone ? InboxSmartFilter.initial(for: category).title : "全部时间").tag(InboxSmartFilter?.none)
-                ForEach(options, id: \.rawValue) { filter in
-                    Label { Text(filter.title) } icon: { filter.sidebarIcon.timeMenuImage() }
-                        .tag(Optional(filter)).accessibilityIdentifier("phoneTime-" + filter.rawValue)
+            } else {
+                selectCategory(item.id)
+            }
+        })) {
+            if let smart = item.smart, smart == .initial(for: smart.category) {
+                smart.category.moduleGlyph.label(item.name)
+            } else if let smart = item.smart {
+                Label { Text(item.name) } icon: { smart.sidebarIcon.timeMenuImage() }
+            } else {
+                Label { Text(item.name) } icon: {
+                    NevenActionIcon.named(item.symbol, size: NevenActionIcon.menuSide)
+                        .foregroundStyle(item.appearance?.tint ?? .primary)
                 }
             }
         }
+        .accessibilityIdentifier("phoneProject-" + item.id)
     }
 
     private func setCategories(open: Bool) {

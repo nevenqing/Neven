@@ -2421,7 +2421,9 @@ struct InboxView: View {
     }
 
     private func headerLine(canDockCategories: Bool, inline: Bool, compact: Bool) -> some View {
-        HStack(spacing: NevenActionIcon.spacing) {
+        // Leave room for the title even when view controls wrap below it.
+        let tight = compact && (selectedCategory == .idea || selectedCategory == .collection)
+        return HStack(spacing: tight ? 2 : NevenActionIcon.spacing) {
             if let category = selectedCategory {
                 let toggleTitle = canDockCategories && categoriesVisible ? "收起分类栏" : "显示分类栏"
                 Button {
@@ -2433,21 +2435,26 @@ struct InboxView: View {
                     .keyboardShortcut("s", modifiers: [.command, .control])
                     .help(toggleTitle).accessibilityLabel(toggleTitle)
                     .popover(isPresented: $categoriesOpen) {
-                        classificationColumn(category).frame(width: 205, height: 400)
+                        // Bookmarks have a media-type section above custom folders.
+                        let available = (NSScreen.main?.visibleFrame.height ?? 800) - 100
+                        classificationColumn(category)
+                            .frame(width: 205, height: min(max(300, available), category == .collection ? 620 : 520))
+                            .scrollIndicators(.visible)
                     }
             }
             VStack(alignment: .leading, spacing: 1) {
                 let heading = Text(listHeading).font(.system(size: 16, weight: .semibold))
                     .foregroundStyle(SuishouTheme.ink)
                     .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader)
-                if selectedCategory == .task && !showingSearch && !searchAll {
+                if let category = selectedCategory, CaptureCategory.filingDestinations.contains(category),
+                   !showingSearch, !searchAll {
                     Button { categoriesOpen.toggle() } label: {
-                        HStack(spacing: 4) {
-                            heading
+                        HStack(spacing: tight ? 2 : 4) {
+                            heading.minimumScaleFactor(tight ? 0.85 : 1)
                             NevenActionIcon.down.image(12)
                         }.frame(minHeight: 28).contentShape(Rectangle())
                     }
-                    .help("切换任务分类").accessibilityLabel(listHeading)
+                    .help("切换\(category.label)分类").accessibilityLabel(listHeading)
                     .accessibilityIdentifier("inboxPageHeading")
                 } else {
                     heading.accessibilityIdentifier("inboxPageHeading")
@@ -2470,7 +2477,7 @@ struct InboxView: View {
         .buttonStyle(WorkspaceControlStyle())
         .font(.system(size: 14))
         .foregroundStyle(SuishouTheme.workspaceSecondaryText)
-        .padding(.horizontal, 12).frame(height: 44)
+        .padding(.horizontal, tight ? 8 : 12).frame(height: 44)
     }
 
     private struct InlineScope: Hashable {
