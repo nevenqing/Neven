@@ -47,6 +47,9 @@
 		A100000000000000000000E3 /* CaptureModelSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E3 /* CaptureModelSettingsView.swift */; };
 		A100000000000000000000E4 /* NoteEnrichment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E4 /* NoteEnrichment.swift */; };
 		A100000000000000000000E5 /* ModelOrganization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E5 /* ModelOrganization.swift */; };
+		A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A00 /* FilingBoardLayout.swift */; };
+		A100000000000000000B7A01 /* FilingBoardPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A01 /* FilingBoardPlan.swift */; };
+		A100000000000000000B7A02 /* FilingBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A02 /* FilingBoardView.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
 		C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908121 /* ContextConversation.swift */; };
 		A100000000000000000000D7 /* DiaryBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D7 /* DiaryBrowser.swift */; };
@@ -151,6 +154,9 @@
 		A200000000000000000000E3 /* CaptureModelSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModelSettingsView.swift; sourceTree = "<group>"; };
 		A200000000000000000000E4 /* NoteEnrichment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteEnrichment.swift; sourceTree = "<group>"; };
 		A200000000000000000000E5 /* ModelOrganization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOrganization.swift; sourceTree = "<group>"; };
+		A200000000000000000B7A00 /* FilingBoardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardLayout.swift; sourceTree = "<group>"; };
+		A200000000000000000B7A01 /* FilingBoardPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardPlan.swift; sourceTree = "<group>"; };
+		A200000000000000000B7A02 /* FilingBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardView.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908121 /* ContextConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextConversation.swift; sourceTree = "<group>"; };
 		A200000000000000000000D7 /* DiaryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryBrowser.swift; sourceTree = "<group>"; };
@@ -400,6 +406,9 @@
 				A200000000000000000000E3 /* CaptureModelSettingsView.swift */,
 				A200000000000000000000E4 /* NoteEnrichment.swift */,
 				A200000000000000000000E5 /* ModelOrganization.swift */,
+				A200000000000000000B7A00 /* FilingBoardLayout.swift */,
+				A200000000000000000B7A01 /* FilingBoardPlan.swift */,
+				A200000000000000000B7A02 /* FilingBoardView.swift */,
 				A200000000000000000000D3 /* ContextInsightView.swift */,
 				C2049CEFF9EB8717CB908121 /* ContextConversation.swift */,
 				A200000000000000000000D7 /* DiaryBrowser.swift */,
@@ -693,6 +702,9 @@
 				A100000000000000000000E3 /* CaptureModelSettingsView.swift in Sources */,
 				A100000000000000000000E4 /* NoteEnrichment.swift in Sources */,
 				A100000000000000000000E5 /* ModelOrganization.swift in Sources */,
+				A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */,
+				A100000000000000000B7A01 /* FilingBoardPlan.swift in Sources */,
+				A100000000000000000B7A02 /* FilingBoardView.swift in Sources */,
 				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
 				C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */,
 				A100000000000000000000D7 /* DiaryBrowser.swift in Sources */,

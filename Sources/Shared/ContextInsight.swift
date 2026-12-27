@@ -32,13 +32,13 @@ struct InsightSection: Codable, Sendable {
 struct InsightChoice: Sendable {
     let entry, topic: Int
     let confident: Bool
-    let reason: String
     let duplicate: Int
     let actionable: Bool
     var isSample = false
+    var requiresReview = false
 
-    func sample(_ explanation: String) -> Self {
-        .init(entry: entry, topic: -1, confident: false, reason: explanation,
+    func sample() -> Self {
+        .init(entry: entry, topic: -1, confident: false,
               duplicate: duplicate, actionable: false, isSample: true)
     }
 }
@@ -55,14 +55,14 @@ enum FilingSamples {
             || line.range(of: #"我(?:现在)?说话是不是能(?:够)?听(?:得)?到"#, options: .regularExpression) != nil
     }
 
-    static func reasons(_ records: [Int: Capture], now: Date, calendar: Calendar = .current) -> [Int: String] {
-        var result = [Int: String]()
+    static func indices(_ records: [Int: Capture], now: Date, calendar: Calendar = .current) -> Set<Int> {
+        var result = Set<Int>()
         var trials = [CaptureOrigin: [Date]]()
         var legacyDays = Set<Date>()
         for (index, record) in records where record.category != .task {
             let text = record.category == .idea ? record.unifiedNoteText : record.text
             guard explicit(text) || record.originalTranscript.map(explicit) == true else { continue }
-            result[index] = "原文包含试音或示例用语，保留原文，不建议建任务。"
+            result.insert(index)
             if let origin = record.origin, origin.method == "voice" {
                 trials[origin, default: []].append(record.createdAt)
             } else if record.origin == nil && record.quickMemoText != nil {
@@ -71,15 +71,15 @@ enum FilingSamples {
         }
         guard !trials.isEmpty || !legacyDays.isEmpty else { return result }
         let today = calendar.startOfDay(for: now)
-        for (index, record) in records where result[index] == nil && record.category == .idea {
+        for (index, record) in records where !result.contains(index) && record.category == .idea {
             guard let text = record.quickMemoText, text.count <= 40, !text.contains("\n"),
                   text.range(of: #"提醒我|记得|别忘|务必|待办|必须|我要|帮我|需要|截止"#, options: .regularExpression) == nil else { continue }
             if let origin = record.origin, trials[origin]?.contains(where: { abs($0.timeIntervalSince(record.createdAt)) <= 60 }) == true {
-                result[index] = "与同一来源的试音相隔不超过一分钟，暂不提取待办。"
+                result.insert(index)
             } else if record.origin == nil, legacyDays.contains(calendar.startOfDay(for: record.createdAt)),
                       let date = CaptureClassifier.detectedDeadline(in: text, capturedAt: record.createdAt),
                       date.date < today, date.recurrence(in: text) == nil {
-                result[index] = "与试录在同一天，提到的日期已过，暂不提取待办。"
+                result.insert(index)
             }
         }
         return result
@@ -167,9 +167,9 @@ struct InsightAnalysis: Sendable {
     let targets: [String]
     let records: [Int: Capture]
 
-    var preselectedTopics: Set<Int> {
+    var suggestedTopics: Set<Int> {
         Set(output.choices.compactMap { choice in
-            guard choice.confident, !choice.isSample, !choice.actionable, choice.duplicate < 0,
+            guard !choice.requiresReview, !choice.isSample, !choice.actionable, choice.duplicate < 0,
                   targets.indices.contains(choice.topic) else { return nil }
             return choice.entry
         })
@@ -242,10 +242,9 @@ struct InsightAnalysis: Sendable {
         let (input, targets, records) = excerpts(request, catalog: catalog, examples: examples)
         var output = LocalInsights.analyze(input, classifyingTasks: request.category == .task)
         if request.mode == .organize {
-            let samples = FilingSamples.reasons(records, now: now)
+            let samples = FilingSamples.indices(records, now: now)
             output.choices = output.choices.map { choice in
-                guard let reason = samples[choice.entry] else { return choice }
-                return choice.sample(reason)
+                samples.contains(choice.entry) ? choice.sample() : choice
             }
         }
         return .init(input: input, output: output, targets: targets, records: records)

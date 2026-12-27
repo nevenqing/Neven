@@ -247,6 +247,12 @@ struct PhoneInboxSnapshots: App {
             "task": groups,
             "idea": [.init(id: "idea.topics", name: "主题", items: [.init(id: "design", name: "产品与设计")])]
         ])
+        if scene == "filing" {
+            catalog.sections["idea"]?[0].items.append(contentsOf: [
+                .init(id: "outdoor", name: "户外旅行"), .init(id: "books", name: "阅读计划"),
+                .init(id: "food", name: "美食烹饪"), .init(id: "other", name: "工作")
+            ])
+        }
         if scene.hasPrefix("journal") || scene == "tabDemo" || scene == "contextSearch" {
             if scene.hasPrefix("journal") { prefs.set("journal", forKey: "phone.workspace.page") }
             prefs.set("示例", forKey: "recordsSync.folderName")
@@ -350,7 +356,22 @@ struct PhoneInboxSnapshots: App {
         _ = store.add("灵感", kindOverride: .article, formattedBody: ("色彩与版式", "用层级与留白组织信息"))
         _ = store.add("阅读", link: URL(string: "https://example.org/reading"), kindOverride: .article,
                       formattedBody: ("本月书单", "设计、旅行与摄影"))
-        if ["filing", "knowledge", "recap"].contains(scene) {
+        if scene == "filing" {
+            for (name, titles) in [
+                ("产品设计", ["首屏按钮与图标间距", "加快录入", "如何让手表录音更方便", "新用户初次使用的引导流程"]),
+                ("户外旅行", ["徒步路线与海拔", "大理的春天"]),
+                ("阅读计划", ["重读《小王子》", "周末读书会"]),
+                ("美食烹饪", ["周日的披萨配方"])
+            ] {
+                for title in titles {
+                    let text = "\(title)\n\(name) · \(name.prefix(2)) \(name.suffix(2))"
+                    _ = store.add(text, kindOverride: .thought, quickMemoText: text)
+                }
+            }
+            for text in ["明天联系产品经理", "明天联系产品经理"] {
+                _ = store.add(text, kindOverride: .thought, quickMemoText: text)
+            }
+        } else if ["knowledge", "recap"].contains(scene) {
             for text in ["产品设计 · 首屏按钮与图标间距", "产品设计 · 加快录入", "明天联系产品经理", "明天联系产品经理"] {
                 _ = store.add(text, kindOverride: .thought, quickMemoText: text)
             }

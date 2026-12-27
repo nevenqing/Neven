@@ -199,7 +199,7 @@ enum LocalInsights {
             let duplicate = classifyingTasks ? -1 : prior[doc.fingerprint] ?? -1
             if doc.fingerprint.count >= 4, duplicate == -1 { prior[doc.fingerprint] = doc.entry.id }
             let action = !classifyingTasks && doc.entry.title.range(of: #"^(?:[-*]?\s*\[ \]|待办|提醒我|记得|别忘|请|TODO\b)|(?:今天|明天|明早|下周|周[一二三四五六日]|之前|需要|务必).{0,16}(?:联系|提交|回复|发送|确认|买|去|约|开会|沟通|安排|跟进|交付|完成|检查|处理)"#, options: [.regularExpression, .caseInsensitive]) != nil
-            let ranked = profiles.compactMap { profile -> (id: Int, score: Int, evidence: [String])? in
+            let ranked = profiles.compactMap { profile -> (id: Int, score: Int)? in
                 let labels = doc.terms.intersection(profile.labels)
                 let shared = doc.terms.intersection(profile.examples).subtracting(labels)
                     .filter { frequency[$0] == 1 }
@@ -207,31 +207,19 @@ enum LocalInsights {
                 var score = 0
                 for word in labels { score += doc.title.contains(word) ? 5 : 3 }
                 for word in shared { score += doc.title.contains(word) ? 3 : 1 }
-                let evidence = labels.sorted() + shared.sorted()
-                return (profile.topic.id, score, evidence)
+                return (profile.topic.id, score)
             }.sorted { $0.score > $1.score }
             let margin = (ranked.first?.score ?? 0) - (ranked.dropFirst().first?.score ?? 0)
             let winner = margin >= 2 ? ranked.first : nil
             let suggestion = index < 100 && duplicate == -1 ? semantic?.suggestion(doc) : nil
             let semanticOnly = ranked.isEmpty ? suggestion : nil
-            let reason: String
-            if let winner {
-                let terms = winner.evidence.prefix(3).joined(separator: "、")
-                reason = "「\(terms)」与「\(topics[winner.id].name)」的名称或已有内容吻合。"
-            } else if let semanticOnly {
-                reason = "与「\(topics[semanticOnly].name)」的已有内容语义相近，缺少明确关键词。"
-            } else if ranked.count > 1 {
-                reason = "「\(topics[ranked[0].id].name)」和「\(topics[ranked[1].id].name)」都匹配，暂不预选。"
-            } else {
-                reason = "原文与已有分类没有明确的共同关键词。"
-            }
             let supported = winner.map { match in
                 if let suggestion { return match.id == suggestion && match.score >= 5 }
                 return match.score >= 7
             } ?? false
             let confident = supported && margin >= 3 && duplicate == -1 && !action
             return InsightChoice(entry: doc.entry.id, topic: winner?.id ?? semanticOnly ?? -1, confident: confident,
-                                 reason: reason, duplicate: duplicate, actionable: action)
+                                 duplicate: duplicate, actionable: action)
         }
     }
 

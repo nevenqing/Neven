@@ -1326,31 +1326,68 @@ import XCTest
     verify("phoneGroup-tomorrow")
     verifyRow("整理周末徒步")
   }
+  private func filingCount(_ text: String) {
+    let button = app.buttons["filingConfirm"]
+    XCTAssertTrue(button.waitForExistence(timeout: 6))
+    let changed = expectation(for: NSPredicate(format: "label == %@", text), evaluatedWith: button)
+    wait(for: [changed], timeout: 4)
+  }
+  private func moveFilingRow(_ title: String, to target: String) {
+    let row = app.buttons.matching(NSPredicate(format: "label == %@", title)).firstMatch
+    let destination = node(target)
+    XCTAssertTrue(row.waitForExistence(timeout: 5) && destination.waitForExistence(timeout: 5), app.debugDescription)
+    row.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+      .press(forDuration: 0.8, thenDragTo: destination.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5)),
+             withVelocity: .slow, thenHoldForDuration: 0.35)
+    Thread.sleep(forTimeInterval: 0.55)
+  }
   func testFiling() {
     start("filing")
-    // Only topics are preselected. A manually selected conversion needs a second confirmation.
-    verify("确认应用 2 条")
-    touch("选择，明天联系产品经理")
-    touch("确认应用 3 条")
-    touch("取消")
-    verify("确认应用 3 条")
-    touch("取消选择，明天联系产品经理")
-    touch("确认应用 2 条")
-    verify("已处理 2 条")
+    filingCount("确认分类（9）")
+    moveFilingRow("加快录入", to: "filingFolder-outdoor")
+    filingCount("确认分类（9）")
+    let moved = app.buttons.matching(NSPredicate(format: "label == '加快录入'")).firstMatch
+    XCTAssertGreaterThan(moved.frame.midX, app.frame.midX)
+    moveFilingRow("加快录入", to: "filingTray")
+    filingCount("确认分类（8）")
+    moveFilingRow("加快录入", to: "filingFolder-design")
+    filingCount("确认分类（9）")
+    touch("filingConfirm")
+    verify("已处理 9 条")
     touch("一键撤销")
     verify("返回列表")
     touch("返回列表")
   }
   func testFilingWithConversion() {
     start("filing")
-    touch("选择，明天联系产品经理")
-    touch("确认应用 3 条")
-    touch("执行 3 项")
-    verify("已处理 3 条")
-    verify("一键撤销")
+    filingCount("确认分类（9）")
+    app.buttons.matching(NSPredicate(format: "label == '明天联系产品经理'")).firstMatch.tap()
+    touch("转为任务")
+    filingCount("确认处理（10）")
+    touch("filingConfirm")
+    app.alerts.buttons["取消"].tap()
+    filingCount("确认处理（10）")
+    touch("filingConfirm")
+    touch("执行 10 项")
+    verify("已处理 10 条")
     touch("一键撤销")
     verify("返回列表")
     touch("返回列表")
+  }
+  func testFilingNewFolder() {
+    start("filing")
+    filingCount("确认分类（9）")
+    moveFilingRow("花市随想", to: "新建分类")
+    let field = app.alerts.textFields.firstMatch
+    XCTAssertTrue(field.waitForExistence(timeout: 5))
+    field.tap()
+    field.typeText("Garden")
+    app.alerts.buttons["添加"].tap()
+    filingCount("确认分类（10）")
+    touch("filingConfirm")
+    verify("已处理 10 条")
+    touch("一键撤销")
+    verify("返回列表")
   }
   func testVoiceTaskGestures() {
     start("tasks")

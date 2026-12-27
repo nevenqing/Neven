@@ -13,21 +13,19 @@ struct ContextInsightView: View {
     @State private var summaryFailed = false
     @State private var synthesizing = false
     @State private var eyeCompletion: String?
-    @State private var suggestions = [Int: FilingDecision]()
-    @State private var checked = Set<Int>()
+    @State private var plan = FilingBoardPlan()
     @State private var confirming = false
     @State private var message: String?
     @State private var finished = false
     @State private var error: String?
     @State private var sources: InsightSourceList?
-    @State private var recommended = [Int: FilingDecision]()
     @State private var organizationJob: Task<ModelOrganization.Preview, Error>?
     @State private var organizationStatus: String?
     @State private var taskSuggestions = [Int: [FilingTask]]()
-    @State private var selectedTasks = Set<FilingTask>()
     @State private var dateSuggestions = [Int: FilingDate]()
-    @State private var selectedDates = Set<Int>()
-    private var changeCount: Int { checked.union(selectedDates).count + selectedTasks.count }
+    private var showingBoard: Bool {
+        request.mode == .organize && !finished && organizationJob == nil && analysis?.input.entries.isEmpty == false
+    }
 
     private var receipt: FilingReceipt? {
         guard request.mode == .organize, let category = request.category else { return nil }
@@ -37,7 +35,7 @@ struct ContextInsightView: View {
         #if os(iOS)
         Color(uiColor: .systemGroupedBackground)
         #else
-        Color(nsColor: .windowBackgroundColor)
+        request.mode == .organize ? SuishouTheme.sidebar : Color(nsColor: .windowBackgroundColor)
         #endif
     }
     private var surface: Color {
@@ -54,16 +52,45 @@ struct ContextInsightView: View {
                 AIEyes(size: 22, thinking: analysis == nil || synthesizing || organizationJob != nil, completion: eyeCompletion)
                 VStack(alignment: .leading, spacing: 3) {
                     Text(request.mode.rawValue).font(.headline)
-                    Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    if showingBoard {
+                        #if os(macOS)
+                        Text("拖动记录调整分类，点按查看原文").font(.subheadline).foregroundStyle(.secondary)
+                        #else
+                        Text("长按记录拖动，轻点查看原文").font(.footnote).foregroundStyle(.secondary)
+                        #endif
+                    } else {
+                        Text(request.title).font(.subheadline).foregroundStyle(.secondary).lineLimit(2)
+                    }
                 }
                 Spacer()
-                Button { dismiss() } label: {
-                    NevenActionIcon.close.image().foregroundStyle(.secondary)
-                        .frame(width: 44, height: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
+                if showingBoard {
+                    if let receipt {
+                        Button { undo(receipt) } label: { NevenActionIcon.undo.label("撤销上次") }
+                            .buttonStyle(.borderless).controlSize(.large)
+                    }
+                } else {
+                    Button { dismiss() } label: {
+                        NevenActionIcon.close.image().foregroundStyle(.secondary)
+                            .frame(width: 44, height: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).keyboardShortcut(.cancelAction).accessibilityLabel("关闭")
+                }
             }.padding(.horizontal, 18).padding(.vertical, 12)
             Divider()
-            if let analysis {
+            if showingBoard, let analysis, let category = request.category {
+                if let message {
+                    Text(message).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.top, 8)
+                }
+                FilingBoardView(preview: request.id, entries: analysis.input.entries, plan: $plan, draft: {
+                    try sync.draftFilingTopic($0, in: category, pending: plan.additions)
+                }, open: { entry in
+                    var entries = [entry]
+                    if let choice = analysis.output.choices.first(where: { $0.entry == entry.id }),
+                       analysis.input.entries.indices.contains(choice.duplicate) {
+                        entries.append(analysis.input.entries[choice.duplicate])
+                    }
+                    sources = InsightSourceList(title: entries.count == 1 ? "查看原文" : "对照记录 · 下方为保留项", entries: entries)
+                })
+            } else if let analysis {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 12) {
                         if let receipt {
@@ -89,8 +116,6 @@ struct ContextInsightView: View {
                                 Spacer()
                                 Button("先用本机结果") { organizationJob.cancel() }.buttonStyle(.borderless)
                             }.padding(.vertical, 14)
-                        } else if request.mode == .organize {
-                            preview(analysis)
                         } else {
                             report(analysis)
                         }
@@ -102,40 +127,35 @@ struct ContextInsightView: View {
             if let error {
                 Text(error).font(.callout).foregroundStyle(.red).padding(.horizontal, 18).padding(.vertical, 8)
             }
-            if request.mode == .organize, let analysis, !finished, !analysis.input.entries.isEmpty, organizationJob == nil {
+            if showingBoard, let analysis {
                 Divider()
                 HStack {
-                    if changeCount > 0 {
-                        Button("清空选择") { checked.removeAll(); selectedTasks.removeAll(); selectedDates.removeAll() }.buttonStyle(.borderless)
-                    } else if !defaults(analysis).isEmpty {
-                        Button("选中推荐") {
-                            checked = defaults(analysis)
-                            for id in checked { suggestions[id] = recommended[id] }
-                        }.buttonStyle(.borderless)
-                    } else {
-                        Text("逐条选择处理方式").font(.footnote).foregroundStyle(.secondary)
-                    }
+                    Button("取消") { dismiss() }
+                        .buttonStyle(.borderless).keyboardShortcut(.cancelAction)
+                        .foregroundStyle(.secondary).frame(minHeight: NevenActionIcon.target)
                     Spacer()
-                    Button("确认应用 \(changeCount) 条") {
-                        if trashCount > 0 || checked.contains(where: { suggestions[$0] == .task }) {
-                            confirming = true
-                        } else {
-                            apply(analysis)
-                        }
+                    Button(plan.filingOnly ? "确认分类（\(plan.changeCount)）" : "确认处理（\(plan.changeCount)）") {
+                        if plan.filingOnly { apply(analysis) } else { confirming = true }
                     }
-                        .buttonStyle(.borderedProminent).controlSize(.large).disabled(changeCount == 0)
-                }.padding(16)
+                    .buttonStyle(.borderedProminent).controlSize(.large)
+                    .disabled(plan.changeCount == 0)
+                    .accessibilityIdentifier("filingConfirm")
+                }.padding(.horizontal, 20).padding(.vertical, 12)
                 .alert("确认整理这批记录？", isPresented: $confirming) {
-                    Button("执行 \(changeCount) 项", role: trashCount > 0 ? .destructive : nil) { apply(analysis) }
+                    Button("执行 \(plan.changeCount) 项", role: plan.trashCount > 0 ? .destructive : nil) { apply(analysis) }
                     Button("取消", role: .cancel) {}
                 } message: { Text(confirmationText) }
             }
         }
         .background(canvas)
         #if os(macOS)
-        .frame(width: 500, height: 550)
+        .frame(width: request.mode == .organize ? 780 : 500, height: request.mode == .organize ? 570 : 550)
+        .tint(SuishouTheme.accent)
         #else
         .presentationDetents([.large])
+        #if NEVEN_PHONE || PHONE_INBOX_SNAPSHOTS
+        .tint(PhonePalette.accent)
+        #endif
         #endif
         .sheet(item: $sources) { list in
             VStack(alignment: .leading, spacing: 0) {
@@ -166,6 +186,9 @@ struct ContextInsightView: View {
                                 Text(entry.title + entry.body).textSelection(.enabled)
                             }
                             Divider()
+                        }
+                        if showingBoard, let entry = list.entries.first, let analysis {
+                            filingOptions(entry.id, result: analysis)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
                 }
@@ -224,15 +247,10 @@ struct ContextInsightView: View {
             let fresh = tasks.filter { !store.hasProcessed($0.nextID(deleted: store.wasDeleted)) }
             if !fresh.isEmpty { taskSuggestions[index] = fresh }
         }
-        for choice in result.output.choices where choice.duplicate < 0 && !choice.isSample {
-            if choice.actionable, request.category != .task, taskSuggestions[choice.entry] == nil {
-                suggestions[choice.entry] = .task
-            } else if result.targets.indices.contains(choice.topic) {
-                suggestions[choice.entry] = .topic(result.targets[choice.topic])
-            }
+        if request.mode == .organize, let category = request.category {
+            let items = catalog.sections[category.rawValue]?.flatMap(\.items) ?? []
+            plan = FilingBoardPlan(result, items: items)
         }
-        recommended = suggestions
-        checked = defaults(result)
         analysis = result
         if let prompt = InsightSynthesis.prompt(result) {
             synthesizing = true
@@ -256,7 +274,7 @@ struct ContextInsightView: View {
         if !Task.isCancelled && !result.input.entries.isEmpty { eyeCompletion = request.id.uuidString }
         #if NEVEN_PHONE
         if !Task.isCancelled {
-            let count = suggestions.count + dates.count + taskSuggestions.values.reduce(0) { $0 + $1.count }
+            let count = plan.decisions.count
             progress.finish(request.mode == .organize ? "有 \(count) 条建议待查看" : "分析已就绪")
         }
         #endif
@@ -299,10 +317,6 @@ struct ContextInsightView: View {
             }
             return local
         }
-    }
-
-    private func defaults(_ result: InsightAnalysis) -> Set<Int> {
-        result.preselectedTopics
     }
 
     @ViewBuilder private func report(_ result: InsightAnalysis) -> some View {
@@ -348,127 +362,53 @@ struct ContextInsightView: View {
         }
     }
 
-    private func groupKey(_ choice: InsightChoice) -> Int {
-        if choice.isSample { return -4 }
-        if choice.duplicate >= 0 { return -3 }
-        if (choice.actionable && taskSuggestions[choice.entry] == nil) || (choice.topic < 0 && taskSuggestions[choice.entry] != nil) { return -2 }
-        return choice.topic
-    }
-
-    @ViewBuilder private func preview(_ result: InsightAnalysis) -> some View {
-        let groups = Dictionary(grouping: result.output.choices, by: groupKey)
-        let keys = result.input.topics.map(\.id) + [-2, -3, -4, -1]
-        Text(organizationStatus ?? "本机分析了 \(result.input.entries.count) 条")
-            .font(.subheadline).foregroundStyle(.secondary)
-        Text(taskSuggestions.isEmpty ? "仅预选高置信度分类，确认后才会移动。" : "仅预选高置信度分类。另建任务需单独勾选，保留原文。")
-            .font(.footnote).foregroundStyle(.secondary)
-        if result.targets.isEmpty {
-            Text("尚无可用分类，可在侧栏添加。").font(.footnote).foregroundStyle(.secondary)
-        }
-        ForEach(keys, id: \.self) { key in
-            if let choices = groups[key] {
-                let label = key == -4 ? "疑似测试" : key == -3 ? "可能重复" : key == -2 ? "可能是任务" : key == -1 ? "暂无匹配" : result.input.topics[key].name
-                HStack {
-                    Text(label).font(.headline)
-                    Spacer()
-                    Text(String(choices.count)).font(.caption).monospacedDigit().foregroundStyle(.secondary)
-                }.padding(.top, 5)
-                ForEach(choices, id: \.entry) { choice in
-                    choiceRow(choice, result)
+    // Optional operations are only available after opening the original.
+    // Never infer a conversion, deletion or date from a drop on a folder.
+    @ViewBuilder private func filingOptions(_ index: Int, result: InsightAnalysis) -> some View {
+        let picked = plan.decisions[index]
+        HStack {
+            Text("移至").foregroundStyle(.secondary)
+            Spacer()
+            Menu {
+                Button("待分类") { plan.move(index, to: nil); sources = nil }
+                ForEach(plan.folders) { folder in
+                    Button(folder.name) { plan.move(index, to: .topic(folder.id)); sources = nil }
                 }
+            } label: { Text(destination(picked)) }
+                .fixedSize(horizontal: false, vertical: true)
+        }.frame(minHeight: NevenActionIcon.target)
+        if let proposal = dateSuggestions[index] {
+            Button { plan.toggleDate(index) } label: {
+                (plan.selectedDates.contains(index) ? NevenActionIcon.boxChecked : .boxEmpty)
+                    .label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date))
+                    .font(.subheadline).foregroundStyle(RecordTimeColor.deadline(proposal.date))
+                    .frame(minHeight: 34)
+            }.buttonStyle(.borderless)
+                .accessibilityAddTraits(plan.selectedDates.contains(index) ? .isSelected : [])
+        }
+        if let tasks = taskSuggestions[index], picked != .task, !isTrash(picked) {
+            Text("提取待办 · 保留原文").font(.caption).foregroundStyle(.secondary)
+            ForEach(tasks) { task in extractionRow(task) }
+        }
+        if request.category != .task {
+            Button(picked == .task ? "取消转为任务" : "转为任务") {
+                plan.move(index, to: picked == .task ? nil : .task)
+                sources = nil
+            }.buttonStyle(.borderless).frame(minHeight: NevenActionIcon.target)
+            if let choice = result.output.choices.first(where: { $0.entry == index }),
+               let duplicate = result.records[choice.duplicate],
+               result.records[index]?.sameFilingContent(as: duplicate) == true {
+                Button(isTrash(picked) ? "保留此条" : "将此条移至最近删除", role: isTrash(picked) ? nil : .destructive) {
+                    plan.move(index, to: isTrash(picked) ? nil : .trash(keeping: duplicate.id))
+                    sources = nil
+                }.buttonStyle(.borderless).frame(minHeight: NevenActionIcon.target)
             }
         }
     }
 
-    private func choiceRow(_ choice: InsightChoice, _ result: InsightAnalysis) -> some View {
-        let index = choice.entry
-        let entry = result.input.entries[index]
-        let duplicate = result.records[choice.duplicate]
-        let exact = duplicate.map { other in result.records[index]?.sameFilingContent(as: other) == true } ?? false
-        let picked = suggestions[index]
-        return HStack(alignment: .top, spacing: 8) {
-            Button {
-                if !checked.insert(index).inserted { checked.remove(index) }
-            } label: {
-                (checked.contains(index) ? NevenActionIcon.checked : .empty)
-                    .control(target: 44)
-                    .foregroundStyle(checked.contains(index) ? Color.accentColor : Color.secondary)
-            }.buttonStyle(.plain).disabled(picked == nil)
-                .accessibilityLabel((checked.contains(index) ? "取消选择，" : "选择，") + entry.title)
-                .accessibilityValue(destination(picked, result))
-                .accessibilityAddTraits(checked.contains(index) ? .isSelected : [])
-            VStack(alignment: .leading, spacing: 6) {
-                Button {
-                    var entries = [entry]
-                    if duplicate != nil { entries.append(result.input.entries[choice.duplicate]) }
-                    sources = InsightSourceList(title: duplicate == nil ? "查看原文" : "对照记录 · 下方为保留项", entries: entries)
-                } label: {
-                    Text(entry.title).font(.body.weight(.medium)).lineLimit(3)
-                        .frame(maxWidth: .infinity, alignment: .leading).contentShape(Rectangle())
-                }.buttonStyle(.plain)
-                    .accessibilityHint(duplicate == nil ? "查看原文" : "对照两条记录")
-                Text(detail(for: choice, exact: exact))
-                    .font(.caption).foregroundStyle(.secondary).lineLimit(3)
-                Menu {
-                    Button("暂不处理") {
-                        suggestions[index] = nil
-                        checked.remove(index)
-                        selectedDates.remove(index)
-                        selectedTasks.subtract(taskSuggestions[index] ?? [])
-                    }
-                    ForEach(result.input.topics) { topic in
-                        Button(topic.name) { suggestions[index] = .topic(result.targets[topic.id]); checked.insert(index) }
-                    }
-                    if request.category != .task {
-                        Divider()
-                        Button("转为任务") {
-                            selectedTasks.subtract(taskSuggestions[index] ?? [])
-                            suggestions[index] = .task
-                            checked.insert(index)
-                        }
-                    }
-                    if request.category != .task, exact, let duplicate {
-                        Button("将此条移至最近删除", role: .destructive) {
-                            suggestions[index] = .trash(keeping: duplicate.id)
-                            checked.insert(index)
-                        }
-                    }
-                } label: {
-                    HStack(spacing: 4) {
-                        Text(destination(picked, result)).lineLimit(1)
-                        NevenActionIcon.down.image(14)
-                    }.font(.subheadline).frame(minHeight: 30)
-                }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize(horizontal: false, vertical: true)
-                if let proposal = dateSuggestions[index] {
-                    Button {
-                        if !selectedDates.insert(index).inserted { selectedDates.remove(index) }
-                    } label: {
-                        (selectedDates.contains(index) ? NevenActionIcon.boxChecked : .boxEmpty)
-                            .label("设置日期 · " + Capture.exactDeadlineLabel(for: proposal.date) + proposal.precision.suffix(for: proposal.date))
-                            .font(.subheadline).foregroundStyle(RecordTimeColor.deadline(proposal.date))
-                            .frame(minHeight: 34)
-                    }.buttonStyle(.borderless)
-                        .accessibilityAddTraits(selectedDates.contains(index) ? .isSelected : [])
-                }
-                if let tasks = taskSuggestions[index], picked != .task, !choice.isSample {
-                    Divider()
-                    Text("提取待办 · 保留原文").font(.caption).foregroundStyle(.secondary)
-                    ForEach(tasks) { task in
-                        extractionRow(task)
-                    }
-                }
-            }.padding(.vertical, 6)
-        }.padding(9).background(surface, in: RoundedRectangle(cornerRadius: 13))
-    }
-
-    private func detail(for choice: InsightChoice, exact: Bool) -> String {
-        if choice.isSample { return choice.reason }
-        if choice.duplicate >= 0 {
-            return exact ? "文字相同，点标题对照保留项" : "摘要相似，全文或附件不同，仅供对照"
-        }
-        if choice.actionable && taskSuggestions[choice.entry] == nil { return "包含行动提示，转任务需勾选" }
-        if choice.topic < 0 { return choice.reason }
-        return (choice.confident ? "高置信度 · " : "待确认 · ") + choice.reason
+    private func isTrash(_ decision: FilingDecision?) -> Bool {
+        if case .trash = decision { return true }
+        return false
     }
 
     private func sourceMetadata(_ entry: InsightEntry) -> Text {
@@ -479,9 +419,9 @@ struct ContextInsightView: View {
     }
 
     private func extractionRow(_ task: FilingTask) -> some View {
-        let selected = selectedTasks.contains(task)
+        let selected = plan.selectedTasks.contains(task)
         return Button {
-            if !selectedTasks.insert(task).inserted { selectedTasks.remove(task) }
+            plan.toggle(task)
         } label: {
             HStack(spacing: 8) {
                 (selected ? NevenActionIcon.boxChecked : .boxEmpty).image(NevenActionIcon.menuSide)
@@ -501,21 +441,19 @@ struct ContextInsightView: View {
             .accessibilityHint("另建任务，保留原文")
     }
 
-    private func destination(_ action: FilingDecision?, _ result: InsightAnalysis) -> String {
+    private func destination(_ action: FilingDecision?) -> String {
         switch action {
-        case .topic(let key):
-            return result.targets.firstIndex(of: key).map { result.input.topics[$0].name } ?? "选择分类"
+        case .topic(let key): return plan.folders.first(where: { $0.id == key })?.name ?? "选择分类"
         case .task: return "转为任务"
         case .trash: return "移至最近删除"
-        case nil: return "选择处理方式"
+        case nil: return "待分类"
         }
     }
 
-    private var trashCount: Int { checked.filter { if case .trash = suggestions[$0] { return true }; return false }.count }
     private var confirmationText: String {
-        let converted = checked.filter { suggestions[$0] == .task }.count
-        let counts = [(checked.count - converted - trashCount, "归类"), (converted, "转为任务"),
-                      (selectedTasks.count, "保留原文并新建任务"), (trashCount, "移至最近删除")]
+        let converted = plan.conversionCount
+        let counts = [(plan.decisions.count - converted - plan.trashCount, "归类"), (converted, "转为任务"),
+                      (plan.selectedTasks.count, "保留原文并新建任务"), (plan.trashCount, "移至最近删除")]
         return counts.filter { $0.0 > 0 }.map { "\($0.1) \($0.0) 条" }.joined(separator: "，") + "。可在本设备撤销最近一批。"
     }
 
@@ -523,8 +461,8 @@ struct ContextInsightView: View {
         guard let category = request.category, !finished else { return }
         let snapshot = Dictionary(uniqueKeysWithValues: result.records.values.map { ($0.id, $0) })
         var actions = [UUID: FilingDecision]()
-        for id in checked {
-            guard let record = result.records[id], let action = suggestions[id] else { return }
+        for (id, action) in plan.decisions {
+            guard let record = result.records[id] else { return }
             actions[record.id] = action
         }
         let catalog = sync.insightCatalog
@@ -538,14 +476,15 @@ struct ContextInsightView: View {
             }
         }
         var dates = [UUID: FilingDate]()
-        for index in selectedDates {
+        for index in plan.selectedDates {
             guard let record = result.records[index], let proposed = dateSuggestions[index] else { return }
             dates[record.id] = proposed
         }
-        guard store.filePreview(actions, category: category, preview: snapshot, catalog: catalog,
-                                tasks: Array(selectedTasks), dates: dates) else {
-            error = store.errorMessage ?? "保存失败，未执行本次整理。"
-            store.clearError()
+        do {
+            try sync.fileBoard(actions, category: category, preview: snapshot, additions: plan.additions,
+                               tasks: Array(plan.selectedTasks), dates: dates)
+        } catch {
+            self.error = error.localizedDescription
             return
         }
         finished = true

@@ -320,6 +320,7 @@ struct CaptureSyncFlow {
         try await liveWeekMoves(root.appendingPathComponent("week-delivery"))
         try sidebarSync(root.appendingPathComponent("sidebar"))
         try await mobileCreation(root.appendingPathComponent("mobile-creation"))
+        try filingBoard(root.appendingPathComponent("filing-board"))
         for category in [CaptureCategory.idea, .collection] {
             try filing(root.appendingPathComponent("filing-" + category.rawValue), category: category)
         }
@@ -478,6 +479,66 @@ struct CaptureSyncFlow {
         precondition(!store.undoFiling(next, catalog: catalog) && owner.document == beforeConflict)
         precondition(records(owner)[action.id]?.taskMarkdown == "后续修改" && store.wasDeleted(duplicate.id))
         print("PASS \(key) mixed filing, stale preview, two-device sync, atomic undo and conflict protection")
+    }
+
+    static func filingBoard(_ root: URL) throws {
+        for category in CaptureCategory.filingDestinations {
+            let suite = UUID().uuidString, defaults = UserDefaults(suiteName: suite)!
+            defer { defaults.removePersistentDomain(forName: suite) }
+            let device = Device(root, category.rawValue)
+            let store = device.store
+            let desktop = category == .collection
+            var catalog = CaptureBrowseCatalog().unifiedNotes
+            let sync = desktop
+                ? CaptureFolderSync(store: store, preferences: defaults, localBrowseCatalog: { catalog })
+                : CaptureFolderSync(store: store, preferences: defaults)
+            let kind: CaptureKind = desktop ? .article : category == .task ? .task : .thought
+            let first = store.add("第一条", kindOverride: kind)!
+            let second = store.add("第二条", kindOverride: kind)!
+            let a = try sync.draftFilingTopic("  计划  ", in: category, pending: [])
+            let b = try sync.draftFilingTopic("阅读", in: category, pending: [a])
+            let empty = try sync.draftFilingTopic("已拖空", in: category, pending: [a,b])
+            let queue = store.localDirectory.appendingPathComponent("sidebar-inbox-local.json")
+            precondition(a.name == "计划" && !sync.insightCatalog.containsTopic(a.id.uuidString, in: category))
+            precondition(!FileManager.default.fileExists(atPath: queue.path))
+            do {
+                _ = try sync.draftFilingTopic("计划", in: category, pending: [a,b])
+                preconditionFailure("Duplicate draft name accepted")
+            } catch SidebarAddition.Issue.duplicateTopic {}
+
+            let actions: [UUID: FilingDecision] = [first.id: .topic(a.id.uuidString), second.id: .topic(b.id.uuidString)]
+            let snapshot = [first.id: first, second.id: second]
+            let revision = store.recordsRevision
+            func submit(_ preview: [UUID: Capture]) throws {
+                try sync.fileBoard(actions, category: category, preview: preview, additions: [a, b, empty])
+            }
+            var stale = snapshot
+            stale[second.id]?.updatedAt = .distantPast
+            sync.acceptSidebar = { _ in preconditionFailure("Created a topic for stale records") }
+            do { try submit(stale); preconditionFailure("Accepted a stale board") } catch {}
+            precondition(!FileManager.default.fileExists(atPath: queue.path))
+            if desktop {
+                sync.acceptSidebar = { _ in false }
+                do { try submit(snapshot); preconditionFailure("Saved records without new topics") } catch {}
+                sync.acceptSidebar = { entries in
+                    SidebarAddition.apply(entries, to: &catalog.sections)
+                    return true
+                }
+            }
+            precondition(store.recordsRevision == revision && store.filingReceipts[category] == nil)
+            try submit(snapshot)
+            precondition(sync.publishFiling() && store.recordsRevision == revision + 1)
+            let persisted = desktop ? catalog : CaptureFolderSync(store: store, preferences: defaults).insightCatalog
+            precondition(!persisted.containsTopic(empty.id.uuidString, in: category))
+            for record in store.records {
+                let topic = record.id == first.id ? a : b
+                precondition(persisted.topicID(for: record) == topic.id.uuidString)
+            }
+            let receipt = store.filingReceipts[category]!
+            precondition(receipt.count == 2 && store.undoFiling(receipt, catalog: persisted))
+            precondition(store.records.allSatisfy { persisted.topicID(for: $0) == nil })
+        }
+        print("PASS filing board drafts, conflicts, mobile queue, desktop acceptance and undo")
     }
 
     static func mobileCreation(_ root: URL) async throws {

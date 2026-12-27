@@ -146,11 +146,12 @@ enum ModelOrganizationTests {
         precondition(analysis.output.choices.filter(\.isSample).allSatisfy { !$0.actionable && !$0.confident && $0.topic < 0 })
         precondition(ModelOrganization.voiceTasks(notes[3]).isEmpty)
         precondition(!analysis.output.choices[0].confident)
-        let result = try await ModelOrganization.preview(analysis, classify: true, extract: true) { _, _ in
-            """
+        let result = try await ModelOrganization.preview(analysis, classify: true, extract: true) { system, _ in
+            precondition(!system.contains("reason"))
+            return """
             {"items":[
-            {"id":0,"topic":0,"tasks":[],"confidence":"high","evidence":"盆栽换土","reason":"讲解栽培和植物养护"},
-            {"id":1,"topic":0,"tasks":[],"confidence":"medium","evidence":"阳台植物","reason":"记录植物的生长状况"},
+            {"id":0,"topic":0,"tasks":[],"confidence":"high","evidence":"盆栽换土"},
+            {"id":1,"topic":0,"tasks":[],"confidence":"medium","evidence":"阳台植物"},
             {"id":2,"topic":0,"tasks":[],"confidence":"high","evidence":"完全虚构","reason":"记录盆栽养护经验"},
             {"id":3,"topic":0,"tasks":["明天下午三点给物业打电话"],"confidence":"high","evidence":"录音测试","reason":"错误的分类理由"},
             {"id":4,"topic":0,"tasks":["下周去机场接人"]},
@@ -163,10 +164,40 @@ enum ModelOrganizationTests {
             """
         }
         let choices = result.analysis.output.choices
-        precondition(result.analysis.preselectedTopics == [0])
-        precondition(choices[0].reason.contains("盆栽换土") && choices[0].reason.contains("植物养护"))
+        // Accept the two grounded matches. Unverifiable suggestions, test
+        // recordings and unsupported guesses stay in the tray.
+        precondition(result.analysis.suggestedTopics == [0, 1])
+        var plan = FilingBoardPlan(result.analysis, items: [])
+        let key = result.analysis.targets[0]
+        precondition(plan.changeCount == 2 && plan.decisions == [0: .topic(key), 1: .topic(key)])
+        let initial = plan
+        plan.move(0, to: nil)
+        plan.move(1, to: nil)
+        precondition(plan.visible == [key] && plan.changeCount == 0)
+        plan.move(1, to: .topic("missing"))
+        plan.move(-1, to: .topic(key))
+        precondition(plan.changeCount == 0)
+        let creation = try SidebarAddition("阳台", in: .idea, sectionID: "test", groups: catalog.sections["idea"]!)
+        plan.add(creation)
+        let other = creation.id.uuidString
+        plan.move(0, to: .topic(other))
+        plan.move(1, to: .topic(key))
+        plan.move(1, to: .topic(other))
+        precondition(plan.visible == [key, other] && plan.changeCount == 2)
+        precondition(plan.decisions == [0: .topic(other), 1: .topic(other)])
+        let action = result.tasks[5]![0]
+        plan.toggle(action)
+        precondition(plan.changeCount == 3 && !plan.filingOnly)
+        plan.move(5, to: .task)
+        precondition(plan.selectedTasks.isEmpty && plan.conversionCount == 1)
+        plan.move(5, to: nil)
+        precondition(plan.changeCount == 2 && plan.filingOnly)
+        precondition(initial.additions.isEmpty && initial.visible == [key] && initial.decisions[0] == .topic(key))
+        precondition(store.records == records)
+        print("PASS board draft, unfiled return, repeated moves, folder order, unsupported suggestions and no implicit conversion")
+        precondition(choices[0].confident && !choices[0].requiresReview)
         precondition(choices[1].topic == 0 && !choices[1].confident)
-        precondition(!choices[2].reason.contains("虚构") && choices[8].topic < 0)
+        precondition(choices[2].requiresReview && choices[8].topic < 0)
         precondition(choices.filter(\.isSample).map(\.entry) == [3, 4, 6, 7, 9])
         precondition(result.tasks.keys.sorted() == [5] && store.records == records)
         print("PASS grounded confidence, manual extraction, local and remote sample exclusion, stale and real reminders")

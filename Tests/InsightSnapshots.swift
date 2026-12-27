@@ -2,24 +2,58 @@ import SwiftUI
 
 @main @MainActor
 enum InsightSnapshots {
+    private static let topics: [(name: String, notes: [String])] = [
+        ("产品设计", [
+            "精简第一次打开应用时的引导",
+            "笔记和任务的编辑手感",
+            "给移动端增加可直接拖动调整分类的画板，并保持拖动时的布局稳定",
+            "留白与字号的对比",
+            "桌面端快捷录入"
+        ]),
+        ("阅读计划", ["下个月的书单", "重读《小王子》", "周末读书会摘录"]),
+        ("户外旅行", ["徒步路线和海拔", "春天去大理"]),
+        ("家庭生活", ["周末全家做披萨", "阳台上的薄荷"])
+    ]
+
     static func main() {
+        precondition(UserDefaults.standard.string(forKey: CaptureModelPreferences.providerKey) == "disabled")
+        precondition(CaptureModelPreferences.config == nil)
         let app = NSApplication.shared
         app.setActivationPolicy(.prohibited)
         Task {
             do {
                 let url = URL(fileURLWithPath: CommandLine.arguments[1], isDirectory: true)
                 let store = CaptureStore(fileURL: url.appendingPathComponent(UUID().uuidString + ".json"))
-                var catalog = CaptureBrowseCatalog().unifiedNotes
-                catalog.sections["idea", default: []].append(.init(id: "sample", name: "主题", items: [.init(id: "ui", name: "产品与设计")]))
-                let sync = CaptureFolderSync(store: store, preferences: UserDefaults(suiteName: UUID().uuidString)!, localBrowseCatalog: { catalog })
-                for title in ["产品设计 · 整理列表图标", "明天联系设计师", "明天联系设计师", "周末的花市", "产品设计 · 缩小标题字号"] {
-                    _ = store.add(title, kindOverride: .thought, quickMemoText: title)
+                var seed = CaptureBrowseCatalog()
+                let items = topics.enumerated().map { InboxClassificationItem(id: "sample-\($0.offset)", name: $0.element.name) }
+                seed.sections[CaptureCategory.idea.rawValue] = [.init(id: "sample", name: "主题", items: items)]
+                let catalog = seed.unifiedNotes
+                for (name, notes) in topics {
+                    for title in notes {
+                        let text = "\(title)\n\(name) · \(name.prefix(2)) \(name.suffix(2))"
+                        _ = store.add(text, kindOverride: .thought, quickMemoText: text)
+                    }
                 }
-                for (name, dark, filter) in [("filing", false, InboxSmartFilter.ideaUnsorted), ("connections", true, .ideaAll)] {
-                    let request = ContextInsightRequest(title: filter.title, category: .idea, filter: filter, records: store.records)
+                let unmatched = "试音，能听到吗？"
+                _ = store.add(unmatched, kindOverride: .thought, quickMemoText: unmatched)
+                let before = store.records
+                let request = ContextInsightRequest(title: InboxSmartFilter.ideaUnsorted.title, category: .idea,
+                                                    filter: .ideaUnsorted, records: before)
+                let result = InsightAnalysis.build(request, catalog: catalog, examples: before)
+                precondition(result.output.choices.count == before.count)
+                precondition(result.output.choices.filter { $0.topic < 0 }.count == 1)
+                for (id, topic) in topics.enumerated() {
+                    let titles = result.output.choices.filter { $0.topic == id }.map { result.input.entries[$0.entry].title }
+                    precondition(Set(titles) == Set(topic.notes), "Expected suggestions for \(topic.name)")
+                }
+                let suite = "org.bracket.tests.filing." + UUID().uuidString
+                let defaults = UserDefaults(suiteName: suite)!
+                let sync = CaptureFolderSync(store: store, preferences: defaults, localBrowseCatalog: { catalog })
+                for dark in [false, true] {
+                    let name = dark ? "filing-dark" : "filing-light"
                     let view = ContextInsightView(request: request, sync: sync, store: store)
                     let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
-                    let frame = NSRect(x: -15000, y: -15000, width: 500, height: 550)
+                    let frame = NSRect(x: -15000, y: -15000, width: 780, height: 570)
                     let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
                     window.isReleasedWhenClosed = false
                     window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
@@ -33,8 +67,9 @@ enum InsightSnapshots {
                     try bitmap.representation(using: .png, properties: [:])!.write(to: url.appendingPathComponent(name + ".png"))
                     window.close()
                 }
-                precondition(store.records.count == 5 && store.filingReceipts.isEmpty && store.records.allSatisfy { $0.topicAssignment == nil })
-                print("PASS read-only Mac preview")
+                defaults.removePersistentDomain(forName: suite)
+                precondition(store.records == before && store.filingReceipts.isEmpty)
+                print("PASS read-only Mac filing board, 4 topics, 12 suggestions + 1 unfiled, light and dark")
                 exit(0)
             } catch { print(error); exit(1) }
         }

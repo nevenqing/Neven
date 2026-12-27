@@ -1378,6 +1378,54 @@ final class CaptureFolderSync: ObservableObject {
         localBrowseCatalog?() ?? browseCatalog ?? CaptureBrowseCatalog().unifiedNotes
     }
 
+    // Keep the same UUID from the first drop through to the Mac and phone
+    // catalogs. Drafting a topic doesn't enqueue it or schedule a sync.
+    func draftFilingTopic(_ name: String, in category: CaptureCategory, pending: [SidebarAddition],
+                          sectionID: String? = nil) throws -> SidebarAddition {
+        var sections = insightCatalog.sections
+        SidebarAddition.apply(pending, to: &sections)
+        let groups = sections[category.rawValue] ?? []
+        let standard = category.rawValue + ".topics"
+        let parent = sectionID ?? groups.first(where: { $0.id == standard })?.id
+            ?? groups.first(where: { !$0.reserved && $0.id != "task.importedHistory" })?.id ?? standard
+        return try SidebarAddition(name, in: category, sectionID: parent, groups: groups)
+    }
+
+    func fileBoard(_ decisions: [UUID: FilingDecision], category: CaptureCategory,
+                   preview: [UUID: Capture], additions: [SidebarAddition],
+                   tasks: [FilingTask] = [], dates: [UUID: FilingDate] = [:]) throws {
+        let selected = Set(decisions.values)
+        let used = additions.filter { selected.contains(.topic($0.id.uuidString)) }
+        if !used.isEmpty, sidebarQueueUnavailable { loadSidebarQueue() }
+        var catalog = insightCatalog
+        // Revalidate against the live sidebar (including all other drafts)
+        // before touching either file. Discard any topic left empty by a drag.
+        for topic in used {
+            guard topic.category == category, let section = topic.sectionID else { throw SidebarAddition.Issue.invalidCategory }
+            _ = try SidebarAddition(topic.name, in: category, sectionID: section,
+                                    groups: catalog.sections[category.rawValue] ?? [])
+            SidebarAddition.apply([topic], to: &catalog.sections)
+        }
+        let previousQueue = pendingSidebar
+        let saved = store.filePreview(decisions, category: category, preview: preview, catalog: catalog,
+                                      tasks: tasks, dates: dates) {
+            guard !used.isEmpty else { return }
+            if localBrowseCatalog != nil {
+                guard acceptSidebar?(used) == true else { throw CaptureFolderError.localSaveFailed }
+            } else {
+                try saveSidebarQueue(previousQueue + used)
+            }
+        }
+        guard saved else {
+            struct FilingIssue: LocalizedError { let errorDescription: String? }
+            let reason = store.errorMessage ?? "保存失败，未执行本次整理。"
+            store.clearError()
+            if pendingSidebar != previousQueue { try saveSidebarQueue(previousQueue) }
+            throw FilingIssue(errorDescription: reason)
+        }
+        if localBrowseCatalog == nil, !used.isEmpty { updateBrowseCatalog(catalog) }
+    }
+
     func publishFiling() -> Bool {
         let saved = applyMobileTopics?(store.records) ?? true
         schedule()

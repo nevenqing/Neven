@@ -1579,7 +1579,7 @@ extension CaptureStore {
     @discardableResult
     func filePreview(_ decisions: [UUID: FilingDecision], category: CaptureCategory,
                      preview: [UUID: Capture], catalog: CaptureBrowseCatalog, tasks: [FilingTask] = [],
-                     dates: [UUID: FilingDate] = [:]) -> Bool {
+                     dates: [UUID: FilingDate] = [:], saveTopics: () throws -> Void = {}) -> Bool {
         guard CaptureCategory.filingDestinations.contains(category), !decisions.isEmpty || !tasks.isEmpty || !dates.isEmpty,
               dates.isEmpty || category == .task else { return false }
         if category == .task {
@@ -1666,6 +1666,14 @@ extension CaptureStore {
         }
         next.records.removeAll { removed.contains($0.id) }
         next.records.append(contentsOf: extracted)
+        // A stale preview must not create empty topics. Finish every record,
+        // date and task check before persisting a board's new destinations.
+        guard canWrite else { return false }
+        do { try saveTopics() }
+        catch {
+            errorMessage = "无法保存新分类，未执行本次整理。请稍后重试。"
+            return false
+        }
         guard commit(next) else { return false }
         filingReceipts[category] = FilingReceipt(category: category, assignments: assignments, conversions: conversions, stamps: stamps,
                                                 extracted: extracted)

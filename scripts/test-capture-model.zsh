@@ -9,5 +9,5 @@ base=(Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrow
 "$work/service"
 "$compiler[@]" "$base[@]" Sources/Shared/{CaptureModelService,CaptureModelPreferences,NoteEnrichment}.swift Tests/NoteEnrichmentTests.swift -o "$work/notes"
 "$work/notes"
-"$compiler[@]" "$base[@]" Sources/Shared/{ContextInsight,LocalInsights,ModelOrganization}.swift Tests/ModelOrganizationTests.swift -o "$work/filing"
+"$compiler[@]" "$base[@]" Sources/Shared/{ContextInsight,LocalInsights,ModelOrganization,FilingBoardPlan}.swift Tests/ModelOrganizationTests.swift -o "$work/filing"
 "$work/filing"

@@ -52,9 +52,11 @@ fixture_inputs.append(Path("NevenSymbols.xcassets"))
 
 # Exercise the same static menu SpringBoard will read, without production
 # background modes, app groups or URL handlers in the isolated test app.
-items = plistlib.loads(Path("iOS/Phone-Info.plist").read_bytes())["UIApplicationShortcutItems"]
+manifest = plistlib.loads(Path("iOS/Phone-Info.plist").read_bytes())
+items = manifest["UIApplicationShortcutItems"]
 assert [item["UIApplicationShortcutItemTitle"] for item in items] == ["添加笔记", "添加任务", "添加收藏"]
-(base / "HomeActions.plist").write_bytes(plistlib.dumps({"UIApplicationShortcutItems": items}))
+(base / "HomeActions.plist").write_bytes(plistlib.dumps({"UIApplicationShortcutItems": items,
+                                                           "UTExportedTypeDeclarations": manifest["UTExportedTypeDeclarations"]}))
 
 make_movie = (not sys.argv[2:] or "testVideo" in sys.argv[2:]) and shutil.which("ffmpeg")
 if make_movie:

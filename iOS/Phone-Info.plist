@@ -6,6 +6,16 @@
     <array>
         <dict>
             <key>UTTypeIdentifier</key>
+            <string>com.neven.suishouinbox.filing-row</string>
+            <key>UTTypeConformsTo</key>
+            <array>
+                <string>public.data</string>
+            </array>
+            <key>UTTypeDescription</key>
+            <string>智能分类记录</string>
+        </dict>
+        <dict>
+            <key>UTTypeIdentifier</key>
             <string>com.neven.suishouinbox.week-task</string>
             <key>UTTypeConformsTo</key>
             <array>
