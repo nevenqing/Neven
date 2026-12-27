@@ -31,14 +31,16 @@ class IconRules(unittest.TestCase):
 
     def test_render_trigger(self):
         self.assertTrue(icons.needs_render(["Sources/Shared/BrandMark.swift"]))
+        self.assertTrue(icons.needs_render(["Sources/Shared/WatchFaceControls.swift"]))
         self.assertTrue(icons.needs_render(["iOS/NevenSymbols.xcassets/BracketMonogram.imageset/mark2.png"]))
         self.assertFalse(icons.needs_render(["Sources/Shared/CaptureStore.swift"]))
 
     def test_missing_watch_asset(self):
-        rows = [{"Name": name} for name in icons.MODULES | {"BracketMonogram"}]
-        with patch.object(icons.subprocess, "check_output", return_value=json.dumps(rows)):
-            with self.assertRaisesRegex(RuntimeError, "BracketSignature"):
-                icons.check_mobile_build(Path("Fixture.app"))
+        for missing in ["BracketSignature", "BracketMonogram", "BracketDayWave", "BracketDayPause", "BracketQuickMic"]:
+            rows = [{"Name": name} for name in icons.MODULES | icons.WATCH if name != missing]
+            with self.subTest(missing=missing), patch.object(icons.subprocess, "check_output", return_value=json.dumps(rows)):
+                with self.assertRaisesRegex(RuntimeError, missing):
+                    icons.check_mobile_build(Path("Fixture.app"))
 
 
 if __name__ == "__main__":

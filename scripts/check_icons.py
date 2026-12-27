@@ -19,9 +19,9 @@ LITERAL = re.compile(r'\b(?:NevenActionIcon\.named|SidebarIcon\.symbol)\s*\(\s*"
 RETIRED = re.compile(r'\b(?:NevenMonogram|NevenSignature|MenuMark|WordLight|WordDark|Nav[0-3]|Art[0-3])\b|BrandMarkArt\.dotRatio')
 MODULES = {f"Neven{module}{state}" for module in ("Note", "Task", "Bookmark", "Diary")
            for state in ("", "Selected")}
-WATCH = {"BracketSignature", "BracketMonogram"}
+WATCH = {"BracketSignature", "BracketMonogram", "BracketDayWave", "BracketDayPause", "BracketQuickMic"}
 RENDER_SOURCES = {"Sources/Shared/" + filename for filename in
-                  ("BrandMark.swift", "NevenActionIcon.swift", "NevenIcons.swift", "AIEyes.swift")}
+                  ("BrandMark.swift", "NevenActionIcon.swift", "NevenIcons.swift", "AIEyes.swift", "WatchFaceControls.swift")}
 
 
 def needs_render(files):

@@ -22,19 +22,40 @@ enum WatchFaceAction: String, CaseIterable, Identifiable {
     }
 }
 
+// Watch faces render in a different process. Use named catalog masks in place
+// of runtime UIImages, including while a timeline is cached or tinted.
+enum WatchFaceMask: String, CaseIterable {
+    case day = "BracketDayWave"
+    case pause = "BracketDayPause"
+    case quick = "BracketQuickMic"
+
+    var source: NevenActionIcon {
+        switch self {
+        case .day: .dayWave
+        case .pause: .dayPause
+        case .quick: .microphone
+        }
+    }
+}
+
 /// The same silhouettes appear in the face gallery, the guide and the recording controls.
 struct WatchFaceGlyph: View {
     let action: WatchFaceAction
     let size: Int
     var paused = false
+
+    private func mask(_ asset: WatchFaceMask) -> some View {
+        Image(asset.rawValue).renderingMode(.template).resizable().scaledToFit().unredacted()
+    }
+
     var body: some View {
         let side = CGFloat(size)
         Group {
             switch action {
             case .day:
-                (paused ? NevenActionIcon.dayPause : .dayWave).image(size).unredacted()
+                mask(paused ? .pause : .day)
             case .quick:
-                NevenActionIcon.microphone.image(size).unredacted()
+                mask(.quick)
             case .home:
                 #if os(watchOS)
                 Image("BracketMonogram").resizable().scaledToFit().unredacted()

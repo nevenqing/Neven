@@ -25,7 +25,7 @@
 
 Mac 常规图标 18 pt、菜单 16 pt、工具按钮热区 28 pt。iPhone 对应 22、19、44 pt。手表、紧凑菜单和状态栏按实际空间调整，保留可读的操作名称和辅助功能标签。系统强制指定符号名的快捷指令和控制中心、用户自选分类以及第三方来源标识按平台要求处理。不要在业务页面直接写 `Image(systemName:)` 或把固定图标名交给动态回退方法。
 
-- 预览共享图标用 `ICON_PREVIEW="$TMPDIR/bracket-icons.png" zsh scripts/test-icons.zsh`。检查明暗两套、不同尺寸、遮挡和光学居中。修改笔触后用 `zsh scripts/test-icons.zsh --write` 重新生成手表的两套三档资源，再运行普通检查。
+- 预览共享图标用 `ICON_PREVIEW="$TMPDIR/bracket-icons.png" zsh scripts/test-icons.zsh`。检查明暗两套、不同尺寸、遮挡和光学居中。修改笔触后用 `zsh scripts/test-icons.zsh --write` 重新生成品牌图标和表盘动作图标的三档资源，再运行普通检查。表盘使用命名图片，更新后在真机表盘核对声波、麦克风和括号图标。
 - 改动截图工具时用 `SNIP_ICON_PREVIEW="$TMPDIR/bracket-snip.png" zsh scripts/test-screen-snip.zsh`。再用对应平台的界面测试查看真实上下文，特别是深色、禁用、选中和窄窗口。
 - `release.py` 在发布前运行 `scripts/check_icons.py` 检查 Swift 调用、废弃资源和跨端模板。共享图标或品牌图形变动时自动加跑渲染测试。移动端构建后检查主应用、手表、分享、今日和表盘扩展中实际打包的图标。出现缺失、裁切或回退违规时先修正再发布。
 

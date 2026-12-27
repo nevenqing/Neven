@@ -1,24 +1,30 @@
 import SwiftUI
 
-/// Watch accessoryInline requires a named image, not a custom SwiftUI drawing.
-/// Render both variants from the exact same path as the app and menu bar.
+/// Render named watch assets from the same paths as the app and menu bar.
 @main
 struct BrandTemplates {
     @MainActor static func main() throws {
         let root = URL(fileURLWithPath: "iOS/NevenSymbols.xcassets")
         let write = CommandLine.arguments.contains("--write")
-        for template in [true, false] {
-            let name = template ? "BracketMonogram" : "BracketSignature"
+        let names = ["BracketMonogram", "BracketSignature"] + WatchFaceMask.allCases.map(\.rawValue)
+        for name in names {
+            let mask = WatchFaceMask(rawValue: name)
             let folder = root.appendingPathComponent(name + ".imageset")
             for scale in 1...3 {
-                let side = (template ? 20 : 42) * scale
+                let side = (name == "BracketMonogram" ? 20 : 42) * scale
                 let rect = CGRect(x: 0, y: 0, width: side, height: side)
                 let ctx = CGContext(data: nil, width: side, height: side, bitsPerComponent: 8, bytesPerRow: 0,
                                     space: CGColorSpace(name: CGColorSpace.sRGB)!,
                                     bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue)!
                 ctx.translateBy(x: 0, y: CGFloat(side))
                 ctx.scaleBy(x: 1, y: -1)
-                BrandMarkArt.draw(in: ctx, rect: rect, dark: true, template: template)
+                if let mask {
+                    let unit = CGFloat(side) / 24
+                    ctx.scaleBy(x: unit, y: unit)
+                    mask.source.draw(in: ctx, ink: CGColor(gray: 1, alpha: 1))
+                } else {
+                    BrandMarkArt.draw(in: ctx, rect: rect, dark: true, template: name == "BracketMonogram")
+                }
                 let image = NSBitmapImageRep(cgImage: ctx.makeImage()!)
                 let file = folder.appendingPathComponent("mark\(scale).png")
                 if write {
@@ -40,7 +46,7 @@ struct BrandTemplates {
                 }
             }
         }
-        print("PASS watch brand · color and monochrome at 1x, 2x and 3x")
+        print("PASS watch brand, day, pause and microphone at 1x, 2x and 3x")
         try gallery()
     }
 
