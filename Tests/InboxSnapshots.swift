@@ -24,7 +24,8 @@ enum InboxSnapshots {
     }
 
     private static func resetLayout() {
-        for key in ["browse.tasks.view", "browse.tasks.period", "browse.notes.cards", "browse.collection.gallery"] {
+        for key in ["browse.tasks.view", "browse.tasks.period", "browse.notes.cards", "browse.collection.gallery",
+                    "browse.notes.categories", "browse.collection.categories"] {
             UserDefaults.standard.removeObject(forKey: key)
         }
     }
@@ -220,7 +221,7 @@ enum InboxSnapshots {
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
             precondition(dockModule == dock, "Dock did not follow \(expect)")
-            if let host = window.contentView, ["calendar", "search"].contains(state) {
+            if let host = window.contentView, ["board", "calendar", "search"].contains(state) {
                 try writeSnapshot(host, name: "task-" + state)
             }
             print("PASS AppKit click " + state)
@@ -230,7 +231,8 @@ enum InboxSnapshots {
         try await click(36, 190, expect: "collection", dock: .bookmark)
         try await click(36, 235, expect: "journal", dock: .diary)
         try await click(36, 100, expect: "task", dock: .task)
-        try await click(590, 34, expect: "calendar", dock: .task)
+        try await click(590, 34, expect: "board", dock: .task)
+        try await click(930, 34, expect: "calendar", dock: .task)
         try await click(36, 288, expect: "search", dock: nil)
         print("PASS Dock follows sidebar and global search")
     }
@@ -1293,6 +1295,35 @@ enum InboxSnapshots {
         print("PASS conversation idle, scope isolation, no duplicate submission, local count and draft preservation")
     }
 
+    private static func checkCategoryMoves(_ fixtures: [Capture]) {
+        let directory = temp.appendingPathComponent("board-tests")
+        let models = InboxClassificationStore(directory: directory)
+        for record in fixtures {
+            let module = record.category
+            let parent = module.rawValue + ".topics"
+            let a = models.addTopic("设计", to: parent, in: module)!
+            let b = models.addTopic("阅读", to: parent, in: module)!
+            let topics = models.sections(in: module).flatMap(\.items)
+            let initial = CategoryBoardGroup.groups(category: module, records: fixtures, topics: topics,
+                                                    topicID: models.topicID(for:), order: [:])
+            precondition(initial.count == 3 && initial.first?.records.map(\.id) == [record.id])
+            var stale = CaptureBrowseCatalog(sections: [module.rawValue: models.sections(in: module)],
+                                             memberships: [module.rawValue: [record.id.uuidString: "removed"]])
+            precondition(stale.resolvedTopicID(for: record) == nil)
+            stale.memberships[module.rawValue]?[record.id.uuidString] = a
+            precondition(stale.resolvedTopicID(for: record) == a)
+            precondition(models.moveOnBoard(record, from: nil, to: a))
+            precondition(models.moveOnBoard(record, from: a, to: b))
+            precondition(!models.moveOnBoard(record, from: a, to: nil), "Stale undo overwrote a newer move")
+            precondition(!models.moveOnBoard(record, from: b, to: InboxSmartFilter.initial(for: module).rawValue))
+            precondition(InboxClassificationStore(directory: directory).topicID(for: record) == b)
+            precondition(models.moveOnBoard(record, from: b, to: a))
+            precondition(models.moveOnBoard(record, from: a, to: nil))
+            precondition(InboxClassificationStore(directory: directory).topicID(for: record) == nil)
+        }
+        print("PASS category board moves, reload, undo and stale change protection for all three modules")
+    }
+
     static func snapshot() async throws {
         try await verifyConversation()
         try await aiConnectionPreview()
@@ -1353,6 +1384,7 @@ enum InboxSnapshots {
                              formattedBody: ("花市记录", "浇水与日照"), quickMemoText: "花市记录\n浇水与日照\n\n- 兰花\n- 迷迭香")!
         let bookmark = store.add("周末阅读", kindOverride: .article,
                                  formattedBody: ("周末阅读", "手绘地图上的城市故事"))!
+        checkCategoryMoves([note, dragRecord, bookmark])
         let journal = JournalDocumentStore(directory: temp)
         func dueOffset(_ n: Int) -> Date { calendar.date(byAdding: .day, value: -n, to: .now)! }
         let firstDay = DiaryBrowser.key(dueOffset(1))
@@ -1400,6 +1432,8 @@ enum InboxSnapshots {
             ("compact-detail",720,false,nil),("notes",1000,true,note),
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
             ("cards",1050,false,note),("gallery",1050,true,bookmark),("week",1050,false,nil),("month",1050,false,nil),
+            ("category-tasks",1100,false,nil),("category-compact",510,true,nil),
+            ("category-notes",980,false,note),("category-collections",990,true,bookmark),
             ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
         ]
         let diaryOnly = ProcessInfo.processInfo.environment["DIARY_SNAPSHOTS_ONLY"] == "1"
@@ -1407,6 +1441,11 @@ enum InboxSnapshots {
             resetLayout()
             if name == "cards" { UserDefaults.standard.set(true, forKey: "browse.notes.cards") }
             if name == "gallery" { UserDefaults.standard.set(true, forKey: "browse.collection.gallery") }
+            if name == "category-notes" { UserDefaults.standard.set(true, forKey: "browse.notes.categories") }
+            if name == "category-collections" { UserDefaults.standard.set(true, forKey: "browse.collection.categories") }
+            if name == "category-tasks" || name == "category-compact" {
+                UserDefaults.standard.set("categories", forKey: "browse.tasks.view")
+            }
             if name == "week" || name == "month" {
                 UserDefaults.standard.set("calendar", forKey: "browse.tasks.view")
                 UserDefaults.standard.set(name == "week" ? TaskCalendarPeriod.week.rawValue : TaskCalendarPeriod.month.rawValue,
@@ -1419,7 +1458,7 @@ enum InboxSnapshots {
             let view = InboxView(store: store, quickCapture: quick, classifications: models,
                                  audioTranscription: audio, detailSession: detail, clipboardStore: clipboard,
                                  openClipboardHistory: {}, weekRequest: .constant(nil),
-                                 inboxRequest: .constant(record.map { InboxNavigationRequest(target: .record($0.id)) }),
+                                 inboxRequest: .constant(name.hasPrefix("category-") ? nil : record.map { InboxNavigationRequest(target: .record($0.id)) }),
                                  folderSync: name == "codex" ? CaptureFolderSync(store: store, preferences: UserDefaults(suiteName: dragSuite)!) : nil,
                                  onDockModuleChange: { dockModule = $0 },
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,

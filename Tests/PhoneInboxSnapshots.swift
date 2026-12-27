@@ -220,7 +220,16 @@ struct PhoneInboxSnapshots: App {
         }
         prefs.removeObject(forKey: "recordsSync.folderName")
         prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
-        let page: CaptureCategory = ["notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote"].contains(scene) ? .idea : ["collection", "bookmarkDetail", "emptyCollection", "quickCollection"].contains(scene) ? .collection : .task
+        let board = scene.hasPrefix("category")
+        let page: CaptureCategory
+        switch scene {
+        case "notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote", "categoryNotes", "categoryFlow":
+            page = .idea
+        case "collection", "bookmarkDetail", "emptyCollection", "quickCollection", "categoryCollections":
+            page = .collection
+        default:
+            page = .task
+        }
         prefs.set(page.rawValue, forKey: "phone.workspace.page")
         if scene == "journalTabs" {
             prefs.set("idea,collection,task,journal", forKey: "phone.workspace.moduleOrder")
@@ -232,6 +241,14 @@ struct PhoneInboxSnapshots: App {
         prefs.removeObject(forKey: "phone.workspace.filters")
         for key in prefs.dictionaryRepresentation().keys where key.hasPrefix("browse.") {
             prefs.removeObject(forKey: key)
+        }
+        // Screenshots open directly on the board. Interaction tests also start
+        // from categoryFlow, which exercises the actual view picker instead.
+        switch scene {
+        case "categoryNotes": prefs.set(true, forKey: "browse.notes.categories")
+        case "categoryTasks": prefs.set(BrowseMode.categories.rawValue, forKey: "browse.tasks.layout")
+        case "categoryCollections": prefs.set(true, forKey: "browse.collection.categories")
+        default: break
         }
         let groups: [InboxClassificationSection] = [
             .init(id: "task.overview", name: "速览", items: InboxSmartFilter.allCases.filter { $0.category == .task }.map {
@@ -247,7 +264,19 @@ struct PhoneInboxSnapshots: App {
             "task": groups,
             "idea": [.init(id: "idea.topics", name: "主题", items: [.init(id: "design", name: "产品与设计")])]
         ])
-        if scene == "filing" {
+        if board {
+            catalog.sections["idea"]?[0].items.append(contentsOf: [
+                .init(id: "outdoor", name: "户外旅行", appearance: .init(icon: "leaf", color: "green")),
+                .init(id: "books", name: "阅读计划", appearance: .init(icon: "book", color: "indigo")),
+                .init(id: "baking", name: "烘焙", appearance: .init(icon: "fork.knife", color: "orange"))
+            ])
+            catalog.sections["collection"] = [
+                .init(id: "collection.topics", name: "收藏夹", items: [
+                    .init(id: "places", name: "去过的地方", appearance: .init(icon: "airplane", color: "teal")),
+                    .init(id: "inspiration", name: "灵感库", appearance: .init(icon: "lightbulb", color: "orange"))
+                ])
+            ]
+        } else if scene == "filing" {
             catalog.sections["idea"]?[0].items.append(contentsOf: [
                 .init(id: "outdoor", name: "户外旅行"), .init(id: "books", name: "阅读计划"),
                 .init(id: "food", name: "美食烹饪"), .init(id: "other", name: "工作")
@@ -356,7 +385,21 @@ struct PhoneInboxSnapshots: App {
         _ = store.add("灵感", kindOverride: .article, formattedBody: ("色彩与版式", "用层级与留白组织信息"))
         _ = store.add("阅读", link: URL(string: "https://example.org/reading"), kindOverride: .article,
                       formattedBody: ("本月书单", "设计、旅行与摄影"))
-        if scene == "filing" {
+        if board {
+            for (topic, names) in [
+                ("design", ["加快录入", "如何让手表录音更方便"]),
+                ("outdoor", ["徒步路线与海拔", "大理的春天"]),
+                ("books", ["重读《小王子》"])
+            ] {
+                for name in names {
+                    _ = store.add(name, kindOverride: .thought, topicID: topic, quickMemoText: name)
+                }
+            }
+            _ = store.add("预约周末的展览", kindOverride: .task)
+            _ = store.add("杭州的秋天", kindOverride: .article, topicID: "places")
+            _ = store.add("西湖骑行路线", kindOverride: .article, topicID: "places")
+            _ = store.add("图标设计手册", kindOverride: .article, topicID: "inspiration")
+        } else if scene == "filing" {
             for (name, titles) in [
                 ("产品设计", ["首屏按钮与图标间距", "加快录入", "如何让手表录音更方便", "新用户初次使用的引导流程"]),
                 ("户外旅行", ["徒步路线与海拔", "大理的春天"]),

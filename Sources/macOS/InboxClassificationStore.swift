@@ -441,8 +441,9 @@ final class InboxClassificationStore: ObservableObject {
 
     func topicID(for record: Capture) -> String? {
         let category = record.category
-        if let item = document.memberships[category.rawValue]?[record.id.uuidString] {
-            return item.isEmpty ? nil : item
+        if let id = document.memberships[category.rawValue]?[record.id.uuidString] {
+            guard !id.isEmpty, let topic = item(id, in: category), topic.smart == nil else { return nil }
+            return id
         }
         guard category == .task, let inherited = record.inheritedTaskTopicID,
               hasItem(inherited, in: .task) else { return nil }
@@ -486,13 +487,31 @@ final class InboxClassificationStore: ObservableObject {
 
     @discardableResult
     func move(_ record: Capture, to topicID: String?) -> Bool {
-        change { doc in
-            let category = record.category
-            if let topicID, !isTopic(topicID, in: category, document: doc) { return false }
-            let explicitRemoval = category == .task && record.inheritedTaskTopicID != nil
-            doc.memberships[category.rawValue, default: [:]][record.id.uuidString] = topicID ?? (explicitRemoval ? "" : nil)
-            return true
+        change { doc in assign(record, to: topicID, in: &doc) }
+    }
+
+    // Drag and undo can both outlive the folder assignment they were based on.
+    // Check the source inside the read-before-write transaction, including a
+    // newer assignment arriving from iPhone, before changing membership.
+    func moveOnBoard(_ record: Capture, from source: String?, to destination: String?) -> Bool {
+        guard source != destination, record.archivedTaskStatus == nil else { return false }
+        return change { doc in
+            let live = CaptureBrowseCatalog(sections: doc.sections, memberships: doc.memberships,
+                                            membershipDates: doc.membershipDates)
+            guard live.resolvedTopicID(for: record) == source else { return false }
+            if let destination, doc.sections[record.category.rawValue]?.contains(where: { group in
+                group.id == "task.importedHistory" && group.items.contains { $0.id == destination }
+            }) == true { return false }
+            return assign(record, to: destination, in: &doc)
         }
+    }
+
+    private func assign(_ record: Capture, to topicID: String?, in doc: inout Document) -> Bool {
+        let category = record.category
+        if let topicID, !isTopic(topicID, in: category, document: doc) { return false }
+        let explicitRemoval = category == .task && record.inheritedTaskTopicID != nil
+        doc.memberships[category.rawValue, default: [:]][record.id.uuidString] = topicID ?? (explicitRemoval ? "" : nil)
+        return true
     }
 
     func moveNotes(_ ids: Set<UUID>, to topicID: String?) -> NoteTopicMoveUndo? {

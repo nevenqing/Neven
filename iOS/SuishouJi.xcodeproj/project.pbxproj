@@ -50,6 +50,7 @@
 		A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A00 /* FilingBoardLayout.swift */; };
 		A100000000000000000B7A01 /* FilingBoardPlan.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A01 /* FilingBoardPlan.swift */; };
 		A100000000000000000B7A02 /* FilingBoardView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A02 /* FilingBoardView.swift */; };
+		A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A03 /* FilingCategoryBoard.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
 		C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908121 /* ContextConversation.swift */; };
 		A100000000000000000000D7 /* DiaryBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D7 /* DiaryBrowser.swift */; };
@@ -157,6 +158,7 @@
 		A200000000000000000B7A00 /* FilingBoardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardLayout.swift; sourceTree = "<group>"; };
 		A200000000000000000B7A01 /* FilingBoardPlan.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardPlan.swift; sourceTree = "<group>"; };
 		A200000000000000000B7A02 /* FilingBoardView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardView.swift; sourceTree = "<group>"; };
+		A200000000000000000B7A03 /* FilingCategoryBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingCategoryBoard.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908121 /* ContextConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextConversation.swift; sourceTree = "<group>"; };
 		A200000000000000000000D7 /* DiaryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryBrowser.swift; sourceTree = "<group>"; };
@@ -409,6 +411,7 @@
 				A200000000000000000B7A00 /* FilingBoardLayout.swift */,
 				A200000000000000000B7A01 /* FilingBoardPlan.swift */,
 				A200000000000000000B7A02 /* FilingBoardView.swift */,
+				A200000000000000000B7A03 /* FilingCategoryBoard.swift */,
 				A200000000000000000000D3 /* ContextInsightView.swift */,
 				C2049CEFF9EB8717CB908121 /* ContextConversation.swift */,
 				A200000000000000000000D7 /* DiaryBrowser.swift */,
@@ -705,6 +708,7 @@
 				A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */,
 				A100000000000000000B7A01 /* FilingBoardPlan.swift in Sources */,
 				A100000000000000000B7A02 /* FilingBoardView.swift in Sources */,
+				A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */,
 				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
 				C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */,
 				A100000000000000000000D7 /* DiaryBrowser.swift in Sources */,

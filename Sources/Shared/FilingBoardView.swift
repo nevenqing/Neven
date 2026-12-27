@@ -1,11 +1,16 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
-// Only a handle for this particular preview travels with the drag, never a
-// title, attachment, or persistent record ID.
-private struct FilingDrag: Codable, Transferable {
+// Both boards use the same in-process gesture. A preview index can never
+// trigger a write on the live board, even if the source view has disappeared.
+struct FilingDrag: Codable, Transferable {
+    enum Item: Codable {
+        case previewEntry(Int)
+        case record(UUID, from: String?)
+    }
+
     let preview: UUID
-    let index: Int
+    let item: Item
 
     static let type = UTType(exportedAs: "com.neven.suishouinbox.filing-row")
     static var transferRepresentation: some TransferRepresentation {
@@ -136,10 +141,7 @@ struct FilingBoardView: View {
                     let rows = groups[key] ?? []
                     VStack(spacing: 0) {
                         HStack(spacing: 6) {
-                            SidebarIcon.topic(folder.appearance?.icon ?? "folder")
-                                .glyph(CGFloat(NevenActionIcon.menuSide), selected: false)
-                                .foregroundStyle(folder.appearance?.tint ?? .secondary)
-                            Text(folder.name).font(.headline).lineLimit(1).truncationMode(.middle)
+                            FilingTopicHeading(name: folder.name, appearance: folder.appearance)
                             Spacer(minLength: 0)
                             if !rows.isEmpty {
                                 Text("\(rows.count)").font(.subheadline.monospacedDigit()).foregroundStyle(.secondary)
@@ -221,8 +223,8 @@ struct FilingBoardView: View {
     private func grid(_ rows: [InsightEntry], columns: Int) -> some View {
         LazyVGrid(columns: Array(repeating: GridItem(.flexible(minimum: 0), spacing: 4), count: columns), spacing: 0) {
             ForEach(rows) { entry in
-                FilingBoardRow(entry: entry, preview: preview, height: rowHeight,
-                               landed: landed == entry.id, badge: badge(entry.id)) { open(entry) }
+                FilingBoardRow(title: entry.title, drag: .init(preview: preview, item: .previewEntry(entry.id)),
+                               height: rowHeight, landed: landed == entry.id, badge: badge(entry.id)) { open(entry) }
             }
         }
         .padding(.horizontal, 6)
@@ -237,44 +239,85 @@ struct FilingBoardView: View {
     }
 }
 
-private struct FilingBoardRow: View {
-    let entry: InsightEntry
-    let preview: UUID
+struct FilingTopicHeading: View {
+    let name: String
+    let appearance: TopicAppearance?
+    var unsorted = false
+
+    var body: some View {
+        let icon = appearance?.icon ?? "folder"
+        let emoji = name.topicEmoji
+        let label = emoji == nil ? name : String(name.dropFirst()).trimmingCharacters(in: .whitespaces)
+        if let emoji, icon == "folder" {
+            Text(String(emoji)).font(.headline)
+        } else {
+            (unsorted ? SidebarIcon.tray : .topic(icon))
+                .glyph(CGFloat(NevenActionIcon.menuSide), selected: false)
+                .foregroundStyle(appearance?.tint ?? .secondary)
+        }
+        if !label.isEmpty {
+            Text(label).font(.headline).lineLimit(1).truncationMode(.middle)
+        }
+    }
+}
+
+struct FilingBoardRow: View {
+    let title: String
+    let drag: FilingDrag
     let height: CGFloat
     let landed: Bool
-    let badge: String?
+    var badge: String?
+    var selected = false
+    var completed = false
     let open: () -> Void
     @State private var lifted = false
     @State private var hovering = false
+
+    private var identifier: String {
+        switch drag.item {
+        case .previewEntry(let index): "filingEntry-\(index)"
+        case .record(let id, _): "categoryEntry-" + id.uuidString
+        }
+    }
+
+    private var hint: String {
+        switch drag.item {
+        case .previewEntry: "查看原文或修改分类"
+        case .record: "打开详情，或拖到其他分类"
+        }
+    }
 
     var body: some View {
         let shape = RoundedRectangle(cornerRadius: 8, style: .continuous)
         let row = Button(action: open) {
             HStack(spacing: 4) {
-                Text(entry.title)
+                Text(title)
                     #if os(macOS)
                     .font(.body).lineLimit(1)
                     #else
                     .font(.subheadline).lineLimit(2)
                     #endif
                     .multilineTextAlignment(.leading)
+                    .strikethrough(completed)
+                    .foregroundStyle(completed ? Color.secondary : Color.primary)
                     .frame(maxWidth: .infinity, alignment: .leading)
                 if let badge { Text(badge).font(.caption2).foregroundStyle(.secondary) }
             }
             .padding(.horizontal, 7)
             .frame(height: height)
             .opacity(lifted ? 0.28 : 1)
-            .background(shape.fill(landed ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hovering ? 0.05 : 0)))
+            .background(shape.fill(landed || selected ? Color.accentColor.opacity(0.14) : Color.primary.opacity(hovering ? 0.05 : 0)))
             .overlay { if lifted { shape.strokeBorder(.secondary.opacity(0.4), style: StrokeStyle(lineWidth: 1, dash: [4, 3])) } }
             .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
         .onHover { hovering = $0 }
-        .accessibilityIdentifier("filingEntry-\(entry.id)")
-        .accessibilityHint("查看原文或修改分类")
-        .help(entry.title)
-        .draggable(FilingDrag(preview: preview, index: entry.id)) {
-            Text(entry.title).font(.body).lineLimit(2)
+        .accessibilityIdentifier(identifier)
+        .accessibilityAddTraits(selected ? .isSelected : [])
+        .accessibilityHint(hint)
+        .help(title)
+        .draggable(drag) {
+            Text(title).font(.body).lineLimit(2)
                 .padding(.horizontal, 14).padding(.vertical, 10).frame(maxWidth: 230, alignment: .leading)
                 .background(.regularMaterial, in: RoundedRectangle(cornerRadius: 12))
                 .shadow(color: .black.opacity(0.15), radius: 8, y: 4)
@@ -293,11 +336,21 @@ private struct FilingBoardRow: View {
     }
 }
 
-private struct FilingDropArea: ViewModifier {
+struct FilingDropArea: ViewModifier {
     let preview: UUID
-    let accept: (Int) -> Void
+    private let accept: (FilingDrag.Item) -> Void
     @State private var targeted = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    init(preview: UUID, accept: @escaping (Int) -> Void) {
+        self.preview = preview
+        self.accept = { if case .previewEntry(let index) = $0 { accept(index) } }
+    }
+
+    init(board: UUID, move: @escaping (UUID, String?) -> Void) {
+        self.preview = board
+        self.accept = { if case .record(let id, let source) = $0 { move(id, source) } }
+    }
 
     func body(content: Content) -> some View {
         content
@@ -316,7 +369,7 @@ private struct FilingDropArea: ViewModifier {
 private struct FilingDrop: DropDelegate {
     let preview: UUID
     @Binding var targeted: Bool
-    let accept: (Int) -> Void
+    let accept: (FilingDrag.Item) -> Void
 
     func dropEntered(info: DropInfo) {
         #if os(iOS)
@@ -334,7 +387,7 @@ private struct FilingDrop: DropDelegate {
         guard providers.count == 1, let provider = providers.first else { return false }
         _ = provider.loadTransferable(type: FilingDrag.self) { result in
             guard case .success(let drag) = result, drag.preview == preview else { return }
-            DispatchQueue.main.async { accept(drag.index) }
+            DispatchQueue.main.async { accept(drag.item) }
         }
         return true
     }

@@ -7,7 +7,7 @@ import CoreGraphics
 /// category can span columns, so all remaining drop targets pack without holes.
 enum FilingBoardLayout {
     static func frames(rowCounts: [Int], width: CGFloat, gap: CGFloat, minimumColumnWidth: CGFloat,
-                       headerHeight: CGFloat, rowHeight: CGFloat) -> [CGRect] {
+                       headerHeight: CGFloat, rowHeight: CGFloat, footerHeights: [CGFloat] = []) -> [CGRect] {
         guard let first = rowCounts.first else { return [] }
         guard width.isFinite, width > 0 else { return Array(repeating: .zero, count: rowCounts.count) }
         let capacity = columns(width: width, gap: gap, minimumColumnWidth: minimumColumnWidth)
@@ -22,8 +22,9 @@ enum FilingBoardLayout {
                 let span = index == 0 ? leadingSpan : 1
                 let column = nextY.indices.min { nextY[$0] < nextY[$1] } ?? 0
                 let rows = ceil(CGFloat(max(0, records)) / CGFloat(span))
+                let footer = footerHeights.indices.contains(index) ? footerHeights[index] : 0
                 let frame = CGRect(x: CGFloat(column) * stride, y: nextY[column],
-                                   width: CGFloat(span) * stride - gap, height: headerHeight + rows * rowHeight)
+                                   width: CGFloat(span) * stride - gap, height: headerHeight + rows * rowHeight + footer)
                 frames.append(frame)
                 for lane in column..<(column + span) { nextY[lane] = frame.maxY + gap }
             }

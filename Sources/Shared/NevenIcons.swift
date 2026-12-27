@@ -88,6 +88,17 @@ extension CaptureCategory {
     }
 }
 
+extension String {
+    /// Imported folder names may already contain their icon, including
+    /// multi-scalar emoji. Plain leading numbers are part of the name.
+    var topicEmoji: Character? {
+        guard let first, first.unicodeScalars.contains(where: {
+            $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3
+        }) else { return nil }
+        return first
+    }
+}
+
 /// Match the module art's 24-point grid, round strokes and two-point safe edge.
 enum SidebarIcon: Hashable {
     case module(NevenModule), today, yesterday, sunrise, week(forward: Bool), month, undated

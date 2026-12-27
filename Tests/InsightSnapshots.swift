@@ -37,6 +37,16 @@ enum InsightSnapshots {
                 let unmatched = "试音，能听到吗？"
                 _ = store.add(unmatched, kindOverride: .thought, quickMemoText: unmatched)
                 let before = store.records
+                precondition("👨🏻‍💻 工作".topicEmoji == "👨🏻‍💻" && "1月".topicEmoji == nil)
+                let groups = CategoryBoardGroup.groups(category: .idea, records: before,
+                    topics: items + [items[0]], topicID: { $0.id == before[0].id ? "removed" : items[1].id }, order: [:])
+                precondition(groups.count == items.count + 1)
+                precondition(groups[0].id == items[1].id && groups[0].records == Array(before.dropFirst()))
+                precondition(groups[1].topic == nil && groups[1].records == [before[0]])
+                let pinned = Dictionary(uniqueKeysWithValues: groups.enumerated().map { ($1.id, $0) })
+                let updated = CategoryBoardGroup.groups(category: .idea, records: before, topics: items,
+                    topicID: { _ in items[0].id }, order: pinned)
+                precondition(updated.map(\.id) == groups.map(\.id) && updated[0].records.isEmpty)
                 let request = ContextInsightRequest(title: InboxSmartFilter.ideaUnsorted.title, category: .idea,
                                                     filter: .ideaUnsorted, records: before)
                 let result = InsightAnalysis.build(request, catalog: catalog, examples: before)

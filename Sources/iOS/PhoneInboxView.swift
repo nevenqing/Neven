@@ -89,6 +89,11 @@ private struct PhoneBrowseScope: Equatable {
             ?? items.first { $0.smart == .initial(for: category) }
     }
 
+    var isImportedHistory: Bool {
+        guard page == .task, let selection else { return false }
+        return sections.contains { $0.id == "task.importedHistory" && $0.items.contains { $0.id == selection } }
+    }
+
     var title: String { item?.name ?? page.category.map { "全部" + $0.label } ?? "全部记录" }
     // Resolve once at capture time. Retrying a recording must not use the currently visible page.
     var entryTarget: PhoneVoiceDraft.Target {
@@ -140,7 +145,7 @@ private struct PhoneBrowseScope: Equatable {
         guard let selected else { return true }
         guard let smart = selected.smart else { return catalog?.topicID(for: record) == selected.id }
         if smart == .taskAll { return record.archivedTaskStatus == nil }
-        let topic = smart.isUnsorted ? catalog?.topicID(for: record) : nil
+        let topic = smart.isUnsorted ? catalog?.resolvedTopicID(for: record) : nil
         return matches(smart, record: record, topic: topic, dates: dates)
     }
 
@@ -217,11 +222,21 @@ private final class PhoneListContent {
 
     private var groups: [PhoneListGroup: [Capture]]
     lazy var planningTasks = groups.values.flatMap { $0 }
+    private let includesCompleted: Bool
+    // Reuse list filtering and ordering. A collapsed completed/history group
+    // must not overwhelm active tasks when moving from the list to the board.
+    lazy var boardRecords: [Capture] = {
+        if !memos.isEmpty { return memos.flatMap(\.records) }
+        return PhoneListGroup.allCases.filter {
+            $0 != .archived && ($0 != .completed || includesCompleted)
+        }.flatMap { ordered($0) }
+    }()
     private var sortedGroups = Set<PhoneListGroup>()
     var isEmpty: Bool { groups.isEmpty && memos.isEmpty }
 
     init(_ records: [Capture], scope: PhoneBrowseScope, terms: [String]) {
         let selected = scope.item
+        includesCompleted = (scope.time ?? selected?.smart) == .taskCompleted
         catalog = scope.catalog
         currentTopic = selected?.smart == nil ? selected?.id : nil
         topicNames = scope.catalog?.sections.mapValues { groups in
@@ -345,10 +360,19 @@ struct PhoneInboxView: View {
     @State private var creation: EntryRequest?
     @AppStorage("browse.tasks.layout") private var taskLayout: BrowseMode = .list
     @AppStorage("browse.notes.cards") private var noteCards = false
+    @AppStorage("browse.notes.categories") private var noteCategories = false
     private var collectionLayout = CollectionLayout()
     @State private var planAnchor: String?
     @State private var planDay = Date()
-    private var showingPlan: Bool { taskLayout != .list && page == .task && !searching }
+    private var showingPlan: Bool { (taskLayout == .week || taskLayout == .month) && page == .task && !searching }
+
+    // Opening a board header temporarily drills into a normal list without
+    // replacing the module's saved view, selection or per-folder date filter.
+    private struct BoardDetail {
+        let id: String
+        var time: InboxSmartFilter?
+    }
+    @State private var boardDetail: BoardDetail?
 
     private var planningScope: PhoneBrowseScope {
         let selected = scope.item
@@ -444,10 +468,16 @@ struct PhoneInboxView: View {
     @State private var timeByScope: [String: InboxSmartFilter] = [:]
     @State private var memory = PhoneBrowseMemory()
     private var scope: PhoneBrowseScope {
-        var scope = PhoneBrowseScope(page: page, catalog: folderSync.browseCatalog, selection: selections[page],
+        var scope = PhoneBrowseScope(page: page, catalog: folderSync.browseCatalog, selection: boardDetail?.id ?? selections[page],
                          now: now, calendar: calendar)
-        scope.time = timeByScope[scope.key]
+        if let boardDetail { scope.time = boardDetail.time }
+        else { scope.time = timeByScope[scope.key] }
         return scope
+    }
+
+    private func setTime(_ time: InboxSmartFilter?, in scope: PhoneBrowseScope) {
+        if boardDetail != nil { boardDetail?.time = time }
+        else { timeByScope[scope.key] = time }
     }
 
     private var completionNotice: TaskCompletionUndo? {
@@ -582,8 +612,9 @@ struct PhoneInboxView: View {
             pendingToday = false
             clearSearch()
             setCategories(open: false)
+            boardDetail = nil
             selectPage(.task)
-            taskLayout = .list
+            if taskLayout != .categories { taskLayout = .list }
             planAnchor = nil
             selections[.task] = InboxSmartFilter.taskToday.rawValue
             timeByScope[scope.key] = nil
@@ -829,7 +860,8 @@ struct PhoneInboxView: View {
     }
 
     private func selectCategory(_ id: String) {
-        if page == .task, let filter = InboxSmartFilter(rawValue: id), !filter.isUnsorted && filter != .taskAll {
+        boardDetail = nil
+        if page == .task, taskLayout != .categories, let filter = InboxSmartFilter(rawValue: id), !filter.isUnsorted && filter != .taskAll {
             taskLayout = .list
             planAnchor = nil
         }
@@ -858,32 +890,104 @@ struct PhoneInboxView: View {
     }
 
     private var browseMode: BrowseMode {
-        guard !searching else { return .list }
+        guard !searching, boardDetail == nil else { return .list }
         switch page {
-        case .task: return taskLayout
-        case .idea: return noteCards ? .cards : .list
+        case .task: return taskLayout == .categories && scope.isImportedHistory ? .list : taskLayout
+        case .idea: return noteCategories ? .categories : noteCards ? .cards : .list
         case .collection: return collectionLayout[scope.item?.smart]
         default: return .list
         }
     }
 
     @ViewBuilder private func viewControls(_ scope: PhoneBrowseScope, mode: BrowseMode) -> some View {
-        let filter = scope.item?.smart
         switch page {
         case .task:
-            BrowseSwitcher(modes: [.list, .week, .month], current: mode) { next in
-                let anchor = scope.key + "/" + (scope.time?.rawValue ?? "")
-                if mode == .list && planAnchor != anchor {
-                    if let day = scope.entryTarget.fallbackDay { planDay = day }
-                    planAnchor = anchor
-                }
-                taskLayout = next
-            }
+            BrowseSwitcher(modes: scope.isImportedHistory ? [.list, .week, .month] : [.list, .week, .month, .categories],
+                           current: mode) { selectLayout($0, in: scope) }
         case .idea:
-            BrowseSwitcher(modes: [.list, .cards], current: mode) { noteCards = $0 == .cards }
+            BrowseSwitcher(modes: [.list, .cards, .categories], current: mode) { selectLayout($0, in: scope) }
         case .collection:
-            BrowseSwitcher(modes: [.list, .gallery], current: mode) { collectionLayout[filter] = $0 }
+            BrowseSwitcher(modes: [.list, .gallery, .categories], current: mode) { selectLayout($0, in: scope) }
         default: EmptyView()
+        }
+    }
+
+    private func selectLayout(_ next: BrowseMode, in target: PhoneBrowseScope) {
+        if boardDetail != nil {
+            if next == .categories { returnToBoard(); return }
+            // Choosing another layout explicitly keeps the folder being viewed.
+            selections[page] = target.item?.id
+            timeByScope[target.key] = target.time
+            boardDetail = nil
+        }
+        switch page {
+        case .task:
+            let anchor = target.key + "/" + (target.time?.rawValue ?? "")
+            if (next == .week || next == .month) && !showingPlan && planAnchor != anchor {
+                if let day = target.entryTarget.fallbackDay { planDay = day }
+                planAnchor = anchor
+            }
+            taskLayout = next
+        case .idea:
+            noteCategories = next == .categories
+            if next != .categories { noteCards = next == .cards }
+        case .collection: collectionLayout[target.item?.smart] = next
+        default: break
+        }
+    }
+
+    private func openBoardTopic(_ topic: String?, from source: PhoneBrowseScope) {
+        guard page == source.page, let category = source.page.category else { return }
+        let selected = topic ?? InboxSmartFilter.allCases.first { $0.category == category && $0.isUnsorted }?.rawValue
+        guard let selected else { return }
+        let options = InboxSmartFilter.timeOptions(for: category, selection: selected)
+        let time = source.time ?? source.item?.smart
+        memory.visibility[source.key] = groupVisibility
+        groupVisibility = [:]
+        reveal = nil
+        boardDetail = BoardDetail(id: selected, time: options.first { $0 == time })
+    }
+
+    private func returnToBoard() {
+        boardDetail = nil
+        reveal = nil
+        groupVisibility = memory.visibility[scope.key] ?? [:]
+    }
+
+    private func moveOnBoard(_ snapshot: Capture, from expected: String?, to target: String?) -> Bool {
+        let catalog = folderSync.browseCatalog
+        guard page.category == snapshot.category, browseMode == .categories,
+              let current = store.records.first(where: { $0.id == snapshot.id }),
+              current.category == snapshot.category, current.archivedTaskStatus == nil,
+              catalog?.resolvedTopicID(for: current) == expected else { return false }
+        if let target, catalog?.sections[current.category.rawValue]?.contains(where: { section in
+            section.id != "task.importedHistory" && section.items.contains { $0.id == target && $0.smart == nil }
+        }) != true { return false }
+        // moveToTopic changes only the assignment and schedules the normal
+        // store sync. A text edit received during the drag stays intact.
+        return store.moveToTopic(current.id, category: current.category, topicID: target, catalog: catalog)
+    }
+
+    private func categoryBoard(_ category: CaptureCategory, scope: PhoneBrowseScope,
+                               content: PhoneListContent, key: String) -> some View {
+        let topics = scope.sections.filter { $0.id != "task.importedHistory" }.flatMap(\.items).filter { $0.smart == nil }
+        return CategoryBoard(category: category, records: content.boardRecords, topics: topics,
+                             topicID: { scope.catalog?.topicID(for: $0) }, selectedID: memory.selected[key],
+                             revealID: reveal?.recordID, title: { $0.phoneListHeading.title },
+                             open: { openRecord($0.id, memoryKey: key) },
+                             openTopic: { openBoardTopic($0, from: scope) }, move: moveOnBoard)
+            .background(PhonePalette.canvas.ignoresSafeArea())
+            .id(key)
+            .transition(.opacity)
+    }
+
+    private func openRecord(_ id: UUID, memoryKey: String) {
+        guard let record = store.records.first(where: { $0.id == id }) else { return }
+        memory.selected[memoryKey] = id
+        if record.category == .idea { openMemo(id) }
+        else {
+            searchFocused = false
+            path.append(id)
         }
     }
 
@@ -918,6 +1022,8 @@ struct PhoneInboxView: View {
             ZStack(alignment: .top) {
                 if showingPlan {
                     taskPlan
+                } else if mode == .categories, let category = scope.page.category {
+                    categoryBoard(category, scope: scope, content: records, key: memoryKey + "/categories")
                 } else {
                     PhoneRecordList(
                         memory: memory, memoryKey: memoryKey, tiles: tiles,
@@ -932,15 +1038,7 @@ struct PhoneInboxView: View {
                         reveal: reveal,
                         emptyState: searching && searchType == .all && diaryHits ? nil : PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
                         emptyAction: handleEmptyAction,
-                        open: { id in
-                            memory.selected[memoryKey] = id
-                            if store.records.first(where: { $0.id == id })?.category == .idea {
-                                openMemo(id)
-                            } else {
-                                searchFocused = false
-                                path.append(id)
-                            }
-                        },
+                        open: { openRecord($0, memoryKey: memoryKey) },
                         complete: {
                             postponed = nil
                             feedback = nil
@@ -967,11 +1065,12 @@ struct PhoneInboxView: View {
             .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: page)
             .overlay(alignment: .leading) {
                 if !searching && page != .all && path.isEmpty && !showingCategories {
-                    Color.clear.frame(width: 16)
+                    Color.clear.frame(width: mode == .categories ? 12 : 16)
                         .contentShape(Rectangle())
                         .gesture(DragGesture(minimumDistance: 20).onEnded { drag in
                             if drag.translation.width > 42 && drag.translation.width > abs(drag.translation.height) * 1.5 {
-                                setCategories(open: true)
+                                if boardDetail != nil { returnToBoard() }
+                                else { setCategories(open: true) }
                             }
                         })
                         .accessibilityHidden(true)
@@ -1000,8 +1099,9 @@ struct PhoneInboxView: View {
             }
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
             .toolbar {
-                DayLeadingToolbar(visible: !searching && page != .all, note: page == .idea) {
-                    setCategories(open: true)
+                DayLeadingToolbar(visible: !searching && page != .all, note: page == .idea, inBoardDetail: boardDetail != nil) {
+                    if boardDetail != nil { returnToBoard() }
+                    else { setCategories(open: true) }
                 }
                 // Keep the view and search controls together. With independent items,
                 // a long project + filter title can push both into the overflow menu.
@@ -1061,7 +1161,7 @@ struct PhoneInboxView: View {
         Section(showingPlan ? "速览 · 列表" : "速览") {
             if scoped && active != nil {
                 Button("全部时间") {
-                    timeByScope[target.key] = nil
+                    setTime(nil, in: target)
                     reveal = nil
                     groupVisibility = [:]
                 }
@@ -1070,11 +1170,11 @@ struct PhoneInboxView: View {
                 if filter != .taskAll && !filter.isUnsorted {
                     Toggle(isOn: Binding(get: { active == filter }, set: { enabled in
                         if scoped {
-                            timeByScope[target.key] = enabled ? filter : nil
+                            setTime(enabled ? filter : nil, in: target)
                         } else {
                             selections[.task] = (enabled ? filter : .taskAll).rawValue
                         }
-                        taskLayout = .list
+                        if taskLayout != .categories { taskLayout = .list }
                         planAnchor = nil
                         reveal = nil
                         groupVisibility = [:]
@@ -1117,7 +1217,7 @@ struct PhoneInboxView: View {
                 if standalone {
                     selections[scope.page] = (value ?? .initial(for: category)).rawValue
                 } else {
-                    timeByScope[scope.key] = value
+                    setTime(value, in: scope)
                 }
             })) {
                 Text(standalone ? InboxSmartFilter.initial(for: category).title : "全部时间").tag(InboxSmartFilter?.none)
@@ -1152,9 +1252,10 @@ struct PhoneInboxView: View {
             reveal = nil
             groupVisibility = [:]
             if action == .showAll, let category = page.category {
+                boardDetail = nil
                 selections[page] = InboxSmartFilter.initial(for: category).rawValue
             }
-            timeByScope[scope.key] = nil
+            setTime(nil, in: scope)
         }
     }
 
@@ -1210,7 +1311,8 @@ struct PhoneInboxView: View {
         feedback = nil
         guard let record = store.records.first(where: { $0.id == id }),
               let targetPage = PhonePage(rawValue: record.category.rawValue) else { return }
-        if targetPage == .task { taskLayout = .list }
+        boardDetail = nil
+        if targetPage == .task && taskLayout != .categories { taskLayout = .list }
         let topic = folderSync.browseCatalog?.topicID(for: record)
         let defaultFilter = record.kind == .task && record.completed ? InboxSmartFilter.taskCompleted : .initial(for: record.category)
         let target = PhoneBrowseScope(page: targetPage, catalog: folderSync.browseCatalog,
@@ -1220,7 +1322,7 @@ struct PhoneInboxView: View {
         if target.matches(record, in: target.item, dates: target.dates) {
             page = targetPage
             selections[targetPage] = target.selection
-            timeByScope[target.key] = nil
+            timeByScope[target.key] = targetPage == .task && record.completed && topic != nil && taskLayout == .categories ? .taskCompleted : nil
         } else {
             page = .all
         }
@@ -1340,6 +1442,7 @@ struct PhoneInboxView: View {
             diaryQueryFocused = false
         }
         memory.visibility[scope.key] = groupVisibility
+        boardDetail = nil
         reveal = nil
         clearSearch()
         page = tab
@@ -3016,11 +3119,7 @@ private struct PhoneCategoryLabel: View {
     @ScaledMetric(relativeTo: .body) private var glyphSize: CGFloat = 20
 
     private var leadingEmoji: Character? {
-        guard icon == .folder, let first = name.first,
-              first.unicodeScalars.contains(where: {
-                  $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3
-              }) else { return nil }
-        return first
+        icon == .folder ? name.topicEmoji : nil
     }
 
     var body: some View {
@@ -3210,12 +3309,16 @@ private struct DayLeadingToolbar: ToolbarContent {
     @Environment(\.dayPanel) private var panel
     let visible: Bool
     let note: Bool
+    let inBoardDetail: Bool
     let open: () -> Void
     var body: some ToolbarContent {
         ToolbarItemGroup(placement: .topBarLeading) {
             if visible {
-                Button(action: open) { NevenActionIcon.menu.label(note ? "切换主题" : "切换分类", size: 22) }
-                    .tint(PhonePalette.ink).accessibilityIdentifier("phoneBrowseCategories")
+                Button(action: open) {
+                    (inBoardDetail ? NevenActionIcon.back : .menu).label(inBoardDetail ? "返回分类" : note ? "切换主题" : "切换分类", size: 22)
+                }
+                .tint(PhonePalette.ink)
+                .accessibilityIdentifier(inBoardDetail ? "phoneBoardBack" : "phoneBrowseCategories")
             }
             if let panel { DayCapsuleButton(link: panel) }
         }
@@ -3559,19 +3662,19 @@ private extension Capture {
         return nil
     }
 
-    // Share deadline parsing between the title, accessibility hint and summary.
-    var phoneListText: (title: String, summary: String?) {
+    // The compact board only needs the title, never parse a whole Markdown
+    // body to fill a one-line row.
+    var phoneListHeading: (title: String, path: String?) {
         let raw = phoneTitle
-        let title: String
-        let path: String?
         if !raw.contains(where: \.isWhitespace), let url = URL(string: raw), let host = url.host,
            ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
-            title = host
-            path = url.path.count > 1 ? url.path : nil
-        } else {
-            title = raw.split(whereSeparator: \.isNewline).joined(separator: " ")
-            path = nil
+            return (host, url.path.count > 1 ? url.path : nil)
         }
+        return (raw.split(whereSeparator: \.isNewline).joined(separator: " "), nil)
+    }
+
+    var phoneListText: (title: String, summary: String?) {
+        let (title, path) = phoneListHeading
         if let summary = archivedTaskStatus?.label ?? path { return (title, summary) }
 
         if let summary = CaptureMarkdown.listPreview(in: phoneBody, excluding: title) { return (title, summary) }

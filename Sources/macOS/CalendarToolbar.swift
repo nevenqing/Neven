@@ -11,6 +11,7 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
     var overdue: [Capture] = []
     let onOpen: (Capture) -> Void
     let onList: () -> Void
+    let onCategories: (() -> Void)?
     let onSearch: () -> Void
     @ViewBuilder let categoryPicker: () -> CategoryPicker
 
@@ -57,9 +58,11 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
 
     private var controls: some View {
         HStack(spacing: 8) {
-            BrowseSwitcher(modes: [.list, .week, .month], current: period == .week ? .week : .month,
+            BrowseSwitcher(modes: onCategories == nil ? [.list, .week, .month] : [.list, .week, .month, .categories],
+                           current: period == .week ? .week : .month,
                            compact: compact) { next in
                 if next == .list { onList() }
+                else if next == .categories { onCategories?() }
                 else { period = next == .week ? .week : .month }
             }
 

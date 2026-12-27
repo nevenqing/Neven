@@ -308,7 +308,11 @@ struct InboxView: View {
     @State private var categoriesOpen = false
     @AppStorage("browse.tasks.view") private var taskView: TaskView = .list
     @AppStorage("browse.notes.cards") private var noteCards = false
+    @AppStorage("browse.notes.categories") private var noteCategories = false
     private var collectionLayout = CollectionLayout()
+    @State private var boardVisit: BoardVisit?
+    @State private var boardUndoDate: Date?
+    @State private var boardUndo: (() -> Void)?
     @State private var planAnchor: String?
     @State private var taskListSelection: UUID?
     @State private var showingAI = false
@@ -344,7 +348,14 @@ struct InboxView: View {
 
     @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
 
-    private enum TaskView: String { case list, calendar }
+    private enum TaskView: String { case list, categories, calendar }
+    // Inspect a single card without overwriting the user's sidebar selection,
+    // per-folder filters or preferred layout. Selecting 分类 returns to that board.
+    private struct BoardVisit {
+        let category: CaptureCategory
+        let target: String
+        var time: InboxSmartFilter?
+    }
     private struct NoteBatchUndo {
         enum Change {
             case conversion(NoteConversionUndo)
@@ -400,8 +411,13 @@ struct InboxView: View {
     }
     private var showingTrash: Bool { module == "trash" }
     private var showingJournal: Bool { module == "journal" }
+    private var visiting: BoardVisit? {
+        guard let boardVisit, boardVisit.category == selectedCategory,
+              classifications.hasItem(boardVisit.target, in: boardVisit.category) else { return nil }
+        return boardVisit
+    }
     private var selection: String? {
-        selectedCategory.map { classifications.effectiveSelection(in: $0, selection: selections[$0]) }
+        visiting?.target ?? selectedCategory.map { classifications.effectiveSelection(in: $0, selection: selections[$0]) }
     }
     private var listIndex: InboxListIndex { listCache.index(store, classifications) }
     private var selectedRecord: Capture? { selectedID.flatMap { listIndex.record($0) } }
@@ -425,6 +441,24 @@ struct InboxView: View {
         .init(record: selectedRecord, visibleNoteIDs: visibleNoteIDs)
     }
     private var showingCalendar: Bool { selectedCategory == .task && taskView == .calendar }
+    private var isImportedHistory: Bool {
+        guard selectedCategory == .task, let selection else { return false }
+        return classifications.sections(in: .task).contains { section in
+            section.id == "task.importedHistory" && section.items.contains { $0.id == selection }
+        }
+    }
+    private var browseMode: BrowseMode {
+        if visiting != nil { return .list }
+        switch selectedCategory {
+        case .task:
+            if showingCalendar { return calendarPeriod == .week ? .week : .month }
+            return taskView == .categories && !isImportedHistory ? .categories : .list
+        case .idea: return noteCategories ? .categories : noteCards ? .cards : .list
+        case .collection: return collectionLayout[selection.flatMap(InboxSmartFilter.init(rawValue:))]
+        default: return .list
+        }
+    }
+    private var showingBoard: Bool { !showingSearch && !searchAll && browseMode == .categories }
     private var todaySelection: Bool { selectedCategory == .task && selection == InboxSmartFilter.taskToday.rawValue && !searchAll }
     private var compact: Bool { hostedWidth > 0 && hostedWidth < 674 }
     @State private var timeByScope: [String: InboxSmartFilter] = [:]
@@ -433,7 +467,11 @@ struct InboxView: View {
         guard !searchAll, let selectedCategory else { return [] }
         return InboxSmartFilter.timeOptions(for: selectedCategory, selection: selection)
     }
-    private var activeTime: InboxSmartFilter? { searchAll ? nil : timeByScope[recordOrderScope] }
+    private var activeTime: InboxSmartFilter? {
+        if searchAll { return nil }
+        if let visiting { return visiting.time }
+        return timeByScope[recordOrderScope]
+    }
     private var timeMenu: some View {
         Group {
             if !timeOptions.isEmpty {
@@ -458,7 +496,8 @@ struct InboxView: View {
     private func changeTime(_ filter: InboxSmartFilter?) {
         detailSession.leave {
             savedRows[scrollSection] = selectedID
-            timeByScope[recordOrderScope] = filter
+            if visiting != nil { boardVisit?.time = filter }
+            else { timeByScope[recordOrderScope] = filter }
             chooseFirst()
         }
     }
@@ -707,6 +746,7 @@ struct InboxView: View {
             if previous.category == .idea, current.category == .task {
                 selectNextNote(after: current.id, previous: before.visibleNoteIDs, remaining: after.visibleNoteIDs)
             } else {
+                boardVisit = nil
                 module = current.category.rawValue
                 selections[current.category] = classifications.selection(for: current)
             }
@@ -717,6 +757,7 @@ struct InboxView: View {
             detailSession.leave {
                 if selectedCategory == .task && !showingCalendar { taskListSelection = selectedID }
                 endSearch()
+                boardVisit = nil
                 categoriesOpen = false
                 module = CaptureCategory.task.rawValue
                 selections[.task] = classifications.effectiveSelection(in: .task, selection: nil)
@@ -842,16 +883,18 @@ struct InboxView: View {
                 searchFocusRequest += 1
             case .task(let id):
                 guard let task = store.records.first(where: { $0.id == id && $0.category == .task }) else { return }
+                boardVisit = nil
                 module = CaptureCategory.task.rawValue
                 let preferred = (task.completed ? InboxSmartFilter.taskCompleted : .taskAll).rawValue
                 selections[.task] = classifications.hasItem(preferred, in: .task) ? preferred : classifications.selection(for: task)
-                taskView = .list
+                if showingCalendar { taskView = .list }
                 selectedID = id
             case .record(let id):
                 guard let record = store.records.first(where: { $0.id == id }) else { return }
+                boardVisit = nil
                 module = record.category.rawValue
                 selections[record.category] = classifications.selection(for: record)
-                if record.category == .task { taskView = .list }
+                if showingCalendar { taskView = .list }
                 categoriesOpen = false
                 selectedID = id
                 revealRecordID = id
@@ -916,13 +959,13 @@ struct InboxView: View {
                    draftDirectory: store.localDirectory, initialMatch: journalMatch)
                     .onDisappear { journalMatch = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
-            } else if selectedCategory == .idea {
+            } else if let category = selectedCategory, category == .idea || showingBoard {
                 let room = width - Self.railWidth - Self.railDividerWidth
                 let maximum = max(146, room - 2 * InboxColumnDivider.hitWidth - 234 - 302)
                 let requested = preferredCategoryWidth > 0 ? preferredCategoryWidth : (width >= 980 ? 198 : 178)
                 let column = min(max(146, requested), maximum)
                 if inlineCategories {
-                    classificationColumn(.idea)
+                    classificationColumn(category)
                         .padding(.top, 12).background(SuishouTheme.sidebar)
                         .frame(width: column)
                     InboxColumnDivider(label: "调整分类栏宽度", width: column,
@@ -930,9 +973,14 @@ struct InboxView: View {
                         preferredCategoryWidth = $0
                     }
                 }
-                memoWorkspace(width: room - (inlineCategories ? column + InboxColumnDivider.hitWidth : 0),
-                              canDockCategories: width >= 830)
-                    .padding(.top, 12).background(SuishouTheme.paper)
+                let contentWidth = room - (inlineCategories ? column + InboxColumnDivider.hitWidth : 0)
+                if showingBoard {
+                    categoryWorkspace(category: category, width: contentWidth, canDockCategories: width >= 830)
+                        .padding(.top, 12).background(SuishouTheme.paper)
+                } else {
+                    memoWorkspace(width: contentWidth, canDockCategories: width >= 830)
+                        .padding(.top, 12).background(SuishouTheme.paper)
+                }
             } else if showingCalendar {
                 calendarWorkspace(width: width - Self.railWidth - Self.railDividerWidth)
                     .padding(.top, 12).background(SuishouTheme.paper)
@@ -943,7 +991,7 @@ struct InboxView: View {
         .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.16), value: taskView)
         .overlay(alignment: .bottom) {
             if !showingJournal, let deletionError { deletionNotice(deletionError) }
-            else if !showingJournal && visibleCompletionUndo == nil && visibleNoteBatchUndo == nil && visiblePostponement == nil {
+            else if !showingJournal && !hasBoardUndo && visibleCompletionUndo == nil && visibleNoteBatchUndo == nil && visiblePostponement == nil {
                 if let notice = classifications.undoDeletion,
                    store.undoDeletion.map({ notice.deletedAt >= $0.deadline.addingTimeInterval(-10) }) ?? true {
                     DeletedRecordNotice(title: notice.mergeBatchID == nil ? "已删除" + notice.kind + " · " + notice.name : "已合并分类",
@@ -962,7 +1010,12 @@ struct InboxView: View {
     }
 
     private var latestUndoDate: Date? {
-        [noteBatchHistory.last?.offeredAt, store.latestUndoDate, classifications.latestUndoDate, postponed?.offeredAt].compactMap { $0 }.max()
+        [noteBatchHistory.last?.offeredAt, store.latestUndoDate, classifications.latestUndoDate,
+         postponed?.offeredAt, showingBoard ? boardUndoDate : nil].compactMap { $0 }.max()
+    }
+
+    private var hasBoardUndo: Bool {
+        showingBoard && boardUndo != nil && boardUndoDate == latestUndoDate
     }
 
     private var visiblePostponement: TaskPostponement? {
@@ -1011,6 +1064,10 @@ struct InboxView: View {
     }
 
     private func undoLastChange() -> Bool {
+        if hasBoardUndo, let boardUndo {
+            boardUndo()
+            return true
+        }
         let latest = latestUndoDate
         if let notice = postponed, notice.offeredAt == latest {
             undoPostponement(notice)
@@ -1158,8 +1215,7 @@ struct InboxView: View {
 
     private var usingTiles: Bool {
         guard !showingSearch && !searchAll else { return false }
-        if selectedCategory == .idea { return noteCards }
-        return selectedCategory == .collection && collectionLayout[selection.flatMap(InboxSmartFilter.init(rawValue:))] == .gallery
+        return browseMode == .cards || browseMode == .gallery
     }
 
     private var browseAnimation: Animation? {
@@ -1410,6 +1466,45 @@ struct InboxView: View {
             ? .dateTime.month().day() : .dateTime.year().month().day()
     }
 
+    private func categoryWorkspace(category: CaptureCategory, width: CGFloat, canDockCategories: Bool) -> some View {
+        let results = listResults
+        let topics = classifications.sections(in: category)
+            .filter { $0.id != "task.importedHistory" }
+            .flatMap(\.items).filter { $0.smart == nil }
+        let rows: [Capture]
+        if category == .task {
+            // The list appends a folded completed section to 全部待办.
+            // The board shows active tasks there, and finished ones in 已完成.
+            let completed = (activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))) == .taskCompleted
+            rows = RecordTimeGroup.allCases.flatMap { results.taskGroups[$0] ?? [] }.filter {
+                $0.archivedTaskStatus == nil && (completed || !$0.completed)
+            }
+        } else {
+            rows = results.memoGroups.flatMap(\.records)
+        }
+        return workspaceWithDetail(width: width, minimumContent: 492) { available in
+            VStack(spacing: 0) {
+                pageHeader(canDockCategories: canDockCategories, width: available)
+                if category == .task { TaskAlertNotice().padding(.horizontal, RecordListInset.content) }
+                addRecordStrip
+                CategoryBoard(category: category, records: rows, topics: topics, topicID: classifications.topicID(for:),
+                              selectedID: selectedID, revealID: revealRecordID,
+                              title: { record in
+                    if category == .task { return record.taskDisplayTitle }
+                    if category == .idea, let title = record.noteTitle { return title }
+                    return previewText(record)
+                }, open: openRecord, openTopic: { openBoardTopic($0, in: category) }, move: moveBoardRecord,
+                   onUndoChange: { date, action in
+                    boardUndoDate = date
+                    boardUndo = action
+                })
+                .id(scrollSection)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .accessibilityIdentifier("macCategoryBoard")
+            }
+        }
+    }
+
     private func calendarWorkspace(width: CGFloat) -> some View {
         let results = listResults
         // A date shortcut sets the anchor, not the boundaries of the calendar.
@@ -1417,18 +1512,15 @@ struct InboxView: View {
         let planSelection = allTasks ? InboxSmartFilter.taskAll.rawValue : selection
         let records = listIndex.scopedRecords(in: .task, selection: planSelection,
                                               order: "task/" + (planSelection ?? "all"), model: classifications)
-        let record = selectedRecord
-        let detailWidth = min(380, max(310, width / 3))
-        let dockDetail = width - detailWidth >= 640
-        let overlayOpen = record != nil && !dockDetail
-        return ZStack(alignment: .trailing) {
+        return workspaceWithDetail(width: width, minimumContent: 640) { available in
             VStack(spacing: 0) {
                 TaskCalendarToolbar(
                     categoryTitle: allTasks ? "全部待办" : allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
-                    compact: width - (dockDetail && record != nil ? detailWidth : 0) < 520,
+                    compact: available < 550,
                     selectedDay: $calendarDay, period: $calendarPeriod, undated: calendarPeriod == .week ? [] : records.filter { $0.dueDate == nil },
                     overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
                     onOpen: openRecord, onList: { showTaskList() },
+                    onCategories: isImportedHistory ? nil : { changeLayout(.categories) },
                     onSearch: { showTaskList(search: true) }
                 ) {
                     classificationColumn(.task).frame(width: 205, height: 400)
@@ -1449,11 +1541,25 @@ struct InboxView: View {
                 }
             }
             .animation(browseAnimation, value: calendarPeriod)
-            .padding(.trailing, dockDetail && record != nil ? detailWidth + 1 : 0)
-            .frame(maxWidth: .infinity, maxHeight: .infinity)
-            .background(SuishouTheme.paper)
-            .disabled(overlayOpen)
-            .accessibilityHidden(overlayOpen)
+        }
+    }
+
+    // Give overview layouts the full workspace until the user opens a row.
+    // When both panes no longer fit, keep the editor above the board.
+    private func workspaceWithDetail<Content: View>(width: CGFloat, minimumContent: CGFloat,
+                                                     @ViewBuilder content: (CGFloat) -> Content) -> some View {
+        let record = selectedRecord
+        let detailWidth = min(380, max(310, width / 3))
+        let dockDetail = width - detailWidth >= minimumContent
+        let overlayOpen = record != nil && !dockDetail
+        let reserved = dockDetail && record != nil ? detailWidth + 1 : 0
+        return ZStack(alignment: .trailing) {
+            content(width - reserved)
+                .padding(.trailing, reserved)
+                .frame(maxWidth: .infinity, maxHeight: .infinity)
+                .background(SuishouTheme.paper)
+                .disabled(overlayOpen)
+                .accessibilityHidden(overlayOpen)
             if let record {
                 if overlayOpen {
                     Color.black.opacity(0.16).contentShape(Rectangle())
@@ -1650,6 +1756,7 @@ struct InboxView: View {
             guard target != module || showingSearch else { return }
             if !searching { savedRows[scrollSection] = selectedID }
             endSearch()
+            boardVisit = nil
             module = target
             categoriesOpen = false
             if showingTrash { store.removeExpiredSnapshotsIfNeeded() }
@@ -1658,6 +1765,10 @@ struct InboxView: View {
     }
 
     private func chooseFirst() {
+        if showingBoard {
+            selectedID = nil
+            return
+        }
         if !showingCalendar && !showingTrash && !showingJournal, let saved = savedRows[scrollSection], resultIDs.contains(saved) {
             selectedID = saved
             return
@@ -1777,21 +1888,73 @@ struct InboxView: View {
         }
     }
 
-    private func showTaskCalendar(_ period: TaskCalendarPeriod) {
+    private func openBoardTopic(_ topic: String?, in category: CaptureCategory) {
+        let target = topic ?? InboxSmartFilter.allCases.first { $0.category == category && $0.isUnsorted }?.rawValue
+        guard let target else { return }
         detailSession.leave {
-            if planAnchor != scrollSection {
-                let filter = activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))
-                if filter == .taskTomorrow {
-                    calendarDay = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
-                } else if filter == .taskToday || filter == .taskNextSeven { calendarDay = Date() }
-                planAnchor = scrollSection
+            guard showingBoard, selectedCategory == category, classifications.hasItem(target, in: category) else { return }
+            let time = activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))
+            let options = InboxSmartFilter.timeOptions(for: category, selection: target)
+            boardVisit = BoardVisit(category: category, target: target, time: options.first { $0 == time })
+            revealRecordID = nil
+            chooseFirst()
+        }
+    }
+
+    private func moveBoardRecord(_ snapshot: Capture, from source: String?, to target: String?) -> Bool {
+        guard showingBoard, selectedCategory == snapshot.category,
+              let current = listIndex.record(snapshot.id), current.category == snapshot.category,
+              current.archivedTaskStatus == nil, classifications.topicID(for: current) == source,
+              classifications.moveOnBoard(current, from: source, to: target) else { return false }
+        // Only membership changes. Don't interrupt a draft in a visible
+        // editor. When a move removes that row from this filter, save first.
+        if selectedID == current.id, !filtered.contains(where: { $0.id == current.id }) {
+            detailSession.leave { if selectedID == current.id { selectedID = nil } }
+        }
+        return true
+    }
+
+    private func changeLayout(_ next: BrowseMode) {
+        guard let category = selectedCategory else { return }
+        detailSession.leave {
+            guard category == selectedCategory, !showingSearch else { return }
+            let wasBoard = showingBoard
+            if let visiting, next != .categories {
+                selections[category] = visiting.target
+                timeByScope[recordOrderScope] = visiting.time
             }
-            calendarPeriod = period
-            taskListSelection = selectedID
-            endSearch()
+            boardVisit = nil
             categoriesOpen = false
-            selectedID = nil
-            taskView = .calendar
+            if next == .categories {
+                if !showingCalendar, let selectedID { savedRows[scrollSection] = selectedID }
+                clearNoteSelection()
+                selectedID = nil
+                revealRecordID = nil
+            }
+            switch category {
+            case .task:
+                if next == .week || next == .month {
+                    if planAnchor != scrollSection {
+                        let filter = activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))
+                        if filter == .taskTomorrow {
+                            calendarDay = Calendar.current.date(byAdding: .day, value: 1, to: Date()) ?? Date()
+                        } else if filter == .taskToday || filter == .taskNextSeven { calendarDay = Date() }
+                        planAnchor = scrollSection
+                    }
+                    calendarPeriod = next == .week ? .week : .month
+                    taskListSelection = selectedID
+                    selectedID = nil
+                    taskView = .calendar
+                    return
+                }
+                taskView = next == .categories ? .categories : .list
+            case .idea:
+                noteCategories = next == .categories
+                if !noteCategories { noteCards = next == .cards }
+            case .collection: collectionLayout[selection.flatMap(InboxSmartFilter.init(rawValue:))] = next
+            case .memo: break
+            }
+            if wasBoard, selectedID == nil { chooseFirst() }
         }
     }
 
@@ -1815,7 +1978,7 @@ struct InboxView: View {
     private func classificationColumn(_ category: CaptureCategory) -> some View {
         InboxClassificationSidebar(model: classifications, feedback: detailSession.feedback, category: category, records: store.records,
                                   counts: listIndex.counts(in: category, model: classifications),
-                                  selection: Binding(get: { selections[category] }, set: { target in
+                                  selection: Binding(get: { visiting?.target ?? selections[category] }, set: { target in
             let previous = selections[category] ?? InboxSmartFilter.initial(for: category).rawValue
             let removedFilter = previous != InboxClassificationStore.allRecordsID && !classifications.hasItem(previous, in: category)
             categoriesOpen = false
@@ -1824,7 +1987,7 @@ struct InboxView: View {
             }
         }), deleteItem: { item, contents in
             detailSession.leave {
-                let wasActive = classifications.effectiveSelection(in: category, selection: selections[category]) == item.id
+                let wasActive = selection == item.id
                 let deleted: Bool
                 if let contents {
                     deleted = classifications.deleteItemAndRecords(item.id, in: category, confirmedIDs: contents, store: store)
@@ -1845,6 +2008,7 @@ struct InboxView: View {
     private func selectClassification(_ target: String?, in category: CaptureCategory, replacingRemovedFilter: Bool) {
         if !searching { savedRows[scrollSection] = selectedID }
         endSearch()
+        boardVisit = nil
         selections[category] = target
         if showingCalendar {
             if let target, let filter = InboxSmartFilter(rawValue: target),
@@ -2205,9 +2369,10 @@ struct InboxView: View {
                 openClipboardHistory()
             } else if let record = store.records.first(where: { $0.id == item.id }) {
                 endSearch()
+                boardVisit = nil
                 module = record.category.rawValue
                 selections[record.category] = InboxClassificationStore.allRecordsID
-                if record.category == .task { taskView = .list }
+                if showingCalendar { taskView = .list }
                 selectedID = record.id
             } else if let deletion = store.recentlyDeleted.first(where: { $0.id == item.id }) {
                 trashDetail = deletion
@@ -2222,35 +2387,33 @@ struct InboxView: View {
     private var listSearchButton: some View {
         let scope = searchAll ? "全部记录" : showingTrash ? "最近删除" : selectedCategory?.label ?? "当前列表"
         return WorkspaceSearchButton(label: "搜索" + scope, active: showingSearch) {
-            showingSearch = true
-            searchFocusRequest += 1
+            detailSession.leave {
+                showingSearch = true
+                searchFocusRequest += 1
+            }
         }
     }
 
     @ViewBuilder private func viewControls(compact: Bool) -> some View {
         switch selectedCategory {
         case .task:
-            BrowseSwitcher(modes: [.list, .week, .month], current: .list, compact: compact) {
-                showTaskCalendar($0 == .week ? .week : .month)
-            }
+            BrowseSwitcher(modes: isImportedHistory ? [.list, .week, .month] : [.list, .week, .month, .categories],
+                           current: browseMode, compact: compact, select: changeLayout)
         case .idea:
-            BrowseSwitcher(modes: [.list, .cards], current: noteCards ? .cards : .list, compact: compact) {
-                noteCards = $0 == .cards
-            }
+            BrowseSwitcher(modes: [.list, .cards, .categories], current: browseMode, compact: compact, select: changeLayout)
         case .collection:
-            let filter = selection.flatMap(InboxSmartFilter.init(rawValue:))
-            BrowseSwitcher(modes: [.list, .gallery], current: collectionLayout[filter], compact: compact) {
-                collectionLayout[filter] = $0
-            }
+            BrowseSwitcher(modes: [.list, .gallery, .categories], current: browseMode, compact: compact, select: changeLayout)
         default: EmptyView()
         }
     }
 
     private func pageHeader(canDockCategories: Bool, width: CGFloat) -> some View {
         let visible = selectedCategory != nil && !showingSearch && !searchAll
-        let wrapped = width < (selectedCategory == .task ? 288 : 250)
+        let available = width - (timeOptions.isEmpty ? 0 : 32)
+        let wrapped = available < (selectedCategory == .task ? 304 : 258)
         return VStack(spacing: 0) {
-            headerLine(canDockCategories: canDockCategories, inline: visible && !wrapped, compact: width < (timeOptions.isEmpty ? 336 : 370))
+            headerLine(canDockCategories: canDockCategories, inline: visible && !wrapped,
+                       compact: available < (selectedCategory == .task ? 382 : 335))
             if visible && wrapped {
                 viewControls(compact: false).padding(.bottom, 6)
             }
@@ -2382,7 +2545,7 @@ struct InboxView: View {
             if let day { calendarDay = day }
             guard let scope = inlineContext else { return }
             clearNoteSelection()
-            if showingCalendar || (compact && scope.category != .idea) { selectedID = nil }
+            if showingCalendar || showingBoard || (compact && scope.category != .idea) { selectedID = nil }
             let controller = quickCapture.inlineController
             if inlineScope != scope {
                 controller.prepareDraft(category: scope.category, date: scope.date, topicID: scope.topic,
@@ -2410,7 +2573,7 @@ struct InboxView: View {
             detailSession.leave {
                 if openDetail { showInlineDetail(record) }
                 else {
-                    if !compact || record.category == .idea { selectedID = record.id }
+                    if !showingBoard && (!compact || record.category == .idea) { selectedID = record.id }
                     revealInlineRecord(record)
                 }
             }
@@ -2421,6 +2584,7 @@ struct InboxView: View {
         inlineScope = nil
         savedOutsideFilter = nil
         if !filtered.contains(where: { $0.id == record.id }) {
+            boardVisit = nil
             selections[record.category] = classifications.selection(for: record)
             timeByScope[recordOrderScope] = nil
         }
@@ -2431,6 +2595,10 @@ struct InboxView: View {
     }
 
     private func revealInlineRecord(_ record: Capture) {
+        if showingBoard {
+            revealRecordID = record.id
+            return
+        }
         if showingCalendar {
             if selectedID != record.id, record.dueDate.map({ !Calendar.current.isDate($0, inSameDayAs: calendarDay) }) ?? true {
                 savedOutsideFilter = record.id

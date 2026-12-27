@@ -55,11 +55,7 @@ struct SidebarItemLabel: View {
     var module: NevenModule? = nil
 
     private var leadingEmoji: Character? {
-        guard item.smart == nil, item.name.count > 1, let first = item.name.first,
-              first.unicodeScalars.contains(where: {
-                  $0.properties.isEmojiPresentation || $0.value == 0xFE0F || $0.value == 0x20E3
-              }) else { return nil }
-        return first
+        item.smart == nil && item.name.count > 1 ? item.name.topicEmoji : nil
     }
 
     var body: some View {

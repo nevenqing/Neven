@@ -357,6 +357,14 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         } == true
     }
 
+    /// A legacy membership can outlive its folder. Resolve against the same
+    /// catalog as the board when opening 待分类 or validating a drop. Preserve
+    /// raw sync IDs for merging, and avoid a per-row section scan in lists.
+    func resolvedTopicID(for record: Capture) -> String? {
+        guard let id = topicID(for: record) else { return nil }
+        return containsTopic(id, in: record.category) ? id : nil
+    }
+
     func topicID(for record: Capture) -> String? {
         let key = record.category.rawValue
         if let assignment = record.topicAssignment, assignment.category.unified == record.category,

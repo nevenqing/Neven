@@ -13,7 +13,7 @@ sed -e 's/WeChatJournalStore.shared/WeChatJournalStore(directory: InboxSnapshots
     -e 's/@StateObject private var codexTasks = CodexTaskHandoff()/@StateObject private var codexTasks = InboxSnapshots.dragClient!/' \
     -e 's/@State private var selections: /@State var selections: /' \
     -e '/^        \.onChange(of: module) /i\
-        .onChange(of: searchAll ? "search" : (showingCalendar ? "calendar" : module), initial: true) { _, state in InboxSnapshots.state = state }
+        .onChange(of: searchAll ? "search" : (showingCalendar ? "calendar" : (showingBoard ? "board" : module)), initial: true) { _, state in InboxSnapshots.state = state }
 ' \
     Sources/macOS/InboxView.swift > "$work/InboxView.swift"
 grep -q 'codexTasks = InboxSnapshots.dragClient!' "$work/InboxView.swift"

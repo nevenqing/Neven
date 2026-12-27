@@ -62,6 +62,7 @@ func calendarText(_ day: Date, format: Date.FormatString) -> String {
 
 enum BrowseMode: String, Hashable {
     case list = "列表", week = "周计划", month = "月历", cards = "卡片", gallery = "画廊", timeline = "时间线"
+    case categories = "分类"
 
     var icon: NevenActionIcon {
         switch self {
@@ -71,6 +72,7 @@ enum BrowseMode: String, Hashable {
         case .cards: .grid
         case .gallery: .photo
         case .timeline: .clock
+        case .categories: .folder
         }
     }
 }
@@ -78,6 +80,9 @@ enum BrowseMode: String, Hashable {
 // Each collection type remembers its own override, even if the user chooses
 // the default a second time. All custom folders share the general preference.
 struct CollectionLayout: DynamicProperty {
+    // The board follows the module across media filters. Keep each filter's
+    // previous list/gallery preference when the user switches back.
+    @AppStorage("browse.collection.categories") private var categories = false
     @AppStorage("browse.collection.gallery") private var general = false
     @AppStorage("browse.collection.visualGallery") private var visual = true
     @AppStorage("browse.collection.fileGallery") private var files = false
@@ -85,7 +90,8 @@ struct CollectionLayout: DynamicProperty {
 
     subscript(_ filter: InboxSmartFilter?) -> BrowseMode {
         get {
-            switch filter {
+            if categories { return .categories }
+            return switch filter {
             case .collectionImage: visual ? .gallery : .list
             case .collectionFile: files ? .gallery : .list
             case .collectionWeb: web ? .gallery : .list
@@ -93,6 +99,8 @@ struct CollectionLayout: DynamicProperty {
             }
         }
         nonmutating set {
+            categories = newValue == .categories
+            guard !categories else { return }
             let gallery = newValue == .gallery
             switch filter {
             case .collectionImage: visual = gallery

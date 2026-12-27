@@ -759,6 +759,103 @@ import XCTest
     switchBrowse("画廊")
   }
 
+  private func boardRow(_ title: String) -> XCUIElement {
+    app.descendants(matching: .any).matching(
+      NSPredicate(format: "identifier BEGINSWITH 'categoryEntry-' AND label CONTAINS %@", title)
+    ).firstMatch
+  }
+
+  func testCategoryBrowse() {
+    start("categoryFlow")
+    verifyBrowse("列表")
+    switchBrowse("分类")
+    verify("categoryCard-design")
+    XCTAssertTrue(boardRow("设计走查").waitForExistence(timeout: 4))
+    touch("phoneTab-task")
+    verifyBrowse("列表")
+    switchBrowse("分类")
+    verify("categoryCard-work")
+    touch("phoneTab-collection")
+    verifyBrowse("列表")
+    switchBrowse("分类")
+    verify("categoryCard-places")
+    XCTAssertTrue(boardRow("杭州的秋天").waitForExistence(timeout: 4))
+    touch("phoneMedia-collection.web")
+    verifyBrowse("分类")
+    XCTAssertTrue(boardRow("本月书单").waitForExistence(timeout: 4))
+    XCTAssertTrue(boardRow("杭州的秋天").waitForNonExistence(timeout: 4))
+    touch("phoneMedia-collection.all")
+    switchBrowse("列表")
+    touch("phoneTab-idea")
+    verifyBrowse("分类")
+    // The time shortcut must constrain the same records as the ordinary list.
+    touch("phoneBrowseCategories")
+    touch("phoneCategory-idea.yesterday")
+    verifyBrowse("分类")
+    let yesterday = boardRow("花市随想")
+    XCTAssertTrue(yesterday.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertTrue(boardRow("设计走查").waitForNonExistence(timeout: 4))
+    yesterday.tap()
+    verify("phoneMemoInput")
+    touch("phoneMemoBrowse")
+    verifyBrowse("分类")
+    touch("phoneTab-task")
+    verifyBrowse("分类")
+    touch("phoneTab-collection")
+    verifyBrowse("列表")
+  }
+
+  func testCategoryMove() {
+    start("categoryNotes")
+    verifyBrowse("分类")
+    func move(_ title: String, to key: String) {
+      let source = boardRow(title)
+      let target = node("categoryCard-" + key)
+      XCTAssertTrue(source.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+      XCTAssertTrue(target.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+      let center = CGVector(dx: 0.5, dy: 0.5)
+      source.coordinate(withNormalizedOffset: center)
+        .press(forDuration: 0.8, thenDragTo: target.coordinate(withNormalizedOffset: center),
+               withVelocity: .slow, thenHoldForDuration: 0.35)
+      XCTAssertTrue(node("categoryMoveUndo").wait(for: \.isHittable, toEqual: true, timeout: 4), app.debugDescription)
+    }
+    let baking = node("categoryCard-baking")
+    XCTAssertTrue(baking.waitForExistence(timeout: 4))
+    XCTAssertEqual(baking.value as? String, "0")
+    move("花市随想", to: "baking")
+    XCTAssertEqual(baking.value as? String, "1")
+    touch("categoryMoveUndo")
+    XCTAssertTrue(node("categoryMoveUndo").waitForNonExistence(timeout: 4))
+    XCTAssertEqual(baking.value as? String, "0")
+    move("设计走查", to: "unsorted")
+    // Verify the persisted membership from the normal list, independently of
+    // the board. The original unfiled row must also be back after the undo.
+    XCTAssertLessThanOrEqual(node("categoryCard-unsorted").frame.maxY, boardRow("设计走查").frame.minY + 1)
+    touch("categoryCard-unsorted")
+    verifyBrowse("列表")
+    verifyRow("设计走查")
+    verifyRow("花市随想")
+    XCTAssertFalse(row(containing: "加快录入").exists)
+    touch("phoneBoardBack")
+    verifyBrowse("分类")
+    verify("categoryCard-design")
+  }
+
+  func testCategoryTaskDrill() {
+    start("categoryTasks")
+    verifyBrowse("分类")
+    touch("categoryCard-work")
+    verifyBrowse("列表")
+    verifyRow("整理产品评审记录")
+    XCTAssertFalse(row(containing: "设计心理学").exists)
+    touch("phoneBoardBack")
+    verifyBrowse("分类")
+    let task = boardRow("整理产品评审记录")
+    XCTAssertTrue(task.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+    task.tap()
+    verify("phoneEditTaskDate")
+  }
+
   func testWeekPlanDrag() {
     start("tasks")
     switchBrowse("周度")
