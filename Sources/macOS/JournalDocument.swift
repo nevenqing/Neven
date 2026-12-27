@@ -394,7 +394,10 @@ enum JournalInput {
 @MainActor
 final class JournalDocumentStore: ObservableObject {
     static let shared = JournalDocumentStore()
-    @Published private(set) var days: [String: JournalDay] = [:]
+    private(set) var searchRevision = 0
+    @Published private(set) var days: [String: JournalDay] = [:] {
+        didSet { searchRevision &+= 1 }
+    }
     @Published private(set) var unsavedDays: Set<String> = []
     var localRecords: (() -> [Capture]?)?
     var localSection: ((Capture) -> JournalSection?)?

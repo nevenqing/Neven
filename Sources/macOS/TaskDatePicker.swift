@@ -16,6 +16,7 @@ struct TaskDatePicker: View {
     @State private var selectedRecurrence: TaskRecurrence?
     @State private var precision: CaptureDeadlinePrecision
     @State private var clock: Date
+    @State private var reminder: Int?
     @State private var page: Page = .calendar
 
     private let cellSize: CGFloat = 30
@@ -26,6 +27,7 @@ struct TaskDatePicker: View {
         let date = schedule.date
         let recurrence = schedule.recurrence
         _precision = State(initialValue: schedule.precision)
+        _reminder = State(initialValue: schedule.reminderMinutes)
         _clock = State(initialValue: schedule.precision == .time ? schedule.date ?? Date() : Date())
         self.date = date
         self.recurrence = recurrence
@@ -117,6 +119,7 @@ struct TaskDatePicker: View {
             calendarPanel
             VStack(spacing: 5) {
                 clockRow
+                if allowsRecurrence { TaskReminderRow(precision: precision, minutes: $reminder) }
                 if allowsRecurrence { repeatRow }
             }
             footer
@@ -345,7 +348,7 @@ struct TaskDatePicker: View {
             Button {
                 if let selectedDate, !endBeforeStart {
                     onApply(.init(date: precision.date(on: selectedDate, clock: clock, calendar: calendar),
-                                  precision: precision, recurrence: selectedRecurrence))
+                                  precision: precision, recurrence: selectedRecurrence, reminderMinutes: reminder))
                 }
             } label: {
                 Text("应用")

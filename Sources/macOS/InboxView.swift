@@ -286,6 +286,8 @@ struct InboxView: View {
     private var canOpenChat: Bool { WorkspaceIntelligence.provider != nil }
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @State private var journalDay = ""
+    @State private var journalMatch: UUID?
+    @State private var diaryHits = false
     @State private var journalSourceFilter = ""
     @State private var journalCategoryFilter = ""
     @State private var selections: [CaptureCategory: String] = [:]
@@ -731,6 +733,7 @@ struct InboxView: View {
                 endSearch()
                 clearNoteSelection()
                 categoriesOpen = false
+                journalMatch = notification.userInfo?["match"] as? UUID
                 journalDay = day
                 journalSourceFilter = ""
                 journalCategoryFilter = ""
@@ -910,7 +913,8 @@ struct InboxView: View {
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
                    categoryFilter: $journalCategoryFilter,
                    presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
-                   draftDirectory: store.localDirectory)
+                   draftDirectory: store.localDirectory, initialMatch: journalMatch)
+                    .onDisappear { journalMatch = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if selectedCategory == .idea {
                 let room = width - Self.railWidth - Self.railDividerWidth
@@ -1079,6 +1083,7 @@ struct InboxView: View {
                 VStack(alignment: .leading, spacing: 0) {
                     pageHeader(canDockCategories: width >= 830, width: narrow ? width - Self.railWidth : listWidth)
                     if showingSearch { searchField }
+                    else if selectedCategory == .task { TaskAlertNotice().padding(.horizontal, RecordListInset.content) }
                     if !showingTrash && !showingSearch {
                         addRecordStrip
                     }
@@ -2513,7 +2518,32 @@ struct InboxView: View {
         }
     }
 
-    private var searchField: some View {
+    @ViewBuilder private var searchField: some View {
+        VStack(spacing: 0) {
+            recordSearchField
+            if searchAll && searching {
+                let terms = searchTerms
+                let pages = journalDocuments.days
+                DiarySearchResults(terms: terms, revision: journalDocuments.searchRevision, find: {
+                    var days = [String: [DiaryBrowser.Line]]()
+                    for (day, page) in pages {
+                        if Task.isCancelled { return [] }
+                        let rows = page.timelineItems + page.pending + (page.otherRecords ?? [])
+                        days[day] = rows.compactMap { item in
+                            guard let entry = JournalVisibleEntry(item, source: nil) else { return nil }
+                            return DiaryBrowser.Line(id: item.id, time: entry.timeLabel, section: item.section.rawValue,
+                                                     sentence: entry.sentence, sources: entry.sources, supplemental: false)
+                        }
+                    }
+                    return DiarySearchHit.find(terms: terms, days: days)
+                }, standalone: filtered.isEmpty, hasHits: $diaryHits) { hit in
+                    NotificationCenter.default.post(name: .openJournalDay, object: hit.day, userInfo: ["match": hit.line.id])
+                }.padding(.horizontal, RecordListInset.content)
+            }
+        }
+    }
+
+    private var recordSearchField: some View {
         HStack(spacing: 7) {
             InboxSearchField(text: $search, placeholder: showingTrash ? "搜索最近删除" : "搜索" + (searchAll ? "全部记录" : selectedCategory?.label ?? "全部记录"),
                              focusRequest: searchFocusRequest, move: stepSearch, open: openSearchResult, close: endSearch)
@@ -2759,7 +2789,9 @@ struct InboxView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            if searching {
+            if searching && searchAll && diaryHits {
+                EmptyView()
+            } else if searching {
                 WorkspaceEmptyMessage(symbol: "magnifyingglass", title: "没有匹配的记录")
                 if !searchAll && selectedCategory != nil {
                     Button("搜索全部记录") { setSearchScope(all: true) }

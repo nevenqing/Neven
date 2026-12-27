@@ -231,6 +231,14 @@ struct JournalLocalTimelineTest {
         let clips = DayRecordingDigest.entries("我们确定了下周的产品方案。我明天把报价发给客户。我明天把报价发给客户。今天不用提交了。", at: arrival)
         precondition(clips.count == 2 && clips.last?.suggestedTask == true && clips.first?.suggestedTask == nil)
         let suggestion = clips.last!
+        let channelHit = DiaryBrowser.Line(id: UUID(), time: "09:00", section: "工作", sentence: "张总明确了渠道成本", sources: ["微信"], supplemental: false)
+        let offlineHits = DiarySearchHit.find(terms: ["全天记录", "报价"], days: [:], pending: clips)
+        precondition(offlineHits.count == 1 && offlineHits.first?.line.id == suggestion.id)
+        let pages = [suggestion.day: [channelHit, suggestion.line]]
+        precondition(DiarySearchHit.find(terms: ["渠道", "报价"], days: pages).isEmpty)
+        precondition(DiarySearchHit.find(terms: ["报价"], days: pages, pending: clips).count == 1)
+        precondition(DiarySearchHit.find(terms: ["张总", "渠道", "微信"], days: pages).first?.line.id == channelHit.id)
+        print("PASS diary search: same-entry terms, channel, pending offline excerpts, sync dedup")
         precondition(suggestion.line.suggestedTask == true && suggestion.section == "工作")
         for _ in 0..<2 {
             precondition(reopened.acceptMobileEntry(suggestion.id, day: day, section: suggestion.section, minute: suggestion.minute,

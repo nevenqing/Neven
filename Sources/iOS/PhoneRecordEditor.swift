@@ -1137,6 +1137,7 @@ private struct PhoneRecordOptions: View {
             updated.changeCategory(to: category)
             if category == .task, let schedule = scheduleOverride(for: updated) {
                 updated.applyWorkspaceSchedule(schedule.date, recurrence: schedule.recurrence, precision: schedule.precision)
+                updated.reminderMinutes = schedule.reminderMinutes
                 preserveDueDate = true
             }
         }

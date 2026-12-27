@@ -20,6 +20,7 @@ struct SuishouPhoneApp: App {
         store.recurringTaskTopic = { [weak sync] in sync?.browseCatalog?.topicID(for: $0) }
         _store = StateObject(wrappedValue: store)
         _folderSync = StateObject(wrappedValue: sync)
+        TaskAlerts.shared.start(store, sync)
         PhoneDiaryVisits.shared.attach(sync)
         let watchVoice = PhoneWatchVoiceInbox(store: store, sync: sync)
         _watchVoice = StateObject(wrappedValue: watchVoice)
@@ -52,6 +53,7 @@ struct SuishouPhoneApp: App {
                     PhoneCaptureSource.observeClipboardCount()
                 }
                 .onChange(of: scenePhase, initial: true) { _, phase in
+                    TaskAlerts.shared.foreground(phase == .active)
                     if phase == .active {
                         store.removeExpiredSnapshotsIfNeeded()
                         watchVoice.resumePending()

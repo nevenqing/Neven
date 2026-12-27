@@ -117,6 +117,8 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
     var attachment: CaptureAttachment? = nil
     var dueDateIsManual: Bool? = nil
     var manualPrecision: CaptureDeadlinePrecision? = nil
+    // nil follows the timed-task preference, -1 explicitly silences this task.
+    var reminderMinutes: Int? = nil
     var taskMarkdown: String? = nil
     var collectionNote: String? = nil
     var noteTitle: String? = nil
@@ -206,6 +208,7 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
         dueDate = nil
         dueDateIsManual = nil
         manualPrecision = nil
+        reminderMinutes = nil
     }
 
     private var legacyNoteText: String {
@@ -472,6 +475,7 @@ final class CaptureStore: ObservableObject {
         inferDueDate: Bool = true,
         fallbackDueDate: Date? = nil,
         fallbackPrecision: CaptureDeadlinePrecision? = nil,
+        reminderMinutes: Int? = nil,
         feishuMedia: FeishuMediaReceipt? = nil,
         taskRecurrence: TaskRecurrence? = nil,
         formattedBody: (title: String, markdown: String)? = nil,
@@ -519,6 +523,7 @@ final class CaptureStore: ObservableObject {
             createdAt: capturedAt, dueDate: dueDate, completed: false, updatedAt: Date(), attachment: attachment,
             dueDateIsManual: kind == .task && (!inferDate || (detected == nil && fallbackDueDate != nil)) ? true : nil,
             manualPrecision: dueDate != nil && detected == nil ? fallbackPrecision : nil,
+            reminderMinutes: dueDate == nil ? nil : reminderMinutes ?? TaskAlertPlan.intent(content),
             taskMarkdown: kind == .task ? formattedBody?.markdown : nil,
             noteTitle: kind == .task ? nil : formattedBody?.title,
             noteMarkdown: kind == .task ? nil : formattedBody?.markdown,
@@ -714,6 +719,7 @@ final class CaptureStore: ObservableObject {
         let fileTitle = kind == .task && capture.text == capture.attachment?.title
         capture.dueDateIsManual = fileTitle ? true : nil
         capture.manualPrecision = nil
+        capture.reminderMinutes = nil
         capture.dueDate = kind == .task && !fileTitle
             ? CaptureClassifier.dueDate(in: capture.text, capturedAt: capture.createdAt)
             : nil
@@ -756,6 +762,7 @@ final class CaptureStore: ObservableObject {
                 capture.quickMemoText = Capture.memoEditorText(title: revised.noteTitle, body: revised.noteBody)
             }
             capture.dueDate = deadline.date
+            capture.reminderMinutes = deadline.date == nil ? nil : revised.reminderMinutes
             capture.manualPrecision = deadline.isManual == true && deadline.date != nil ? revised.manualPrecision : nil
             capture.dueDateIsManual = deadline.isManual
             capture.taskRecurrence = deadline.date == nil ? nil : revised.taskRecurrence
@@ -955,6 +962,7 @@ final class CaptureStore: ObservableObject {
             next.records[index].dueDate = original.dueDate
             next.records[index].dueDateIsManual = original.dueDateIsManual
             next.records[index].manualPrecision = original.manualPrecision
+            next.records[index].reminderMinutes = original.reminderMinutes
             next.records[index].taskRecurrenceAnchor = original.taskRecurrenceAnchor
             next.records[index].updatedAt = timestamp(after: task.updatedAt)
             restored += 1
@@ -1057,7 +1065,7 @@ final class CaptureStore: ObservableObject {
             id: UUID(), text: task.taskDisplayTitle, kind: .task, link: task.link,
             createdAt: stamp, dueDate: nextDay, completed: false, updatedAt: stamp,
             attachment: task.attachment, dueDateIsManual: true, manualPrecision: previous.precision,
-            taskMarkdown: task.taskMarkdown, taskRecurrence: rule,
+            reminderMinutes: task.effectiveReminder, taskMarkdown: task.taskMarkdown, taskRecurrence: rule,
             taskRecurrenceAnchor: task.taskRecurrenceAnchor ?? previous.date,
             inheritedTaskTopicID: recurringTaskTopic?(task), origin: .recurrence,
             taskPriority: task.taskPriority, taskTags: task.taskTags
@@ -1869,6 +1877,7 @@ enum CaptureEdits {
         apply(\.dueDate)
         apply(\.dueDateIsManual)
         apply(\.manualPrecision)
+        apply(\.reminderMinutes)
         apply(\.taskRecurrence)
         apply(\.taskRecurrenceAnchor)
         return conflict ? nil : result

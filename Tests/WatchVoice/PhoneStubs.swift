@@ -24,9 +24,11 @@ enum Fixture {
 class FixtureSync {
     var diaryScope: String? = "synthetic"
     var browseCatalog: CaptureBrowseCatalog?
+    var failDiaryWrite = false
     var lines = [CaptureBrowseCatalog.DiaryAddition]()
-    func appendDiary(_ line: CaptureBrowseCatalog.DiaryAddition) throws {
-        if !lines.contains(where: { $0.id == line.id }) { lines.append(line) }
+    func appendDiaryBatch(_ batch: [CaptureBrowseCatalog.DiaryAddition]) throws {
+        if failDiaryWrite { throw CocoaError(.fileWriteNoPermission) }
+        for line in batch where !lines.contains(where: { $0.id == line.id }) { lines.append(line) }
     }
     var requests = 0
     func syncNow() { requests += 1 }

@@ -486,7 +486,7 @@ enum CaptureClassifier {
         return nil
     }
 
-    private static func number(_ text: String) -> Int? {
+    static func number(_ text: String) -> Int? {
         if let number = Int(text) { return number }
         let digits: [Character: Int] = [
             "零": 0, "〇": 0, "一": 1, "二": 2, "两": 2, "三": 3, "四": 4, "五": 5,

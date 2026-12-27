@@ -115,6 +115,7 @@ struct SuishouMacApp: App {
                                                           suggestedTask: addition.suggestedTask, visit: addition.visit)
         }
         _folderSync = StateObject(wrappedValue: diarySync)
+        TaskAlerts.shared.start(store, diarySync)
         DiaryCalendarCoordinator.shared.start(diarySync)
         // Keep publishing generated days even when the user has closed the main window.
         journalChanges = JournalDocumentStore.shared.$days.dropFirst().sink { [weak diarySync] _ in
@@ -156,6 +157,7 @@ struct SuishouMacApp: App {
                 ))
                 .onAppear {
                     reopenHandler.dismissShelf = { [weak shelf = clipboardShelf] in shelf?.dismissForInbox() }
+                    TaskAlerts.shared.foreground(true)
                     setAppearance(followsSystemAppearance)
                     quickCapture.registerShortcut(NativeShortcutAction.quick.saved)
                     clipboardShelf.start(shortcut: NativeShortcutAction.clipboard.saved)
@@ -172,6 +174,12 @@ struct SuishouMacApp: App {
                     }
                     audioTranscription.start()
                 }
+                .onReceive(TaskAlerts.shared.$route.compactMap { $0 }) { id in
+                    TaskAlerts.shared.consumeRoute()
+                    guard store.records.contains(where: { $0.id == id }) else { return }
+                    inboxRequest = InboxNavigationRequest(target: .record(id))
+                    reopenHandler.openInbox?()
+                }
                 .onOpenURL { url in
                     guard url.scheme == "nowdot", url.host == "record",
                           let id = UUID(uuidString:url.lastPathComponent),
@@ -182,6 +190,7 @@ struct SuishouMacApp: App {
                 .task { await folderSync.runWhileOpen() }
                 .onReceive(classifications.objectWillChange) { _ in folderSync.schedule() }
                 .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+                    TaskAlerts.shared.foreground(true)
                     classifications.sync()
                     store.removeExpiredSnapshotsIfNeeded()
                     folderSync.syncNow()

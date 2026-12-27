@@ -8,6 +8,38 @@ struct TaskCompletionFlow {
         let file = temp.appendingPathComponent("captures.json")
         let store = CaptureStore(fileURL: file)
         let motion = TaskCompletionMotion()
+        let check = CaptureStore(fileURL: temp.appendingPathComponent("reminders.json"))
+        let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: .now)!
+        let timed = check.add("提醒我明天下午三点开会，提前十分钟提醒我", kindOverride: .task)!
+        let day = check.add("明天整理产品方案", kindOverride: .task)!
+        let expected = timed.workspaceDeadline!.date.addingTimeInterval(-600)
+        precondition(timed.effectiveReminder == 10 && timed.deadlinePrecision == .time)
+        precondition(Calendar.current.isDate(timed.dueDate!, inSameDayAs: tomorrow))
+        precondition(TaskAlertPlan.intent("提前半小时提醒我") == 30 && TaskAlertPlan.intent("不用提醒我") == -1)
+        precondition(TaskAlertPlan.intent("提前 15 分钟提醒我") == 15)
+        precondition(TaskAlertPlan.make(day, timedByDefault: true, now: .now) == nil)
+        let plan = TaskAlertPlan.upcoming(check.records, timedByDefault: false, now: .now, phone: [:])
+        precondition(plan.count == 1 && plan.first?.fire == expected)
+        precondition(TaskAlertPlan.upcoming(check.records, timedByDefault: true, now: .now, phone: [timed.id: expected]).isEmpty)
+        let next = TaskSchedule(date: expected, precision: .time, recurrence: .init(frequency: .weekly), reminderMinutes: 5)
+        precondition(check.applySchedule(next, for: timed.id, replacing: TaskSchedule(timed)))
+        let moved = TaskAlertPlan.upcoming(check.records, timedByDefault: true, now: .now, phone: [timed.id: expected])
+        precondition(moved.count == 1 && moved.first?.fire == expected.addingTimeInterval(-300))
+        let checkMotion = TaskCompletionMotion()
+        checkMotion.toggle(timed.id, store: check, reduceMotion: true)
+        let recurringPlans = TaskAlertPlan.upcoming(check.records, timedByDefault: false, now: .now, phone: [:])
+        precondition(recurringPlans.count == 1 && recurringPlans[0].id != timed.id && recurringPlans[0].fire > expected)
+        let successor = check.records.first { $0.id == recurringPlans[0].id }!
+        precondition(successor.reminderMinutes == 5)
+        precondition(check.applySchedule(.init(date: successor.dueDate, precision: .time, reminderMinutes: -1),
+                                         for: successor.id, replacing: TaskSchedule(successor)))
+        precondition(TaskAlertPlan.upcoming(check.records, timedByDefault: true, now: .now, phone: [:]).isEmpty)
+        let ordinary = check.add("明天下午四点开会", kindOverride: .task)!
+        precondition(TaskAlertPlan.make(ordinary, timedByDefault: false, now: .now) == nil)
+        precondition(TaskAlertPlan.make(ordinary, timedByDefault: true, now: .now) != nil)
+        check.delete(ordinary.id)
+        precondition(TaskAlertPlan.upcoming(check.records, timedByDefault: true, now: .now, phone: [:]).isEmpty)
+        print("PASS reminder defaults, voice intent, lead time, iPhone receipt, move, repeat, silence, delete")
         let first = store.add("确认计划", kindOverride: .task)!
         let recurring = store.add("明天 15:30 整理记录", kindOverride: .task,
                                   taskRecurrence: .init(frequency: .daily))!

@@ -169,9 +169,14 @@ struct CaptureSyncFlow {
         precondition(result.diaryAdditions == [item, clip, stop])
         let report = DayRecordingPresence(session: UUID(), phase: .recording, start: Date(timeIntervalSinceNow: -60),
                                           updated: Date(), elapsed: 60)
-        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, recordingPresence: report)
+        let booked = [UUID(): Date(timeIntervalSince1970: 1_900_000_000)]
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, recordingPresence: report, phoneAlerts: booked)
         let onMac = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
         precondition(onMac.recordingPresence == report && onMac.diaryAdditions == result.diaryAdditions)
+        precondition(onMac.phoneAlerts == booked)
+        _ = try phone.exchange.exchange(phone.document, localBrowseCatalog: nil, recordingPresence: report, phoneAlerts: [:])
+        let cancelled = try mac.exchange.exchange(mac.document, localBrowseCatalog: CaptureBrowseCatalog())
+        precondition(cancelled.phoneAlerts.isEmpty)
         let later = report.updated.addingTimeInterval(160)
         precondition(report.stale(at: later) && report.seconds(at: later) == 60)
         let ended = DayRecordingPresence(session: report.session, phase: .ended, start: report.start,
@@ -213,7 +218,11 @@ struct CaptureSyncFlow {
             catalog.diaryReceipts = [item.id]
             return true
         }
+        try mobile.appendDiary(extra)
+        let offline = CaptureFolderSync(store: a.store, preferences: first)
+        precondition(offline.pendingDiary == [extra] && offline.diaryScope == nil)
         mobile.connect(to: folder)
+        precondition(mobile.pendingDiary == [extra])
         try mobile.appendDiary(extra)
         await mobile.flushPendingChanges()
         precondition(mobile.pendingDiary == [extra])

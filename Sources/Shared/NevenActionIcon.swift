@@ -6,7 +6,7 @@ enum NevenActionIcon: String, CaseIterable {
     case format = "textformat", checklist, table = "tablecells", attachment = "paperclip"
     case more = "ellipsis", close = "xmark", search = "magnifyingglass", calendar
     case filter = "line.3.horizontal.decrease", menu = "line.3.horizontal", list = "list.bullet"
-    case sidebar = "sidebar.left", folder, trash, add = "plus", clock, recurrence = "repeat"
+    case sidebar = "sidebar.left", folder, trash, add = "plus", clock, bell, recurrence = "repeat"
     case back = "chevron.left", forward = "chevron.right", send = "arrow.up"
     case expand = "arrow.up.left.and.arrow.down.right", collapse = "arrow.down.right.and.arrow.up.left"
     case copy = "doc.on.doc", keyboard = "keyboard.chevron.compact.down"
@@ -506,6 +506,18 @@ enum NevenActionIcon: String, CaseIterable {
         case .add:
             line(3.8, 12, 20.2, 12)
             line(12, 3.8, 12, 20.2)
+        case .bell:
+            c.move(to: .init(x: 5.6, y: 9))
+            c.addCurve(to: .init(x: 18.4, y: 9), control1: .init(x: 5.6, y: 0.8), control2: .init(x: 18.4, y: 0.8))
+            c.addQuadCurve(to: .init(x: 20.1, y: 15.6), control: .init(x: 18.4, y: 13))
+            c.addQuadCurve(to: .init(x: 19, y: 17.3), control: .init(x: 20.8, y: 17.3))
+            c.addLine(to: .init(x: 5, y: 17.3))
+            c.addQuadCurve(to: .init(x: 3.9, y: 15.6), control: .init(x: 3.2, y: 17.3))
+            c.addQuadCurve(to: .init(x: 5.6, y: 9), control: .init(x: 5.6, y: 13))
+            c.strokePath()
+            c.move(to: .init(x: 10.2, y: 20.3))
+            c.addQuadCurve(to: .init(x: 13.8, y: 20.3), control: .init(x: 12, y: 22))
+            c.strokePath()
         case .clock:
             c.strokeEllipse(in: CGRect(x: 3, y: 3, width: 18, height: 18))
             corner(12, 6.8, 12, 12, 15.5, 14.2)

@@ -171,6 +171,8 @@ struct CaptureSyncSnapshot: Codable, Equatable, Sendable {
     var sidebarAdditions: [SidebarAddition]?
     var calendarChoice: DiaryCalendarChoice?
     var recordingPresence: DayRecordingPresence?
+    // Only confirmed iPhone notifications, without any additional text.
+    var phoneAlerts: [UUID: Date]?
     var diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]?
     let browseCatalog: CaptureBrowseCatalog.Revision?
 
@@ -295,6 +297,7 @@ struct CaptureFolderExchange {
         let diaryAdditions: [CaptureBrowseCatalog.DiaryAddition]
         let sidebarAdditions: [SidebarAddition]
         let recordingPresence: DayRecordingPresence?
+        let phoneAlerts: [UUID: Date]
         let hasPeerSnapshot: Bool
         let transfer: CaptureTransfer
     }
@@ -327,7 +330,7 @@ struct CaptureFolderExchange {
 
     func exchange(_ document: CaptureDocument, localBrowseCatalog: CaptureBrowseCatalog?, mobileOrders: [String: SidebarOrder]? = nil,
                   mobileCalendar: DiaryCalendarChoice? = nil, recordingPresence: DayRecordingPresence? = nil,
-                  sidebarAdditions: [SidebarAddition] = [],
+                  phoneAlerts: [UUID: Date]? = nil, sidebarAdditions: [SidebarAddition] = [],
                   diaryAdditions: [CaptureBrowseCatalog.DiaryAddition] = [],
                   probe: CaptureSyncSnapshot.Probe? = nil) throws -> Result {
         let scoped = folder.startAccessingSecurityScopedResource()
@@ -345,6 +348,7 @@ struct CaptureFolderExchange {
         var additions: [CaptureBrowseCatalog.DiaryAddition] = []
         var sidebar = sidebarAdditions
         var peerRecording: DayRecordingPresence?
+        var confirmed = [UUID: Date]()
         var choice = localBrowseCatalog?.calendarChoice ?? mobileCalendar
         var orders = mobileOrders ?? [:]
         var latestCatalog: CaptureBrowseCatalog.Revision?
@@ -384,6 +388,9 @@ struct CaptureFolderExchange {
                     transfer.readCounterpart = true
                     if let id = snapshot.probe?.id { replies.append(id) }
                     if let received = snapshot.probeReplies { acknowledgements.formUnion(received) }
+                }
+                if localBrowseCatalog != nil, snapshot.browseCatalog == nil, let alerts = snapshot.phoneAlerts {
+                    confirmed.merge(alerts, uniquingKeysWith: max)
                 }
                 if let incoming = snapshot.recordingPresence, incoming.newer(than: peerRecording) {
                     peerRecording = incoming
@@ -520,6 +527,7 @@ struct CaptureFolderExchange {
         if localBrowseCatalog == nil {
             snapshot.calendarChoice = choice
             snapshot.recordingPresence = recordingPresence
+            snapshot.phoneAlerts = phoneAlerts ?? previous?.phoneAlerts
             snapshot.sidebarOrders = mobileOrders
             // Keep unacknowledged names if the phone reselects this folder.
             var known = Set(sidebar.map(\.id))
@@ -570,7 +578,7 @@ struct CaptureFolderExchange {
         }
         transfer.checkUpload(at: own)
         return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
-                      sidebarAdditions: sidebar, recordingPresence: peerRecording, hasPeerSnapshot: !snapshots.isEmpty,
+                      sidebarAdditions: sidebar, recordingPresence: peerRecording, phoneAlerts: confirmed, hasPeerSnapshot: !snapshots.isEmpty,
                       transfer: transfer)
     }
 
@@ -841,6 +849,14 @@ final class CaptureFolderSync: ObservableObject {
     @Published private(set) var transfer = CaptureTransfer()
     private(set) var diaryRevision = 0
     @Published private(set) var recordingPresence: DayRecordingPresence?
+    @Published private(set) var confirmedPhoneAlerts = [UUID: Date]()
+    private var sentAlerts: [UUID: Date]?
+
+    func confirmPhoneAlerts(_ alerts: [UUID: Date]) {
+        guard localBrowseCatalog == nil, sentAlerts != alerts else { return }
+        sentAlerts = alerts
+        schedule()
+    }
 
     func publishRecording(_ value: DayRecordingPresence) {
         guard localBrowseCatalog == nil, value.newer(than: recordingPresence) else { return }
@@ -855,7 +871,9 @@ final class CaptureFolderSync: ObservableObject {
     @Published private(set) var browseCatalog: CaptureBrowseCatalog? {
         didSet { if oldValue?.diary != browseCatalog?.diary { diaryRevision &+= 1 } }
     }
-    @Published private(set) var pendingDiary: [CaptureBrowseCatalog.DiaryAddition] = []
+    @Published private(set) var pendingDiary: [CaptureBrowseCatalog.DiaryAddition] = [] {
+        didSet { diaryRevision &+= 1 }
+    }
     var acceptCalendar: ((DiaryCalendarChoice) -> Void)?
     func chooseCalendar(_ choice: DiaryCalendarChoice) {
         guard choice.valid, localBrowseCatalog == nil else { return }
@@ -876,8 +894,20 @@ final class CaptureFolderSync: ObservableObject {
     var diaryScope: String? { preferences.data(forKey: bookmarkKey).map(queueScope) }
 
     private var diaryQueueURL: URL? {
-        guard let bookmark = preferences.data(forKey: bookmarkKey) else { return nil }
-        return store.localDirectory.appendingPathComponent("diary-inbox-" + queueScope(bookmark) + ".json")
+        guard localBrowseCatalog == nil else { return nil }
+        return diaryFile(diaryScope ?? "local")
+    }
+
+    private func diaryFile(_ scope: String) -> URL {
+        store.localDirectory.appendingPathComponent("diary-inbox-" + scope + ".json")
+    }
+
+    private func readDiary(at url: URL) throws -> [CaptureBrowseCatalog.DiaryAddition] {
+        do {
+            return try JSONDecoder().decode([CaptureBrowseCatalog.DiaryAddition].self, from: Data(contentsOf: url))
+        } catch CocoaError.fileReadNoSuchFile {
+            return []
+        }
     }
 
     private var sidebarQueueURL: URL {
@@ -968,10 +998,7 @@ final class CaptureFolderSync: ObservableObject {
         diaryQueueUnavailable = false
         guard localBrowseCatalog == nil, let url = diaryQueueURL else { return }
         do {
-            let data = try Data(contentsOf: url)
-            pendingDiary = try JSONDecoder().decode([CaptureBrowseCatalog.DiaryAddition].self, from: data)
-        } catch CocoaError.fileReadNoSuchFile {
-            return
+            pendingDiary = try readDiary(at: url)
         } catch {
             diaryQueueUnavailable = true
         }
@@ -985,10 +1012,16 @@ final class CaptureFolderSync: ObservableObject {
     }
 
     func appendDiary(_ entry: CaptureBrowseCatalog.DiaryAddition) throws {
+        try appendDiaryBatch([entry])
+    }
+
+    func appendDiaryBatch(_ entries: [CaptureBrowseCatalog.DiaryAddition]) throws {
         if diaryQueueUnavailable { loadDiaryQueue() }
         guard !diaryQueueUnavailable, localBrowseCatalog == nil else { throw CaptureFolderError.localSaveFailed }
-        guard !pendingDiary.contains(where: { $0.id == entry.id }) else { return }
-        try saveDiaryQueue(pendingDiary + [entry])
+        var ids = Set(pendingDiary.map(\.id))
+        let additions = entries.filter { ids.insert($0.id).inserted }
+        guard !additions.isEmpty else { return }
+        try saveDiaryQueue(pendingDiary + additions)
         schedule()
     }
 
@@ -1088,6 +1121,15 @@ final class CaptureFolderSync: ObservableObject {
             if localBrowseCatalog == nil, preferences.data(forKey: bookmarkKey) == nil {
                 // Finish persistence before changing the active folder. A locked
                 // or corrupt queue must leave the current sidebar intact.
+                let offlineURL = diaryFile("local")
+                let additions = try readDiary(at: offlineURL)
+                if !additions.isEmpty {
+                    let target = diaryFile(queueScope(bookmark))
+                    var combined = try readDiary(at: target)
+                    var ids = Set(combined.map(\.id))
+                    combined += additions.filter { ids.insert($0.id).inserted }
+                    try JSONEncoder().encode(combined).write(to: target, options: .atomic)
+                }
                 let local = try readSidebarQueue(at: sidebarQueueURL)
                 if !local.isEmpty {
                     let target = sidebarQueueURL(for: bookmark)
@@ -1097,6 +1139,7 @@ final class CaptureFolderSync: ObservableObject {
                     try JSONEncoder().encode(combined).write(to: target, options: .atomic)
                     try FileManager.default.removeItem(at: sidebarQueueURL)
                 }
+                if !additions.isEmpty { try FileManager.default.removeItem(at: offlineURL) }
             }
             stopObservingFolder()
             exchangeCache = CaptureExchangeCache()
@@ -1105,6 +1148,7 @@ final class CaptureFolderSync: ObservableObject {
             loadDiaryQueue()
             loadSidebarQueue()
             preferences.set(url.lastPathComponent, forKey: folderNameKey)
+            confirmedPhoneAlerts = [:]
             folderName = url.lastPathComponent
             hasPeerSnapshot = nil
             transfer = CaptureTransfer()
@@ -1122,13 +1166,14 @@ final class CaptureFolderSync: ObservableObject {
         stopObservingFolder()
         exchangeCache = CaptureExchangeCache()
         preferences.removeObject(forKey: bookmarkKey)
-        pendingDiary = []
+        loadDiaryQueue()
         preferences.removeObject(forKey: folderNameKey)
         updateBrowseCatalog(nil)
         loadSidebarQueue()
         folderName = nil
         pendingProbe = nil
         recordingPresence = nil
+        confirmedPhoneAlerts = [:]
         hasPeerSnapshot = nil
         transfer = CaptureTransfer()
         state = .ready
@@ -1177,6 +1222,7 @@ final class CaptureFolderSync: ObservableObject {
         let deviceID = deviceID
         let outgoingCatalog = localBrowseCatalog?()
         let presence = recordingPresence
+        let alerts = sentAlerts
         let mobileCalendar = browseCatalog?.calendarChoice
         let mobileOrders = browseCatalog?.sidebarOrders
         if sidebarQueueUnavailable { loadSidebarQueue() }
@@ -1210,7 +1256,7 @@ final class CaptureFolderSync: ObservableObject {
                 let incoming = try await Task.detached(priority: .utility) {
                     try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
                         .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
-                                  recordingPresence: presence, sidebarAdditions: sidebar, diaryAdditions: additions, probe: probe)
+                                  recordingPresence: presence, phoneAlerts: alerts, sidebarAdditions: sidebar, diaryAdditions: additions, probe: probe)
                 }.value
                 if observeFolder(url) { scheduleIncoming() }
                 guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
@@ -1218,6 +1264,9 @@ final class CaptureFolderSync: ObservableObject {
                 if localBrowseCatalog != nil, let report = incoming.recordingPresence,
                    report.newer(than: recordingPresence) {
                     recordingPresence = report
+                }
+                if localBrowseCatalog != nil, confirmedPhoneAlerts != incoming.phoneAlerts {
+                    confirmedPhoneAlerts = incoming.phoneAlerts
                 }
                 if let acceptSidebar {
                     let additions = incoming.sidebarAdditions.filter { outgoingCatalog?.sidebarReceipts?.contains($0.id) != true }

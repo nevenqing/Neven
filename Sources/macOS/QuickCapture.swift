@@ -56,6 +56,7 @@ final class QuickCaptureController: ObservableObject {
     @Published private(set) var calendarDate: Date?
     @Published private(set) var datePrecision: CaptureDeadlinePrecision?
     @Published private(set) var taskRecurrence: TaskRecurrence?
+    @Published private(set) var reminderMinutes: Int?
     @Published private(set) var calendarDateIsManual = false
     @Published var showingDatePicker = false
 
@@ -67,6 +68,7 @@ final class QuickCaptureController: ObservableObject {
         let calendarDate: Date?
         let datePrecision: CaptureDeadlinePrecision?
         let taskRecurrence: TaskRecurrence?
+        let reminderMinutes: Int?
         let calendarDateIsManual: Bool?
         let suppressedDeadline: String?
         let referenceDate: Date
@@ -177,6 +179,7 @@ final class QuickCaptureController: ObservableObject {
         calendarDate = item == nil ? date : item?.calendarDate
         datePrecision = item?.datePrecision
         taskRecurrence = item?.taskRecurrence
+        reminderMinutes = item?.reminderMinutes
         calendarDateIsManual = defaultUndated || item?.calendarDateIsManual == true
         suppressedDeadline = item?.suppressedDeadline
         attachmentFolders = item?.attachmentFolders ?? []
@@ -185,7 +188,7 @@ final class QuickCaptureController: ObservableObject {
 
     private var currentDraft: Draft {
         Draft(id: draftID, text: draft, category: categoryOverride,
-                attachment: attachment, calendarDate: calendarDate, datePrecision: datePrecision, taskRecurrence: taskRecurrence,
+                attachment: attachment, calendarDate: calendarDate, datePrecision: datePrecision, taskRecurrence: taskRecurrence, reminderMinutes: reminderMinutes,
                 calendarDateIsManual: calendarDateIsManual ? true : nil,
                 suppressedDeadline: suppressedDeadline,
                 referenceDate: referenceDate, attachmentFolders: attachmentFolders, destination: destinationID ?? "")
@@ -274,6 +277,7 @@ final class QuickCaptureController: ObservableObject {
         calendarDate = schedule.date
         datePrecision = schedule.precision
         taskRecurrence = schedule.recurrence
+        reminderMinutes = schedule.reminderMinutes
         persistDraft()
     }
 
@@ -439,7 +443,7 @@ final class QuickCaptureController: ObservableObject {
         guard let capture = store.add(content, id: draftID, capturedAt: referenceDate, kindOverride: kind,
                                       attachment: attachment,
                                       inferDueDate: suppressedDeadline == nil && !calendarDateIsManual,
-                                      fallbackDueDate: calendarDate, fallbackPrecision: datePrecision, taskRecurrence: taskRecurrence,
+                                      fallbackDueDate: calendarDate, fallbackPrecision: datePrecision, reminderMinutes: reminderMinutes, taskRecurrence: taskRecurrence,
                                       formattedBody: QuickCaptureMarkdown.titleAndBody(content),
                                       quickMemoText: categoryOverride.unified == .idea ? draft : nil, origin: .macQuick) else {
             error = store.errorMessage ?? "保存失败，请再试一次。"
@@ -463,6 +467,7 @@ final class QuickCaptureController: ObservableObject {
         if isInline { destinationID = defaultTopic }
         datePrecision = nil
         taskRecurrence = nil
+        reminderMinutes = nil
         suppressedDeadline = nil
         draftID = UUID()
         referenceDate = Date()
@@ -771,7 +776,8 @@ struct QuickCaptureView: View {
         let inferred = controller.visibleDeadline
         let schedule = TaskSchedule(date: inferred?.date ?? controller.calendarDate,
                                     precision: inferred?.precision ?? controller.datePrecision ?? .allDay,
-                                    recurrence: controller.taskRecurrence ?? inferred?.recurrence(in: controller.draft))
+                                    recurrence: controller.taskRecurrence ?? inferred?.recurrence(in: controller.draft),
+                                    reminderMinutes: controller.reminderMinutes ?? TaskAlertPlan.intent(controller.draft))
         let label = schedule.label
         let spoken = schedule.recurrence.map { (label ?? "设置日期") + "，" + $0.label } ?? label ?? "未设置"
         return Button {

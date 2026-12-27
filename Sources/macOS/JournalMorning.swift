@@ -52,7 +52,7 @@ final class JournalAlerts: NSObject, UNUserNotificationCenterDelegate {
     @MainActor
     func prepare() async -> Bool {
         let center = UNUserNotificationCenter.current()
-        center.delegate = self
+        if center.delegate == nil { center.delegate = self }
         let status = await center.notificationSettings().authorizationStatus
         if status == .notDetermined {
             return (try? await center.requestAuthorization(options: [.alert])) == true

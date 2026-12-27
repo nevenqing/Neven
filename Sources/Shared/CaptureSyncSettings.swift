@@ -55,7 +55,7 @@ struct CaptureSyncSettings: View {
             Button("连接并合并") { sync.connect(to: folder) }
             Button("取消", role: .cancel) {}
         } message: { folder in
-            Text("将任务、笔记、收藏、附件、分类和日记（含待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并，并验证双向同步。能访问此文件夹的人也能查看这些内容。")
+            Text("将任务、笔记、收藏、附件、分类和日记（含本机补记、全天录音摘录和待采纳的补充）与「\(folder.lastPathComponent)」中的记录合并，并验证双向同步。能访问此文件夹的人也能查看这些内容。")
         }
         .confirmationDialog("断开本机同步？", isPresented: $confirmDisconnect, titleVisibility: .visible) {
             Button("断开同步", role: .destructive, action: sync.disconnect)

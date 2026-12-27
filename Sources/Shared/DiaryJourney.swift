@@ -561,3 +561,119 @@ struct DiaryLensMenu: View {
         .accessibilityIdentifier("diaryLens")
     }
 }
+
+/// Dismissing a suggestion on this device never deletes its source or a task
+/// already accepted on another device.
+struct DiaryFollowUps: View {
+    let day: String
+    let lines: [DiaryBrowser.Line]
+    let handled: (UUID) -> Bool
+    let accept: (String, UUID) -> Void
+    @AppStorage("diary.ignoredSuggestions.v1") private var ignored = Data()
+    @State private var expanded = false
+
+    var body: some View {
+        let hidden = (try? JSONDecoder().decode([UUID].self, from: ignored)) ?? []
+        let exclusions = Set(hidden)
+        let pending = lines.filter { !exclusions.contains($0.id) && !handled(DayRecordingDigest.taskID($0.id)) }
+        if !pending.isEmpty {
+            DisclosureGroup(isExpanded: $expanded) {
+                ForEach(pending) { line in
+                    VStack(alignment: .leading, spacing: 4) {
+                        Text(line.sentence).fixedSize(horizontal: false, vertical: true)
+                        HStack(spacing: 20) {
+                            Button("设为任务") { accept(line.sentence, DayRecordingDigest.taskID(line.id)) }
+                                .foregroundStyle(Color.accentColor)
+                            Button("忽略") {
+                                if let data = try? JSONEncoder().encode(Array((hidden + [line.id]).suffix(2048))) {
+                                    ignored = data
+                                }
+                            }.foregroundStyle(.secondary).accessibilityHint("仅在本机隐藏建议，保留日记原文")
+                        }.buttonStyle(.plain).frame(minHeight: 36)
+                    }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, 8)
+                }
+            } label: {
+                Text("有 \(pending.count) 件可能需要跟进的事").font(.callout.weight(.medium))
+                    .frame(minHeight: 34)
+            }.accessibilityIdentifier("diarySuggestions." + day)
+        }
+    }
+}
+
+struct DiarySearchResults: View {
+    let terms: [String]
+    let revision: Int
+    let find: @Sendable () -> [DiarySearchHit]
+    let standalone: Bool
+    @Binding var hasHits: Bool
+    let open: (DiarySearchHit) -> Void
+    private struct Query: Equatable {
+        let terms: [String]
+        let revision: Int
+    }
+    @State private var displayed: Query?
+    @State private var hits: [DiarySearchHit] = []
+    @State private var expanded = false
+
+    var body: some View {
+        let query = Query(terms: terms, revision: revision)
+        VStack(alignment: .leading, spacing: 0) {
+            if displayed == query, let first = hits.first {
+                HStack {
+                    NevenModule.diary.label("相关日记 · \(hits.count)", size: 16)
+                        .font(.subheadline.weight(.medium))
+                    Spacer()
+                    if hits.count > 1 && !standalone {
+                        Button(expanded ? "收起" : "查看全部") { expanded.toggle() }
+                            .buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                    }
+                }.frame(minHeight: 32)
+                if (expanded || standalone) && hits.count > 1 {
+                    ScrollView {
+                        LazyVStack(alignment: .leading, spacing: 0) {
+                            ForEach(hits) { row($0) }
+                        }
+                    }.frame(maxHeight: standalone ? 270 : 190)
+                } else { row(first) }
+            }
+        }
+        .task(id: query) {
+            expanded = false
+            guard !terms.isEmpty else { return }
+            do { try await Task.sleep(for: .milliseconds(165)) } catch { return }
+            let work = Task.detached(priority: .userInitiated, operation: find)
+            let result = await withTaskCancellationHandler { await work.value } onCancel: { work.cancel() }
+            guard !Task.isCancelled else { return }
+            hits = result
+            displayed = query
+            hasHits = !result.isEmpty
+        }.onDisappear { hasHits = false }
+    }
+
+    private func row(_ hit: DiarySearchHit) -> some View {
+        Button { open(hit) } label: {
+            VStack(alignment: .leading, spacing: 3) {
+                Text(([hit.day, hit.line.time].compactMap { $0 } + DiaryBrowser.sources(hit.line).map(DiaryBrowser.sourceLabel)).joined(separator: " · "))
+                    .font(.caption).foregroundStyle(.secondary).lineLimit(1)
+                Text(hit.line.sentence).font(.callout).lineLimit(2).multilineTextAlignment(.leading)
+            }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 7).contentShape(Rectangle())
+        }.buttonStyle(.plain).accessibilityIdentifier("diaryHit." + hit.id)
+    }
+}
+
+/// A hit may normally sit behind a collapsed event, supplement or idea group.
+/// Surface the current original at the top of the day until the user dismisses it.
+struct DiarySearchFocus: View {
+    let text: String
+    let close: () -> Void
+    var body: some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack {
+                Text("搜索定位").font(.caption).foregroundStyle(.secondary)
+                Spacer()
+                Button("收起", action: close).buttonStyle(.plain).foregroundStyle(Color.accentColor)
+            }
+            Text(text).textSelection(.enabled).fixedSize(horizontal: false, vertical: true)
+        }.padding(12).background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 12))
+    }
+}

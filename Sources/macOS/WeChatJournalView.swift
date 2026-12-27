@@ -97,6 +97,8 @@ struct WeChatJournalView: View {
     let presentInsight: (ContextInsightRequest) -> Void
     let createRequest: UUID?
     let draftDirectory: URL
+    var initialMatch: UUID? = nil
+    @State private var focusedMatch: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
     @State private var showsJournalChat = false
@@ -317,6 +319,7 @@ struct WeChatJournalView: View {
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
+            focusedMatch = initialMatch
             if !JournalInput.validDay(selectedDayKey) { selectDate(days.first ?? today) }
             else {
                 if !windowFilter.contains(selectedDay, now: clock, calendar: Self.calendar) { windowFilter = .all }
@@ -545,6 +548,9 @@ struct WeChatJournalView: View {
         // An outer lazy stack estimates the height of the expanded footer.
         // On collapse, it may leave the clip view beyond the last journal row.
         return VStack(alignment: .leading, spacing: 14) {
+            if let focusedMatch, let match = (items + pending + others).first(where: { $0.id == focusedMatch }) {
+                DiarySearchFocus(text: match.sentence) { self.focusedMatch = nil }
+            }
             if documents.unsavedDays.contains(day) {
                 Button("草稿未保存 · 重试") { documents.save(day) }.buttonStyle(.link).font(.caption)
             }
@@ -573,6 +579,15 @@ struct WeChatJournalView: View {
                 .padding(.top, 8)
             }
             if lens == .day {
+                let suggestions = items.filter { $0.item.suggestedTask == true }
+                if !suggestions.isEmpty {
+                    DiaryFollowUps(day: day, lines: suggestions.map {
+                        .init(id: $0.id, time: $0.timeLabel, section: $0.item.section.rawValue,
+                              sentence: $0.sentence, sources: $0.sources, supplemental: false, suggestedTask: true)
+                    }, handled: handled) {
+                        taskDraft = .init(day: day, quotation: $0, suggestedID: $1)
+                    }
+                }
                 journeyView(items, day: day, compact: compact, emptyHint: items.isEmpty && pending.isEmpty && others.isEmpty && page.visibleStatus == nil ? emptyTimelineLabel(page) : nil)
             } else if !items.isEmpty {
                 timelineRows(items, day: day, compact: compact)
@@ -606,7 +621,7 @@ struct WeChatJournalView: View {
     private func journeyView(_ items: [JournalVisibleEntry], day: String, compact: Bool, emptyHint: String?) -> some View {
         func line(_ entry: JournalVisibleEntry) -> DiaryBrowser.Line {
             .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
-                  sentence: entry.sentence, sources: entry.sources, supplemental: false, visit: entry.item.visit)
+                  sentence: entry.sentence, sources: entry.sources, supplemental: false, suggestedTask: entry.item.suggestedTask, visit: entry.item.visit)
         }
         let unfiltered = sourceFilter.isEmpty && categoryFilter.isEmpty && searchTerms.isEmpty
         let carry = unfiltered ? DiaryJourney.carryOver(day: day) { key in

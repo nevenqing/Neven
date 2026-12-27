@@ -247,8 +247,8 @@ struct PhoneInboxSnapshots: App {
             "task": groups,
             "idea": [.init(id: "idea.topics", name: "主题", items: [.init(id: "design", name: "产品与设计")])]
         ])
-        if scene.hasPrefix("journal") || scene == "tabDemo" {
-            if scene != "tabDemo" { prefs.set("journal", forKey: "phone.workspace.page") }
+        if scene.hasPrefix("journal") || scene == "tabDemo" || scene == "contextSearch" {
+            if scene.hasPrefix("journal") { prefs.set("journal", forKey: "phone.workspace.page") }
             prefs.set("示例", forKey: "recordsSync.folderName")
             let topics = ["和团队敲定了下周的发布计划。", "修改了阅读清单的分组方式。", "整理了本周的客户访谈记录。", "讨论了手表录音的交互细节。", "试用了新的日历视图。"]
             catalog.diary = Dictionary(uniqueKeysWithValues: zip([-1,-2,-4,-11,-44], topics).map { offset, text in
@@ -650,6 +650,10 @@ private extension PhoneInboxView {
             try! PhoneNewEntry.seedAttachmentDraft(directory: store.localDirectory, scope: scope.key)
             creation = EntryRequest(scope: scope)
         case "search": toggleSearch()
+        case "contextSearch":
+            toggleSearch()
+            searchType = .all
+            search = "微信 试用"
         case "schedule":
             if let first = store.records.first(where: { $0.category == .task && $0.taskRecurrence != nil }) {
                 rowAction = .schedule(first.id)

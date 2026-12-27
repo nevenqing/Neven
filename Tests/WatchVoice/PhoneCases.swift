@@ -137,13 +137,13 @@ private final class PreviewDictation: DayLocalSpeech {
         try create(fresh)
         try create(silent, silent: true)
         Fixture.blank.insert(silent.id)
-        sync.diaryScope = nil
+        sync.failDiaryWrite = true
         inbox.resumePending()
         try await complete(inbox)
         precondition(Fixture.uploads == 1 && !Fixture.attempts.contains(fresh.id))
         precondition(Fixture.attempts.contains(old.id) && Fixture.attempts.contains(note.id))
         precondition(spool.pending().map(\.id) == [fresh.id])
-        sync.diaryScope = "synthetic"
+        sync.failDiaryWrite = false
         inbox.retry(fresh.id)
         try await complete(inbox)
         precondition(sync.lines.last?.sentence == "今天确认了蓝色按钮的用途" && Fixture.uploads == 1)
@@ -468,10 +468,8 @@ private final class PreviewDictation: DayLocalSpeech {
         try await complete(restarted)
         precondition(Fixture.attempts.suffix(2).elementsEqual([marked.id, ambient.id]))
         precondition(store.records.count == activeCount + 1 && store.hasProcessed(marked.id))
-        precondition(restarted.pendingItems.first?.id == ambient.id && restarted.recordingTest?.recordingID == nil)
+        precondition(restarted.pendingItems.isEmpty && restarted.recordingTest?.recordingID == nil)
         sync.diaryScope = "synthetic"
-        restarted.retry(ambient.id)
-        try await complete(restarted)
         precondition(sync.lines.count == 1 && sync.lines.first?.suggestedTask == true && spool.pending().isEmpty)
         let ambientAttempts = Fixture.attempts.count
         try insert(ambient)

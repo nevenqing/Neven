@@ -668,6 +668,7 @@ struct InboxDetailPane: View {
     private func setSchedule(_ schedule: TaskSchedule) {
         if editingTitle { applyTitle() }
         draft.applyWorkspaceSchedule(schedule.date, recurrence: schedule.recurrence, precision: schedule.precision)
+        draft.reminderMinutes = schedule.reminderMinutes
         manualDeadline = draft.dueDateIsManual ?? manualDeadline
         title = draft.taskDisplayTitle
     }

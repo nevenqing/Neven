@@ -215,7 +215,8 @@ struct InlineCaptureView: View {
     private func dateControl(_ inferred: CaptureClassifier.DeadlineMatch?) -> some View {
         let schedule = TaskSchedule(date: inferred?.date ?? controller.calendarDate,
                                     precision: inferred?.precision ?? controller.datePrecision ?? .allDay,
-                                    recurrence: controller.taskRecurrence ?? inferred?.recurrence(in: controller.draft))
+                                    recurrence: controller.taskRecurrence ?? inferred?.recurrence(in: controller.draft),
+                                    reminderMinutes: controller.reminderMinutes ?? TaskAlertPlan.intent(controller.draft))
         let date = schedule.label
         let dateColor = RecordTimeColor.deadline(schedule.date)
         let summary = [date, schedule.recurrence?.label].compactMap { $0 }.joined(separator: "，")

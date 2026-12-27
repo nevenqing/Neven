@@ -389,6 +389,8 @@ struct PhoneInboxView: View {
         }
     }
     @State private var linkedJournalDay: String?
+    @State private var linkedJournalMatch: UUID?
+    @State private var diaryHits = false
     @State private var diaryReading = DiaryReading()
     @State private var diaryCategory = ""
     @State private var diarySource = ""
@@ -557,6 +559,12 @@ struct PhoneInboxView: View {
                         if commands.result == result { commands.result = nil }
                     }
             }
+        }
+        .onReceive(TaskAlerts.shared.$route.compactMap { $0 }) { id in
+            TaskAlerts.shared.consumeRoute()
+            guard store.records.contains(where: { $0.id == id && $0.kind == .task }) else { return }
+            pendingClockID = id
+            pendingToday = true
         }
         .onOpenURL { url in
             guard url.scheme == "suishouji" else { return }
@@ -836,7 +844,7 @@ struct PhoneInboxView: View {
 
     @ViewBuilder private var navigation: some View {
         if page == .journal {
-            PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, now: now,
+            PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, linkedMatch: $linkedJournalMatch, now: now,
                        showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewRecord: { id in
                 viewSavedRecord(id)
                 feedback = nil
@@ -904,6 +912,8 @@ struct PhoneInboxView: View {
             let terms = searchTerms
             let mode = browseMode
             let tiles = mode == .cards || mode == .gallery
+            let records = listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
+                                         placement: completionMotion.placement)
             let memoryKey = searching ? "search/" + searchType.rawValue : scope.key + "/" + (scope.time?.rawValue ?? "") + (tiles ? "/tiles" : "")
             ZStack(alignment: .top) {
                 if showingPlan {
@@ -911,8 +921,7 @@ struct PhoneInboxView: View {
                 } else {
                     PhoneRecordList(
                         memory: memory, memoryKey: memoryKey, tiles: tiles,
-                        content: listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
-                                                placement: completionMotion.placement),
+                        content: records,
                         placement: completionMotion.placement,
                         page: scope.page,
                         selectedFilter: scope.time ?? scope.item?.smart,
@@ -921,7 +930,7 @@ struct PhoneInboxView: View {
                         calendar: calendar,
                         visibility: $groupVisibility,
                         reveal: reveal,
-                        emptyState: PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
+                        emptyState: searching && searchType == .all && diaryHits ? nil : PhoneEmptyState(scope: scope, searching: searching, hasQuery: !terms.isEmpty),
                         emptyAction: handleEmptyAction,
                         open: { id in
                             memory.selected[memoryKey] = id
@@ -969,7 +978,8 @@ struct PhoneInboxView: View {
                 }
             }
             .safeAreaInset(edge: .top, spacing: 0) {
-                if searching { searchBar }
+                if searching { searchBar(standalone: records.isEmpty) }
+                else if page == .task { TaskAlertNotice().padding(.horizontal, 16) }
                 else if page == .collection { mediaFilters(scope) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
@@ -1239,10 +1249,29 @@ struct PhoneInboxView: View {
         }
     }
 
-    private var searchBar: some View {
+    private func searchBar(standalone: Bool) -> some View {
+        VStack(spacing: 0) {
+            recordSearchBar
+            if searchType == .all && !searchTerms.isEmpty {
+                let terms = searchTerms
+                let pending = folderSync.pendingDiary
+                let days = folderSync.browseCatalog?.diary ?? [:]
+                DiarySearchResults(terms: terms, revision: folderSync.diaryRevision, find: {
+                    DiarySearchHit.find(terms: terms, days: days, pending: pending)
+                }, standalone: standalone, hasHits: $diaryHits) { hit in
+                    clearSearch()
+                    linkedJournalMatch = hit.line.id
+                    linkedJournalDay = hit.day
+                    selectPage(.journal)
+                }.padding(.horizontal, 20)
+            }
+        }.background(PhonePalette.canvas)
+    }
+
+    private var recordSearchBar: some View {
         HStack(spacing: 9) {
             NevenActionIcon.search.image(20).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-            TextField(searchType == .all ? "搜索笔记、任务、收藏" : "搜索关键词", text: $search)
+            TextField(searchType == .all ? "搜索笔记、任务、收藏、日记" : "搜索关键词", text: $search)
                 .focused($searchFocused)
                 .submitLabel(.search)
                 .accessibilityIdentifier("phoneSearchInput")
@@ -2238,7 +2267,7 @@ private struct PhoneRecordList: View {
     let calendar: Calendar
     @Binding var visibility: [PhoneListGroup: Bool]
     let reveal: PhoneListReveal?
-    let emptyState: PhoneEmptyState
+    let emptyState: PhoneEmptyState?
     let emptyAction: (PhoneEmptyState.Action) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     let open: (UUID) -> Void
@@ -2317,7 +2346,7 @@ private struct PhoneRecordList: View {
 
     private var list: some View {
         List {
-            if content.isEmpty {
+            if content.isEmpty, let emptyState {
                 emptyState.view(perform: emptyAction)
                     .padding(.top, 46)
                     .phoneListCell()
@@ -2743,6 +2772,7 @@ struct PhoneScheduleSheet: View {
     @State private var precision: CaptureDeadlinePrecision
     @State private var clock: Date
     @State private var recurrence: TaskRecurrence?
+    @State private var reminder: Int?
     @State private var failed = false
     @State private var confirmClear = false
     @State private var invalidEnd = false
@@ -2759,6 +2789,7 @@ struct PhoneScheduleSheet: View {
         _day = State(initialValue: initial.date ?? Date())
         _precision = State(initialValue: initial.precision)
         _recurrence = State(initialValue: initial.recurrence)
+        _reminder = State(initialValue: initial.reminderMinutes)
         _clock = State(initialValue: initial.precision == .time ? initial.date ?? Date() : Date())
     }
 
@@ -2781,6 +2812,8 @@ struct PhoneScheduleSheet: View {
                     Text("全天").foregroundStyle(PhonePalette.secondaryText)
                 }
             }.frame(minHeight: 50)
+            Divider()
+            TaskReminderRow(precision: precision, minutes: $reminder)
             Divider()
             Menu {
                 if let rule = initial.recurrence, rule != TaskRecurrence(frequency: rule.frequency) {
@@ -2896,7 +2929,7 @@ struct PhoneScheduleSheet: View {
             return
         }
         let selected = date.map { precision.date(on: $0, clock: clock, calendar: calendar) }
-        let next = TaskSchedule(date: selected, precision: precision, recurrence: recurrence)
+        let next = TaskSchedule(date: selected, precision: precision, recurrence: recurrence, reminderMinutes: reminder)
         if save(next, initial) { dismiss() } else { failed = true }
     }
 }
@@ -3572,7 +3605,7 @@ struct PhoneWatchVoiceList: View {
             Section {
                 DisclosureGroup("全天记录") {
                     Text("征得在场人同意后，在手表录音页轻点「全天记录」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
-                    Text("默认在 iPhone 转写。可在「AI 服务」选择高精度模式，授权 DeepSeek 转写新的完整分段。设置同步文件夹后，在日记「这一天」中筛选「全天记录」查看摘录。")
+                    Text("默认在 iPhone 转写。可在「AI 服务」选择高精度模式，授权 DeepSeek 转写新的完整分段。在日记「这一天」中筛选「全天记录」查看本机摘录。连接 Mac 后会合并已有摘录。")
                     Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
                 }.font(.callout)
             }
@@ -4088,6 +4121,7 @@ private struct PhoneNewEntry: View {
     @State private var automatic = true
     @State private var precision: CaptureDeadlinePrecision = .allDay
     @State private var recurrence: TaskRecurrence?
+    @State private var reminder: Int?
     @State private var entryID = UUID()
     @State private var voiceDate: Date?
     @State private var topicID: String?
@@ -4105,6 +4139,7 @@ private struct PhoneNewEntry: View {
         let automatic: Bool
         let precision: CaptureDeadlinePrecision
         let recurrence: TaskRecurrence?
+        var reminder: Int? = nil
         let attachment: CaptureAttachment?
         let folders: [UUID]
         var voiceDate: Date? = nil
@@ -4112,7 +4147,7 @@ private struct PhoneNewEntry: View {
 
     private var draft: Draft {
         Draft(id: entryID, text: text, topic: topicID, date: date, automatic: automatic,
-              precision: precision, recurrence: recurrence, attachment: files.attachment, folders: files.importIDs, voiceDate: voiceDate)
+              precision: precision, recurrence: recurrence, reminder: reminder, attachment: files.attachment, folders: files.importIDs, voiceDate: voiceDate)
     }
 
     private var baseFile: PhoneEntryDraftFile {
@@ -4191,9 +4226,9 @@ private struct PhoneNewEntry: View {
 
     private func proposal(_ match: CaptureClassifier.DeadlineMatch?) -> TaskSchedule {
         if let match {
-            return TaskSchedule(date: match.date, precision: match.precision, recurrence: match.recurrence(in: text))
+            return TaskSchedule(date: match.date, precision: match.precision, recurrence: match.recurrence(in: text), reminderMinutes: reminder ?? TaskAlertPlan.intent(text))
         }
-        return TaskSchedule(date: date, precision: precision, recurrence: recurrence)
+        return TaskSchedule(date: date, precision: precision, recurrence: recurrence, reminderMinutes: reminder ?? TaskAlertPlan.intent(text))
     }
 
     @State private var scheduling = false
@@ -4338,6 +4373,7 @@ private struct PhoneNewEntry: View {
                 precision = saved.precision
                 automatic = saved.automatic
                 recurrence = saved.recurrence
+                reminder = saved.reminder
                 files.restore(saved.attachment, ids: saved.folders, directory: store.localDirectory)
                 return
             }
@@ -4374,14 +4410,14 @@ private struct PhoneNewEntry: View {
         .onDisappear { persist() }
         .confirmationDialog("已识别任务日期", isPresented: $showToken) {
             Button("修改日期和时间") { markdown.dismissKeyboard(); scheduling = true }
-            Button("作为普通文字") { automatic = false; date = nil; precision = .allDay; recurrence = nil; markdown.focus() }
+            Button("作为普通文字") { automatic = false; date = nil; precision = .allDay; recurrence = nil; reminder = nil; markdown.focus() }
             Button("取消", role: .cancel) {}
         }
         .sheet(isPresented: $scheduling, onDismiss: { markdown.focus() }) {
             PhoneScheduleSheet(initial: proposed, useAutomatic: {
-                date = nil; automatic = true; precision = .allDay; recurrence = nil
+                date = nil; automatic = true; precision = .allDay; recurrence = nil; reminder = nil
             }) { next, _ in
-                date = next.date; automatic = false; precision = next.precision; recurrence = next.recurrence
+                date = next.date; automatic = false; precision = next.precision; recurrence = next.recurrence; reminder = next.reminderMinutes
                 return true
             }
         }
@@ -4426,7 +4462,7 @@ private struct PhoneNewEntry: View {
         guard let record = store.add(text, id: journal?.suggestedID ?? entryID, capturedAt: voiceDate ?? Date(),
                                      kindOverride: kind, attachment: files.attachment,
                                      inferDueDate: category == .task && automatic, fallbackDueDate: date, fallbackPrecision: precision,
-                                     taskRecurrence: recurrence, formattedBody: body, topicID: topic,
+                                     reminderMinutes: reminder, taskRecurrence: recurrence, formattedBody: body, topicID: topic,
                                      quickMemoText: category == .idea ? text : nil,
                                      origin: voiceDate != nil ? .phoneVoice : (journal == nil ? .phoneInput : .journalTask))
         else { failed = true; return }
@@ -4719,6 +4755,8 @@ private struct PhoneDiary: View {
     let store: CaptureStore
     let live: PhoneDayLive
     @Binding var linkedDay: String?
+    @Binding var linkedMatch: UUID?
+    @State private var focusedMatch: UUID?
     let now: Date
     let showInsight: (ContextInsightRequest) -> Void
     let viewRecord: (UUID) -> Void
@@ -4792,8 +4830,7 @@ private struct PhoneDiary: View {
     }
 
     private func add(_ day: String) {
-        if sync.folderName == nil { needsSync = true }
-        else { adding = day }
+        adding = day
     }
 
     private func review(_ keys: [String], _ days: [String: [DiaryBrowser.Line]], title: String) {
@@ -4823,6 +4860,9 @@ private struct PhoneDiary: View {
         .onAppear {
             example = PhoneDiaryExample.load()
             if let day = linkedDay {
+                focusedMatch = linkedMatch
+                linkedMatch = nil
+                lens = .day
                 category = ""
                 source = ""
                 range = .all
@@ -5126,19 +5166,28 @@ private struct PhoneDiary: View {
                                   jump: @escaping (UUID) -> Void) -> some View {
         let empty = normal.isEmpty && pending.isEmpty
         return VStack(alignment: .leading, spacing: 12) {
+            if let focusedMatch, let match = (normal + pending).first(where: { $0.id == focusedMatch }) {
+                DiarySearchFocus(text: match.sentence) { self.focusedMatch = nil }.padding(.horizontal, 16)
+            }
             if lens != .records, filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], empty || status.incomplete {
                 (status.incomplete ? NevenActionIcon.clock : .done).label(status.readingStatus(hasRecords: !empty))
                     .font(.subheadline).foregroundStyle(.secondary)
             }
             if lens == .day {
+                let suggestions = normal.filter { $0.suggestedTask == true }
+                if !suggestions.isEmpty {
+                    DiaryFollowUps(day: day, lines: suggestions, handled: store.hasProcessed) {
+                        taskDraft = .init(day: day, quotation: $0, suggestedID: $1)
+                    }.padding(.horizontal, 16)
+                }
                 let setup = empty && sync.folderName == nil && filters.isEmpty && searchText.isEmpty
                 if setup && day == DiaryBrowser.key(now) {
                     Button { needsSync = true } label: {
                         HStack(spacing: 12) {
                             NevenActionIcon.cloud.image(22).foregroundStyle(PhonePalette.accent)
                             VStack(alignment: .leading, spacing: 4) {
-                                Text("连接 Mac 查看日记").font(.headline).foregroundStyle(PhonePalette.ink)
-                                Text("Mac 负责自动生成日记。连接后可在 iPhone 上查看和补记。")
+                                Text("连接 Mac 同步日记").font(.headline).foregroundStyle(PhonePalette.ink)
+                                Text("可直接补记或查看手表录音摘录。连接后会合并本机日记，并可查看 Mac 自动生成的内容。")
                                     .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }
@@ -5194,7 +5243,7 @@ private struct PhoneDiary: View {
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
-                            Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? ["待同步至 Mac"] : [])).joined(separator: " · "))
+                            Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? [sync.folderName == nil ? "已存本机" : "待同步至 Mac"] : [])).joined(separator: " · "))
                                 .font(.footnote).foregroundStyle(RecordTimeColor.metadata)
                             if lens == .records && DiaryLens.isCapture(line.sources) {
                                 Button {

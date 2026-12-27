@@ -257,10 +257,9 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     private func saveDay(_ entry: WatchVoiceRecording, text: String, scope: String?) throws {
         let lines = DayRecordingDigest.entries(text, at: entry.startedAt)
         if !lines.isEmpty {
-            guard let scope, scope == sync.diaryScope else { throw TranscriptionError.diary }
-            for line in lines where sync.browseCatalog?.diaryReceipts?.contains(line.id) != true {
-                do { try sync.appendDiary(line) } catch { throw TranscriptionError.diary }
-            }
+            guard scope == sync.diaryScope else { throw TranscriptionError.diary }
+            let unsaved = lines.filter { sync.browseCatalog?.diaryReceipts?.contains($0.id) != true }
+            do { try sync.appendDiaryBatch(unsaved) } catch { throw TranscriptionError.diary }
             sync.syncNow()
         }
         // Do not retain raw text or create a Capture. Save only after every
@@ -313,7 +312,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         case .requiresUpdate: return "需更新 iOS"
         case .save: return "保存失败"
         case .connection: return "等待手表确认"
-        case .diary: return "请检查日记同步文件夹后重试"
+        case .diary: return "请检查本机空间和日记保存位置后重试"
         case nil: return "转写未完成"
         }
     }
@@ -700,7 +699,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
             case .timeout: "转写超时，录音已保留，稍后重试"
             case .save: "文字保存失败，录音已保留"
             case .connection: "文字已保存，等待通知手表"
-            case .diary: "日记未保存，录音已保留，请检查同步设置"
+            case .diary: "日记未保存，录音已保留，请检查本机空间和保存位置"
             }
         }
     }

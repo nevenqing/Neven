@@ -83,6 +83,7 @@ extension Capture {
         dueDateIsManual = true
         manualPrecision = scheduled == nil ? nil : selectedPrecision
         dueDate = scheduled
+        if scheduled == nil { reminderMinutes = nil }
     }
 
     var deadlineLabel: String? {
@@ -127,16 +128,18 @@ struct TaskSchedule: Equatable {
     let date: Date?
     let precision: CaptureDeadlinePrecision
     let recurrence: TaskRecurrence?
+    let reminderMinutes: Int?
 
-    init(date: Date?, precision: CaptureDeadlinePrecision = .allDay, recurrence: TaskRecurrence? = nil) {
+    init(date: Date?, precision: CaptureDeadlinePrecision = .allDay, recurrence: TaskRecurrence? = nil, reminderMinutes: Int? = nil) {
         self.date = date
         self.precision = date == nil ? .allDay : precision
         self.recurrence = date == nil ? nil : recurrence
+        self.reminderMinutes = date == nil ? nil : reminderMinutes
     }
 
     init(_ task: Capture) {
         let value = task.workspaceDeadline
-        self.init(date: value?.date, precision: value?.precision ?? .allDay, recurrence: task.taskRecurrence)
+        self.init(date: value?.date, precision: value?.precision ?? .allDay, recurrence: task.taskRecurrence, reminderMinutes: task.effectiveReminder)
     }
 
     var label: String? {
@@ -155,6 +158,68 @@ extension CaptureStore {
         }
         if selection == expected { return true }
         latest.applyWorkspaceSchedule(selection.date, recurrence: selection.recurrence, precision: selection.precision)
+        latest.reminderMinutes = selection.reminderMinutes
         return update(latest, preserveDueDate: true, preserveLink: true)
+    }
+}
+
+extension Capture {
+    var effectiveReminder: Int? {
+        guard kind == .task, dueDate != nil else { return nil }
+        return reminderMinutes ?? TaskAlertPlan.intent(originalTranscript ?? originalTaskInput ?? text)
+    }
+}
+
+struct TaskAlertPlan: Equatable, Sendable {
+    let id: UUID
+    let fire: Date
+    let title: String
+    let detail: String
+
+    static func intent(_ text: String) -> Int? {
+        guard text.contains("提醒") || text.localizedCaseInsensitiveContains("remind me") else { return nil }
+        if ["不用提醒", "无需提醒", "不要提醒", "取消提醒", "不提醒"].contains(where: text.contains) { return -1 }
+        if let range = text.range(of: #"提前\s*(?:半个?小时|[0-9一二三四五六七八九十两]{1,4}\s*(?:分钟|个?小时))\s*提醒"#, options: .regularExpression) {
+            let phrase = text[range]
+            if phrase.contains("半") { return 30 }
+            if let number = CaptureClassifier.number(String(phrase.filter { $0.isNumber || "一二三四五六七八九十两".contains($0) })),
+               (1...1440).contains(number) {
+                return min(1440, number * (phrase.contains("小时") ? 60 : 1))
+            }
+        }
+        return text.contains("提醒我") || text.localizedCaseInsensitiveContains("remind me") ? 0 : nil
+    }
+
+    static func hour(_ precision: CaptureDeadlinePrecision) -> Int {
+        if case .period(let part) = precision {
+            if part.contains("中午") { return 12 }
+            if part.contains("下午") { return 15 }
+            if part.contains("晚") { return 19 }
+        }
+        return 9
+    }
+
+    static func make(_ task: Capture, timedByDefault: Bool, now: Date, calendar: Calendar = .current) -> Self? {
+        guard task.kind == .task, !task.completed, task.archivedTaskStatus == nil, task.dueDate != nil,
+              let due = task.workspaceDeadline else { return nil }
+        let minutes = task.effectiveReminder ?? (timedByDefault && due.precision == .time ? 0 : -1)
+        guard (0...1440).contains(minutes) else { return nil }
+        let time = due.precision == .time ? due.date :
+            calendar.date(bySettingHour: hour(due.precision), minute: 0, second: 0, of: due.date) ?? due.date
+        let fire = time.addingTimeInterval(-Double(minutes * 60))
+        guard fire > now else { return nil }
+        return Self(id: task.id, fire: fire, title: String(task.taskDisplayTitle.prefix(150)),
+                    detail: minutes == 0 ? "任务提醒" : "提前 \(minutes) 分钟提醒")
+    }
+
+    static func upcoming(_ records: [Capture], timedByDefault: Bool, now: Date, phone: [UUID: Date]) -> [Self] {
+        var result = [Self]()
+        for task in records {
+            if Task.isCancelled { return [] }
+            guard let alert = make(task, timedByDefault: timedByDefault, now: now),
+                  phone[alert.id] != alert.fire else { continue }
+            result.append(alert)
+        }
+        return result.sorted { $0.fire == $1.fire ? $0.id.uuidString < $1.id.uuidString : $0.fire < $1.fire }
     }
 }

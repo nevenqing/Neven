@@ -643,3 +643,30 @@ struct DiaryStream<Detail: View, Recap: View>: View {
         #endif
     }
 }
+
+/// Search only the user-facing diary, never unredacted provider evidence.
+struct DiarySearchHit: Identifiable, Sendable {
+    let day: String
+    let line: DiaryBrowser.Line
+    var id: String { day + "/" + line.id.uuidString }
+
+    static func find(terms: [String], days: [String: [DiaryBrowser.Line]],
+                     pending: [CaptureBrowseCatalog.DiaryAddition] = []) -> [Self] {
+        guard !terms.isEmpty else { return [] }
+        let additions = Dictionary(grouping: pending, by: \.day)
+        var results = [Self]()
+        for day in Set(days.keys).union(additions.keys).sorted(by: >) {
+            guard !Task.isCancelled else { return [] }
+            var seen = Set<UUID>()
+            let entries = (days[day] ?? []) + (additions[day] ?? []).map(\.line)
+            for line in entries where seen.insert(line.id).inserted && !line.sentence.isEmpty {
+                guard !Task.isCancelled else { return [] }
+                if DiaryBrowser.matches(terms, day: day, sentence: line.sentence, time: line.time,
+                                        section: line.section, sources: DiaryBrowser.sources(line)) {
+                    results.append(Self(day: day, line: line))
+                }
+            }
+        }
+        return results
+    }
+}
