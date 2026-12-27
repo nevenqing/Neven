@@ -17,7 +17,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     static let shared = WatchVoiceRecorder()
 
     @Published private(set) var startedAt: Date?
-    @Published private(set) var isStarting = false
+    enum StartMode { case quick, day }
+    @Published private(set) var startingMode: StartMode?
+    var isStarting: Bool { startingMode != nil }
+    var presentingQuickCapture: Bool { startedAt != nil || startingMode == .quick }
     @Published private(set) var isPaused = false
     @Published private(set) var status: WatchVoiceStatus = .ready
 
@@ -273,14 +276,17 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     private func start(allDay: Bool) {
         guard stream == nil, !isStarting else { return }
-        isStarting = true
+        startingMode = allDay ? .day : .quick
         dayMessage = nil
         latestStoppedID = nil
         progressTimeout?.cancel()
         status = .ready
         Task { [self] in
-            defer { isStarting = false }
-            guard await AVAudioApplication.requestRecordPermission() else {
+            defer { startingMode = nil }
+            let permission = AVAudioApplication.shared.recordPermission
+            let allowed = permission == .undetermined
+                ? await AVAudioApplication.requestRecordPermission() : permission == .granted
+            guard allowed else {
                 if !allDay { signal(.denied, WatchVoiceRecording()) }
                 status = .microphoneDenied
                 return

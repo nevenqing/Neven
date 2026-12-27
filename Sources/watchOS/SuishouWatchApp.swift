@@ -6,7 +6,6 @@ import WidgetKit
 @main
 struct SuishouWatchApp: App {
     @StateObject private var recorder = WatchVoiceRecorder.shared
-    @Environment(\.scenePhase) private var scenePhase
 
     init() {
         // Keep the legacy launcher installed across gallery and artwork updates.
@@ -23,11 +22,6 @@ struct SuishouWatchApp: App {
     var body: some Scene {
         WindowGroup {
             WatchVoiceView(recorder: recorder)
-                // Opening the app or raising the wrist only
-                // restores the current panel. Only an explicit action records.
-                .onChange(of: scenePhase, initial: true) { _, phase in
-                    if phase == .active { recorder.deliverPending() }
-                }
         }
         .backgroundTask(.appRefresh) { _ in
             await recorder.retryAfterReconnect()
@@ -49,6 +43,7 @@ private struct WatchVoiceView: View {
     @ObservedObject var recorder: WatchVoiceRecorder
 
     @Environment(\.scenePhase) private var phase
+    @State private var homeReady = false
     @State private var pendingFace: WatchFaceAction?
     @State private var requestedAt = Date.distantPast
     @State private var confirmDay = false
@@ -65,11 +60,20 @@ private struct WatchVoiceView: View {
                 }
                 .id(day)
                 .onAppear { minimizedDay = nil }
-            } else if let start = recorder.startedAt {
-                RecordingPanel(recorder: recorder, start: start).id(start)
-            } else {
+            } else if recorder.presentingQuickCapture || (pendingFace == .quick && recorder.dayStartedAt == nil) {
+                // Keep one panel from the validated face tap through microphone startup.
+                RecordingPanel(recorder: recorder, start: recorder.startedAt)
+            } else if homeReady || confirmDay {
                 home(recordingDay: recorder.dayStartedAt != nil)
+            } else {
+                Color.black.ignoresSafeArea()
             }
+        }
+        .alert("开启全天录音？", isPresented: $confirmDay) {
+            Button("同意并开启") { recorder.beginDay() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("录音较耗电，请先征得在场人同意。按设置由 iPhone 或 DeepSeek 转写，成功后删除录音。")
         }
         .onOpenURL { url in
             guard let action = WatchFaceBridge.resolve(url) else { return }
@@ -77,7 +81,23 @@ private struct WatchVoiceView: View {
             requestedAt = Date()
             openFaceIfReady()
         }
-        .onChange(of: phase) { _, _ in openFaceIfReady() }
+        .onChange(of: phase) { _, newPhase in
+            if newPhase == .background {
+                homeReady = false
+                pendingFace = nil
+            } else {
+                openFaceIfReady()
+            }
+        }
+        .task(id: phase) {
+            guard phase == .active else { return }
+            // Let launch URLs arrive before revealing the ordinary picker. The URL
+            // handler starts recording independently, without waiting for this task.
+            await Task.yield()
+            guard !Task.isCancelled else { return }
+            homeReady = true
+            recorder.deliverPending()
+        }
         .onChange(of: recorder.startedAt) { _, start in
             if start != nil { confirmDay = false }
         }
@@ -159,12 +179,6 @@ private struct WatchVoiceView: View {
                         }
                         .accessibilityIdentifier("dayStart")
                         .accessibilityHint("确认后开始全天录音")
-                        .alert("开启全天录音？", isPresented: $confirmDay) {
-                            Button("同意并开启") { recorder.beginDay() }
-                            Button("取消", role: .cancel) {}
-                        } message: {
-                            Text("请先征得在场人同意。持续录音会加快耗电。iPhone 按你的设置在本机或通过 DeepSeek 转写，处理成功后删除录音。")
-                        }
                     }
                 }
                 CaptureHint(recorder: recorder, notice: notice)
@@ -231,10 +245,9 @@ private struct PromoteToDayButton: View {
 
 private struct RecordingPanel: View {
     @ObservedObject var recorder: WatchVoiceRecorder
-    let start: Date
+    let start: Date?
     @Environment(\.isLuminanceReduced) private var dimmed
-    @Environment(\.accessibilityReduceMotion) private var reduceMotion
-    @State private var arrived = false
+    private var ready: Bool { start != nil }
     @Environment(\.scenePhase) private var phase
     @ScaledMetric(relativeTo: .body) private var clockSize = 34
     @ScaledMetric(relativeTo: .footnote) private var statusSize = 13
@@ -260,16 +273,11 @@ private struct RecordingPanel: View {
 
                 let statusX = width * 0.29
                 let statusY = height * 0.207
-                let landed = arrived || dimmed || reduceMotion || paused || phase != .active
                 HStack(spacing: 5) {
                     Circle()
-                        .fill(landed ? (paused ? Color.orange : WatchPalette.recording) : WatchPalette.action)
+                        .fill(!ready ? Color.gray : paused ? Color.orange : WatchPalette.recording)
                         .frame(width: 6, height: 6)
-                        .scaleEffect(landed ? 1 : 3.1)
-                        .offset(x: landed ? 0 : width * 0.5 - (statusX - width * 0.18 + 3),
-                                y: landed ? 0 : height * 0.5 - statusY)
-                        .allowsHitTesting(false)
-                    Text(paused ? "已暂停" : "录音中")
+                    Text(!ready ? "准备中" : paused ? "已暂停" : "录音中")
                         .font(.system(size: min(statusSize, width * 0.077), weight: .semibold))
                         .lineLimit(1)
                         .minimumScaleFactor(0.75)
@@ -278,19 +286,14 @@ private struct RecordingPanel: View {
                 .position(x: statusX, y: statusY)
                 .zIndex(1)
                 .accessibilityElement(children: .combine)
-                .onAppear {
-                    // The recorder is already running. Never gate audio or controls on motion.
-                    if landed { arrived = true }
-                    else { withAnimation(.smooth(duration: 0.32)) { arrived = true } }
-                }
 
-                PromoteToDayButton(enabled: !paused && !confirmDiscard && failure == nil) {
+                PromoteToDayButton(enabled: ready && !paused && !confirmDiscard && failure == nil) {
                     confirmDay = true
                 }
                 .position(x: width * 0.73, y: statusY)
 
                 Group {
-                    if paused || dimmed || phase != .active {
+                    if !ready || paused || dimmed || phase != .active {
                         duration
                     } else {
                         TimelineView(.periodic(from: .now, by: 0.5)) { _ in duration }
@@ -302,7 +305,7 @@ private struct RecordingPanel: View {
                 .frame(width: width * 0.9)
                 .position(x: width / 2, y: height * 0.38)
 
-                VoiceMeter(recorder: recorder, live: !paused && !dimmed && phase == .active, diameter: 0)
+                VoiceMeter(recorder: recorder, live: ready && !paused && !dimmed && phase == .active, diameter: 0)
                     .frame(width: width * 0.86, height: height * 0.17)
                     .position(x: width / 2, y: height * 0.565)
 
@@ -336,11 +339,12 @@ private struct RecordingPanel: View {
                     Button { recorder.stop() } label: {
                         control(.stop, color: WatchPalette.recording, width: width)
                     }
-                    .modifier(RecordingGesture(enabled: !confirmDay && !confirmDiscard && failure == nil && phase == .active))
+                    .modifier(RecordingGesture(enabled: ready && !confirmDay && !confirmDiscard && failure == nil && phase == .active))
                     .accessibilityLabel("结束并保存")
                     .accessibilityIdentifier("voiceToggle")
                 }
                 .buttonStyle(VoiceControlStyle())
+                .disabled(!ready)
                 .padding(.horizontal, inset - 22)
                 .position(x: width / 2, y: height * 0.81)
             }
@@ -349,6 +353,7 @@ private struct RecordingPanel: View {
         .ignoresSafeArea(.container)
         .alert("转为全天录音？", isPresented: $confirmDay) {
             Button("确认") {
+                guard let start else { return }
                 do { try recorder.switchToDay(from: start) }
                 catch { failure = "未能切换，单次录音仍在继续" }
             }

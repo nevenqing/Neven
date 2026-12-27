@@ -673,14 +673,19 @@ struct Cases {
         try await verifyDiscardReceipts()
         try await verifySetup()
         try await verifySwitching()
+        try await verifyFaceLaunch()
+        let prompts = AVAudioApplication.prompts
         recorder.startFromFace()
+        precondition(recorder.presentingQuickCapture && recorder.startedAt == nil)
         recorder.startFromFace()
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         let faceTake = recorder.startedAt
+        precondition(recorder.presentingQuickCapture && AVAudioApplication.prompts == prompts)
         recorder.startFromFace()
         precondition(faceTake != nil && recorder.startedAt == faceTake)
         recorder.stop()
-        print("PASS face capture is start-only and idempotent")
+        precondition(!recorder.presentingQuickCapture)
+        print("PASS face capture presents immediately, skips repeat permission and is start-only")
         let baseline = WatchDayStream.starts
         precondition(WatchDayStream.stops == baseline)
         await recorder.quickCaptureGesture { recorder.deliverPending() }
@@ -695,6 +700,7 @@ struct Cases {
         print("PASS idle launch, gesture quick capture and stale day confirmation")
 
         recorder.beginDay()
+        precondition(recorder.startingMode == .day && !recorder.presentingQuickCapture)
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         let day = recorder.dayStartedAt
         precondition(day != nil && recorder.startedAt == nil)
@@ -722,6 +728,34 @@ struct Cases {
         precondition(WatchDayStream.stops == baseline + 2 && !Fixture.sessionActive && recorder.dayStartedAt == nil)
         print("PASS day controls never stop or restart engine on marks, paused stays private")
         try await verifyPhoneControls()
+    }
+
+    static func verifyFaceLaunch() async throws {
+        let before = ids
+        let starts = WatchDayStream.starts
+        let prompts = AVAudioApplication.prompts
+        Fixture.microphone = false
+        AVAudioApplication.firstRequest = true
+        recorder.startFromFace()
+        precondition(recorder.presentingQuickCapture && !Fixture.sessionActive)
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        precondition(!recorder.presentingQuickCapture && recorder.status == .microphoneDenied)
+        precondition(AVAudioApplication.prompts == prompts + 1)
+        recorder.startFromFace()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        precondition(AVAudioApplication.prompts == prompts + 1 && !recorder.presentingQuickCapture)
+        Fixture.microphone = true
+        Fixture.mayRecord = false
+        recorder.startFromFace()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        precondition(!recorder.presentingQuickCapture && recorder.status == .failedToStart)
+        Fixture.mayRecord = true
+        WKApplication.mode = .background
+        recorder.startFromFace()
+        for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+        WKApplication.mode = .active
+        precondition(!recorder.presentingQuickCapture && ids == before && WatchDayStream.starts == starts)
+        print("PASS first permission, denial, failed microphone and background never show a live take")
     }
 
     static func verifyPhoneControls() async throws {

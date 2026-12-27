@@ -26,8 +26,19 @@ enum Fixture {
 
 let AVAudioSessionInterruptionTypeKey = "interruption"
 let kAudioFormatMPEG4AAC = 0
-enum AVAudioApplication {
-    static func requestRecordPermission() async -> Bool { Fixture.microphone }
+struct AVAudioApplication {
+    enum Permission { case granted, denied, undetermined }
+    static let shared = Self()
+    static var firstRequest = false
+    static var prompts = 0
+    var recordPermission: Permission {
+        Self.firstRequest ? .undetermined : Fixture.microphone ? .granted : .denied
+    }
+    static func requestRecordPermission() async -> Bool {
+        prompts += 1
+        firstRequest = false
+        return Fixture.microphone
+    }
 }
 struct AVAudioSession {
     enum Category { case record }
