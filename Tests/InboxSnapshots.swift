@@ -586,6 +586,58 @@ enum InboxSnapshots {
         print("PASS inline focus, Esc, draft recovery and save", name)
     }
 
+    private struct FilterFixture: View {
+        let sections: [InboxClassificationSection]
+        let changed: (BrowseFilterSelection) -> Void
+        @State private var filter = BrowseFilterSelection(category: .task, selection: nil, time: nil)
+
+        var body: some View {
+            BrowseFilterPanel(category: .task, sections: sections, filter: filter, accent: SuishouTheme.accent) { next in
+                filter = next
+                changed(next)
+            }
+            .background(SuishouTheme.paper)
+        }
+    }
+
+    private static func inspectBrowsePanel() async throws {
+        let sections = InboxClassificationSection.standard([
+            .init(id: "task.topics", name: "项目", collapsed: true, items: [
+                .init(id: "notes", name: "随手记"), .init(id: "work", name: "工作"), .init(id: "life", name: "生活")
+            ])
+        ], .task)
+        var current = BrowseFilterSelection(category: .task, selection: nil, time: nil)
+        let host = NSHostingView(rootView: FilterFixture(sections: sections) { current = $0 })
+        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                              styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setFrameOrigin(.init(x: -15000, y: -15000))
+        window.orderBack(nil)
+        defer { window.close() }
+        let mouse = dragEvents(in: window)
+        func click(_ x: CGFloat, topic: Bool, expecting title: String) async throws {
+            let point = CGPoint(x: x, y: topic ? 25 : host.bounds.height - 25)
+            try await mouse(.leftMouseDown, point)
+            try await mouse(.leftMouseUp, point)
+            guard current.title(in: sections) == title else {
+                try writeSnapshot(host, name: "failed-browse-filter")
+                print("FAIL expected \(title), got \(current.title(in: sections))")
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+        }
+        try await Task.sleep(for: .milliseconds(200))
+        try await click(120, topic: false, expecting: "今天")
+        try await click(209, topic: true, expecting: "今天 · 随手记")
+        try writeSnapshot(host, name: "browse-filter")
+        try await click(120, topic: false, expecting: "随手记")
+        try await click(120, topic: false, expecting: "今天 · 随手记")
+        try await click(268, topic: true, expecting: "今天 · 工作")
+        try await click(67, topic: true, expecting: "今天")
+        try await click(67, topic: false, expecting: "全部待办")
+        print("PASS AppKit live overview and project selection, switching and independent clearing")
+    }
+
     static func calendarFilters() {
         var environment = EnvironmentValues()
         for (scheme, colors) in [(ColorScheme.light, [0x4269e1, 0xd94045, 0x85858b]),
@@ -1395,6 +1447,7 @@ enum InboxSnapshots {
         try await mobileSidebar()
         try await codexHandoff()
         calendarFilters()
+        try await inspectBrowsePanel()
         try await inlineDrafts()
         checkBrandMark()
         try imageCopy()

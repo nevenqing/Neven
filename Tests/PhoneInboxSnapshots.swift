@@ -223,7 +223,7 @@ struct PhoneInboxSnapshots: App {
         let board = scene.hasPrefix("category")
         let page: CaptureCategory
         switch scene {
-        case "notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote", "categoryNotes", "categoryFlow":
+        case "notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote", "categoryNotes", "categoryFlow", "categoryDual":
             page = .idea
         case "collection", "bookmarkDetail", "emptyCollection", "quickCollection", "categoryCollections":
             page = .collection
@@ -399,6 +399,15 @@ struct PhoneInboxSnapshots: App {
             _ = store.add("杭州的秋天", kindOverride: .article, topicID: "places")
             _ = store.add("西湖骑行路线", kindOverride: .article, topicID: "places")
             _ = store.add("图标设计手册", kindOverride: .article, topicID: "inspiration")
+            if scene == "categoryDual" {
+                // Control rows matching only one axis of the task and bookmark filters.
+                _ = task("归还借阅的书", 1, nil, "reading")
+                let date = offset(-1)
+                let old = Capture(id: UUID(), text: "昨天的公园", kind: .article, link: nil, createdAt: date,
+                                  dueDate: nil, completed: false, updatedAt: date,
+                                  topicAssignment: .init(category: .collection, topicID: "places", changedAt: date))
+                precondition(store.importRecords([old]) == 1)
+            }
         } else if scene == "filing" {
             for (name, titles) in [
                 ("产品设计", ["首屏按钮与图标间距", "加快录入", "如何让手表录音更方便", "新用户初次使用的引导流程"]),

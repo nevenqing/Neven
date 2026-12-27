@@ -2,7 +2,6 @@ import SwiftUI
 
 struct TaskCalendarToolbar<CategoryPicker: View>: View {
     let categoryTitle: String
-    let categorySelection: String?
     @Binding var categoriesOpen: Bool
     let compact: Bool
     @Binding var selectedDay: Date
@@ -26,7 +25,6 @@ struct TaskCalendarToolbar<CategoryPicker: View>: View {
         .padding(.horizontal, 12)
         .padding(.vertical, 8)
         .foregroundStyle(SuishouTheme.ink)
-        .onChange(of: categorySelection) { categoriesOpen = false }
     }
 
     private var heading: some View {

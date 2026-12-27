@@ -316,6 +316,7 @@ struct CaptureSyncFlow {
         try await verifyConnection(root.appendingPathComponent("fresh-connection"))
         insightModes()
         timeGroups()
+        browseFilterPairs()
         try scheduledClocks(root.appendingPathComponent("clock"))
         try await liveWeekMoves(root.appendingPathComponent("week-delivery"))
         try sidebarSync(root.appendingPathComponent("sidebar"))
@@ -754,6 +755,34 @@ struct CaptureSyncFlow {
             })
         }
         print("PASS four insight modes, scoped evidence, duplicates and attachment protection")
+    }
+
+    static func browseFilterPairs() {
+        for category in [CaptureCategory.task, .idea, .collection] {
+            let folder = InboxClassificationItem(id: "design", name: "设计")
+            let sections = InboxClassificationSection.standard([
+                .init(id: "work", name: "工作", collapsed: true, items: [folder])
+            ], category)
+            let empty = BrowseFilterSelection(category: category, selection: nil, time: nil)
+            precondition(empty == BrowseFilterSelection(category: category, selection: "module.all", time: .taskToday))
+            precondition(empty.title(in: sections) == InboxSmartFilter.initial(for: category).title)
+            for time in InboxSmartFilter.timeOptions(for: category, selection: nil) {
+                let first = empty.choosingOverview(time)
+                precondition(first.selection == time.rawValue && first.time == nil && first.title(in: sections) == time.title)
+                for item in sections.filter({ !$0.isOverview }).flatMap(\.items) {
+                    let second = empty.choosingTopic(item.id)
+                    let pair = first.choosingTopic(item.id)
+                    precondition(pair == second.choosingOverview(time))
+                    precondition(pair.title(in: sections) == time.title + " · " + item.name)
+                    precondition(pair.selection == item.id && pair.time == time)
+                    precondition(pair == BrowseFilterSelection(category: category, selection: pair.selection, time: pair.time))
+                    precondition(pair.choosingTopic(nil) == first && pair.choosingOverview(nil) == second)
+                    precondition(pair.choosingTopic(folder.id).overview == time)
+                    precondition(first.choosingOverview(nil) == empty && second.choosingTopic(nil) == empty)
+                }
+            }
+        }
+        print("PASS overview and folder intersections, both orders, independent clearing, collapsed folders and media")
     }
 
     static func timeGroups() {

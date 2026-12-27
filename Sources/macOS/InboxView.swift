@@ -306,6 +306,7 @@ struct InboxView: View {
     @State private var hostedWidth: CGFloat = 0
     @AppStorage("inbox.workspace.categoriesVisible") private var categoriesVisible = true
     @State private var categoriesOpen = false
+    @State private var filtersOpen = false
     @AppStorage("browse.tasks.view") private var taskView: TaskView = .list
     @AppStorage("browse.notes.cards") private var noteCards = false
     @AppStorage("browse.notes.categories") private var noteCategories = false
@@ -463,44 +464,46 @@ struct InboxView: View {
     private var compact: Bool { hostedWidth > 0 && hostedWidth < 674 }
     @State private var timeByScope: [String: InboxSmartFilter] = [:]
     @State private var savedRows: [String: UUID] = [:]
-    private var timeOptions: [InboxSmartFilter] {
-        guard !searchAll, let selectedCategory else { return [] }
-        return InboxSmartFilter.timeOptions(for: selectedCategory, selection: selection)
-    }
     private var activeTime: InboxSmartFilter? {
         if searchAll { return nil }
         if let visiting { return visiting.time }
         return timeByScope[recordOrderScope]
     }
-    private var timeMenu: some View {
-        Group {
-            if !timeOptions.isEmpty {
-                Menu {
-                    Picker("按时间筛选", selection: Binding(get: { activeTime }, set: changeTime)) {
-                        NevenActionIcon.calendar.label("全部时间").tag(nil as InboxSmartFilter?)
-                        ForEach(timeOptions, id: \.rawValue) { option in
-                            Label { Text(option.title) } icon: { option.sidebarIcon.timeMenuImage() }
-                                .tag(Optional(option))
-                        }
-                    }.pickerStyle(.inline).labelsHidden()
-                } label: {
-                    NevenActionIcon.filter.control()
-                        .background(activeTime == nil ? Color.clear : SuishouTheme.accentWash,
-                                    in: RoundedRectangle(cornerRadius: 6, style: .continuous))
-                }.workspaceIconMenu(active: activeTime != nil)
-                    .help(activeTime.map { "按时间筛选 · " + $0.title } ?? "按时间筛选")
-                    .accessibilityLabel("按时间筛选").accessibilityValue(activeTime?.title ?? "全部时间")
-            }
+    private func browsePanel(_ category: CaptureCategory) -> some View {
+        let current = BrowseFilterSelection(category: category, selection: selection, time: activeTime)
+        // The calendar has its own date range. Choosing an overview shortcut
+        // there returns to a list scoped to the same project.
+        return BrowseFilterPanel(category: category, sections: classifications.sections(in: category),
+                                 filter: showingCalendar ? current.choosingOverview(nil) : current,
+                                 accent: SuishouTheme.accent) { next in
+            applyBrowseFilter(next, in: category)
         }
     }
-    private func changeTime(_ filter: InboxSmartFilter?) {
+
+    private func applyBrowseFilter(_ next: BrowseFilterSelection, in category: CaptureCategory) {
         detailSession.leave {
-            savedRows[scrollSection] = selectedID
-            if visiting != nil { boardVisit?.time = filter }
-            else { timeByScope[recordOrderScope] = filter }
+            guard selectedCategory == category, !showingSearch, !searchAll,
+                  classifications.hasItem(next.selection, in: category) else { return }
+            if !showingCalendar { savedRows[scrollSection] = selectedID }
+            if visiting != nil {
+                // Returning to 分类 must restore the board's original filters.
+                boardVisit = BoardVisit(category: category, target: next.selection, time: next.time)
+            } else {
+                selections[category] = next.selection
+                // The target may have a different remembered period. Always
+                // carry over the visible choice, including an explicit 全部.
+                timeByScope[category.rawValue + "/" + next.selection] = next.time
+            }
+            if showingCalendar, next.overview != nil {
+                categoriesOpen = false
+                taskView = .list
+                planAnchor = nil
+                filtersOpen = true
+            }
             chooseFirst()
         }
     }
+
     private var scrollSection: String {
         [module, selection ?? "default", activeTime?.rawValue ?? "", searchAll ? "global-search" : searching ? "search" : "list"].joined(separator: "/")
     }
@@ -638,6 +641,7 @@ struct InboxView: View {
             if active { expireTrash() }
         }
         .onChange(of: module) { _, _ in
+            filtersOpen = false
             followsDefaultAIScope = true
             if showingAI { selectAIScope(defaultAIScope) }
         }
@@ -1515,7 +1519,7 @@ struct InboxView: View {
         return workspaceWithDetail(width: width, minimumContent: 640) { available in
             VStack(spacing: 0) {
                 TaskCalendarToolbar(
-                    categoryTitle: allTasks ? "全部待办" : allTitle, categorySelection: selection, categoriesOpen: $categoriesOpen,
+                    categoryTitle: allTasks ? "全部待办" : allTitle, categoriesOpen: $categoriesOpen,
                     compact: available < 550,
                     selectedDay: $calendarDay, period: $calendarPeriod, undated: calendarPeriod == .week ? [] : records.filter { $0.dueDate == nil },
                     overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
@@ -1523,7 +1527,7 @@ struct InboxView: View {
                     onCategories: isImportedHistory ? nil : { changeLayout(.categories) },
                     onSearch: { showTaskList(search: true) }
                 ) {
-                    classificationColumn(.task).frame(width: 205, height: 400)
+                    browsePanel(.task)
                 }
                 addRecordStrip
                 if calendarPeriod == .week {
@@ -2381,7 +2385,7 @@ struct InboxView: View {
     }
 
     private var listHeading: String {
-        searching ? "搜索结果" : allTitle + (activeTime.map { " · " + $0.title } ?? "")
+        searching ? "搜索结果" : (activeTime.map { $0.title + " · " } ?? "") + allTitle
     }
 
     private var listSearchButton: some View {
@@ -2409,11 +2413,10 @@ struct InboxView: View {
 
     private func pageHeader(canDockCategories: Bool, width: CGFloat) -> some View {
         let visible = selectedCategory != nil && !showingSearch && !searchAll
-        let available = width - (timeOptions.isEmpty ? 0 : 32)
-        let wrapped = available < (selectedCategory == .task ? 304 : 258)
+        let wrapped = width < (selectedCategory == .task ? 304 : 258)
         return VStack(spacing: 0) {
             headerLine(canDockCategories: canDockCategories, inline: visible && !wrapped,
-                       compact: available < (selectedCategory == .task ? 382 : 335))
+                       compact: width < (selectedCategory == .task ? 382 : 335))
             if visible && wrapped {
                 viewControls(compact: false).padding(.bottom, 6)
             }
@@ -2448,13 +2451,14 @@ struct InboxView: View {
                     .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader)
                 if let category = selectedCategory, CaptureCategory.filingDestinations.contains(category),
                    !showingSearch, !searchAll {
-                    Button { categoriesOpen.toggle() } label: {
+                    Button { filtersOpen.toggle() } label: {
                         HStack(spacing: tight ? 2 : 4) {
                             heading.minimumScaleFactor(tight ? 0.85 : 1)
                             NevenActionIcon.down.image(12)
                         }.frame(minHeight: 28).contentShape(Rectangle())
                     }
-                    .help("切换\(category.label)分类").accessibilityLabel(listHeading)
+                    .help("筛选\(category.label)速览和分类").accessibilityLabel(listHeading)
+                    .popover(isPresented: $filtersOpen, arrowEdge: .bottom) { browsePanel(category) }
                     .accessibilityIdentifier("inboxPageHeading")
                 } else {
                     heading.accessibilityIdentifier("inboxPageHeading")
@@ -2471,7 +2475,6 @@ struct InboxView: View {
             }
             Spacer(minLength: 2)
             if inline { viewControls(compact: compact).fixedSize() }
-            timeMenu
             listSearchButton
         }
         .buttonStyle(WorkspaceControlStyle())
@@ -2975,9 +2978,11 @@ struct InboxView: View {
                 }
             } else if showingTrash {
                 WorkspaceEmptyMessage(symbol: "trash", title: "最近没有删除的记录")
-            } else if activeTime != nil {
+            } else if activeTime != nil, let category = selectedCategory {
                 WorkspaceEmptyMessage(symbol: "calendar", title: "这段时间没有记录")
-                Button("查看全部时间") { changeTime(nil) }
+                Button("查看全部时间") {
+                    applyBrowseFilter(.init(category: category, selection: selection, time: nil), in: category)
+                }
             } else if let category = selectedCategory, !searchAll {
                 let filter = selection.flatMap(InboxSmartFilter.init(rawValue:))
                 let initial = InboxSmartFilter.initial(for: category)
@@ -3241,7 +3246,7 @@ struct InboxView: View {
 
     private func handOffSelectedTask() -> Bool {
         guard !showingContextFlow, !showingJournal, !showingTrash, !showingCalendar, !showingAI,
-              !categoriesOpen, inlineScope == nil, insightRequest == nil, recordDrag == nil,
+              !categoriesOpen, !filtersOpen, inlineScope == nil, insightRequest == nil, recordDrag == nil,
               detailSession.feedback.target == nil,
               let id = searching ? (selectedResult ?? selectedID) : selectedID,
               resultIDs.contains(id), let record = listIndex.record(id),

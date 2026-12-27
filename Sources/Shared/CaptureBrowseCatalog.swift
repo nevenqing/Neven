@@ -620,6 +620,49 @@ extension InboxSmartFilter {
     }
 }
 
+/// The sidebar stores a standalone overview as the selection. A narrower scope
+/// stores the folder (or bookmark type) as the selection and its time separately.
+/// Both title pickers work on the same pair regardless of which row changed first.
+struct BrowseFilterSelection: Equatable {
+    let category: CaptureCategory
+    private(set) var overview: InboxSmartFilter?
+    private(set) var topicID: String?
+
+    init(category: CaptureCategory, selection: String?, time: InboxSmartFilter?) {
+        self.category = category
+        let options = InboxSmartFilter.timeOptions(for: category, selection: nil)
+        if let smart = selection.flatMap(InboxSmartFilter.init(rawValue:)), options.contains(smart) {
+            overview = smart
+            return
+        }
+        if let selection, selection != "module.all" {
+            let smart = InboxSmartFilter(rawValue: selection)
+            if smart == nil || (smart?.category == category && smart != .initial(for: category)) {
+                topicID = selection
+            }
+        }
+        if topicID != nil, let time, options.contains(time) { overview = time }
+    }
+
+    var selection: String { topicID ?? (overview ?? .initial(for: category)).rawValue }
+    var time: InboxSmartFilter? { topicID == nil ? nil : overview }
+
+    func choosingOverview(_ value: InboxSmartFilter?) -> Self {
+        var next = self
+        next.overview = value.flatMap { InboxSmartFilter.timeOptions(for: category, selection: nil).contains($0) ? $0 : nil }
+        return next
+    }
+
+    func choosingTopic(_ id: String?) -> Self {
+        Self(category: category, selection: id, time: nil).choosingOverview(overview)
+    }
+
+    func title(in sections: [InboxClassificationSection]) -> String {
+        let topic = topicID.flatMap { id in sections.lazy.flatMap(\.items).first { $0.id == id }?.name }
+        if let topic, let overview { return overview.title + " · " + topic }
+        return topic ?? overview?.title ?? InboxSmartFilter.initial(for: category).title
+    }
+}
 
 extension InboxClassificationSection {
     var isOverview: Bool { id.hasSuffix(".overview") }
