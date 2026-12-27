@@ -49,7 +49,7 @@ enum NativeShortcutAction: String, CaseIterable, Identifiable {
     var id: String { rawValue }
     var title: String {
         switch self {
-        case .quick: "快速输入"
+        case .quick: "快速记录"
         case .clipboard: "剪贴板历史"
         case .selection: "划词存入笔记"
         case .snip: "截图与录屏"

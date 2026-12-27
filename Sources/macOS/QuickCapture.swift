@@ -243,6 +243,11 @@ final class QuickCaptureController: ObservableObject {
     func prepareDraft(category: CaptureCategory?, date: Date?, topicID: String? = nil, undated: Bool = false) {
         let day = category == .task ? date.map { Calendar.current.startOfDay(for: $0) } : nil
         let key = Self.draftKey(category: category, date: day, topicID: topicID, undated: undated)
+        // Older menu-bar panels had a separate draft. Resume it once the shared draft is free.
+        if !isInline, key == "auto", archive.drafts[key] == nil,
+           let pending = archive.drafts.removeValue(forKey: CaptureCategory.task.rawValue) {
+            archive.drafts[key] = pending
+        }
         if isInline {
             defaultDay = day
             defaultUndated = undated
@@ -281,10 +286,9 @@ final class QuickCaptureController: ObservableObject {
         persistDraft()
     }
 
-    func show(category: CaptureCategory?, date: Date?, topicID: String? = nil, returningTo app: NSRunningApplication? = nil,
-              window: NSWindow? = nil, responder: NSResponder? = nil) {
+    func show(returningTo app: NSRunningApplication? = nil, window: NSWindow? = nil, responder: NSResponder? = nil) {
         guard !selectingAttachments else { return }
-        prepareDraft(category: category, date: date, topicID: topicID)
+        prepareDraft(category: nil, date: nil)
         openPanel()
         if let app, !app.isTerminated {
             previousApp = app
@@ -318,12 +322,6 @@ final class QuickCaptureController: ObservableObject {
         shortcut = register(previous)
         shortcutAvailable = shortcut?.isRegistered == true
         return false
-    }
-
-    func show() {
-        guard !selectingAttachments else { return }
-        prepareDraft(category: nil, date: nil)
-        openPanel()
     }
 
     private func openPanel() {

@@ -135,8 +135,25 @@ private enum CodexTaskClientTests {
         try check(!TaskClipboard.write(task, to: board) && board.string(forType: .string) == copied,
                   "a changed task should not replace the clipboard")
         task.changeCategory(to: .idea)
-        try check(TaskClipboard.text(for: task) == nil, "only active tasks can be copied for AI")
-        print("PASS local plain-text task copy, deadlines and transient clipboard")
+        try check(TaskClipboard.text(for: task) == nil, "do not apply task formatting to notes")
+        var note = original
+        note.kind = .thought
+        note.noteTitle = "复盘"
+        note.noteMarkdown = "保留笔记正文"
+        note.link = URL(fileURLWithPath: "/tmp/private-file.md")
+        try check(TaskClipboard.write(note, to: board) && board.string(forType: .string) == "复盘\n保留笔记正文",
+                  "note copy includes only title and text, excluding local links and attachment paths")
+        var bookmark = original
+        bookmark.kind = .article
+        bookmark.text = "资料"
+        bookmark.collectionNote = "收藏批注"
+        bookmark.noteMarkdown = bookmark.collectionNote
+        bookmark.link = URL(string: "https://example.org/source")
+        try check(TaskClipboard.write(bookmark, to: board) &&
+                  board.string(forType: .string) == "资料\n\n收藏批注\n\nhttps://example.org/source" &&
+                  board.string(forType: .fileURL) == nil && board.types?.contains(.init("org.nspasteboard.TransientType")) == true,
+                  "bookmark copy preserves source and annotation once, without attachments or clipboard history")
+        print("PASS local plain-text task, note and bookmark copies, deadlines and transient clipboard")
     }
 
     @MainActor
@@ -184,6 +201,16 @@ private enum CodexTaskClientTests {
         let note = store.add("笔记原文", kindOverride: .thought)!
         let link = URL(string: "https://example.org/draft")!
         let bookmark = store.add("收藏说明", link: link, kindOverride: .article)!
+        let fromMenu = handoff(adapter)
+        for record in [note, bookmark] {
+            fromMenu.send(record, classifications: topics)
+            guard let request = fromMenu.request, request.record.id == record.id, request.prior == nil else {
+                throw Failure("material handoff must allow picking a draft without applying task bindings")
+            }
+            fromMenu.confirm(request, store: store, classifications: topics, destination: target, files: [], remember: false)
+        }
+        try check(fromMenu.draft?.ids == Set([note.id, bookmark.id]) && opens == 0,
+                  "menu handoff stages note and bookmark without opening an app or submitting")
         for record in [note, bookmark, task] {
             let next = enabled.preview(record, classifications: topics)!
             try check(enabled.drop(next, into: target, store: store, classifications: topics), "mixed drag")

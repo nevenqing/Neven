@@ -39,18 +39,7 @@ struct CodexTaskRequest: Identifiable {
             throw CodexTransferError.missingFile
         }
         let indexes = isDrop ? Set(0..<(record.attachment?.count ?? 0)) : selection
-        var lines: [String]
-        switch record.category {
-        case .idea, .memo: lines = [record.unifiedNoteText]
-        case .collection:
-            lines = [record.text]
-            for part in [record.collectionNote, record.noteMarkdown].compactMap({ $0 }) where !part.isEmpty && !lines.contains(part) {
-                lines.append(part)
-            }
-        case .task:
-            lines = [TaskClipboard.text(for: record) ?? record.taskDisplayTitle]
-        }
-        if let link = record.link?.absoluteString, !lines.contains(where: { $0.contains(link) }) { lines.append(link) }
+        var lines = TaskClipboard.draftLines(for: record)
         if !indexes.isEmpty {
             var paths = [String]()
             switch record.attachment {

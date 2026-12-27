@@ -2,7 +2,7 @@ import SwiftUI
 import MapKit
 
 enum DiaryLens: String, CaseIterable {
-    case day = "这一天", chat = "聊天", records = "记录"
+    case day = "这一天", chat = "聊天", records = "主动记录"
 
     static func isCapture(_ sources: [String]) -> Bool {
         sources.contains { source in
@@ -534,31 +534,112 @@ private struct DiaryEventView<Rows: View>: View {
     }
 }
 
-struct DiaryLensMenu: View {
-    @Binding var selection: DiaryLens
+enum DiarySourceGroup: String, CaseIterable {
+    case chat = "聊天", records = "主动记录", other = "其他来源"
+
+    static func containing(_ source: String) -> Self {
+        if DiaryLens.includesChat([source]) { return .chat }
+        return DiaryLens.records.accepts([source]) ? .records : .other
+    }
+
+    var icon: SidebarIcon {
+        switch self {
+        case .chat: .action(.messages)
+        case .records: .action(.compose)
+        case .other: .action(.grid)
+        }
+    }
+}
+
+/// One selection drives the day list, timeline, search and AI context. A group
+/// is never written to a record as evidence or passed off as an excerpt source.
+struct DiarySourceFilter {
+    let group: DiarySourceGroup?
+    let specific: String?
+
+    init(_ selection: String) {
+        if selection.isEmpty {
+            group = nil
+            specific = nil
+        } else if let aggregate = DiarySourceGroup(rawValue: selection) {
+            group = aggregate
+            specific = nil
+        } else {
+            group = .containing(selection)
+            specific = selection
+        }
+    }
+
+    var lens: DiaryLens {
+        switch group {
+        case .chat: .chat
+        case .records: .records
+        case .other, nil: .day
+        }
+    }
+
+    func accepts(_ sources: [String]) -> Bool {
+        guard let group else { return true }
+        if let specific { return sources.isEmpty ? specific == DiaryBrowser.manual : sources.contains(specific) }
+        if group == .other { return sources.contains { DiarySourceGroup.containing($0) == .other } }
+        return lens.accepts(sources)
+    }
+}
+
+/// Keep each platform's existing sidebar row style. Tapping the label selects
+/// the whole group; the separate disclosure target reveals individual sources.
+struct DiarySourcePicker<Row: View>: View {
+    let selection: String
+    let sources: [String]
+    let row: (String, String, SidebarIcon) -> Row
+    @State private var expanded = Set<DiarySourceGroup>()
+    #if os(iOS)
+    private let target: CGFloat = 44
+    #else
+    private let target: CGFloat = 32
+    #endif
+
     var body: some View {
-        Menu {
-            Picker("日记内容", selection: $selection) {
-                ForEach(DiaryLens.allCases, id: \.self) { mode in
-                    Text(mode == .day ? "全部内容" : mode.rawValue).tag(mode)
+        row("全部来源", "", .action(.stack)).accessibilityIdentifier("diarySource-all")
+        ForEach(DiarySourceGroup.allCases, id: \.self) { group in
+            let members = sources.filter { DiarySourceGroup.containing($0) == group }
+            if !members.isEmpty {
+                let open = expanded.contains(group)
+                HStack(spacing: 0) {
+                    row(group.rawValue, group.rawValue, group.icon)
+                        .accessibilityIdentifier("diarySource-" + group.rawValue)
+                    Button {
+                        if open { expanded.remove(group) } else { expanded.insert(group) }
+                    } label: {
+                        NevenActionIcon.down.image(13)
+                            .rotationEffect(.degrees(open ? 0 : -90))
+                            .frame(width: target, height: target).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain).foregroundStyle(.secondary)
+                    .accessibilityLabel((open ? "收起" : "展开") + group.rawValue)
+                    .accessibilityIdentifier("diaryExpand-" + group.rawValue)
                 }
-            }.pickerStyle(.inline)
-        } label: {
-            HStack(spacing: 4) {
-                NevenActionIcon.filter.image()
-                    .foregroundStyle(selection == .day ? Color.primary : Color.accentColor)
-                #if os(macOS)
-                Text(selection == .day ? "筛选" : selection.rawValue)
-                #endif
+                if open {
+                    ForEach(members, id: \.self) { id in
+                        row(DiaryBrowser.sourceLabel(id), id, icon(for: id))
+                            .padding(.leading, 16)
+                            .accessibilityIdentifier("diarySource-" + id)
+                    }
+                }
             }
         }
-        #if os(macOS)
-        .menuStyle(.borderlessButton)
-        #endif
-        .fixedSize()
-        .accessibilityLabel("筛选日记内容")
-        .accessibilityValue(selection == .day ? "全部内容" : selection.rawValue)
-        .accessibilityIdentifier("diaryLens")
+        .onChange(of: selection, initial: true) { _, value in
+            let filter = DiarySourceFilter(value)
+            if filter.specific != nil, let group = filter.group { expanded.insert(group) }
+        }
+    }
+
+    private func icon(for id: String) -> SidebarIcon {
+        switch id {
+        case "微信": .action(.messages)
+        case "飞书": .action(.plane)
+        default: DiaryActivity(rawValue: id)?.sidebarIcon ?? .action(.compose)
+        }
     }
 }
 

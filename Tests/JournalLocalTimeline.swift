@@ -294,6 +294,20 @@ struct JournalLocalTimelineTest {
         precondition(DiaryLens.chat.accepts(chat.sources) && !DiaryLens.records.accepts(chat.sources))
         precondition(DiaryLens.records.accepts(mark.sources) && !DiaryLens.records.accepts(voice.sources))
         precondition(DiaryLens.records.accepts([]) && !DiaryLens.records.accepts(plan.sources))
+        let chatScope = DiarySourceFilter("聊天"), recordsScope = DiarySourceFilter("主动记录")
+        let otherScope = DiarySourceFilter("其他来源"), exact = DiarySourceFilter("微信")
+        precondition(chatScope.specific == nil && chatScope.accepts(["微信"]) && chatScope.accepts(["飞书"]))
+        precondition(!chatScope.accepts(["飞书日历"]) && !chatScope.accepts([]))
+        precondition(recordsScope.accepts([]) && recordsScope.accepts(["随手记"]) && recordsScope.accepts(["手表录音"]))
+        precondition(!recordsScope.accepts(voice.sources) && otherScope.accepts(voice.sources))
+        precondition(otherScope.accepts(plan.sources) && !otherScope.accepts([]))
+        precondition(exact.specific == "微信" && exact.accepts(["飞书", "微信"]) && !exact.accepts(["飞书"]))
+        precondition(DiarySourceFilter(DiaryBrowser.manual).accepts([]) && !DiarySourceFilter("笔记").accepts([]))
+        for activity in DiaryActivity.allCases {
+            let id = activity.rawValue
+            precondition(DiarySourceFilter("").accepts([id]) && DiarySourceFilter(id).accepts([id]))
+            precondition([chatScope, recordsScope, otherScope].filter { $0.accepts([id]) }.count == 1)
+        }
         func item(_ time: String?, _ source: String, _ text: String) -> Line {
             Line(id: UUID(), time: time, section: "工作", sentence: text, sources: [source], supplemental: false)
         }

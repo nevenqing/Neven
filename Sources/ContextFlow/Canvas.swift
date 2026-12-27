@@ -143,7 +143,7 @@ extension FlowFrame {
         drawSourceGlyph(s, active: matches(s) && (hover != nil || telling), dim: dim)
         let x = box.minX + 73 * l.unit
         let point = P(x: x, y: box.midY)
-        let names = ["语音录入", "系统分享", "快捷输入", "聊天", "会议和日程"]
+        let names = ["语音录入", "系统分享", "快速记录", "聊天", "会议和日程"]
         let subtitle = telling ? names[s.rawValue] : loaded ? num(Int((F(amount(s))*reveal).rounded())) + " 条" : "…"
         let fg = dim ? pal.muted : pal.fg
         text(s.name, point.move(0, -10), l.width < 870 ? 14 : 15.5, .semibold, fg, 0)

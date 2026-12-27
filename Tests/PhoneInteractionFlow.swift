@@ -906,12 +906,13 @@ import XCTest
 
   func testCollectionBrowseModes() {
     start("collection")
-    touch("phoneMedia-collection.image")
+    XCTAssertFalse(node("phoneMedia-collection.image").exists)
+    chooseFilters("phoneProject-collection.image")
     verifyBrowse("画廊")
     switchBrowse("列表")
-    touch("phoneMedia-collection.file")
+    chooseFilters("phoneProject-collection.file")
     verifyBrowse("列表")
-    touch("phoneMedia-collection.image")
+    chooseFilters("phoneProject-collection.image")
     verifyBrowse("列表")
     switchBrowse("画廊")
   }
@@ -937,11 +938,11 @@ import XCTest
     switchBrowse("分类")
     verify("categoryCard-places")
     XCTAssertTrue(boardRow("杭州的秋天").waitForExistence(timeout: 4))
-    touch("phoneMedia-collection.web")
+    chooseFilters("phoneProject-collection.web")
     verifyBrowse("分类")
     XCTAssertTrue(boardRow("本月书单").waitForExistence(timeout: 4))
     XCTAssertTrue(boardRow("杭州的秋天").waitForNonExistence(timeout: 4))
-    touch("phoneMedia-collection.all")
+    chooseFilters("phoneProject-all")
     switchBrowse("列表")
     touch("phoneTab-idea")
     verifyBrowse("分类")
@@ -2067,13 +2068,50 @@ import XCTest
     verifyRow("EDIT")
   }
 
+  func testDiarySources() {
+    start("journalDetail")
+    touch("日记分类")
+    touch("工作")
+    // Wait for the moving navigation button to return from the drawer.
+    XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
+    verify("清除筛选")
+    touch("日记分类")
+    touch("diaryExpand-聊天")
+    verify("diarySource-微信")
+    let feishu = node("diarySource-飞书")
+    XCTAssertTrue(feishu.wait(for: \.isHittable, toEqual: true, timeout: 3))
+    XCTAssertLessThan(feishu.frame.maxY, node("phoneDrawerTab-journal").frame.minY)
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "DiarySources"
+    shot.lifetime = .keepAlways
+    add(shot)
+    touch("diarySource-飞书")
+    XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
+    touch("phoneContextInsight")
+    verify("全部日记 · 工作 · 飞书")
+    touch("关闭对话")
+    XCTAssertTrue(node("关闭对话").waitForNonExistence(timeout: 4))
+    touch("日记分类")
+    touch("diarySource-主动记录")
+    XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
+    touch("phoneContextInsight")
+    verify("全部日记 · 工作 · 主动记录")
+    touch("关闭对话")
+    XCTAssertTrue(node("关闭对话").waitForNonExistence(timeout: 4))
+    touch("日记分类")
+    touch("diarySource-all")
+    touch("phoneContextInsight")
+    verify("全部日记 · 工作")
+  }
+
   func testDiaryTask() {
     start("journalDetail")
     verify("phoneTab-journal")
-    verify("diaryLens")
+    XCTAssertFalse(node("diaryLens").exists)
     XCTAssertFalse(node("phoneDiaryTask").exists)
     XCTAssertFalse(node("建议设为任务").exists)
-    menuAction("聊天", "聊天", via: .button("diaryLens"))
+    touch("日记分类")
+    touch("diarySource-聊天")
     touch("phoneDiaryTask")
     verify("phoneSaveNewRecord")
     Thread.sleep(forTimeInterval: 1.0)
@@ -2086,7 +2124,7 @@ import XCTest
     Thread.sleep(forTimeInterval: 1.5)
     XCTAssertTrue(link.waitForExistence(timeout: 15), app.debugDescription)
     link.tap()
-    XCTAssertTrue(node("diaryLens").waitForExistence(timeout: 15), app.debugDescription)
+    XCTAssertTrue(node("phoneDiarySearch").waitForExistence(timeout: 15), app.debugDescription)
   }
   func testDayCapsule() {
     start("journalLive")

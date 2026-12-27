@@ -159,13 +159,6 @@ struct PhoneProfileSheet: View {
                     .listRowBackground(Color.clear)
                 }
                 Section {
-                    Button { showingFlow = true } label: {
-                        ProfileWeek(store: store, sync: sync)
-                    }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("phoneHome")
-                }.listRowBackground(PhonePalette.surface)
-                Section {
                     NavigationLink {
                         CaptureModelSettingsView()
                     } label: {
@@ -195,12 +188,15 @@ struct PhoneProfileSheet: View {
                     NavigationLink {
                         CaptureSyncSettings(sync: sync).phonePage
                     } label: {
-                        row("同步", value: sync.connectionSummary) { NevenActionIcon.cloud.image() }
+                        row("同步", value: sync.connectionSummary, emphasis: syncFailed ? PhonePalette.overdue : nil) {
+                            NevenActionIcon.cloud.image()
+                        }
                     }.accessibilityIdentifier("phoneSync")
                     NavigationLink {
                         PhoneWatchVoiceList(inbox: watch)
                     } label: {
-                        row("手表录音", value: watch.isProcessing ? "转写中" : watch.pendingItems.isEmpty ? watch.watchLink.rawValue : "\(watch.pendingItems.count) 条待处理") {
+                        row("手表录音", value: watchSummary,
+                            emphasis: !watch.isProcessing && watch.pendingCount > 0 ? PhonePalette.accent : nil) {
                             NevenActionIcon.watch.image()
                         }
                     }.accessibilityIdentifier("phoneWatchVoice")
@@ -209,6 +205,17 @@ struct PhoneProfileSheet: View {
                     } label: {
                         row("轻点背面", value: "") { NevenActionIcon.tap.image() }
                     }.accessibilityIdentifier("phoneBackTap")
+                }.listRowBackground(PhonePalette.surface)
+                Section {
+                    Button { showingFlow = true } label: {
+                        HStack {
+                            row(flowTitle, value: "") { BrandMark().frame(width: 22, height: 22) }
+                            Spacer(minLength: 0)
+                            NevenActionIcon.forward.image(16).foregroundStyle(.tertiary).accessibilityHidden(true)
+                        }
+                        .contentShape(Rectangle())
+                    }
+                    .accessibilityIdentifier("phoneHome")
                 }.listRowBackground(PhonePalette.surface)
             }
             .listStyle(.insetGrouped)
@@ -232,9 +239,25 @@ struct PhoneProfileSheet: View {
         .fullScreenCover(isPresented: $showingFlow) { PhoneContextFlow(store: store, sync: sync) }
     }
 
-    private func row(_ title: String, value: String, @ViewBuilder icon: () -> some View) -> some View {
+    private var syncFailed: Bool {
+        switch sync.state {
+        case .failed: return true
+        case .finished: return sync.transfer.phase == .uploadError || sync.transfer.phase == .downloadError
+        case .ready, .syncing: return false
+        }
+    }
+
+    private var watchSummary: String {
+        if watch.isProcessing { return "转写中" }
+        return watch.pendingCount > 0 ? "\(watch.pendingCount) 条待处理" : watch.watchLink.rawValue
+    }
+
+    private func row(_ title: String, value: String, emphasis: Color? = nil, @ViewBuilder icon: () -> some View) -> some View {
         LabeledContent {
-            if !value.isEmpty { Text(value).font(.subheadline).foregroundStyle(PhonePalette.secondaryText) }
+            if !value.isEmpty {
+                Text(value).font(.subheadline).fontWeight(emphasis == nil ? .regular : .semibold)
+                    .foregroundStyle(emphasis ?? PhonePalette.secondaryText)
+            }
         } label: {
             Label {
                 Text(title).foregroundStyle(PhonePalette.ink)
@@ -244,83 +267,6 @@ struct PhoneProfileSheet: View {
             }
         }
         .frame(minHeight: 32)
-    }
-}
-
-private struct ProfileWeek: View {
-    @ObservedObject var store: CaptureStore
-    @ObservedObject var sync: CaptureFolderSync
-    @Environment(\.calendar) private var calendar
-    @Environment(\.dynamicTypeSize) private var typeSize
-    @State private var days = [Int]()
-    @State private var date = Date()
-
-    var body: some View {
-        VStack(alignment: .leading, spacing: 14) {
-            HStack(spacing: 8) {
-                BrandMark().frame(width: 22, height: 22)
-                Text(flowTitle).font(.headline)
-                Spacer()
-                NevenActionIcon.forward.image(16).foregroundStyle(.tertiary)
-            }
-            let layout = typeSize.isAccessibilitySize
-                ? AnyLayout(VStackLayout(alignment: .leading, spacing: 16))
-                : AnyLayout(HStackLayout(alignment: .bottom, spacing: 16))
-            layout {
-                VStack(alignment: .leading, spacing: 4) {
-                    Text("近 7 天收集").font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
-                    HStack(alignment: .firstTextBaseline, spacing: 5) {
-                        Text(days.isEmpty ? "–" : days.reduce(0, +).formatted())
-                            .font(.title.bold()).monospacedDigit().minimumScaleFactor(0.7).lineLimit(1)
-                        Text("条").font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
-                    }
-                }
-                .frame(maxWidth: .infinity, alignment: .leading)
-                weeklyChart
-            }
-        }
-        .foregroundStyle(PhonePalette.ink)
-        .padding(.vertical, 5).contentShape(Rectangle())
-        .accessibilityElement(children: .combine)
-        .onReceive(NotificationCenter.default.publisher(for: UIApplication.significantTimeChangeNotification)) { _ in date = Date() }
-        .task(id: "\(store.recordsRevision)-\(sync.diaryRevision)-\(calendar.startOfDay(for: date))") {
-            let diary = sync.browseCatalog?.diary ?? [:]
-            let records = store.records, deleted = store.collectionDeletions
-            let result = await Task.detached(priority: .userInitiated) { [calendar] in
-                let now = Date()
-                let today = calendar.startOfDay(for: now)
-                var totals = Array(repeating: 0, count: 7)
-                // Include exactly the events recognized by 我的点滴, including retained receipts.
-                _ = FlowStatistics.synced(records, deleted, diary: diary, now: now, calendar: calendar) { stamp in
-                    if let offset = calendar.dateComponents([.day], from: calendar.startOfDay(for: stamp), to: today).day,
-                       (0...6).contains(offset) { totals[6 - offset] += 1 }
-                }
-                return totals
-            }.value
-            if !Task.isCancelled { days = result }
-        }
-    }
-
-    private var weeklyChart: some View {
-        let maximum = max(1, days.max() ?? 1)
-        return HStack(alignment: .bottom, spacing: 4) {
-            ForEach(0..<7, id: \.self) { i in
-                let amount = days.indices.contains(i) ? days[i] : 0
-                let day = calendar.date(byAdding: .day, value: i - 6, to: date) ?? date
-                let label = ["日","一","二","三","四","五","六"][calendar.component(.weekday, from: day) - 1]
-                VStack(spacing: 6) {
-                    Capsule(style: .continuous)
-                        .fill(amount == 0 ? PhonePalette.line : PhonePalette.action.opacity(i == 6 ? 1 : 0.55))
-                        .frame(width: 9, height: max(3, 38 * CGFloat(amount) / CGFloat(maximum)))
-                    Text(i == 6 ? "今" : label)
-                        .font(.caption.weight(i == 6 ? .semibold : .regular))
-                        .foregroundStyle(i == 6 ? PhonePalette.accent : PhonePalette.secondaryText)
-                }
-                .frame(maxWidth: .infinity)
-            }
-        }
-        .frame(maxWidth: typeSize.isAccessibilitySize ? .infinity : 166)
-        .accessibilityHidden(true)
     }
 }
 

@@ -805,8 +805,8 @@ private extension PhoneDiary {
         case "journalExample": showingExample = true
         case "journalCalendar": calendarMode = true
         case "journalDetail": if let key = keys.first { open(key) }
-        case "journalChat": lens = .chat; if let key = keys.first { open(key) }
-        case "journalRecords": lens = .records; if let key = keys.first { open(key) }
+        case "journalChat": source = DiarySourceGroup.chat.rawValue; if let key = keys.first { open(key) }
+        case "journalRecords": source = DiarySourceGroup.records.rawValue; if let key = keys.first { open(key) }
         case "journalDrawer": showDrawer(true)
         case "journalFilter": category = "工作"; source = "飞书"
         case "journalComposer": if let key = keys.first { add(key) }

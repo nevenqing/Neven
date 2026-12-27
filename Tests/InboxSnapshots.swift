@@ -430,7 +430,7 @@ enum InboxSnapshots {
         reopened.prepareDraft(category: .task, date: tomorrow, topicID: topic)
         precondition(reopened.draft == "明天的另一条")
 
-        // The menu bar still opens the panel with an explicit task type.
+        // Simulate an old menu-bar draft alongside an existing global draft.
         restored.prepareDraft(category: .task, date: nil)
         restored.draft = "菜单栏的新建记录"
         let relaunched = QuickCaptureController(store: store, classifications: models)
@@ -444,6 +444,12 @@ enum InboxSnapshots {
         precondition(!relaunched.isTaskDraft && relaunched.visibleDeadline == nil)
         let plainNote = relaunched.saveDraft()
         precondition(plainNote?.category == .idea && plainNote?.quickMemoText == globalLiteral)
+        relaunched.prepareDraft(category: nil, date: nil)
+        precondition(relaunched.draft == "菜单栏的新建记录" && relaunched.categoryOverride == .task)
+        precondition(!relaunched.hasDraft(category: .task, date: nil, topicID: nil))
+        precondition(relaunched.saveDraft()?.category == .task)
+        relaunched.prepareDraft(category: nil, date: nil)
+        precondition(relaunched.draft.isEmpty && relaunched.categoryOverride == .idea)
         relaunched.categoryOverride = .task
         relaunched.draft = "明天给供应商打电话"
         precondition(relaunched.visibleDeadline != nil && relaunched.saveDraft()?.dueDate != nil)

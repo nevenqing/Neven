@@ -85,6 +85,7 @@ private extension Capture {
     }
 
     var canHandOffTask: Bool { category == .task && !completed && archivedTaskStatus == nil }
+    var canHandOffRecord: Bool { category != .task || canHandOffTask }
 }
 
 // Per window. Hovering, resizing and dragging must not rescan the library.
@@ -3256,43 +3257,66 @@ struct InboxView: View {
     }
 
     private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
-        guard let target = codexTasks.target, record.canHandOffTask else { return nil }
-        // The menu can outlive the row. Read back the committed task after both
-        // the title and the Markdown editor have saved, including remote edits.
-        return { [id = record.id] configure in
-            detailSession.flushRecord(id) { saved in
-                guard saved, let latest = store.records.first(where: { $0.id == id }),
-                      latest.canHandOffTask else { return }
-                guard codexTasks.target == target, AITaskTarget.selected() == target else { return }
-                codexTasks.send(latest, classifications: classifications, configure: configure)
-            }
+        guard record.canHandOffTask, let target = codexTasks.target else { return nil }
+        return { configure in
+            prepareAgentDraft(record, target: target, configure: configure)
         }
     }
 
-    private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
-        var actions: [RecordMenuAction] = []
-        if let send = handOffAction(record), let target = codexTasks.target {
-            actions.append(RecordMenuAction(target.action, symbol: "terminal") { send(false) })
-            if target == .codex {
-                actions.append(RecordMenuAction("Codex 选项…", symbol: "slider.horizontal.3") { send(true) })
+    // A tracked menu can outlive its row or the current editor. Use only the
+    // committed version of that same record, and recheck the chosen destination.
+    private func withHandoffRecord(_ record: Capture, perform: @escaping (Capture) -> Void) {
+        detailSession.flushRecord(record.id) { [id = record.id, category = record.category] saved in
+            guard saved else { return }
+            guard let latest = store.records.first(where: { $0.id == id }),
+                  latest.category == category, latest.canHandOffRecord else {
+                workspaceWarning = "记录状态已变化，请重新选择。"
+                return
+            }
+            perform(latest)
+        }
+    }
+
+    private func prepareAgentDraft(_ record: Capture, target: AITaskTarget, configure: Bool) {
+        withHandoffRecord(record) { latest in
+            guard codexTasks.target == target, AITaskTarget.selected() == target else { return }
+            codexTasks.send(latest, classifications: classifications, configure: configure)
+            if codexTasks.request != nil || codexTasks.draft != nil { showingAI = false }
+        }
+    }
+
+    private func agentMenu(_ record: Capture) -> RecordMenuAction {
+        var options: [RecordMenuAction] = []
+        if let target = codexTasks.target {
+            options.append(RecordMenuAction("加入 \(target.name) 草稿", image: NevenActionIcon.compose.template(16)) {
+                prepareAgentDraft(record, target: target, configure: false)
+            })
+            if target == .codex, record.canHandOffTask {
+                options.append(RecordMenuAction("Codex 选项…", image: NevenActionIcon.adjust.template(16)) {
+                    prepareAgentDraft(record, target: target, configure: true)
+                })
             }
         }
-        if record.canHandOffTask {
-            actions.append(RecordMenuAction("复制给 AI", symbol: "doc.on.doc") { [id = record.id] in
-                detailSession.flushRecord(id) { saved in
-                    guard saved else { return }
-                    guard let latest = store.records.first(where: { $0.id == id }), latest.canHandOffTask else {
-                        workspaceWarning = "任务状态已变化，未复制。"
-                        return
-                    }
-                    guard TaskClipboard.write(latest, to: .general) else {
-                        workspaceWarning = "未能复制任务，请重试。"
-                        return
-                    }
-                    ClipboardPasteFeedback.play()
+        options.append(RecordMenuAction("复制纯文本", image: NevenActionIcon.copy.template(16)) {
+            withHandoffRecord(record) { latest in
+                guard TaskClipboard.write(latest, to: .general) else {
+                    workspaceWarning = "未能复制，请确认记录中有文字。"
+                    return
                 }
+                ClipboardPasteFeedback.play()
+            }
+        })
+        if codexTasks.target == nil, WorkspaceConfiguration.current.allowsPersonalConnections {
+            options.append(RecordMenuAction("连接智能体…", image: NevenActionIcon.settings.template(16)) {
+                UserDefaults.standard.set(WorkspaceSetup.Page.tasks.rawValue, forKey: WorkspaceSetup.selectionKey)
+                openSettings()
             })
         }
+        return RecordMenuAction("交给智能体", icon: .terminal, children: options)
+    }
+
+    private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
+        let actions = record.canHandOffRecord ? [agentMenu(record)] : []
         return actions + [classifications.recordMenu(for: record),
          RecordMenuAction("更改类型", icon: .grid, children: CaptureCategory.filingDestinations.map { category in
              RecordMenuAction(category.label, image: category.moduleGlyph.menuImage()) {

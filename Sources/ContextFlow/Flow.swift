@@ -25,7 +25,7 @@ enum FlowSource: Int, CaseIterable, Identifiable, Sendable {
         [.init(.phoneInput, "直接输入", .shortcuts), .init(.phoneVoice, "语音", .microphone),
          .init(.phoneScreenshot, "截图", .screenshot), .init(.phoneShare, "系统分享", .share),
          .init(.phoneClipboard, "剪贴板", .clipboard)],
-        [.init(.macQuick, "快捷输入", .command), .init(.macClipboard, "剪贴板", .clipboard),
+        [.init(.macQuick, "快速记录", .command), .init(.macClipboard, "剪贴板", .clipboard),
          .init(.macDrop, "拖拽收集", .drag),
          .init(.macSelection, "划词", .quote), .init(.macMemo, "笔记输入", .compose)],
         [.init(.wechatDirect, "单聊", .person), .init(.wechatGroup, "群聊", .group),

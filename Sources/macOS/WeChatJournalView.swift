@@ -69,7 +69,8 @@ struct WeChatJournalView: View {
     @Binding var sourceFilter: String
     @Binding var categoryFilter: String
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
-    @State private var lens = DiaryLens.day
+    private var sourceScope: DiarySourceFilter { DiarySourceFilter(sourceFilter) }
+    private var lens: DiaryLens { sourceScope.lens }
     @State private var taskDraft: JournalTaskDraft?
     @State private var createdTask: UUID?
     @State private var openSupplements: Set<String> = []
@@ -111,6 +112,7 @@ struct WeChatJournalView: View {
     private func visibleEntry(_ item: JournalItem, day: String, terms: [String]) -> JournalVisibleEntry? {
         guard activeCategory == nil || item.section == activeCategory,
               let entry = JournalVisibleEntry(item, source: activeSource),
+              sourceScope.accepts(entry.sources),
               entry.id == editedMatch || entry.matches(day: day, terms: terms) else { return nil }
         return entry
     }
@@ -126,7 +128,7 @@ struct WeChatJournalView: View {
         let keys = documents.days.compactMap { day, page -> String? in
             let hasLine = [page.timelineItems, page.pending, page.otherRecords ?? []].contains { records in
                 records.contains {
-                    guard let entry = visibleEntry($0, day: day, terms: terms), lens.accepts(entry.sources) else { return false }
+                    guard let entry = visibleEntry($0, day: day, terms: terms) else { return false }
                     return !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
                 }
             }
@@ -140,7 +142,7 @@ struct WeChatJournalView: View {
         guard let document = documents.days[day] else { return [] }
         func lines(_ items: [JournalItem], supplemental: Bool) -> [DiaryBrowser.Line] {
             filteredTimeline(items, day: day).compactMap { entry in
-                guard lens.accepts(entry.sources), !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
+                guard !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 return .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
                              sentence: entry.sentence, sources: entry.sources, supplemental: supplemental, visit: entry.item.visit)
             }
@@ -157,14 +159,14 @@ struct WeChatJournalView: View {
 
     private var journalChatTitle: String {
         let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
-        return ["日记", lens.rawValue, range, categoryFilter, DiaryBrowser.sourceLabel(sourceFilter)].filter { !$0.isEmpty }.joined(separator: " · ")
+        return ["日记", sourceFilter.isEmpty ? lens.rawValue : DiaryBrowser.sourceLabel(sourceFilter), range, categoryFilter].filter { !$0.isEmpty }.joined(separator: " · ")
     }
 
     private func journalChatRequest() -> ContextInsightRequest {
         let selectedDays = windowFilter == .all && searchTerms.isEmpty ? [dayKey] : dateGroups.flatMap(\.days)
         var days: [String: [CaptureBrowseCatalog.DiaryLine]] = [:]
         for day in selectedDays {
-            let content = previewLines(day).filter { lens.accepts($0.sources) }
+            let content = previewLines(day)
             if !content.isEmpty { days[day] = content }
         }
         return ContextInsightRequest(title: journalChatTitle, days: days)
@@ -186,7 +188,7 @@ struct WeChatJournalView: View {
     }
 
     private var activeSource: JournalSource? {
-        sourceFilter.isEmpty ? nil : JournalSource(rawValue: sourceFilter)
+        sourceScope.specific.map { JournalSource(rawValue: $0) }
     }
     private var sourceOptions: [JournalSource] {
         let defaults: [JournalSource] = schedule.sources == .local ? [] : [.wechat, .feishu]
@@ -210,14 +212,6 @@ struct WeChatJournalView: View {
     @State private var filterPopover = false
     @State private var month = Date()
     @State private var clock = Date()
-
-    private func selectLens(_ next: DiaryLens) {
-        if !sourceFilter.isEmpty && !next.accepts([sourceFilter]) { sourceFilter = "" }
-        matchingLines.removeAll()
-        lens = next
-        revealItem = nil
-        editedMatch = nil
-    }
 
     private var allowsEmpty: Bool {
         windowFilter == .all && categoryFilter.isEmpty && sourceFilter.isEmpty && searchTerms.isEmpty && lens == .day
@@ -244,7 +238,7 @@ struct WeChatJournalView: View {
         categoryFilter = ""
         sourceFilter = ""
         windowFilter = .all
-        selectLens(.day)
+        revealItem = nil
         selectDate(today)
     }
 
@@ -309,7 +303,7 @@ struct WeChatJournalView: View {
                     } recap: { day in
                         let lines = previewLines(day)
                         if !lines.isEmpty {
-                            DiaryRecap(lines: lines, source: sourceFilter)
+                            DiaryRecap(lines: lines, source: sourceScope.specific ?? "")
                         } else {
                             Text(documents.days[day]?.visibleStatus?.detail ?? "展开查看当天记录")
                                 .font(.callout).foregroundStyle(.secondary)
@@ -338,12 +332,13 @@ struct WeChatJournalView: View {
             if day != reading.selected, JournalInput.validDay(day) {
                 closeSearch()
                 windowFilter = .all
-                selectLens(.day)
+                revealItem = nil
                 selectDate(day)
             }
         }
-        .onChange(of: [categoryFilter, sourceFilter, lens.rawValue, windowFilter.rawValue, searchText]) { _, _ in
+        .onChange(of: [categoryFilter, sourceFilter, windowFilter.rawValue, searchText]) { _, _ in
             matchingLines.removeAll()
+            revealItem = nil
             editedMatch = nil
             resetSelection()
         }
@@ -354,9 +349,6 @@ struct WeChatJournalView: View {
             else if composingDay == nil { composingDay = dayKey }
         }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
-        .onChange(of: sourceFilter, initial: true) { _, source in
-            if !source.isEmpty && !lens.accepts([source]) { lens = .day }
-        }
         .onChange(of: createRequest) { _, request in
             guard let request else { return }
             closeSearch()
@@ -433,7 +425,6 @@ struct WeChatJournalView: View {
                     } else { selectDate(dayKey) }
                 }
             }.fixedSize()
-            DiaryLensMenu(selection: Binding(get: { lens }, set: { selectLens($0) }))
             WorkspaceSearchButton(label: "搜索日记", active: showsSearch) {
                 showsSearch = true
                 searchFocused = true
@@ -487,13 +478,11 @@ struct WeChatJournalView: View {
                     filterRow("工作", value: "工作", icon: .action(.work), filter: $categoryFilter)
                     filterRow("生活", value: "生活", icon: .action(.life), filter: $categoryFilter)
                     filterHeading("来源")
-                    DiaryPhotoSettings().padding(.horizontal, 9).padding(.bottom, 4)
-                    filterRow("全部来源", value: "", icon: .action(.stack), filter: $sourceFilter)
-                    ForEach(sourceOptions, id: \.self) { source in
-                        filterRow(DiaryBrowser.sourceLabel(source.rawValue), value: source.rawValue,
-                                  icon: source.sidebarIcon, filter: $sourceFilter)
+                    DiarySourcePicker(selection: sourceFilter, sources: sourceOptions.map(\.rawValue) + [DiaryBrowser.manual]) { name, id, icon in
+                        filterRow(name, value: id, icon: icon, filter: $sourceFilter)
                     }
-                    filterRow(DiaryBrowser.manual, value: DiaryBrowser.manual, icon: .action(.compose), filter: $sourceFilter)
+                    Divider().padding(.vertical, 6)
+                    DiaryPhotoSettings().padding(.horizontal, 9).padding(.bottom, 4)
                 }.padding(.horizontal, 8).padding(.bottom, 12)
             }
         }.background(SuishouTheme.sidebar)
@@ -531,7 +520,7 @@ struct WeChatJournalView: View {
         if page.items.isEmpty && page.pending.isEmpty && (page.otherRecords ?? []).isEmpty {
             return "这一天还没有日记"
         }
-        if lens != .day && categoryFilter.isEmpty && sourceFilter.isEmpty { return lens.empty }
+        if lens != .day && categoryFilter.isEmpty && activeSource == nil { return lens.empty }
         let category = activeCategory.map(\.rawValue) ?? ""
         if let activeSource { return "当天没有来自\(activeSource.rawValue)的\(category)记录" }
         return "当天没有\(category)记录"
@@ -540,7 +529,7 @@ struct WeChatJournalView: View {
     private func timelineDay(_ day: String, compact: Bool) -> some View {
         let page = documents.days[day] ?? JournalDay()
         func selected(_ items: [JournalItem]) -> [JournalVisibleEntry] {
-            filteredTimeline(items, day: day).filter { lens.accepts($0.sources) }
+            filteredTimeline(items, day: day)
         }
         let items = selected(page.timelineItems)
         let pending = selected(page.pending)
@@ -633,7 +622,7 @@ struct WeChatJournalView: View {
         } : []
         let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: searchTerms.isEmpty && sourceFilter.isEmpty)
         let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
-        return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", emptyHint: emptyHint, matchingLines: matchingLines, jump: { revealItem = $0 }, showChat: { selectLens(.chat); selectDate(day) }) { group, embedded in
+        return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", emptyHint: emptyHint, matchingLines: matchingLines, jump: { revealItem = $0 }, showChat: { sourceFilter = DiarySourceGroup.chat.rawValue; selectDate(day) }) { group, embedded in
             timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact, embedded: embedded)
         }
     }
@@ -690,8 +679,7 @@ struct WeChatJournalView: View {
                                   documents: documents, focus: $entryFocus) { item in
             closeSearch()
             if activeCategory != nil { categoryFilter = item.section.rawValue }
-            if sourceFilter != DiaryBrowser.manual { sourceFilter = "" }
-            if lens == .chat { selectLens(.day) }
+            if !sourceScope.accepts([]) { sourceFilter = "" }
             selectDate(day)
             revealItem = item.id
         }

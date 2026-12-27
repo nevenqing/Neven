@@ -1046,29 +1046,6 @@ struct PhoneInboxView: View {
         }
     }
 
-    @ViewBuilder private func mediaFilters(_ scope: PhoneBrowseScope) -> some View {
-        let types: [InboxSmartFilter] = [.collectionAll, .collectionWeb, .collectionImage, .collectionFile]
-        if let filter = scope.item?.smart, types.contains(filter) {
-            HStack(spacing: 0) {
-                ForEach(types, id: \.self) { type in
-                    Button(type == .collectionAll ? "全部" : type.title) {
-                        if let current = scope.filter, type != filter {
-                            applyListFilter(current.choosingTopic(type == .collectionAll ? nil : type.rawValue))
-                        }
-                    }
-                        .font(.footnote.weight(type == filter ? .semibold : .regular))
-                        .foregroundStyle(type == filter ? PhonePalette.accent : PhonePalette.secondaryText)
-                        .lineLimit(1).minimumScaleFactor(0.8)
-                        .frame(maxWidth: .infinity, minHeight: 40)
-                        .accessibilityAddTraits(type == filter ? .isSelected : [])
-                        .accessibilityIdentifier("phoneMedia-" + type.rawValue)
-                }
-            }
-            .padding(.horizontal, 16)
-            .background(PhonePalette.canvas)
-        }
-    }
-
     private func recordsNavigation(width: CGFloat) -> some View {
         NavigationStack(path: $path) {
             let scope = searching ? searchScope : self.scope
@@ -1139,7 +1116,6 @@ struct PhoneInboxView: View {
             .safeAreaInset(edge: .top, spacing: 0) {
                 if searching { searchBar(standalone: records.isEmpty) }
                 else if page == .task { TaskAlertNotice().padding(.horizontal, 16) }
-                else if page == .collection { mediaFilters(scope) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
             .navigationTitle(searching && searchType != .all ? "搜索" : heading.title)
@@ -4592,31 +4568,38 @@ private struct PhoneDiaryFilters: View {
     @Binding var range: HistoryWindow
     let close: () -> Void
 
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    private let sources = ["微信", "飞书"] + DiaryActivity.allCases.map(\.rawValue) + [DiaryBrowser.manual, "随手记"]
+
     var body: some View {
-        ScrollView {
-            VStack(alignment: .leading, spacing: 2) {
-                filterHeading("速览")
-                ForEach(HistoryWindow.allCases, id: \.self) { option in
-                    filterButton(option.rawValue, icon: option == .all ? .module(.diary) : option.glyphFilter.sidebarIcon,
-                                 active: range == option, primary: true) { range = option }
-                }
-                filterHeading("类型")
-                filterButton("全部类型", icon: .action(.grid), active: category.isEmpty) { category = "" }
-                filterButton("工作", icon: .action(.work), active: category == "工作") { category = "工作" }
-                filterButton("生活", icon: .action(.life), active: category == "生活") { category = "生活" }
-                filterHeading("来源")
-                filterButton("全部来源", icon: .action(.stack), active: source.isEmpty) { source = "" }
-                filterButton("微信", icon: .action(.messages), active: source == "微信") { source = "微信" }
-                filterButton("飞书", icon: .action(.plane), active: source == "飞书") { source = "飞书" }
-                ForEach(DiaryActivity.allCases, id: \.rawValue) { activity in
-                    filterButton(activity.rawValue, icon: activity.sidebarIcon, active: source == activity.rawValue) {
-                        source = activity.rawValue
+        ScrollViewReader { proxy in
+            ScrollView {
+                VStack(alignment: .leading, spacing: 2) {
+                    filterHeading("速览")
+                    ForEach(HistoryWindow.allCases, id: \.self) { option in
+                        filterButton(option.rawValue, icon: option == .all ? .module(.diary) : option.glyphFilter.sidebarIcon,
+                                     active: range == option, primary: true) { range = option }
                     }
-                }
-                filterButton(DiaryBrowser.manual, icon: .action(.compose), active: source == DiaryBrowser.manual) {
-                    source = DiaryBrowser.manual
-                }
-            }.padding(.horizontal, 16).padding(.bottom, 12)
+                    filterHeading("类型")
+                    filterButton("全部类型", icon: .action(.grid), active: category.isEmpty) { category = "" }
+                    filterButton("工作", icon: .action(.work), active: category == "工作") { category = "工作" }
+                    filterButton("生活", icon: .action(.life), active: category == "生活") { category = "生活" }
+                    filterHeading("来源")
+                    DiarySourcePicker(selection: source, sources: sources) { name, id, icon in
+                        filterButton(name, icon: icon, active: source == id) { source = id }
+                            .id(id)
+                            .onAppear {
+                                // Reveal the end of the newly opened group, moving only as far as needed.
+                                guard sources.contains(id) else { return }
+                                let group = DiarySourceGroup.containing(id)
+                                guard sources.last(where: { DiarySourceGroup.containing($0) == group }) == id else { return }
+                                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.2)) {
+                                    proxy.scrollTo(id)
+                                }
+                            }
+                    }
+                }.padding(.horizontal, 16).padding(.bottom, 12)
+            }
         }
     }
 
@@ -4839,7 +4822,8 @@ private struct PhoneDiary: View {
     @State private var showingExample = false
     @State private var removeExample = false
     @State private var removalFailed = false
-    @State private var lens = DiaryLens.day
+    private var sourceScope: DiarySourceFilter { DiarySourceFilter(source) }
+    private var lens: DiaryLens { sourceScope.lens }
     @State private var missingOriginal = false
     @ObservedObject var sync: CaptureFolderSync
     let store: CaptureStore
@@ -4906,7 +4890,7 @@ private struct PhoneDiary: View {
             !rows.isEmpty || (lens == .day && filters.isEmpty && statuses[day] != nil)
         }.compactMapValues { rows in
             let matching = rows.filter { line in
-                lens.accepts(line.sources) && (category.isEmpty || line.section == category) && (source.isEmpty || DiaryBrowser.sources(line).contains(source)) &&
+                sourceScope.accepts(line.sources) && (category.isEmpty || line.section == category) &&
                     !line.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
             }
             return matching.isEmpty && (lens != .day || !filters.isEmpty) ? nil : matching
@@ -4952,7 +4936,6 @@ private struct PhoneDiary: View {
             if let day = linkedDay {
                 focusedMatch = linkedMatch
                 linkedMatch = nil
-                lens = .day
                 category = ""
                 source = ""
                 range = .all
@@ -4972,8 +4955,7 @@ private struct PhoneDiary: View {
             }
             searchText = query
         }
-        .onChange(of: [range.rawValue, category, source, searchText, lens.rawValue]) { _, _ in
-            if !source.isEmpty && !lens.accepts([source]) { lens = .day; return }
+        .onChange(of: [range.rawValue, category, source, searchText]) { _, _ in
             if let key = visible.contains(reading.selected) ? reading.selected : visible.first { open(key) }
         }
         .onChange(of: today) { old, _ in
@@ -5005,13 +4987,12 @@ private struct PhoneDiary: View {
             if let adding {
                 PhoneDiaryComposer(day: adding, category: category, now: now, directory: store.localDirectory) { entry in
                     try sync.appendDiary(entry)
-                    if !source.isEmpty && source != DiaryBrowser.manual { source = "" }
+                    if !sourceScope.accepts([]) { source = "" }
                     if !category.isEmpty { category = entry.section }
                     if let date = DiaryBrowser.date(entry.day), !range.contains(date, now: now, calendar: DiaryBrowser.calendar) {
                         range = .all
                     }
                     self.adding = nil
-                    if lens == .chat { lens = .day }
                     open(entry.day)
                 }
             }
@@ -5023,7 +5004,7 @@ private struct PhoneDiary: View {
         for (day, rows) in days {
             let result = rows.filter {
                 DiaryBrowser.matches(terms, day: day, sentence: $0.sentence, time: $0.time, section: $0.section,
-                                     sources: source.isEmpty ? DiaryBrowser.sources($0) : [source])
+                                     sources: sourceScope.specific == nil ? DiaryBrowser.sources($0) : [source])
             }
             if !result.isEmpty { matches[day] = result }
         }
@@ -5054,12 +5035,12 @@ private struct PhoneDiary: View {
                 PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
                     .padding(.horizontal, 12).padding(.top, 4)
             }
-            let chips = [range == .all ? "" : range.rawValue, lens == .day ? "" : lens.rawValue] + filters
+            let chips = [range == .all ? "" : range.rawValue] + filters
             if chips.contains(where: { !$0.isEmpty }) {
                 HStack {
                     Text(chips.filter { !$0.isEmpty }.joined(separator: " · ")).lineLimit(1)
                     Spacer()
-                    Button("清除筛选") { range = .all; category = ""; source = ""; lens = .day }
+                    Button("清除筛选") { range = .all; category = ""; source = "" }
                 }.font(.footnote).padding(.horizontal, 22).frame(minHeight: 36)
             }
             if calendarMode {
@@ -5111,7 +5092,7 @@ private struct PhoneDiary: View {
                         Text(sync.browseCatalog?.diaryStatus?[day]?.label ?? "这一天还没有记录")
                             .font(.subheadline).foregroundStyle(.secondary)
                     } else {
-                        DiaryRecap(lines: lines, source: source)
+                        DiaryRecap(lines: lines, source: sourceScope.specific ?? "")
                     }
                 }
                 .scrollDismissesKeyboard(.never)
@@ -5126,10 +5107,6 @@ private struct PhoneDiary: View {
                 Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
                     .tint(PhonePalette.ink).accessibilityLabel("日记分类")
                 if let dayPanel { DayCapsuleButton(link: dayPanel) }
-                DiaryLensMenu(selection: Binding(get: { lens }, set: { next in
-                    if !source.isEmpty && !next.accepts([source]) { source = "" }
-                    lens = next
-                })).tint(lens == .day ? PhonePalette.ink : PhonePalette.accent)
             }
             ToolbarItem(placement: .principal) {
                 calendarHeader(selected: selected)
@@ -5236,7 +5213,6 @@ private struct PhoneDiary: View {
         category = ""
         source = ""
         range = .all
-        lens = .day
         open(DiaryBrowser.key(now))
     }
 
@@ -5293,7 +5269,7 @@ private struct PhoneDiary: View {
                 let hint = setup ? nil : "还没有记录，点右下角的加号补记。"
                 let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
                 let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
-                DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", emptyHint: empty && sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil, jump: jump, showChat: { lens = .chat; open(day) }) { group, embedded in
+                DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", emptyHint: empty && sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil, jump: jump, showChat: { source = DiarySourceGroup.chat.rawValue; open(day) }) { group, embedded in
                     lineList(group, day: day, embedded: embedded, inGroup: !embedded)
                 }
             } else {

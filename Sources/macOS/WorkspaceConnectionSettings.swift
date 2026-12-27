@@ -33,7 +33,7 @@ struct WorkspaceConnectionSettings: View {
         Form {
             if WorkspaceConfiguration.current.allowsPersonalConnections {
                 Section {
-                    option("仅手动处理", subtitle: "右键点任务即可复制文字", selected: !delivery) {
+                    option("仅手动处理", subtitle: "右键点记录，在「交给智能体」中选择「复制纯文本」", selected: !delivery) {
                         select(nil)
                     }
                     option("Codex", subtitle: "点按检查登录，登录成功后启用", status: codexStatus,
@@ -87,9 +87,9 @@ struct WorkspaceConnectionSettings: View {
                 NowDotConnections(detected:detected)
             } else {
                 Section {
-                    NevenActionIcon.copy.label("右键点击待办任务，选择「复制给 AI」")
+                    NevenActionIcon.copy.label("右键点记录，选择「交给智能体」→「复制纯文本」")
                 } footer: {
-                    Text("此版本仅复制任务文字，不附带文件，不自动发送或跟踪进度。")
+                    Text("可复制笔记、待办任务或收藏的文字，不附带文件，不自动发送或跟踪进度。")
                 }
             }
         }

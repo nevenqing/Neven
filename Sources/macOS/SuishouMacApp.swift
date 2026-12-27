@@ -244,7 +244,7 @@ private struct InboxFileCommands: Commands {
 
     var body: some Commands {
         CommandGroup(replacing: .newItem) {
-            Button("新建记录") {
+            Button(newInboxRecord == nil ? NativeShortcutAction.quick.title : "新建记录") {
                 // A sheet can temporarily own the focused scene; keep its unfinished edit in place.
                 guard NSApp.modalWindow == nil, NSApp.keyWindow?.sheetParent == nil,
                       NSApp.keyWindow?.attachedSheet == nil else { return }
@@ -361,7 +361,7 @@ private struct InboxWindowActions: ViewModifier {
                 clipboardShelf: clipboardShelf,
                 sync: folderSync,
                 showDiary: { navigate(.journal); showInbox() },
-                showInbox: {
+                showSearch: {
                     navigate(.all)
                     showInbox()
                 },

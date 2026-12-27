@@ -16,7 +16,7 @@ final class MenuBarInboxController: NSObject {
     init(
         store: CaptureStore, quickCapture: QuickCaptureController, clipboardShelf: ClipboardShelfController,
         sync: CaptureFolderSync, showDiary: @escaping () -> Void,
-        showInbox: @escaping () -> Void, showTask: @escaping (UUID) -> Void, showWeek: @escaping () -> Void, showSettings: @escaping () -> Void
+        showSearch: @escaping () -> Void, showTask: @escaping (UUID) -> Void, showWeek: @escaping () -> Void, showSettings: @escaping () -> Void
     ) {
         self.recording = RecordingMenuItem(sync: sync, showDiary: showDiary)
         self.clipboardShelf = clipboardShelf
@@ -26,17 +26,16 @@ final class MenuBarInboxController: NSObject {
         popover.contentViewController = NSHostingController(rootView: MenuBarInboxView(
             store: store, capture: capture, clipboardShelf: clipboardShelf,
             close: { [weak self] in self?.close() },
-            showInbox: { [weak self] in self?.perform(showInbox) },
+            showSearch: { [weak self] in self?.perform(showSearch) },
             showTask: { [weak self] id in self?.perform { showTask(id) } },
             showWeek: { [weak self] in self?.perform(showWeek) },
             showSettings: { [weak self] in self?.perform(showSettings) },
             showCapture: { [weak self] in
                 guard let self else { return }
                 close()
-                quickCapture.show(category: .task, date: nil, returningTo: previousApp, window: previousWindow, responder: previousResponder)
+                quickCapture.show(returningTo: previousApp, window: previousWindow, responder: previousResponder)
             },
-            showClipboard: { [weak self] in self?.showClipboard() },
-            requestPasteAccess: { [weak self] in self?.perform(clipboardShelf.requestPasteAccess) }
+            showClipboard: { [weak self] in self?.showClipboard() }
         ))
         popover.behavior = .transient
         popover.appearance = NSAppearance(named: .darkAqua)
@@ -105,13 +104,12 @@ private struct MenuBarInboxView: View {
     @ObservedObject var capture: QuickCaptureController
     @ObservedObject var clipboardShelf: ClipboardShelfController
     let close: () -> Void
-    let showInbox: () -> Void
+    let showSearch: () -> Void
     let showTask: (UUID) -> Void
     let showWeek: () -> Void
     let showSettings: () -> Void
     let showCapture: () -> Void
     let showClipboard: () -> Void
-    let requestPasteAccess: () -> Void
     @State private var deletionError: String?
 
     private let background = Color(red: 0.11, green: 0.11, blue: 0.114)
@@ -137,9 +135,10 @@ private struct MenuBarInboxView: View {
             taskList
             Rectangle().fill(separator).frame(height: 1)
             HStack(spacing: 8) {
-                footerButton("收件箱", icon: "tray", action: showInbox)
-                footerButton("本周日历", icon: "calendar", action: showWeek)
-                footerButton("剪贴板", icon: "clipboard", action: showClipboard)
+                footerButton("全局搜索", icon: .search, action: showSearch)
+                footerButton("本周日历", icon: .calendar, action: showWeek)
+                footerButton("剪贴板", icon: .clipboard, action: showClipboard)
+                    .help(clipboardShelf.shortcutAvailable ? "剪贴板历史  \(clipboardShelf.shortcutLabel)" : "剪贴板历史")
             }
             .padding(8)
         }
@@ -171,7 +170,7 @@ private struct MenuBarInboxView: View {
             }
             Spacer()
             Menu {
-                Button("新建记录", action: showCapture)
+                Button(NativeShortcutAction.quick.title, action: showCapture)
                 Button(SnipController.shared.menuTitle) {
                     close()
                     Task { @MainActor in
@@ -179,9 +178,6 @@ private struct MenuBarInboxView: View {
                         SnipController.shared.begin()
                     }
                 }
-                Button(clipboardShelf.shortcutAvailable ? "剪贴板历史  \(clipboardShelf.shortcutLabel)" : "剪贴板历史",
-                       action: showClipboard)
-                Button("启用直接粘贴…", action: requestPasteAccess)
                 Button("设置…", action: showSettings)
                 Divider()
                 Button("退出 括号清单") { NSApp.terminate(nil) }
@@ -287,15 +283,12 @@ private struct MenuBarInboxView: View {
         capture.saveDraft()
     }
 
-    private func footerButton(_ title: String, icon: String, action: @escaping () -> Void) -> some View {
+    private func footerButton(_ title: String, icon: NevenActionIcon, action: @escaping () -> Void) -> some View {
         Button(action: action) {
-            Label {
-                Text(title).font(.system(size: 13, weight: .medium))
-            } icon: {
-                NevenActionIcon.named(icon).font(.system(size: 14, weight: .medium))
-            }
-            .frame(maxWidth: .infinity, minHeight: 30)
-            .contentShape(Rectangle())
+            icon.label(title)
+                .font(.system(size: 13, weight: .medium))
+                .frame(maxWidth: .infinity, minHeight: 30)
+                .contentShape(Rectangle())
         }
         .buttonStyle(.borderless)
         .tint(accent)
