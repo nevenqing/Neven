@@ -691,7 +691,11 @@ private extension PhoneInboxView {
             openConversation(scope, terms: [])
             try? await Task.sleep(for: .milliseconds(650))
             precondition(insight?.records.isEmpty == true && chatPreview == nil && chatHeight == .medium)
-            if scene != "chat" {
+            if scene == "chat" && ProcessInfo.processInfo.environment["SNAPSHOT_MARKDOWN"] == "1" {
+                chatHeight = .large
+                AIResponseFixture.verify()
+                conversations.seedMarkdownReply()
+            } else if scene != "chat" {
                 chatPreview = scope.insightRequest(records: store.records, terms: [])
                 try? await Task.sleep(for: .milliseconds(800))
             }

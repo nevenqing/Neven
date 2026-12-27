@@ -13,7 +13,7 @@ xcrun --sdk macosx swiftc -parse-as-library -swift-version 5 -j 4 -target "$(una
     -module-cache-path "$work/ModuleCache" \
     Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker}.swift \
     Sources/Shared/{BrandMark,AIEyes,NevenActionIcon,NevenIcons,RecordTimeColor,BrowseViews,TopicAppearancePicker,WorkspaceModuleOrder,TaskCompletionMotion}.swift \
-    Sources/Shared/{CaptureModelService,CaptureModelPreferences,ContextInsight,ContextInsightView,LocalInsights,ModelOrganization}.swift \
+    Sources/Shared/{CaptureModelService,CaptureModelPreferences,ContextInsight,ContextInsightView,AIResponseMarkdown,LocalInsights,ModelOrganization}.swift \
     Sources/Shared/Filing*.swift Sources/macOS/{IdeaSortPlan,SuishouTheme}.swift \
     Tests/InsightSnapshots.swift -o "$work/check"
 # Override the provider in the argument domain without touching the user's defaults.

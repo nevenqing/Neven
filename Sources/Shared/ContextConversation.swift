@@ -222,7 +222,7 @@ struct ContextConversationView: View {
                         if chat.turns.isEmpty && chat.pending == nil { suggestions }
                         ForEach(chat.turns) { turn in
                             question(turn.question)
-                            Text(verbatim: turn.answer).textSelection(.enabled).frame(maxWidth: .infinity, alignment: .leading)
+                            AIResponseMarkdown(turn.answer).equatable()
                             Text(turn.source).font(.caption).foregroundStyle(.secondary)
                         }
                         if let pending = chat.pending {

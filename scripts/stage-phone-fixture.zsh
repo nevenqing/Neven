@@ -25,6 +25,7 @@ extension ShareSession {
     }
 }
 SWIFT
+cat Tests/AIResponseFixture.swift >> "$sources/ContextConversation.swift"
 copied=()
 for input in "${inputs[@]}"; do copied+=("$sources/${input:t}"); done
 cat > "$app/Info.plist" <<PLIST

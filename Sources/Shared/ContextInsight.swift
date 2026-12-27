@@ -279,7 +279,7 @@ enum InsightSynthesis {
             guard model.isAvailable, model.supportsLocale(Locale(identifier: "zh_CN")) else { return nil }
             let session = LanguageModelSession(model: model, instructions: instructions)
             let response = try? await session.respond(to: prompt)
-            return response.map { String($0.content.prefix(360)) }
+            return response?.content
         }
         #endif
         return nil

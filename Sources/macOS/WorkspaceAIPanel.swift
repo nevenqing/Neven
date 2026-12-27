@@ -54,8 +54,7 @@ struct WorkspaceAIPanel: View {
                         ForEach(chat.messages) { message in
                             VStack(alignment: .leading, spacing: 8) {
                                 question(message.question)
-                                Text(verbatim: message.answer).textSelection(.enabled)
-                                    .frame(maxWidth: .infinity, alignment: .leading)
+                                AIResponseMarkdown(message.answer).equatable()
                                 Text(message.coverage).font(.caption).foregroundStyle(SuishouTheme.muted)
                                 if !message.references.isEmpty { references(message.references) }
                             }

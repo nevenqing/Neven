@@ -1308,6 +1308,27 @@ enum InboxSnapshots {
     }
 
     static func verifyConversation() async throws {
+        AIResponseFixture.verify()
+        let mock = WorkspaceAIChat.markdownFixture()
+        let panel = WorkspaceAIPanel(chat: mock, scope: .all, scopeTitle: nil, module: .module(.idea),
+            sections: [], currentRecord: nil, currentList: .all, noteSelection: nil, selectScope: { _ in },
+            expanded: .constant(false), availableHeight: 600, preview: nil, launchPreview: {},
+            close: {}, send: { _ in }, apply: {}, previewCleanup: {}, applyCleanup: {}, undoCleanup: {}, openReference: { _ in })
+        for dark in [false, true] {
+            let host = NSHostingView(rootView: panel.frame(width: 424).padding(14)
+                .background(SuishouTheme.paper).environment(\.colorScheme, dark ? .dark : .light))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.setFrameOrigin(.init(x: -15000, y: -15000))
+            window.orderBack(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(250))
+            try writeSnapshot(host, name: dark ? "ai-reply-dark" : "ai-reply-light")
+            precondition(mock.messages.first?.answer == AIResponseFixture.sample)
+        }
         let sessions = ContextConversations()
         let chat = sessions.session("idea")
         let note = Capture(id: UUID(), text: "讨论产品设计", kind: .thought, link: nil, createdAt: Date(),

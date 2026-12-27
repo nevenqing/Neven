@@ -259,7 +259,7 @@ struct ContextInsightView: View {
                     let text = try await CaptureModelService.complete(service, system: InsightSynthesis.instructions, prompt: prompt)
                     guard !Task.isCancelled else { return }
                     if service == CaptureModelPreferences.workspaceConfig {
-                        summary = String(text.prefix(360))
+                        summary = text
                         summaryService = service.provider.name
                     }
                 } catch {
@@ -325,7 +325,7 @@ struct ContextInsightView: View {
         if let summary, !summary.isEmpty {
             VStack(alignment: .leading, spacing: 8) {
                 Text((summaryService ?? "本机智能") + " · 摘要").font(.caption).foregroundStyle(Color.accentColor)
-                Text(summary).lineSpacing(4).textSelection(.enabled)
+                AIResponseMarkdown(summary).equatable()
             }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
                 .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
         } else if synthesizing {
