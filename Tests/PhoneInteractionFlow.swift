@@ -1561,6 +1561,50 @@ import XCTest
     XCTAssertEqual(count.count, 3)
   }
 
+  func testCompletionUndoStack() {
+    start("today")
+    let first = verifyRow("整理周末徒步")
+    let second = verifyRow("给阳台的迷迭香浇水")
+    touch("标为完成")
+    XCTAssertTrue(first.waitForNonExistence(timeout: 3))
+    let undo = app.buttons["phoneUndoTaskCompletion"].firstMatch
+    XCTAssertTrue(undo.isHittable)
+    XCTAssertTrue(node("completedTaskTitle").label.contains("整理周末徒步"))
+    XCTAssertLessThan(undo.frame.maxY, node("phoneTab-task").frame.minY)
+    XCTAssertLessThan(undo.frame.maxX, node("phoneNewRecord").frame.minX)
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "completion-toast"
+    shot.lifetime = .keepAlways
+    add(shot)
+    touch("标为完成")
+    XCTAssertTrue(second.waitForNonExistence(timeout: 3))
+    XCTAssertTrue(node("completedTaskTitle").label.contains("迷迭香"))
+    undo.tap()
+    verifyRow("给阳台的迷迭香浇水")
+    XCTAssertTrue(node("completedTaskTitle").label.contains("整理周末徒步"))
+    undo.tap()
+    verifyRow("整理周末徒步")
+    XCTAssertTrue(undo.waitForNonExistence(timeout: 3))
+    XCTAssertEqual(app.buttons.matching(NSPredicate(format: "label == '标为完成'")).count, 3)
+  }
+
+  func testCompletionHistory() {
+    start("completionHistory")
+    chooseFilters("phoneTime-task.completed")
+    for id in ["completedToday", "completedYesterday", "completedWeek", "completedEarlier"] {
+      verify("phoneGroup-" + id)
+    }
+    let row = verifyRow("今天刚刚完成")
+    XCTAssertLessThan(row.frame.midY, verifyRow("给自行车打气").frame.midY)
+    let shot = XCTAttachment(screenshot: app.screenshot())
+    shot.name = "completed-groups"
+    shot.lifetime = .keepAlways
+    add(shot)
+    touch("标为未完成")
+    XCTAssertTrue(row.waitForNonExistence(timeout: 4))
+    verifyRow("给自行车打气")
+  }
+
   func testTaskComplete() {
     start("today")
     let first = verifyRow("整理周末徒步")

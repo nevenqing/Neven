@@ -180,7 +180,7 @@ private final class InboxListIndex {
             if category == .task && selection == InboxSmartFilter.taskAll.rawValue {
                 scoped += records.filter { $0.category == .task && $0.completed && $0.archivedTaskStatus == nil }
             }
-            if category == .task {
+            if category == .task && selection != InboxSmartFilter.taskCompleted.rawValue {
                 scoped.sort { ($0.dueDate ?? day) < ($1.dueDate ?? day) }
             }
         } else {
@@ -214,7 +214,9 @@ private final class InboxListIndex {
             return source.filter { filter.matches($0, hasTopic: false, dates: dates) }
         } ?? source
         let filtered = terms.isEmpty ? timed : timed.filter { matches($0, terms) }
-        let next = InboxListResults(records: model.orderedRecords(filtered, in: order), day: day, calendar: calendar)
+        let history = RecordTimeGroup.showsCompletionHistory(category, selection: selection, time: time)
+        let rows = history ? filtered.sorted(by: RecordTimeGroup.newestCompletionFirst) : model.orderedRecords(filtered, in: order)
+        let next = InboxListResults(records: rows, day: day, calendar: calendar, completionHistory: history)
         bucket.search = query
         bucket.results = next
         return next
@@ -223,11 +225,13 @@ private final class InboxListIndex {
 
 private final class InboxListResults {
     let records: [Capture]
+    let completionHistory: Bool
     private let day: Date
     private let calendar: Calendar
 
-    init(records: [Capture], day: Date, calendar: Calendar) {
+    init(records: [Capture], day: Date, calendar: Calendar, completionHistory: Bool) {
         self.records = records
+        self.completionHistory = completionHistory
         self.day = day
         self.calendar = calendar
     }
@@ -238,7 +242,7 @@ private final class InboxListResults {
     lazy var memoIDs = memoGroups.flatMap { $0.records.map(\.id) }
     lazy var taskGroups: [RecordTimeGroup: [Capture]] = {
         let dates = InboxSmartFilter.DateRanges(now: day, calendar: calendar)
-        return Dictionary(grouping: records) { RecordTimeGroup.task($0, dates: dates) }
+        return Dictionary(grouping: records) { RecordTimeGroup.task($0, dates: dates, completionHistory: completionHistory) }
     }()
     lazy var taskIDs = RecordTimeGroup.allCases.flatMap { self.taskGroups[$0] ?? [] }.map(\.id)
 
@@ -465,6 +469,7 @@ struct InboxView: View {
     private var compact: Bool { hostedWidth > 0 && hostedWidth < 674 }
     @State private var timeByScope: [String: InboxSmartFilter] = [:]
     @State private var savedRows: [String: UUID] = [:]
+    @State private var lastCompletionDates: [String: Date] = [:]
     private var activeTime: InboxSmartFilter? {
         if searchAll { return nil }
         if let visiting { return visiting.time }
@@ -932,7 +937,9 @@ struct InboxView: View {
         } else if usingTiles {
             tileList
         } else {
-            let visible = results(from: listIndex.presenting(completionMotion.placement))
+            // Opening 已完成 immediately should show the record even during the checkmark hold.
+            let visible = completionMotion.placement.isEmpty || listResults.completionHistory
+                ? listResults : results(from: listIndex.presenting(completionMotion.placement))
             if visible.records.isEmpty { emptyState }
             else { recordsList(visible) }
         }
@@ -1060,11 +1067,12 @@ struct InboxView: View {
             ListUndoNotice(title: "已顺延 \(notice.count) 项任务", undoLabel: "撤销顺延", undoIdentifier: "undoPostponement") {
                 undoPostponement(notice)
             }.padding(.bottom, 12)
-        } else if let notice = visibleCompletionUndo {
-            ListUndoNotice(title: "任务已完成", undoLabel: "撤销完成", undoIdentifier: "undoTaskCompletion") {
+        } else if let notice = visibleCompletionUndo, let task = listIndex.record(notice.taskID) {
+            TaskCompletionToast(title: task.taskDisplayTitle) {
                 detailSession.leave { completionMotion.undo(notice, store: store, reduceMotion: reduceWorkspaceMotion) }
             }
-            .padding(.bottom, 12)
+            .tint(SuishouTheme.accent)
+            .padding(.horizontal, 10).padding(.bottom, 12)
         }
     }
 
@@ -1480,9 +1488,8 @@ struct InboxView: View {
         if category == .task {
             // The list appends a folded completed section to 全部待办.
             // The board shows active tasks there, and finished ones in 已完成.
-            let completed = (activeTime ?? selection.flatMap(InboxSmartFilter.init(rawValue:))) == .taskCompleted
             rows = RecordTimeGroup.allCases.flatMap { results.taskGroups[$0] ?? [] }.filter {
-                $0.archivedTaskStatus == nil && (completed || !$0.completed)
+                $0.archivedTaskStatus == nil && (results.completionHistory || !$0.completed)
             }
         } else {
             rows = results.memoGroups.flatMap(\.records)
@@ -1773,6 +1780,20 @@ struct InboxView: View {
         if showingBoard {
             selectedID = nil
             return
+        }
+        // A fresh completion takes precedence over a stale scroll anchor on re-entry.
+        if selectedCategory == .task, !showingCalendar, !searching, listResults.completionHistory,
+           let newest = listResults.records.first {
+            let date = newest.taskCompletedAt ?? newest.updatedAt
+            let key = scrollSection
+            if date > (lastCompletionDates[key] ?? .distantPast) {
+                savedRows[key] = nil
+                scrollMemory.offsets[key] = nil
+                if let group = RecordTimeGroup.allCases.first(where: { listResults.taskGroups[$0] != nil }) {
+                    foldedPeriods.remove(key + "/" + group.title)
+                }
+            }
+            lastCompletionDates[key] = date
         }
         if !showingCalendar && !showingTrash && !showingJournal, let saved = savedRows[scrollSection], resultIDs.contains(saved) {
             selectedID = saved
@@ -2076,7 +2097,9 @@ struct InboxView: View {
         if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
             return .topic(topic)
         }
-        if let insertion = InboxRecordReorderAreas.insertion(at: point, excluding: drag.id,
+        // A chronological view must not show an insertion target or mutate project order.
+        if drag.category != .task || !listResults.completionHistory,
+           let insertion = InboxRecordReorderAreas.insertion(at: point, excluding: drag.id,
                                                              group: drag.group, in: recordReorderAreas) {
             return .insertion(insertion)
         }
@@ -3006,6 +3029,7 @@ struct InboxView: View {
     }
 
     private func toggleCompletion(_ id: UUID) {
+        savedOutsideFilter = nil
         completionMotion.toggle(id, store: store, reduceMotion: reduceWorkspaceMotion)
     }
 

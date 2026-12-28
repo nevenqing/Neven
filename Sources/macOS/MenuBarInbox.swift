@@ -111,19 +111,25 @@ private struct MenuBarInboxView: View {
     let showCapture: () -> Void
     let showClipboard: () -> Void
     @State private var deletionError: String?
+    @StateObject private var completionMotion = TaskCompletionMotion()
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
     private let background = Color(red: 0.11, green: 0.11, blue: 0.114)
     private let surface = Color.white.opacity(0.075)
     private let separator = Color.white.opacity(0.09)
     private let accent = Color(red: 0.58, green: 0.68, blue: 1)
 
-    private var tasks: [Capture] {
-        store.records.filter { $0.kind == .task && !$0.completed && $0.archivedTaskStatus == nil }
+    private var completionNotice: TaskCompletionUndo? {
+        guard let notice = store.undoCompletion, notice.offeredAt == store.latestUndoDate else { return nil }
+        return notice
     }
 
     var body: some View {
+        let tasks = completionMotion.placement.forGrouping(store.records).filter {
+            $0.kind == .task && !$0.completed && $0.archivedTaskStatus == nil
+        }
         VStack(spacing: 0) {
-            header
+            header(count: tasks.count)
             editor
                 .padding(.horizontal, 16)
             if let error = deletionError ?? capture.error ?? store.errorMessage {
@@ -132,7 +138,15 @@ private struct MenuBarInboxView: View {
                     .padding(.horizontal, 16)
                     .padding(.top, 8)
             }
-            taskList
+            taskList(tasks)
+            if let notice = completionNotice, let task = store.records.first(where: { $0.id == notice.taskID }) {
+                // Keep the last checkbox reachable throughout the in-place grace period.
+                TaskCompletionToast(title: task.taskDisplayTitle) {
+                    completionMotion.undo(notice, store: store, reduceMotion: reduceMotion)
+                }
+                .padding(.horizontal, 12)
+                .padding(.bottom, 8)
+            }
             Rectangle().fill(separator).frame(height: 1)
             HStack(spacing: 8) {
                 footerButton("全局搜索", icon: .search, action: showSearch)
@@ -143,7 +157,7 @@ private struct MenuBarInboxView: View {
             .padding(8)
         }
         .overlay(alignment: .bottom) {
-            if let notice = store.undoDeletion {
+            if completionNotice == nil, let notice = store.undoDeletion {
                 DeletedRecordNotice(notice: notice) { store.restoreDeleted(notice.ids) } dismiss: {
                     store.dismissUndoNotice(notice)
                 }
@@ -152,7 +166,7 @@ private struct MenuBarInboxView: View {
                 .padding(.bottom, 42)
             }
         }
-        .background(InboxDeletionShortcut(undo: store.undoLastDeletion).frame(width: 0, height: 0))
+        .background(InboxDeletionShortcut(undo: undoLastAction).frame(width: 0, height: 0))
         .frame(width: 330)
         .background(background)
         .foregroundStyle(.white)
@@ -160,13 +174,13 @@ private struct MenuBarInboxView: View {
         .onExitCommand(perform: close)
     }
 
-    private var header: some View {
+    private func header(count: Int) -> some View {
         HStack(spacing: 8) {
             BrandMark()
                 .frame(width: 32, height: 32)
             VStack(alignment: .leading, spacing: 2) {
                 Text(SuishouBrand.name).font(.system(size: 18, weight: .semibold))
-                Text("\(tasks.count) 项待办").font(.caption).foregroundStyle(.secondary)
+                Text("\(count) 项待办").font(.caption).foregroundStyle(.secondary)
             }
             Spacer()
             Menu {
@@ -219,7 +233,7 @@ private struct MenuBarInboxView: View {
         .overlay { RoundedRectangle(cornerRadius: 10).strokeBorder(separator).allowsHitTesting(false) }
     }
 
-    private var taskList: some View {
+    private func taskList(_ tasks: [Capture]) -> some View {
         ScrollView {
             if tasks.isEmpty {
                 NevenModule.task.label("暂无待办任务", size: 16)
@@ -228,21 +242,25 @@ private struct MenuBarInboxView: View {
                     .frame(maxWidth: .infinity, minHeight: 76)
             } else {
                 LazyVStack(spacing: 2) {
-                    ForEach(tasks) { task in
+                    ForEach(tasks) { grouped in
+                        let task = completionMotion.placement.displayed(grouped)
                         HStack(spacing: 8) {
                             Button {
-                                store.toggleCompleted(task.id)
+                                completionMotion.toggle(task.id, store: store, reduceMotion: reduceMotion)
                             } label: {
-                                WorkspaceTaskMark(completed: false)
-                                    .frame(width: 24, height: 32)
+                                WorkspaceTaskMark(completed: task.completed)
+                                    .frame(width: 28, height: 32)
+                                    .contentShape(Rectangle())
                             }
                             .buttonStyle(.plain)
-                            .accessibilityLabel("完成任务：\(task.taskDisplayTitle)")
+                            .accessibilityLabel((task.completed ? "标为未完成：" : "完成任务：") + task.taskDisplayTitle)
                             Button {
                                 showTask(task.id)
                             } label: {
                                 HStack(spacing: 5) {
                                     Text(task.taskDisplayTitle).font(.system(size: 13)).lineLimit(1)
+                                        .strikethrough(task.completed)
+                                        .foregroundStyle(task.completed ? Color.secondary : Color.white)
                                     Spacer(minLength: 4)
                                     if let label = task.deadlineLabel {
                                         Text(label)
@@ -277,6 +295,12 @@ private struct MenuBarInboxView: View {
         }
         .frame(height: tasks.isEmpty ? 76 : CGFloat(min(tasks.count, 8) * 36 + 14))
         .accessibilityLabel("未完成任务")
+    }
+
+    private func undoLastAction() -> Bool {
+        guard let notice = completionNotice else { return store.undoLastDeletion() }
+        completionMotion.undo(notice, store: store, reduceMotion: reduceMotion)
+        return true
     }
 
     private func addTask() {

@@ -56,14 +56,13 @@ final class TaskCompletionMotion: ObservableObject {
         store.toggleCompleted(id, now: now, offerUndo: true)
         guard let notice = store.undoCompletion, notice.taskID == id, notice.completedAt == now else { return }
         acknowledge()
-        guard !reduceMotion else { return }
         placement.pending[id] = notice
         // Independent holds let another row be checked immediately. An old
         // timer must never release a second completion of the same record.
         Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(240)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(800)) } catch { return }
             guard let self, placement.pending[id] == notice else { return }
-            withAnimation(.snappy(duration: 0.22)) { self.placement.pending[id] = nil }
+            withAnimation(reduceMotion ? nil : .snappy(duration: 0.22)) { self.placement.pending[id] = nil }
         }
     }
 
@@ -79,6 +78,52 @@ final class TaskCompletionMotion: ObservableObject {
 #if os(iOS)
         UISelectionFeedbackGenerator().selectionChanged()
 #endif
+    }
+}
+
+/// Kept inside the app so that the task title never appears on the lock screen.
+struct TaskCompletionToast: View {
+    let title: String
+    let undo: () -> Void
+
+    #if os(macOS)
+    private let size = 16
+    private let font = Font.system(size: 13)
+    private let target: CGFloat = 30
+    private let actionID = "undoTaskCompletion"
+    #else
+    private let size = 19
+    private let font = Font.subheadline
+    private let target: CGFloat = 44
+    private let actionID = "phoneUndoTaskCompletion"
+    #endif
+
+    var body: some View {
+        HStack(spacing: 7) {
+            NevenActionIcon.done.image(size)
+                .foregroundStyle(.tint).accessibilityHidden(true)
+            Text(title.isEmpty ? "任务已完成" : "已完成「\(title)」")
+                .lineLimit(1).truncationMode(.middle)
+                .accessibilityIdentifier("completedTaskTitle")
+            Button(action: undo) {
+                Text("撤销").fontWeight(.semibold).foregroundStyle(.tint)
+                    .fixedSize()
+                    .frame(minWidth: target + 6, minHeight: target)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityLabel("撤销完成")
+            .accessibilityHint(Text(verbatim: title))
+            .accessibilityIdentifier(actionID)
+            #if os(macOS)
+            .help("撤销完成（⌘Z）")
+            #endif
+        }
+        .font(font)
+        .padding(.leading, 13).padding(.trailing, 7).padding(.vertical, 2)
+        .background(.regularMaterial, in: Capsule())
+        .overlay { Capsule().strokeBorder(.primary.opacity(0.09), lineWidth: 0.5).allowsHitTesting(false) }
+        .shadow(color: .black.opacity(0.10), radius: 7, y: 2)
     }
 }
 

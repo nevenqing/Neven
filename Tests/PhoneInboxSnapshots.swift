@@ -364,7 +364,16 @@ struct PhoneInboxSnapshots: App {
         _ = task("预订假期的车票", 14)
         _ = task("读完《设计心理学》", nil, nil, "reading")
         let done = task("给自行车打气", -1)
-        store.toggleCompleted(done.id)
+        if scene == "completionHistory" {
+            store.toggleCompleted(done.id, now: today)
+            for (title, days, hour) in [("今天刚刚完成", 0, 1), ("昨天已处理", -1, 4),
+                                       ("本周已处理", -4, 12), ("上个月已处理", -33, 9)] {
+                let entry = task(title, -35)
+                store.toggleCompleted(entry.id, now: offset(days).addingTimeInterval(Double(hour) * 3600))
+            }
+        } else {
+            store.toggleCompleted(done.id)
+        }
         let notes = [
             ("收集灵感的方式", "一句话先记下来，整理留给稍后的自己。"),
             ("花市随想", "在窗台留一小块地方种薄荷和迷迭香。"),

@@ -363,7 +363,7 @@ struct PhoneRecordView: View {
                     .navigationBarBackButtonHidden(editing)
                     .toolbar { controls(record) }
                     .onReceive(PhoneTodayActivity.shared.$trackedID.removeDuplicates()) { clockID = $0 }
-                    .background { if !isSaving { editorNotice(record)?.delivery } }
+                    .background { if !isSaving && activeCompletion == nil { editorNotice(record)?.delivery } }
                     .safeAreaInset(edge: .bottom, spacing: 0) { footer(record).disabled(isSaving) }
                     .onChange(of: record.phonePreviewURL) { _, _ in pageTitle = nil }
                     .simultaneousGesture(draftBackSwipe, including: editing && !managingAttachments ? .all : .none)
@@ -770,6 +770,11 @@ struct PhoneRecordView: View {
         .fixedSize(horizontal: true, vertical: false)
     }
 
+    private var activeCompletion: TaskCompletionUndo? {
+        guard let notice = store.undoCompletion, notice.taskID == id, notice.offeredAt == store.latestUndoDate else { return nil }
+        return notice
+    }
+
     private func editorNotice(_ record: Capture) -> PhoneIslandNotice? {
         if let undo = store.attachmentRemovalUndo, undo.recordID == id, undo.removedAt == undoAttachmentUntil,
            record.attachment == undo.remainingAttachment, !editing {
@@ -780,7 +785,7 @@ struct PhoneRecordView: View {
                     PhoneFeedback.confirm()
                 }
             }
-        } else if let notice = store.undoCompletion, notice.taskID == id {
+        } else if let notice = activeCompletion {
             return .undo("done-\(notice.offeredAt.timeIntervalSince1970)", "任务已完成") {
                 guard store.undoCompletion == notice else { return }
                 completionMotion.undo(notice, store: store, reduceMotion: reduceCompletionMotion)
@@ -793,6 +798,13 @@ struct PhoneRecordView: View {
 
     private func footer(_ record: Capture) -> some View {
         VStack(spacing: 0) {
+            if let notice = activeCompletion {
+                TaskCompletionToast(title: record.taskDisplayTitle) {
+                    completionMotion.undo(notice, store: store, reduceMotion: reduceCompletionMotion)
+                }
+                .tint(PhonePalette.accent)
+                .padding(.horizontal, 14).padding(.bottom, 6)
+            }
             if let failure = failure ?? attachments.failure {
                 Text(failure).font(.footnote).foregroundStyle(PhonePalette.overdue)
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 18).padding(.top, 8)

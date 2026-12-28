@@ -564,6 +564,7 @@ extension InboxClassificationSection {
 
 enum RecordTimeGroup: String, CaseIterable, Identifiable {
     case recent, overdue, today, tomorrow, upcoming, later, undated, completed, archived
+    case completedToday, completedYesterday, completedWeek, completedEarlier
 
     var id: String { rawValue }
 
@@ -578,12 +579,34 @@ enum RecordTimeGroup: String, CaseIterable, Identifiable {
         case .undated: "无日期"
         case .completed: "已完成"
         case .archived: "迁移历史"
+        case .completedToday: "今天"
+        case .completedYesterday: "昨天"
+        case .completedWeek: "过去 7 天"
+        case .completedEarlier: "更早"
         }
     }
 
-    static func task(_ record: Capture, dates: InboxSmartFilter.DateRanges) -> Self {
+    // The completion overview can be used on its own or alongside a project.
+    static func showsCompletionHistory(_ category: CaptureCategory?, selection: String?, time: InboxSmartFilter?) -> Bool {
+        category == .task && (time?.rawValue ?? selection) == InboxSmartFilter.taskCompleted.rawValue
+    }
+
+    static func newestCompletionFirst(_ lhs: Capture, _ rhs: Capture) -> Bool {
+        let left = lhs.taskCompletedAt ?? lhs.updatedAt
+        let right = rhs.taskCompletedAt ?? rhs.updatedAt
+        return left == right ? lhs.id.uuidString < rhs.id.uuidString : left > right
+    }
+
+    static func task(_ record: Capture, dates: InboxSmartFilter.DateRanges, completionHistory: Bool = false) -> Self {
         if record.archivedTaskStatus != nil { return .archived }
-        if record.completed { return .completed }
+        if record.completed {
+            guard completionHistory else { return .completed }
+            let completed = record.taskCompletedAt ?? record.updatedAt
+            if completed >= dates.today { return .completedToday }
+            if completed >= dates.yesterday { return .completedYesterday }
+            if completed >= dates.pastSevenStart { return .completedWeek }
+            return .completedEarlier
+        }
         guard let due = record.dueDate else { return .undated }
         if due < dates.today { return .overdue }
         if due < dates.tomorrow { return .today }

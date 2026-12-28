@@ -30,9 +30,12 @@ struct TaskCompletionFlow {
         let recurringPlans = TaskAlertPlan.upcoming(check.records, timedByDefault: false, now: .now, phone: [:])
         precondition(recurringPlans.count == 1 && recurringPlans[0].id != timed.id && recurringPlans[0].fire > expected)
         let successor = check.records.first { $0.id == recurringPlans[0].id }!
+        let previousCompletion = check.undoCompletion!
         precondition(successor.reminderMinutes == 5)
         precondition(check.applySchedule(.init(date: successor.dueDate, precision: .time, reminderMinutes: -1),
                                          for: successor.id, replacing: TaskSchedule(successor)))
+        precondition(check.undoCompletion == nil && !check.undoTaskCompletion(previousCompletion))
+        precondition(check.records.contains { $0.id == successor.id && $0.reminderMinutes == -1 })
         precondition(TaskAlertPlan.upcoming(check.records, timedByDefault: true, now: .now, phone: [:]).isEmpty)
         let ordinary = check.add("明天下午四点开会", kindOverride: .task)!
         precondition(TaskAlertPlan.make(ordinary, timedByDefault: false, now: .now) == nil)
@@ -63,26 +66,29 @@ struct TaskCompletionFlow {
         precondition(writes == 2 && store.undoCompletion == repeatNotice)
         motion.undo(repeatNotice, store: store, reduceMotion: false)
         precondition(writes == 3 && store.records.count == 2)
+        precondition(store.undoCompletion == oldNotice && !store.undoTaskCompletion(repeatNotice))
         precondition(store.records.contains { $0.id == recurring.id && !$0.completed && $0.taskRecurrence == recurring.taskRecurrence })
         precondition(store.records.contains { $0.id == first.id && $0.completed && motion.placement.holds($0) })
         print("PASS immediate undo removes only the matching recurrence and rejects stale undo")
 
         motion.toggle(first.id, store: store, reduceMotion: false)
-        precondition(motion.placement.isEmpty && store.records.allSatisfy { !$0.completed })
+        precondition(motion.placement.isEmpty && store.records.allSatisfy { !$0.completed } && store.undoCompletion == nil)
         motion.toggle(first.id, store: store, reduceMotion: false)
         motion.toggle(recurring.id, store: store, reduceMotion: true)
         let reduced = motion.placement.forGrouping(store.records)
-        precondition(reduced.count == 3 && reduced.contains { $0.id == recurring.id && $0.completed })
-        precondition(reduced.contains { $0.id == first.id && !$0.completed })
+        precondition(reduced.count == 2 && reduced.allSatisfy { !$0.completed && motion.placement.displayed($0).completed })
+        try await Task.sleep(for: .milliseconds(400))
+        precondition(motion.placement.forGrouping(store.records).count == 2)
         motion.undo(store.undoCompletion!, store: store, reduceMotion: true)
         precondition(store.records.count == 2 && writes == 7)
-        for _ in 0..<50 where !motion.placement.isEmpty {
+        for _ in 0..<100 where !motion.placement.isEmpty {
             try await Task.sleep(for: .milliseconds(20))
         }
         precondition(motion.placement.isEmpty && writes == 7)
         precondition(motion.placement.forGrouping(store.records) == store.records)
         precondition(store.records.contains { $0.id == first.id && $0.completed })
         print("PASS rapid recheck, reduced motion and visual cleanup without additional sync writes")
+        try verifyBurst(in: temp)
 
         // A menu opened while a notice is visible can be used after it fades.
         let edited = CaptureStore(fileURL: temp.appendingPathComponent("edited.json"))
@@ -91,12 +97,22 @@ struct TaskCompletionFlow {
         let stale = edited.undoCompletion!
         store.toggleCompleted(recurring.id, offerUndo: true)
         let menu = store.undoCompletion!
+        let rolling = CaptureStore(fileURL: temp.appendingPathComponent("rolling.json"))
+        let early = rolling.add("先完成", kindOverride: .task)!
+        let late = rolling.add("后完成", kindOverride: .task)!
+        rolling.toggleCompleted(early.id, offerUndo: true)
+        rolling.toggleCompleted(late.id, offerUndo: true)
+        try await Task.sleep(for: .seconds(2))
+        precondition(rolling.undoLastChange() && rolling.undoCompletion?.taskID == early.id)
         for _ in 0..<120 where store.undoCompletion != nil || edited.undoCompletion != nil {
             try await Task.sleep(for: .milliseconds(100))
         }
         precondition(store.undoCompletion == nil && edited.undoCompletion == nil && !store.undoLastChange())
+        precondition(rolling.undoCompletion?.taskID == early.id && rolling.undoLastChange())
+        precondition(rolling.undoCompletion == nil && rolling.records.allSatisfy { !$0.completed })
         precondition(!store.undoTaskCompletion(oldNotice))
         precondition(store.undoTaskCompletion(menu) && !store.undoTaskCompletion(menu))
+        precondition(store.undoCompletion == nil && !store.undoLastChange())
         precondition(store.records.count == 2 && store.records.contains { $0.id == recurring.id && !$0.completed })
         precondition(edited.setTaskMarkdown("另一端的修改", for: changed.id))
         precondition(!edited.undoTaskCompletion(stale) && edited.records[0].completed)
@@ -110,5 +126,36 @@ struct TaskCompletionFlow {
         precondition(!store.undoDeletionFromMenu(deleted))
         precondition(store.undoDeletionFromMenu(store.undoDeletion!))
         print("PASS open menu survives feedback timeout, rejects changed tasks, repeated undo and replacement deletions")
+    }
+
+    static func verifyBurst(in temp: URL) throws {
+        let store = CaptureStore(fileURL: temp.appendingPathComponent("burst.json"))
+        let ids = ["第一条", "第二条", "第三条"].map { store.add($0, kindOverride: .task)!.id }
+        for id in ids { store.toggleCompleted(id, offerUndo: true) }
+        for id in ids.reversed() {
+            precondition(store.undoCompletion?.taskID == id && store.undoLastChange())
+        }
+        precondition(store.undoCompletion == nil && store.records.allSatisfy { !$0.completed })
+
+        // Reopening a middle task must not put it back into the undo queue.
+        for id in ids { store.toggleCompleted(id, offerUndo: true) }
+        store.toggleCompleted(ids[1], offerUndo: true)
+        precondition(store.undoCompletion?.taskID == ids[2] && store.undoLastChange())
+        precondition(store.undoCompletion?.taskID == ids[0] && store.undoLastChange())
+
+        // A sync changes the top and a buried action. Only the untouched one remains.
+        for id in ids { store.toggleCompleted(id, offerUndo: true) }
+        let stale = store.undoCompletion!
+        var incoming = store.folderSyncDocument!
+        for index in incoming.records.indices where incoming.records[index].id != ids[0] {
+            incoming.records[index].taskMarkdown = "另一端补充"
+            incoming.records[index].updatedAt = incoming.records[index].updatedAt.addingTimeInterval(1)
+        }
+        let merged = try store.applyFolderSync(incoming)
+        precondition(merged && !store.undoTaskCompletion(stale))
+        precondition(store.undoCompletion?.taskID == ids[0] && store.undoLastChange())
+        precondition(store.records.filter { $0.completed && $0.taskMarkdown == "另一端补充" }.count == 2)
+        precondition(store.undoCompletion == nil && !store.undoLastChange())
+        print("PASS consecutive completion undo skips manually reopened and remotely changed tasks")
     }
 }

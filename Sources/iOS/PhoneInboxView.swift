@@ -124,8 +124,12 @@ private struct PhoneBrowseScope: Equatable {
 
     var dates: InboxSmartFilter.DateRanges { .init(now: now, calendar: calendar) }
 
+    var completionHistory: Bool {
+        RecordTimeGroup.showsCompletionHistory(page.category, selection: selection, time: time)
+    }
+
     func group(_ record: Capture, dates: InboxSmartFilter.DateRanges) -> PhoneListGroup {
-        page == .task ? .task(record, dates: dates) : .recent
+        page == .task ? .task(record, dates: dates, completionHistory: completionHistory) : .recent
     }
 
     var sections: [InboxClassificationSection] {
@@ -239,9 +243,11 @@ private final class PhoneListCache {
 
     func list(_ records: [Capture], revision: UInt64, scope: PhoneBrowseScope, terms: [String],
               placement: TaskCompletionPlacement) -> PhoneListContent {
-        let key = (revision, scope, terms, placement)
+        // Do not hide a fresh completion when switching directly into its history.
+        let hold = scope.completionHistory ? TaskCompletionPlacement() : placement
+        let key = (revision, scope, terms, hold)
         if let listKey, listKey == key, let current { return current }
-        let content = PhoneListContent(placement.forGrouping(records), scope: scope, terms: terms)
+        let content = PhoneListContent(hold.forGrouping(records), scope: scope, terms: terms)
         current = content
         listKey = key
         return content
@@ -288,7 +294,7 @@ private final class PhoneListContent {
 
     init(_ records: [Capture], scope: PhoneBrowseScope, terms: [String]) {
         let selected = scope.item
-        includesCompleted = (scope.time ?? selected?.smart) == .taskCompleted
+        includesCompleted = scope.completionHistory
         catalog = scope.catalog
         currentTopic = selected?.smart == nil ? selected?.id : nil
         topicNames = scope.catalog?.sections.mapValues { groups in
@@ -314,14 +320,20 @@ private final class PhoneListContent {
 
     func count(_ group: PhoneListGroup) -> Int { groups[group]?.count ?? 0 }
 
+    var newestCompletion: (group: PhoneListGroup, date: Date)? {
+        guard includesCompleted, let group = PhoneListGroup.allCases.first(where: { groups[$0] != nil }),
+              let task = ordered(group).first else { return nil }
+        return (group, task.taskCompletedAt ?? task.updatedAt)
+    }
+
     // Leave completed/history lists untouched until they are opened.
     func ordered(_ group: PhoneListGroup) -> [Capture] {
         if sortedGroups.insert(group).inserted {
             switch group {
             case .overdue, .today, .tomorrow, .upcoming, .later:
                 groups[group]?.sort { ($0.dueDate ?? .distantFuture) < ($1.dueDate ?? .distantFuture) }
-            case .completed:
-                groups[group]?.sort { ($0.taskCompletedAt ?? $0.updatedAt) > ($1.taskCompletedAt ?? $1.updatedAt) }
+            case .completed, .completedToday, .completedYesterday, .completedWeek, .completedEarlier:
+                groups[group]?.sort(by: RecordTimeGroup.newestCompletionFirst)
             default:
                 break
             }
@@ -538,6 +550,16 @@ struct PhoneInboxView: View {
         return notice
     }
 
+    @ViewBuilder private var completionToast: some View {
+        if let completion = completionNotice, let task = store.records.first(where: { $0.id == completion.taskID }) {
+            TaskCompletionToast(title: task.taskDisplayTitle) {
+                completionMotion.undo(completion, store: store, reduceMotion: reduceMotion)
+            }
+            .tint(PhonePalette.accent)
+            .transition(.opacity)
+        }
+    }
+
     private var feedbackClockID: UUID? {
         guard path.isEmpty, !showingMemo, completionNotice == nil, store.undoDeletion == nil else { return nil }
         return feedback?.id
@@ -596,6 +618,11 @@ struct PhoneInboxView: View {
                     .padding(.bottom, showingPlan ? 82 : 90)
                     .padding(.horizontal, 14).padding(.trailing, showingPlan ? 0 : 68)
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
+            } else if showsModuleBar && canRouteToday && heldVoice == nil && (page == .task || searching) {
+                // Share the reserved space next to the plus. Don't shift the list on completion.
+                completionToast
+                    .padding(.horizontal, 14).padding(.trailing, showingPlan || searching ? 0 : 68)
+                    .padding(.bottom, showingPlan || searching ? 72 : 90)
             }
 
             if let id = UUID(uuidString: editorID) {
@@ -1079,6 +1106,7 @@ struct PhoneInboxView: View {
                         complete: {
                             postponed = nil
                             feedback = nil
+                            voiceReceipt = nil
                             reveal = nil
                             completionMotion.toggle($0, store: store, reduceMotion: reduceMotion)
                         },
@@ -1118,6 +1146,11 @@ struct PhoneInboxView: View {
                 else if page == .task { TaskAlertNotice().padding(.horizontal, 16) }
             }
             .safeAreaInset(edge: .bottom, spacing: 0) { footer.opacity(showingCategories ? 0 : 1) }
+            .overlay(alignment: .bottom) {
+                if searchFocused && canRouteToday && !showingCategories {
+                    completionToast.padding(.horizontal, 16).padding(.bottom, 8)
+                }
+            }
             .navigationTitle(searching && searchType != .all ? "搜索" : heading.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
@@ -1442,7 +1475,7 @@ struct PhoneInboxView: View {
     @ViewBuilder
     private var listIsland: some View {
         if page != .journal && canRouteToday && !showingCategories && scenePhase != .background &&
-            !searchFocused {
+            !searchFocused && completionNotice == nil {
             if let notice {
                 notice.delivery
             } else {
@@ -2219,6 +2252,7 @@ private struct PhonePageTab: View {
 
 private final class PhoneBrowseMemory {
     var top: [String: UUID] = [:]
+    var lastCompletionDates: [String: Date] = [:]
     var selected: [String: UUID] = [:]
     var folded: [String: Set<QuickMemoPeriod>] = [:]
     var visibility: [String: [PhoneListGroup: Bool]] = [:]
@@ -2357,6 +2391,13 @@ private struct PhoneRecordList: View {
             }
             .task {
                 foldedPeriods = memory.folded[memoryKey] ?? []
+                if let latest = content.newestCompletion {
+                    if latest.date > (memory.lastCompletionDates[memoryKey] ?? .distantPast) {
+                        memory.top[memoryKey] = nil
+                        visibility[latest.group] = true
+                    }
+                    memory.lastCompletionDates[memoryKey] = latest.date
+                }
                 let target = memory.top[memoryKey]
                 await Task.yield()
                 if !Task.isCancelled, reveal == nil, let target { proxy.scrollTo(target, anchor: .top) }

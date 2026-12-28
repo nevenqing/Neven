@@ -1555,7 +1555,7 @@ enum InboxSnapshots {
             ("cards",1050,false,note),("gallery",1050,true,bookmark),("week",1050,false,nil),("month",1050,false,nil),
             ("category-tasks",1100,false,nil),("category-compact",510,true,nil),
             ("category-notes",980,false,note),("category-collections",990,true,bookmark),
-            ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
+            ("today",1016,true,nil),("undated",1016,true,nil),("minimum",490,false,nil),("completion-undo",1016,false,nil),("journal",980,true,nil),("journal-light",1100,false,nil),("journal-compact",510,false,nil),("journal-calendar",980,false,nil)
         ]
         let diaryOnly = ProcessInfo.processInfo.environment["DIARY_SNAPSHOTS_ONLY"] == "1"
         for (name,width,dark,record) in cases where !diaryOnly || name.hasPrefix("journal") {
@@ -1594,7 +1594,21 @@ enum InboxSnapshots {
             window.setFrameOrigin(NSPoint(x: -15000, y: -15000))
             window.orderBack(nil)
             try await Task.sleep(for: .milliseconds(name == "light" ? 1800 : 580))
-            try writeSnapshot(host, name: name)
+            if name == "completion-undo" {
+                let ids = store.records.filter { $0.kind == .task && !$0.completed && $0.taskRecurrence == nil }
+                    .sorted { $0.text.count < $1.text.count }.suffix(2).map(\.id)
+                precondition(ids.count == 2)
+                for id in ids { store.toggleCompleted(id, offerUndo: true) }
+                try await Task.sleep(for: .milliseconds(340))
+                try writeSnapshot(host, name: name)
+                for id in ids.reversed() {
+                    precondition(store.undoCompletion?.taskID == id && store.undoLastChange())
+                }
+                precondition(store.undoCompletion == nil)
+                print("PASS task list completion feedback and consecutive Cmd-Z actions")
+            } else {
+                try writeSnapshot(host, name: name)
+            }
             if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
             try await inspectInline(name, window: window, store: store, global: quick, journalDay: DiaryBrowser.key(.now))
             if name == "light" {

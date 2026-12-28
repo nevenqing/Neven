@@ -804,6 +804,27 @@ struct CaptureSyncFlow {
             precondition(RecordTimeGroup.task(row(offset), dates: dates) == expected)
             precondition(InboxSmartFilter.taskNextSeven.matches(row(offset), hasTopic: false, dates: dates) == (1...7).contains(offset))
         }
+        precondition(RecordTimeGroup.showsCompletionHistory(.task, selection: "task.completed", time: nil))
+        precondition(RecordTimeGroup.showsCompletionHistory(.task, selection: "project", time: .taskCompleted))
+        precondition(!RecordTimeGroup.showsCompletionHistory(.task, selection: "task.all", time: nil))
+        let completed = [0, -1, -2, -6, -7].map { offset in
+            var task = row(-offset)
+            task.completed = true
+            task.taskCompletedAt = calendar.date(byAdding: .day, value: offset, to: dates.today)
+            return task
+        }
+        precondition(completed.map { RecordTimeGroup.task($0, dates: dates, completionHistory: true) } ==
+                     [.completedToday, .completedYesterday, .completedWeek, .completedWeek, .completedEarlier])
+        precondition(completed.allSatisfy { RecordTimeGroup.task($0, dates: dates) == .completed })
+        var legacy = row(8)
+        legacy.completed = true
+        legacy.updatedAt = dates.yesterday.addingTimeInterval(1)
+        precondition(RecordTimeGroup.task(legacy, dates: dates, completionHistory: true) == .completedYesterday)
+        var latest = row(-10)
+        latest.completed = true
+        latest.taskCompletedAt = now
+        let history = (Array(completed.reversed()) + [legacy, latest]).sorted(by: RecordTimeGroup.newestCompletionFirst)
+        precondition(history == [latest, completed[0], legacy] + Array(completed.dropFirst()))
         let week = InboxSmartFilter.timeOptions(for: .idea, selection: "product").first { $0 == .memoWeek }!
         precondition(rows.filter { week.matches($0, hasTopic: true, dates: dates) }.count == 3)
         precondition(InboxSmartFilter.timeOptions(for: .collection, selection: "collection.web").contains(.collectionWeek))

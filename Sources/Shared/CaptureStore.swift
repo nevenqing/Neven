@@ -434,9 +434,14 @@ final class CaptureStore: ObservableObject {
     private var deletionHistory: [DeletionBatch] = []
     private var undoTimeout: Task<Void, Never>?
     private var completionUndoTimeout: Task<Void, Never>?
-    // A native menu may still show its action after the transient notice
-    // disappears. Retain only the latest token and revision, never the body.
-    private var lastCompletionAction: (notice: TaskCompletionUndo, revision: Date)?
+    private struct CompletionAction {
+        let notice: TaskCompletionUndo
+        let revision: Date
+    }
+    // One transient stack per burst of checkmarks. Never retain task bodies.
+    private var completionHistory: [CompletionAction] = []
+    // An already-open native menu may outlive its last visible notice.
+    private var expiredCompletionAction: CompletionAction?
     var onLocalSyncChange: (() -> Void)?
     var onNewNote: ((Capture, String?) -> Void)?
     var recurringTaskTopic: ((Capture) -> String?)?
@@ -993,29 +998,38 @@ final class CaptureStore: ObservableObject {
             next.records.append(successor)
         }
         guard commit(next), offerUndo else { return }
-        completionUndoTimeout?.cancel()
         let notice = TaskCompletionUndo(taskID: id, completedAt: now, offeredAt: Date(), successorID: successor?.id)
-        lastCompletionAction = (notice, stamp)
-        undoCompletion = notice
+        completionHistory.append(CompletionAction(notice: notice, revision: stamp))
+        offerLatestCompletion()
+    }
+
+    private func offerLatestCompletion() {
+        completionUndoTimeout?.cancel()
+        completionUndoTimeout = nil
+        expiredCompletionAction = nil
+        undoCompletion = completionHistory.last?.notice
+        guard let notice = undoCompletion else { return }
         completionUndoTimeout = Task { [weak self] in
             do { try await Task.sleep(for: .seconds(8)) } catch { return }
-            if self?.undoCompletion == notice { self?.dismissCompletionUndo() }
+            guard let self, self.undoCompletion == notice else { return }
+            self.expiredCompletionAction = self.completionHistory.last
+            self.completionHistory.removeAll()
+            self.completionUndoTimeout = nil
+            self.undoCompletion = nil
         }
     }
 
     @discardableResult
     func undoTaskCompletion(_ notice: TaskCompletionUndo) -> Bool {
-        guard let action = lastCompletionAction, action.notice == notice,
+        guard let action = completionHistory.last ?? expiredCompletionAction, action.notice == notice,
               let index = document.records.firstIndex(where: { isCompletion($0, matching: notice) }) else { return false }
-        if undoCompletion == nil {
-            guard document.records[index].updatedAt == action.revision,
-                  (latestUndoDate ?? .distantPast) <= notice.offeredAt else {
-                errorMessage = "任务已发生变化，已保留最新内容。"
-                return false
-            }
+        guard document.records[index].updatedAt == action.revision,
+              (latestUndoDate ?? .distantPast) <= notice.offeredAt else {
+            errorMessage = "任务已发生变化，已保留最新内容。"
+            return false
         }
         guard reopenTask(at: index, removingSuccessor: notice.successorID, requireUntouched: true) else { return false }
-        lastCompletionAction = nil
+        expiredCompletionAction = nil
         return true
     }
 
@@ -1024,10 +1038,27 @@ final class CaptureStore: ObservableObject {
             task.completed && task.taskCompletedAt == notice.completedAt
     }
 
-    private func dismissCompletionUndo() {
-        completionUndoTimeout?.cancel()
-        completionUndoTimeout = nil
-        undoCompletion = nil
+    // Revalidate only the top. A successful undo, manual uncheck or sync can
+    // expose an older entry. Give that entry a full window, but keep its
+    // original place relative to deletions and other kinds of undo.
+    private func reconcileCompletionUndo() {
+        while let action = completionHistory.last, !canOfferCompletionUndo(action) {
+            completionHistory.removeLast()
+        }
+        if undoCompletion != completionHistory.last?.notice { offerLatestCompletion() }
+    }
+
+    private func canOfferCompletionUndo(_ action: CompletionAction) -> Bool {
+        guard let task = document.records.first(where: { $0.id == action.notice.taskID }),
+              task.updatedAt == action.revision, isCompletion(task, matching: action.notice) else { return false }
+        guard let id = action.notice.successorID,
+              let successor = document.records.first(where: { $0.id == id }) else { return true }
+        return isUntouchedSuccessor(successor)
+    }
+
+    private func isUntouchedSuccessor(_ successor: Capture) -> Bool {
+        successor.kind == .task && !successor.completed && successor.updatedAt == successor.createdAt &&
+            recurringTaskTopic?(successor) == successor.inheritedTaskTopicID
     }
 
     private func reopenTask(at index: Int, removingSuccessor successorID: UUID?, requireUntouched: Bool) -> Bool {
@@ -1038,9 +1069,7 @@ final class CaptureStore: ObservableObject {
         next.records[index].updatedAt = timestamp(after: task.updatedAt)
         if let successorID, task.recurringTaskSuccessorID == successorID {
             if let successor = next.records.first(where: { $0.id == successorID }) {
-                let untouched = successor.kind == .task && !successor.completed &&
-                    successor.updatedAt == successor.createdAt && recurringTaskTopic?(successor) == successor.inheritedTaskTopicID
-                if untouched {
+                if isUntouchedSuccessor(successor) {
                     next.records[index].recurringTaskSuccessorID = nil
                     next.records.removeAll { $0.id == successorID }
                     next.deletions.append(.init(id: successorID, updatedAt: timestamp(after: successor.updatedAt)))
@@ -1428,9 +1457,7 @@ final class CaptureStore: ObservableObject {
                !next.records.contains(where: { $0.id == undo.recordID && $0.attachment == undo.remainingAttachment }) {
                 attachmentRemovalUndo = nil
             }
-            if let notice = undoCompletion, !next.records.contains(where: { isCompletion($0, matching: notice) }) {
-                dismissCompletionUndo()
-            }
+            reconcileCompletionUndo()
             if errorMessage != nil { errorMessage = nil }
             if !removeUnreferencedTrashFiles(in: purgedSnapshots + expired, keeping: next) {
                 errorMessage = "记录已彻底删除，但部分本地附件未能清理。"
