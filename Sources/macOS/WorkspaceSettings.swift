@@ -133,7 +133,7 @@ private struct CapturePreferences: View {
                 detail("全局快捷键", status: WorkspaceSettingsStatus.shortcuts(quick, clipboard, selection),
                        icon: .shortcuts, panel: .shortcuts)
             } footer: {
-                Text("在其他应用里也可以划词存笔记，或截屏后选择保存位置。")
+                Text("划词后可在快速记录里编辑，确认后才保存。截屏后也能选择保存位置。")
             }
             ClipboardHistorySettings(store: clipboard.clipboardStore)
             if WorkspaceConfiguration.current.allowsPersonalConnections {

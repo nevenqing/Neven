@@ -350,6 +350,116 @@ enum InboxSnapshots {
         print("PASS preview menu copies original PNG/JPEG, preserves attachment indices, handles secondary clicks")
     }
 
+    static func selectionDrafts() async throws {
+        let root = temp.appendingPathComponent("selection")
+        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
+        let quick = QuickCaptureController(store: store)
+        let archive = store.localDirectory.appendingPathComponent("quick-drafts.json")
+        let link = URL(string: "https://example.org/reference")!
+        let passage = SelectedPassage("明天确认设计 🌿\n第二段", application: "测试网页", url: link)!
+        var changes = 0
+        store.onLocalSyncChange = { changes += 1 }
+        precondition(quick.prepareSelection(passage))
+        precondition(!FileManager.default.fileExists(atPath: archive.path))
+        quick.close()
+        precondition(!quick.hasDraft && !FileManager.default.fileExists(atPath: archive.path))
+
+        quick.categoryOverride = .task
+        quick.draft = "保留原先任务"
+        let today = Calendar.current.startOfDay(for: Date())
+        quick.setTaskSchedule(.init(date: today, precision: .allDay))
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        board.setString("第一段", forType: .string)
+        board.setString(link.absoluteString, forType: .URL)
+        var problem: NSString?
+        let service = SelectionCapture(present: quick.prepareSelection)
+        service.captureSelection(board, userData: nil, error: &problem)
+        precondition(problem == nil && quick.draft.hasPrefix("第一段") && quick.draft.hasSuffix(link.absoluteString))
+        precondition(quick.categoryOverride == .idea && quick.calendarDate == nil)
+        quick.draft = "保留编辑过的划词"
+        quick.close()
+        precondition(quick.draft == "保留原先任务" && quick.calendarDate == today)
+        precondition(quick.prepareSelection(passage))
+        precondition(quick.draft == passage.draftText && store.records.isEmpty && changes == 0)
+
+        // Render and click only this isolated panel. No accessibility permission,
+        // global shortcut, foreground app, or general pasteboard is involved.
+        let host = NSHostingView(rootView: QuickCaptureView(controller: quick))
+        let rect = NSRect(x: -15000, y: -15000, width: 514, height: 152 + quick.editorHeight)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.setContentSize(rect.size)
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(400))
+        try writeSnapshot(host, name: "selection-review")
+        func input(_ view: NSView) -> NSTextView? {
+            if let editor = view as? NSTextView { return editor }
+            for child in view.subviews {
+                if let found = input(child) { return found }
+            }
+            return nil
+        }
+        guard let editor = input(host), editor.string == passage.draftText else {
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        editor.insertText("核对后：", replacementRange: editor.selectedRange())
+        try await Task.sleep(for: .milliseconds(100))
+        precondition(quick.draft == "核对后：" + passage.draftText && store.records.isEmpty && changes == 0)
+        for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+            window.sendEvent(NSEvent.mouseEvent(with: kind, location: NSPoint(x: rect.width - 50, y: 27),
+                modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!)
+            try await Task.sleep(for: .milliseconds(70))
+        }
+        precondition(quick.savedCategory == .idea, "The confirm button must commit the selection")
+        quick.save()
+        guard let note = store.records.first, store.records.count == 1, changes == 1 else {
+            print("FAIL selection confirmation", store.records.count, changes)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        precondition(note.origin == .macSelection && note.category == .idea && note.link == link && note.dueDate == nil)
+        precondition(note.quickMemoText == "核对后：" + passage.draftText)
+        let reopened = QuickCaptureController(store: store)
+        reopened.prepareDraft(category: nil, date: nil)
+        precondition(reopened.draft == "保留原先任务" && reopened.calendarDate == today)
+        precondition(reopened.saveDraft()?.origin == .macQuick)
+        reopened.prepareDraft(category: nil, date: nil)
+        precondition(reopened.draft == "保留编辑过的划词" && reopened.selectionDraftID != nil)
+        let revised = reopened.saveDraft()!
+        precondition(revised.origin == .macSelection && revised.link == nil)
+        precondition(reopened.prepareSelection(passage))
+        reopened.categoryOverride = .task
+        let task = reopened.saveDraft()!
+        precondition(task.category == .task && task.dueDate != nil && task.origin == .macSelection)
+        precondition(reopened.prepareSelection(passage))
+        reopened.categoryOverride = .collection
+        precondition(reopened.saveDraft()?.category == .collection)
+
+        let count = store.records.count
+        let another = QuickCaptureController(store: store)
+        precondition(another.prepareSelection(SelectedPassage("单行选文", application: nil, url: nil)!))
+        let single = NSHostingView(rootView: QuickCaptureView(controller: another))
+        window.contentView = single
+        window.setContentSize(rect.size)
+        try await Task.sleep(for: .milliseconds(300))
+        let line = input(single)!
+        line.setSelectedRange(NSRange(location: line.string.utf16.count, length: 0))
+        line.doCommand(by: #selector(NSResponder.insertNewline(_:)))
+        precondition(another.draft == "单行选文\n" && store.records.count == count)
+        line.doCommand(by: #selector(NSResponder.cancelOperation(_:)))
+        precondition(!another.hasDraft && store.records.count == count)
+        another.prepareDraft(category: nil, date: nil)
+        precondition(another.draft == "单行选文\n")
+        precondition(another.prepareSelection(passage))
+        precondition(another.draft == passage.draftText && store.records.count == count)
+        print("PASS selection review, no initial write, edit before saving once, origin, task, collection and draft recovery")
+    }
+
     static func inlineDrafts() async throws {
         let root = temp.appendingPathComponent("inline")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -1550,7 +1660,7 @@ enum InboxSnapshots {
         let view = WorkspaceSettings(sync: sync, feishu: FeishuInbox(store: store, preferences: prefs),
                                      quick: QuickCaptureController(store: store, classifications: models),
                                      clipboard: ClipboardShelfController(store: clipboard, inbox: store, attachmentDirectory: settingsRoot),
-                                     selection: SelectionCapture(store: store), followsSystemAppearance: .constant(true))
+                                     selection: SelectionCapture { _ in false }, followsSystemAppearance: .constant(true))
         let host = NSHostingView(rootView: view.defaultAppStorage(prefs)
             .background(Color(nsColor: .windowBackgroundColor)))
         let rect = NSRect(x: -15000, y: -15000, width: 762, height: 574)
@@ -1606,6 +1716,8 @@ enum InboxSnapshots {
     }
 
     static func snapshot() async throws {
+        try await selectionDrafts()
+        if ProcessInfo.processInfo.environment["SELECTION_ONLY"] == "1" { return }
         try await inspectSettings()
         if ProcessInfo.processInfo.environment["SETTINGS_ONLY"] == "1" { return }
         try await verifyConversation()

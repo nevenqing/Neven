@@ -51,7 +51,7 @@ enum NativeShortcutAction: String, CaseIterable, Identifiable {
         switch self {
         case .quick: "快速记录"
         case .clipboard: "剪贴板历史"
-        case .selection: "划词存入笔记"
+        case .selection: "划词到快速记录"
         case .snip: "截图与录屏"
         }
     }
@@ -114,7 +114,7 @@ struct NativeShortcutSettingsView: View {
             } header: {
                 Text("全局快捷键").font(.system(size: 17, weight: .semibold))
             } footer: {
-                Text(message ?? "选中文字后按划词快捷键即可存入笔记。首次使用需允许辅助功能，也可通过右键菜单里的「服务」收集。")
+                Text(message ?? "选中文字后按划词快捷键，编辑后点「确认保存」。首次使用需允许辅助功能，也可通过右键菜单里的「服务」打开。")
                         .font(.system(size: 12))
                         .foregroundStyle(.secondary)
                     .fixedSize(horizontal: false, vertical: true)

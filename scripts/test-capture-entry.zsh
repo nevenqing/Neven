@@ -8,7 +8,7 @@ trap 'rm -r -- "$work"' EXIT
     sed '/^struct NativeShortcutSettingsView:/,$d' Sources/macOS/NativeShortcutSettings.swift
     sed -n '/^final class GlobalShortcut {/,/^}/p' Sources/macOS/QuickCapture.swift
     sed '/^    private func notify(/,$d' Sources/macOS/SelectionCapture.swift
-    echo '    private func notify(_ message: String, success: Bool = true) {}'
+    echo '    private func notify(_ message: String) {}'
     echo '}'
 } > "$work/SelectedPassage.swift"
 sed -n -e '1i\

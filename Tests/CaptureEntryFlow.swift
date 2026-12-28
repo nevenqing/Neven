@@ -190,12 +190,11 @@ struct CaptureEntryFlow {
         precondition(SelectedPassage("原文", application: "App", url: file)?.link == nil)
         precondition(SelectedPassage("原文", application: "App", url: URL(string:"https://u:p@example.org"))?.link == nil)
         let passage = SelectedPassage(" 第一段\n第二段 ", application: "网页", url: link)!
-        precondition(passage.save(to: store))
-        let saved = store.records[0]
-        precondition(saved.origin == .macSelection && saved.category == .idea && saved.link == link && saved.quickMemoText == "第一段\n第二段\n\n来自 网页\nhttps://example.org/read/1")
-        print("PASS selection, link and application, empty/private source")
-        let serviceStore = CaptureStore(fileURL: temp.appendingPathComponent("service/captures.json"))
-        let service = SelectionCapture(store: serviceStore)
+        precondition(passage.draftText == "第一段\n第二段\n\n来自 网页\nhttps://example.org/read/1")
+        precondition(SelectedPassage(link.absoluteString, application: nil, url: link)?.draftText == link.absoluteString)
+        print("PASS selection text, link and application, empty/private source")
+        var previews = [SelectedPassage]()
+        let service = SelectionCapture { previews.append($0); return true }
         let paste = NSPasteboard.withUniqueName()
         defer { paste.releaseGlobally() }
         var problem: NSString?
@@ -203,11 +202,14 @@ struct CaptureEntryFlow {
         paste.setString("内容片段", forType: .string)
         paste.setString(link.absoluteString, forType: .URL)
         service.captureSelection(paste, userData: nil, error: &problem)
-        precondition(problem == nil && serviceStore.records.first?.link == link)
-        precondition(serviceStore.records.first?.quickMemoText?.hasPrefix("内容片段") == true)
+        precondition(problem == nil && previews.count == 1 && previews.first?.link == link)
+        precondition(previews.first?.text == "内容片段" && store.records.isEmpty && changes == 0)
+        SelectionCapture { _ in false }.captureSelection(paste, userData: nil, error: &problem)
+        precondition(problem != nil && store.records.isEmpty)
+        problem = nil
         paste.clearContents()
         service.captureSelection(paste, userData: nil, error: &problem)
-        precondition(problem != nil && serviceStore.records.count == 1)
+        precondition(problem != nil && previews.count == 1 && store.records.isEmpty && changes == 0)
         print("PASS macOS service selector, private pasteboard with source, empty selection")
         var webpage = SharedCapture()
         webpage.append("示例网页")
@@ -238,7 +240,7 @@ struct CaptureEntryFlow {
         precondition(!store.hasProcessed(media.id))
         try media.publish(in: queue)
         try await receiver.drain(in: queue, store: store)
-        precondition(receiver.issue == nil && store.records.count == 6)
+        precondition(receiver.issue == nil && store.records.count == 5)
         func find(_ id: UUID) -> Capture { store.records.first(where: { $0.id == id })! }
         let page = find(webpage.id)
         precondition(page.origin == .phoneShare && page.link == link && page.category == .collection && page.noteMarkdown == "https://example.org/read/1\n\n补充说明")
@@ -254,7 +256,7 @@ struct CaptureEntryFlow {
         precondition(store.delete(memo.id))
         try memo.publish(in: queue)
         try await receiver.drain(in: queue, store: store)
-        precondition(store.records.count == 5 && !store.records.contains(where: { $0.id == memo.id }))
+        precondition(store.records.count == 4 && !store.records.contains(where: { $0.id == memo.id }))
         let rest = try fm.contentsOfDirectory(atPath: queue.path)
         precondition(rest.isEmpty)
         var broken = SharedCapture()
@@ -281,7 +283,7 @@ struct CaptureEntryFlow {
         let duplicates = try PhoneVoiceDraft.pending(in: final)
         precondition(duplicates.isEmpty && !fm.fileExists(atPath: item.url.path))
         precondition(final.records.first(where: {$0.id == item.id})?.quickMemoText == text)
-        precondition(changes >= 6)
+        precondition(changes >= 5)
         print("PASS draft recovery, empty transcript protection, commit & cleanup, sync signal")
         for category in CaptureCategory.filingDestinations {
             let target = PhoneVoiceDraft.Target(category: category, topicID: "project", fallbackDay: nil, inferDate: true)

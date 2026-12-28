@@ -20,14 +20,11 @@ struct SelectedPassage: Equatable, Sendable {
         }
     }
 
-    @MainActor func save(to store: CaptureStore) -> Bool {
+    var draftText: String {
         var memo = text
         if let application, !application.isEmpty { memo += "\n\n来自 " + application }
         if let link, !text.contains(link.absoluteString) { memo += "\n" + link.absoluteString }
-        let parts = memo.split(maxSplits: 1, omittingEmptySubsequences: false, whereSeparator: \.isNewline)
-        return store.add(text, link: link, kindOverride: .inbox, inferDueDate: false,
-                         formattedBody: (String(parts[0]), String(parts.dropFirst().first ?? "")),
-                         quickMemoText: memo, origin: .macSelection) != nil
+        return memo
     }
 
     // Only ask the focused control for its selection. Never issue Copy or read the general pasteboard.
@@ -89,11 +86,13 @@ final class SelectionCapture: NSObject, ObservableObject {
     @Published private(set) var shortcutLabel = NativeShortcut.selectionDefault.label
     private var binding = NativeShortcut.selectionDefault
     private var shortcut: GlobalShortcut?
-    private let store: CaptureStore
+    private let present: (SelectedPassage) -> Bool
     private var reading = false
     private var toast: NSPanel?
     private var timeout: Task<Void, Never>?
-    init(store: CaptureStore) { self.store = store }
+    init(present: @escaping (SelectedPassage) -> Bool) {
+        self.present = present
+    }
 
     func start() {
         NSApp.servicesProvider = self
@@ -130,8 +129,7 @@ final class SelectionCapture: NSObject, ObservableObject {
             error.pointee = "请先选中一段文字。"
             return
         }
-        guard passage.save(to: store) else { error.pointee = "未能保存选中文字。"; return }
-        notify("已存入笔记")
+        if !present(passage) { error.pointee = Self.busyMessage as NSString }
     }
 
     private func collect() {
@@ -141,7 +139,7 @@ final class SelectionCapture: NSObject, ObservableObject {
         if pid == ProcessInfo.processInfo.processIdentifier {
             guard let view = NSApp.keyWindow?.firstResponder as? NSTextView,
                   !(view.delegate is NSSecureTextField), !(view.superview is NSSecureTextField),
-                  view.selectedRange().length > 0 else { notify("请先选中文字", success: false); return }
+                  view.selectedRange().length > 0 else { notify("请先选中文字"); return }
             let selected = (view.string as NSString).substring(with: view.selectedRange())
             finish(SelectedPassage(selected, application: name, url: nil))
             return
@@ -149,7 +147,7 @@ final class SelectionCapture: NSObject, ObservableObject {
         guard AXIsProcessTrusted() else {
             let options = [kAXTrustedCheckOptionPrompt.takeUnretainedValue() as String: true]
             _ = AXIsProcessTrustedWithOptions(options as CFDictionary)
-            notify("请允许辅助功能，或右键选中文字使用「服务」", success: false)
+            notify("请允许辅助功能，或右键选中文字使用「服务」")
             return
         }
         reading = true
@@ -163,17 +161,18 @@ final class SelectionCapture: NSObject, ObservableObject {
         }
     }
 
+    private static let busyMessage = "请先处理当前快速记录，再重新划词。"
+
     private func finish(_ passage: SelectedPassage?) {
-        guard let passage else { notify("未读到选区，可右键选择「服务 → 存入 括号清单」", success: false); return }
-        if passage.save(to: store) { notify("已存入笔记") }
-        else { notify("保存失败，请稍后重试", success: false) }
+        guard let passage else { notify("未读到选区，可右键选择「服务 → 用括号清单快速记录」"); return }
+        if !present(passage) { notify(Self.busyMessage) }
     }
 
-    private func notify(_ title: String, success: Bool = true) {
+    private func notify(_ title: String) {
         timeout?.cancel()
         toast?.orderOut(nil)
         guard let frame = (NSScreen.screens.first { $0.frame.contains(NSEvent.mouseLocation) } ?? NSScreen.main)?.visibleFrame else {return}
-        let view = NSHostingView(rootView: (success ? NevenActionIcon.done : .warning).label(title)
+        let view = NSHostingView(rootView: NevenActionIcon.warning.label(title)
             .font(.system(size: 13, weight: .medium)).padding(.horizontal, 16).padding(.vertical, 11)
             .background(.regularMaterial, in: Capsule()).fixedSize())
         let size = view.fittingSize
@@ -190,7 +189,7 @@ final class SelectionCapture: NSObject, ObservableObject {
         toast = panel
         panel.orderFrontRegardless()
         timeout = Task { [weak self] in
-            do { try await Task.sleep(for: .milliseconds(success ? 1250 : 3400)) } catch { return }
+            do { try await Task.sleep(for: .milliseconds(3400)) } catch { return }
             self?.toast?.orderOut(nil)
             self?.toast = nil
         }

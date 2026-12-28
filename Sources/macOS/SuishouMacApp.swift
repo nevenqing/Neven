@@ -124,7 +124,7 @@ struct SuishouMacApp: App {
         lateDiaryChanges = store.$records.map { _ in () }.debounce(for: .seconds(3), scheduler: RunLoop.main).sink {
             Task { await WeChatJournalSchedule.shared.supplementDelayedCaptures() }
         }
-        _selectionCapture = StateObject(wrappedValue: SelectionCapture(store: store))
+        _selectionCapture = StateObject(wrappedValue: SelectionCapture(present: capture.showSelection))
         _quickCapture = StateObject(wrappedValue: capture)
         _feishuInbox = StateObject(wrappedValue: FeishuInbox(store: store))
         _clipboardShelf = StateObject(wrappedValue: shelf)
