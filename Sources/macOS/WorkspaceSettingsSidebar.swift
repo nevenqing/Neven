@@ -5,6 +5,7 @@ struct WorkspaceSettingsSidebar: View {
     @ObservedObject var quick: QuickCaptureController
     @ObservedObject var clipboard: ClipboardShelfController
     @ObservedObject var selection: SelectionCapture
+    @ObservedObject private var snip = SnipController.shared
     @ObservedObject var sync: CaptureFolderSync
     let followsSystemAppearance: Bool
     let detected: AIInstallations
@@ -53,7 +54,7 @@ struct WorkspaceSettingsSidebar: View {
         switch item {
         case .general: return .init(followsSystemAppearance ? "跟随系统" : "浅色")
         case .capture:
-            return WorkspaceSettingsStatus.shortcuts(quick, clipboard, selection)
+            return WorkspaceSettingsStatus.shortcuts(quick, clipboard, selection, snip)
         case .sync: return sync.settingsStatus
         case .ai: return status.assistant.summary
         case .tasks: return status.tasks(detected)
@@ -70,8 +71,8 @@ struct WorkspaceSettingsStatus: DynamicProperty {
     @AppStorage(AITaskTarget.key) private var target = AITaskTarget.codex.rawValue
 
     static func shortcuts(_ quick: QuickCaptureController, _ clipboard: ClipboardShelfController,
-                          _ selection: SelectionCapture) -> SettingStatus {
-        let available = [quick.shortcutAvailable, clipboard.shortcutAvailable, selection.shortcutAvailable]
+                          _ selection: SelectionCapture, _ snip: SnipController) -> SettingStatus {
+        let available = [quick.shortcutAvailable, clipboard.shortcutAvailable, selection.shortcutAvailable, snip.available]
         let active = available.filter { $0 }.count
         guard active == available.count else { return .init("\(available.count - active) 项快捷键不可用", tone: .attention) }
         return .init("\(active) 项快捷键已启用", tone: .ok)

@@ -1633,6 +1633,22 @@ enum InboxSnapshots {
     static let settingsSchedule = WeChatJournalSchedule(defaults: settingsPrefs, store: WeChatJournalStore(directory: settingsRoot))
 
     static func inspectSettings() async throws {
+        // The preview must follow the actual chord, including two- and five-key shortcuts.
+        for action in NativeShortcutAction.allCases {
+            let still = ShortcutFrame.still(action)
+            precondition(still.resting && still.elapsed < still.duration)
+            for count in 2...5 {
+                func depths(_ elapsed: Double) -> [Double] {
+                    let frame = ShortcutFrame(action: action, elapsed: elapsed)
+                    return (0..<count).map { frame.depth(at: $0, count: count) }
+                }
+                precondition(depths(0).allSatisfy { $0 == 0 })
+                let leading = depths(still.trigger - 0.07)
+                precondition(leading.first! > leading.last!)
+                precondition(depths(still.trigger).allSatisfy { $0 == 1 })
+                precondition(depths(still.elapsed).allSatisfy { $0 == 0 })
+            }
+        }
         let prefs = settingsPrefs
         defer { prefs.removePersistentDomain(forName: settingsSuite) }
         try FileManager.default.createDirectory(at: settingsRoot, withIntermediateDirectories: true)
@@ -1657,7 +1673,7 @@ enum InboxSnapshots {
         precondition(status().tone == .ok)
         transfer.phase = .uploadError
         precondition(status().tone == .failure)
-        let view = WorkspaceSettings(sync: sync, feishu: FeishuInbox(store: store, preferences: prefs),
+        let view = WorkspaceSettings(sync: sync,
                                      quick: QuickCaptureController(store: store, classifications: models),
                                      clipboard: ClipboardShelfController(store: clipboard, inbox: store, attachmentDirectory: settingsRoot),
                                      selection: SelectionCapture { _ in false }, followsSystemAppearance: .constant(true))
@@ -1698,6 +1714,12 @@ enum InboxSnapshots {
             }
             try await Task.sleep(for: .milliseconds(300))
             try writeSnapshot(host, name: "settings-" + page.rawValue)
+            if page == .capture {
+                window.appearance = NSAppearance(named: .darkAqua)
+                try await Task.sleep(for: .milliseconds(180))
+                try writeSnapshot(host, name: "settings-capture-dark")
+                window.appearance = NSAppearance(named: .aqua)
+            }
             guard WorkspaceSetup.selection(prefs.string(forKey: WorkspaceSetup.selectionKey)) == page else {
                 print("FAIL settings navigation", page, sidebar.selectedRow)
                 throw CocoaError(.validationMissingMandatoryProperty)

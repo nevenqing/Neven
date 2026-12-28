@@ -212,7 +212,7 @@ struct SuishouMacApp: App {
         }
 
         Settings {
-            WorkspaceSettings(sync: folderSync, feishu: feishuInbox, quick: quickCapture,
+            WorkspaceSettings(sync: folderSync, quick: quickCapture,
                               clipboard: clipboardShelf, selection: selectionCapture,
                               followsSystemAppearance: $followsSystemAppearance)
                 .onChange(of: followsSystemAppearance) { _, follow in setAppearance(follow) }

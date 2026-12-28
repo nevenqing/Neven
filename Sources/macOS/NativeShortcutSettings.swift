@@ -12,9 +12,11 @@ struct NativeShortcut: Codable, Equatable {
     static let selectionDefault = Self(keyCode: UInt32(kVK_ANSI_S), modifiers: UInt32(controlKey | optionKey), displayKey: "S")
     static let clipboardDefault = Self(keyCode: UInt32(kVK_ANSI_V), modifiers: UInt32(controlKey | optionKey), displayKey: "V")
 
-    var label: String {
+    var label: String { Self.symbols(modifiers) + displayKey }
+
+    static func symbols(_ modifiers: UInt32) -> String {
         [(controlKey, "⌃"), (optionKey, "⌥"), (shiftKey, "⇧"), (cmdKey, "⌘")]
-            .filter { modifiers & UInt32($0.0) != 0 }.map(\.1).joined() + displayKey
+            .filter { modifiers & UInt32($0.0) != 0 }.map(\.1).joined()
     }
 
     func sharesKeys(with other: Self) -> Bool {
@@ -32,10 +34,13 @@ struct NativeShortcut: Codable, Equatable {
         guard !flags.intersection([.command, .control, .option]).isEmpty,
               let character = event.charactersIgnoringModifiers?.uppercased(),
               character.range(of: "^[A-Z0-9]$", options: .regularExpression) != nil else { return nil }
-        let modifiers = [(NSEvent.ModifierFlags.control, controlKey), (.option, optionKey),
-                         (.shift, shiftKey), (.command, cmdKey)]
+        self.init(keyCode: UInt32(event.keyCode), modifiers: Self.modifierBits(flags), displayKey: character)
+    }
+
+    static func modifierBits(_ flags: NSEvent.ModifierFlags) -> UInt32 {
+        [(NSEvent.ModifierFlags.control, controlKey), (.option, optionKey),
+         (.shift, shiftKey), (.command, cmdKey)]
             .reduce(UInt32(0)) { bits, pair in flags.contains(pair.0) ? (bits | UInt32(pair.1)) : bits }
-        self.init(keyCode: UInt32(event.keyCode), modifiers: modifiers, displayKey: character)
     }
 
     var isReserved: Bool {
@@ -80,9 +85,24 @@ struct NativeShortcutSettingsView: View {
     @ObservedObject var clipboard: ClipboardShelfController
     @ObservedObject var selection: SelectionCapture
     @ObservedObject private var snip = SnipController.shared
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.controlActiveState) private var activeState
     @State private var recording: NativeShortcutAction?
     @State private var monitor: Any?
+    @State private var editingWindow: Int?
     @State private var message: String?
+    @State private var held = ""
+    @State private var hovered: NativeShortcutAction?
+    @State private var playback: Playback?
+    @State private var canReadSelection = false
+    @State private var canCaptureScreen = false
+
+    // One finite timeline, shared by the preview and keycaps in the active row.
+    private struct Playback: Equatable {
+        let action: NativeShortcutAction
+        var video = false
+        let start = Date()
+    }
 
     private func state(_ action: NativeShortcutAction) -> (Bool, String) {
         switch action {
@@ -97,39 +117,142 @@ struct NativeShortcutSettingsView: View {
         Form {
             Section {
                 ForEach(NativeShortcutAction.allCases) { action in
-                    LabeledContent(action.title) {
-                        let (available, label) = state(action)
-                        HStack(spacing: 12) {
-                            Text(available ? label : "未注册")
-                                .font(.system(size: 13, design: available ? .monospaced : .default))
-                                .foregroundStyle(available ? .primary : .secondary)
-                                .padding(.horizontal, 7)
-                                .frame(minWidth: 48, minHeight: 23)
-                                .background(available ? Color.secondary.opacity(0.12) : Color.clear, in: RoundedRectangle(cornerRadius: 5))
-                            Button(recording == action ? "按下组合键" : "修改") { beginRecording(action) }
-                                .accessibilityLabel("修改\(action.title)快捷键")
+                    row(action)
+                }
+            } header: {
+                HStack {
+                    Text("全局快捷键")
+                    Spacer()
+                    Text(reduceMotion ? "点按右侧按键修改" : "悬停查看演示，点按右侧按键修改")
+                        .font(.callout).foregroundStyle(.secondary)
+                }
+            }
+            ClipboardHistorySettings(store: clipboard.clipboardStore)
+        }
+        .formStyle(.grouped)
+        .onChange(of: activeState, initial: true) { _, state in
+            guard state != .inactive else { reset(); return }
+            // Preflight only. A preview must never request permission.
+            canReadSelection = AXIsProcessTrusted()
+            canCaptureScreen = CGPreflightScreenCaptureAccess()
+            if playback == nil { play(.quick) }
+        }
+        .task(id: hovered) {
+            guard let hovered, playback?.action != hovered else { return }
+            // Don't flash intermediate demos when crossing several rows.
+            do { try await Task.sleep(for: .milliseconds(110)) } catch { return }
+            if playback?.action != hovered { play(hovered) }
+        }
+        .task(id: playback) {
+            guard let current = playback else { return }
+            let length = ShortcutFrame.still(current.action).duration
+            do {
+                try await Task.sleep(for: .seconds(length))
+                guard current == playback else { return }
+                if hovered == current.action {
+                    play(current.action, video: current.action == .snip && !current.video)
+                } else {
+                    playback = nil
+                }
+            } catch { return }
+        }
+        .onChange(of: reduceMotion) { if reduceMotion { playback = nil } }
+        .onReceive(NotificationCenter.default.publisher(for: NSWindow.didResignKeyNotification)) { note in
+            if (note.object as? NSWindow)?.windowNumber == editingWindow { stopRecording() }
+        }
+        .onDisappear(perform: reset)
+    }
+
+    private func play(_ action: NativeShortcutAction, video: Bool = false) {
+        guard !reduceMotion, activeState != .inactive, recording == nil else { return }
+        playback = Playback(action: action, video: video)
+    }
+
+    private func reset() {
+        playback = nil
+        hovered = nil
+        stopRecording()
+    }
+
+    private func row(_ action: NativeShortcutAction) -> some View {
+        let (available, binding) = state(action)
+        let editing = recording == action
+        let current = playback?.action == action ? playback : nil
+        let shortcut = available ? binding : action.saved.label
+        let hint: String? = switch action {
+        case .selection where !canReadSelection: "跨应用划词需允许辅助功能"
+        case .snip where !canCaptureScreen: "首次使用需允许屏幕录制"
+        default: nil
+        }
+        return TimelineView(.animation(minimumInterval: 1.0 / 60, paused: current == nil)) { context in
+            let frame = current.map {
+                ShortcutFrame(action: action, elapsed: context.date.timeIntervalSince($0.start), video: $0.video)
+            } ?? .still(action)
+            HStack(spacing: 14) {
+                if reduceMotion {
+                    ShortcutPreview(frame: frame)
+                } else {
+                    Button {
+                        if recording != nil { stopRecording() }
+                        play(action, video: action == .snip && current?.video == false && frame.time > 0.75)
+                    } label: {
+                        ShortcutPreview(frame: frame)
+                    }
+                    .buttonStyle(.plain)
+                    .accessibilityLabel("重播\(action.title)演示")
+                    .accessibilityIdentifier("shortcutPreview-" + action.rawValue)
+                }
+
+                VStack(alignment: .leading, spacing: 4) {
+                    Text(action.title).font(.system(size: 14, weight: .medium))
+                    if editing {
+                        Text(message ?? "按 Esc 取消修改")
+                            .foregroundStyle(message == nil ? SuishouTheme.accent : SuishouTheme.overdue)
+                    } else {
+                        Text(action.explanation).foregroundStyle(.secondary)
+                        if !available {
+                            Text("快捷键不可用，点按右侧更换").foregroundStyle(SuishouTheme.overdue)
+                        } else if let hint {
+                            Text(hint).font(.caption).foregroundStyle(.secondary)
                         }
                     }
                 }
-            } header: {
-                Text("全局快捷键").font(.system(size: 17, weight: .semibold))
-            } footer: {
-                Text(message ?? "选中文字后按划词快捷键，编辑后点「确认保存」。首次使用需允许辅助功能，也可通过右键菜单里的「服务」打开。")
-                        .font(.system(size: 12))
-                        .foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
+                .font(.system(size: 12))
+                .fixedSize(horizontal: false, vertical: true)
+                .frame(maxWidth: .infinity, alignment: .leading)
+                .accessibilityElement(children: .combine)
+
+                Button {
+                    if editing { stopRecording() } else { beginRecording(action) }
+                } label: {
+                    ShortcutKeys(frame: frame, label: shortcut, recording: editing, held: held)
+                }
+                .buttonStyle(.plain)
+                .fixedSize()
+                .accessibilityLabel("修改\(action.title)快捷键")
+                .accessibilityValue(editing ? message ?? "等待按键，Esc 取消" : shortcut)
+                .accessibilityIdentifier("shortcutEdit-" + action.rawValue)
+            }
+            .frame(maxWidth: .infinity)
+            .contentShape(Rectangle())
+        }
+        .onHover { inside in
+            if inside {
+                hovered = action
+                if playback?.action != action { playback = nil }
+            } else if hovered == action {
+                hovered = nil
+                playback = nil
             }
         }
-        .font(.system(size: 13))
-        .formStyle(.grouped)
-        .onDisappear(perform: stopRecording)
     }
 
     private func beginRecording(_ action: NativeShortcutAction) {
         stopRecording()
-        message = "按下新的组合键，Esc 取消。"
+        playback = nil
         recording = action
-        let settingsWindow = NSApp.keyWindow?.windowNumber
+        guard let settingsWindow = NSApp.keyWindow?.windowNumber else { stopRecording(); return }
+        editingWindow = settingsWindow
         GlobalShortcut.recordingHandler = { id in
             guard NSApp.isActive, NSApp.keyWindow?.windowNumber == settingsWindow else { return false }
             switch id {
@@ -141,16 +264,19 @@ struct NativeShortcutSettingsView: View {
             }
             return true
         }
-        monitor = NSEvent.addLocalMonitorForEvents(matching: .keyDown) { event in
+        monitor = NSEvent.addLocalMonitorForEvents(matching: [.keyDown, .flagsChanged]) { event in
             guard event.window?.windowNumber == settingsWindow else { return event }
+            if event.type == .flagsChanged {
+                held = NativeShortcut.symbols(NativeShortcut.modifierBits(event.modifierFlags))
+                return event
+            }
             if event.keyCode == UInt16(kVK_Escape) {
                 stopRecording()
-                message = nil
                 return nil
             }
             guard !event.isARepeat else { return nil }
             guard let candidate = NativeShortcut(event: event) else {
-                message = "请搭配 ⌘、⌥ 或 ⌃，以及一个字母或数字。"
+                message = "请用 ⌘、⌥ 或 ⌃ 搭配字母或数字"
                 return nil
             }
             apply(candidate, to: action)
@@ -159,8 +285,16 @@ struct NativeShortcutSettingsView: View {
     }
 
     private func apply(_ candidate: NativeShortcut, to action: NativeShortcutAction) {
-        guard !candidate.isReserved, !NativeShortcutAction.allCases.contains(where: { $0 != action && candidate.sharesKeys(with: $0.saved) }) else {
-            message = "这个组合键已用于编辑命令或 括号清单 的其他功能。"
+        guard !candidate.isReserved else {
+            message = "已用于常用编辑命令，请换一组"
+            return
+        }
+        if let other = NativeShortcutAction.allCases.first(where: { other in
+            guard other != action else { return false }
+            let (active, label) = state(other)
+            return (active && label == candidate.label) || candidate.sharesKeys(with: other.saved)
+        }) {
+            message = "「\(other.title)」已使用这组按键"
             return
         }
         let applied = switch action {
@@ -172,16 +306,79 @@ struct NativeShortcutSettingsView: View {
         if applied {
             action.persist(candidate)
             stopRecording()
-            message = "\(action.title)快捷键已更新。"
+            play(action)
         } else {
-            message = "这个组合键被系统或其他应用占用，请重试。"
+            message = "系统或其他应用已占用，请换一组"
         }
     }
 
     private func stopRecording() {
+        guard recording != nil else { return }
         if let monitor { NSEvent.removeMonitor(monitor) }
         GlobalShortcut.recordingHandler = nil
         monitor = nil
+        editingWindow = nil
         recording = nil
+        message = nil
+        held = ""
+    }
+}
+
+private extension NativeShortcutAction {
+    var explanation: String {
+        switch self {
+        case .quick: "随时新建笔记、任务或收藏"
+        case .clipboard: "找回复制过的内容，点一下粘贴"
+        case .selection: "选中文字，编辑后再确认保存"
+        case .snip: "框选屏幕，标注截图或录制视频"
+        }
+    }
+}
+
+private struct ShortcutKeys: View {
+    let frame: ShortcutFrame
+    let label: String
+    let recording: Bool
+    let held: String
+    @State private var hover = false
+
+    var body: some View {
+        let keys = Array(recording ? held : label)
+        HStack(spacing: 4) {
+            if recording && keys.isEmpty {
+                Text("按下新组合键").font(.system(size: 12, weight: .medium))
+                    .foregroundStyle(SuishouTheme.accent).padding(.horizontal, 9)
+            } else {
+                ForEach(keys.indices, id: \.self) { index in
+                    let depth = recording ? 1 : frame.depth(at: index, count: keys.count)
+                    let shape = RoundedRectangle(cornerRadius: 5, style: .continuous)
+                    Text(String(keys[index]))
+                        .font(.system(size: 14, weight: .medium, design: .rounded))
+                        .foregroundStyle(depth > 0.45 ? Color.white : SuishouTheme.ink)
+                        .frame(width: 25, height: 24)
+                        .background {
+                            shape.fill(SuishouTheme.ink.opacity(0.17))
+                                .offset(y: 1.6 * (1 - depth))
+                            shape.fill(SuishouTheme.panel)
+                                .overlay(shape.fill(Color.accentColor.opacity(depth)))
+                                .overlay(shape.strokeBorder(SuishouTheme.ink.opacity(0.14), lineWidth: 0.7))
+                        }
+                        .scaleEffect(1 - depth * 0.045)
+                        .offset(y: 1.6 * depth)
+                }
+            }
+        }
+        .frame(minWidth: recording ? 86 : nil, minHeight: 34)
+        .padding(.horizontal, 5)
+        .background {
+            RoundedRectangle(cornerRadius: 8)
+                .fill(Color.accentColor.opacity(recording ? 0.11 : hover ? 0.065 : 0))
+                .overlay {
+                    RoundedRectangle(cornerRadius: 8)
+                        .strokeBorder(Color.accentColor.opacity(recording ? 0.85 : hover ? 0.42 : 0))
+                }
+        }
+        .contentShape(Rectangle())
+        .onHover { hover = $0 }
     }
 }

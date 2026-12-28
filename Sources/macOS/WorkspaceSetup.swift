@@ -37,10 +37,9 @@ enum WorkspaceSetup {
 
         var purpose: String {
             switch self {
-            case .capture: "在其他应用里随手记录想法、网页和截图。"
             case .schedule: "每天回顾昨天的记录。按需加入微信和飞书。"
             case .tasks: "把笔记、任务和收藏放进其他应用，编辑后再发送。"
-            case .ai, .sync, .general: ""
+            case .capture, .ai, .sync, .general: ""
             }
         }
     }
