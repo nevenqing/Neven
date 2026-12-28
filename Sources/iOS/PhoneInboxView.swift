@@ -403,6 +403,8 @@ struct PhoneInboxView: View {
     @State private var pendingClockID: UUID?
     @ObservedObject private var commands = PhoneEntryCommands.shared
     @State private var showingProfile = false
+    @State private var showingExplore = false
+    @AppStorage(FirstCaptureGuide.finishedKey) private var hasRecorded = false
     @State private var pendingToday = false
     @State private var filingNotice: FilingReceipt?
     @AppStorage("phone.workspace.moduleOrder") private var moduleOrder = ""
@@ -476,6 +478,7 @@ struct PhoneInboxView: View {
                          topic: topic, open: open, create: create, now: now)
         }
     }
+    @State private var diarySearchQuery: String?
     @State private var linkedJournalDay: String?
     @State private var linkedJournalMatch: UUID?
     @State private var diaryHits = false
@@ -653,6 +656,20 @@ struct PhoneInboxView: View {
             return true
         })
         .modifier(PhoneTodayLifecycle(activity: todayActivity, store: store, now: now))
+        .onChange(of: store.records.isEmpty, initial: true) { _, empty in
+            if !hasRecorded && (!empty || !store.recentlyDeleted.isEmpty) { hasRecorded = true }
+        }
+        .sheet(isPresented: $showingExplore) {
+            NavigationStack {
+                PhoneExploreView(sync: folderSync, watch: watchVoice)
+                    .toolbar {
+                        ToolbarItem(placement: .confirmationAction) {
+                            Button("完成") { showingExplore = false }
+                                .accessibilityIdentifier("closeFirstExplore")
+                        }
+                    }
+            }
+        }
         .sheet(isPresented: $showingProfile) {
             PhoneProfileSheet(store: store, sync: folderSync, watch: watchVoice, today: todayActivity)
         }
@@ -844,7 +861,7 @@ struct PhoneInboxView: View {
         // A text editor can overlay a restored detail without popping its navigation
         // stack. Wait for modal work and any previous quick draft to finish first.
         if case .entry = request.target,
-           creation != nil || showingProfile || showingPhoneVoice || sidebarAddition != nil || insight != nil || rowAction != nil {
+           creation != nil || showingProfile || showingExplore || showingPhoneVoice || sidebarAddition != nil || insight != nil || rowAction != nil {
             return nil
         }
         return request
@@ -874,14 +891,14 @@ struct PhoneInboxView: View {
 
     // Never pull the user out of a draft to service a lock-screen deep link.
     private var canRouteToday: Bool {
-        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && creation == nil &&
+        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && !showingExplore && creation == nil &&
         !showingPhoneVoice && sidebarAddition == nil &&
         insight == nil && rowAction == nil
     }
 
     private var showsModuleBar: Bool {
         guard !showingCategories else { return false }
-        if page == .journal { return !diaryQueryFocused }
+        if page == .journal && !searching { return !diaryQueryFocused }
         return path.isEmpty && !searchFocused
     }
 
@@ -957,7 +974,7 @@ struct PhoneInboxView: View {
     }
 
     @ViewBuilder private func navigation(width: CGFloat) -> some View {
-        if page == .journal {
+        if page == .journal && !searching {
             PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, linkedMatch: $linkedJournalMatch, now: now,
                        showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewRecord: { id in
                 viewSavedRecord(id)
@@ -965,7 +982,8 @@ struct PhoneInboxView: View {
                 path = [id]
             }, queryFocused: $diaryQueryFocused, reading: $diaryReading,
                drawer: showingCategories, showDrawer: setCategories,
-               category: $diaryCategory, source: $diarySource, range: $diaryRange)
+               category: $diaryCategory, source: $diarySource, range: $diaryRange,
+               openGlobalSearch: toggleSearch, initialQuery: $diarySearchQuery)
         } else {
             recordsNavigation(width: width)
         }
@@ -1073,6 +1091,24 @@ struct PhoneInboxView: View {
         }
     }
 
+    private var newWorkspace: Bool {
+        !hasRecorded && store.records.isEmpty && store.recentlyDeleted.isEmpty &&
+            folderSync.pendingDiary.isEmpty && folderSync.browseCatalog?.diary?.isEmpty != false
+    }
+
+    private var firstCapture: some View {
+        ScrollView {
+            FirstCaptureGuide(create: { category in
+                guard let tab = PhonePage(rawValue: category.rawValue) else { return }
+                selectPage(tab)
+                creation = EntryRequest(scope: scope)
+            }, ask: { openConversation(scope, terms: []) }, explore: { showingExplore = true })
+            .padding(.horizontal, 18).padding(.top, 22)
+            .tint(PhonePalette.accent)
+        }
+        .scrollBounceBehavior(.basedOnSize)
+    }
+
     private func recordsNavigation(width: CGFloat) -> some View {
         NavigationStack(path: $path) {
             let scope = searching ? searchScope : self.scope
@@ -1084,7 +1120,9 @@ struct PhoneInboxView: View {
                                          placement: completionMotion.placement)
             let memoryKey = searching ? "search/" + searchType.rawValue : scope.key + "/" + (scope.time?.rawValue ?? "") + (tiles ? "/tiles" : "")
             ZStack(alignment: .top) {
-                if showingPlan {
+                if !searching, mode == .list, newWorkspace, scope.item?.smart == .taskAll, scope.time == nil {
+                    firstCapture
+                } else if showingPlan {
                     taskPlan
                 } else if mode == .categories, let category = scope.page.category {
                     categoryBoard(category, scope: scope, content: records, key: memoryKey + "/categories")
@@ -1165,12 +1203,9 @@ struct PhoneInboxView: View {
                                          filter: filter, notice: notice, presented: $showingListFilter,
                                          select: applyListFilter)
                     }
-                } else {
+                } else if let notice, !notice.actions.isEmpty {
                     ToolbarTitleMenu {
-                        if let notice, !notice.actions.isEmpty {
-                            Section(notice.title) { notice.menu }
-                        }
-                        if searching { searchChoices }
+                        Section(notice.title) { notice.menu }
                     }
                 }
                 // Keep the view and search controls together. With independent items,
@@ -1198,6 +1233,7 @@ struct PhoneInboxView: View {
                     lastDetail = ""
                     feedback = nil
                     linkedJournalDay = day
+                    clearSearch()
                     selectPage(.journal)
                 })
             }
@@ -1239,6 +1275,9 @@ struct PhoneInboxView: View {
         switch action {
         case .clearQuery:
             search = ""
+            searchFocused = true
+        case .searchAll:
+            searchType = .all
             searchFocused = true
         case .endSearch: clearSearch()
         case .create: creation = EntryRequest(scope: scope)
@@ -1332,8 +1371,14 @@ struct PhoneInboxView: View {
     }
 
     private var searchChoices: some View {
-        ForEach([PhonePage.all, .idea, .task, .collection]) { type in
+        ForEach([PhonePage.all, .idea, .task, .collection, .journal]) { type in
             Button {
+                if type == .journal {
+                    diarySearchQuery = search
+                    clearSearch()
+                    selectPage(.journal)
+                    return
+                }
                 searchType = type
                 searchFocused = true
             } label: {
@@ -1371,6 +1416,13 @@ struct PhoneInboxView: View {
                 .focused($searchFocused)
                 .submitLabel(.search)
                 .accessibilityIdentifier("phoneSearchInput")
+                .task {
+                    // The journal swaps the entire navigation stack. Request focus
+                    // after the field is attached, never on the outgoing stack.
+                    if page == .journal { try? await Task.sleep(for: .milliseconds(80)) }
+                    guard !Task.isCancelled, searching, path.isEmpty else { return }
+                    searchFocused = true
+                }
             if !search.isEmpty {
                 Button { search = ""; searchFocused = true } label: {
                     NevenActionIcon.clear.image(19)
@@ -1381,7 +1433,15 @@ struct PhoneInboxView: View {
                 .padding(.trailing, -10)
                 .accessibilityLabel("清除搜索")
             }
-            if searchType != .all {
+            if searchType == .all {
+                Menu { searchChoices } label: {
+                    NevenActionIcon.filter.control(19)
+                }
+                .foregroundStyle(PhonePalette.icon)
+                .accessibilityLabel("搜索范围")
+                .accessibilityValue("全部记录")
+                .accessibilityIdentifier("phoneSearchScope")
+            } else {
                 HStack(spacing: 0) {
                     Menu { searchChoices } label: {
                         Text(searchType.title).font(.subheadline.weight(.medium))
@@ -1415,9 +1475,8 @@ struct PhoneInboxView: View {
     private func toggleSearch() {
         if searching { clearSearch() }
         else {
-            searchType = page.category == nil ? .all : page
+            searchType = .all
             searching = true
-            searchFocused = true
         }
     }
 
@@ -1657,7 +1716,7 @@ struct PhoneInboxView: View {
     }
 
     private var moduleBar: some View {
-        PhoneModuleBar(order: $moduleOrder, selection: page) { tab in
+        PhoneModuleBar(order: $moduleOrder, selection: page, showFirstNames: newWorkspace) { tab in
             if searching { clearSearch() }
             selectPage(tab)
         }
@@ -2127,6 +2186,7 @@ private struct PhoneModuleBar: View {
     @Binding var order: String
     let selection: PhonePage
     var showsTitle = false
+    var showFirstNames = false
     let select: (PhonePage) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -2146,7 +2206,7 @@ private struct PhoneModuleBar: View {
     var body: some View {
         WorkspaceModuleList(axis: .horizontal, spacing: Self.gap, order: $order, defaults: PhonePage.primaryIDs) { id in
             if let tab = PhonePage(rawValue: id) {
-                PhonePageTab(page: tab, selected: selection == tab, showsTitle: showsTitle) {
+                PhonePageTab(page: tab, selected: selection == tab, showsTitle: showsTitle || showFirstNames) {
                     if tab != selection { selectionTaps &+= 1 }
                     select(tab)
                 }
@@ -2260,7 +2320,7 @@ private final class PhoneBrowseMemory {
 
 // Only offer creation if the new record can actually appear in this list.
 private struct PhoneEmptyState {
-    enum Action { case create, clearTime, showAll, clearQuery, endSearch }
+    enum Action { case create, clearTime, showAll, clearQuery, searchAll, endSearch }
     private let icon: SidebarIcon
     let title: String
     let label: String
@@ -2271,8 +2331,13 @@ private struct PhoneEmptyState {
         if searching {
             icon = .action(.search)
             title = hasQuery ? "没有匹配的记录" : "还没有记录"
-            label = hasQuery ? "清除搜索" : "返回列表"
-            action = hasQuery ? .clearQuery : .endSearch
+            if hasQuery && scope.searchCategory != nil {
+                label = "搜索全部记录"
+                action = .searchAll
+            } else {
+                label = hasQuery ? "清除搜索" : "返回列表"
+                action = hasQuery ? .clearQuery : .endSearch
+            }
         } else if let time = scope.time {
             icon = .action(.calendar)
             title = time.title + "没有匹配的记录"
@@ -2296,13 +2361,14 @@ private struct PhoneEmptyState {
             icon = scope.page.module.map(SidebarIcon.module) ?? .tray
             switch scope.page {
             case .task:
-                title = smart == .taskToday ? "今天没有待办" : smart == .taskTomorrow ? "明天没有待办" : "这里还没有待办"
+                title = smart == .taskAll ? CaptureCategory.task.firstCaptureHint :
+                    smart == .taskToday ? "今天没有待办" : smart == .taskTomorrow ? "明天没有待办" : "这里还没有待办"
                 label = "添加任务"
             case .collection:
-                title = "这里还没有收藏"
+                title = smart == .collectionAll ? CaptureCategory.collection.firstCaptureHint : "这里还没有收藏"
                 label = "添加收藏"
             default:
-                title = "这里还没有笔记"
+                title = smart == .ideaAll ? CaptureCategory.idea.firstCaptureHint : "这里还没有笔记"
                 label = "写笔记"
             }
         }
@@ -4887,6 +4953,8 @@ private struct PhoneDiary: View {
     @Binding var category: String
     @Binding var source: String
     @Binding var range: HistoryWindow
+    let openGlobalSearch: () -> Void
+    @Binding var initialQuery: String?
     @State private var requestedSync = false
     @State private var calendarMode = false
     @State private var browsingTimeline = false
@@ -4985,6 +5053,12 @@ private struct PhoneDiary: View {
             } else if visible.contains(reading.selected) {
                 open(reading.selected)
             } else if let first = visible.first { open(first) }
+            if let initialQuery {
+                query = initialQuery
+                self.initialQuery = nil
+                calendarMode = false
+                searching = true
+            }
             #if PHONE_INBOX_SNAPSHOTS
             showDiarySnapshot(keys)
             #endif
@@ -5070,7 +5144,13 @@ private struct PhoneDiary: View {
                 .padding(.leading, 14).padding(.trailing, 8)
                 .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 13))
                 .padding(.horizontal, 16).padding(.vertical, 6)
-                .onAppear { queryFocused = true }
+                .task {
+                    // The system scope menu restores the old search field's focus
+                    // as it dismisses. Let that transition finish first.
+                    do { try await Task.sleep(for: .milliseconds(380)) } catch { return }
+                    guard searching, !drawer, !queryFocused else { return }
+                    queryFocused = true
+                }
             }
             if !queryFocused && !calendarMode {
                 PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
@@ -5174,10 +5254,9 @@ private struct PhoneDiary: View {
                     }.tint(PhonePalette.ink)
                 }
                 Button {
-                    calendarMode = false
-                    searching = true
-                    queryFocused = true
-                } label: { NevenActionIcon.search.label("搜索日记", size: 22) }
+                    if searching { queryFocused = true }
+                    else { openGlobalSearch() }
+                } label: { NevenActionIcon.search.label(searching ? "搜索日记" : "搜索全部记录", size: 22) }
                     .accessibilityIdentifier("phoneDiarySearch")
                     .tint(searching ? PhonePalette.accent : PhonePalette.ink)
             }
@@ -5294,7 +5373,7 @@ private struct PhoneDiary: View {
                             NevenActionIcon.cloud.image(22).foregroundStyle(PhonePalette.accent)
                             VStack(alignment: .leading, spacing: 4) {
                                 Text("连接 Mac 同步日记").font(.headline).foregroundStyle(PhonePalette.ink)
-                                Text("可直接补记或查看手表录音摘录。连接后会合并本机日记，并可查看 Mac 自动生成的内容。")
+                                Text("点右下角加号就能写日记。连接后会合并本机日记，也能查看 Mac 自动生成的内容。")
                                     .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                                     .fixedSize(horizontal: false, vertical: true)
                             }

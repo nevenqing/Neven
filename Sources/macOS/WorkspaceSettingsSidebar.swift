@@ -4,14 +4,9 @@ struct WorkspaceSettingsSidebar: View {
     @Binding var page: WorkspaceSetup.Page
     @ObservedObject var clipboard: ClipboardStore
     @ObservedObject var sync: CaptureFolderSync
-    @ObservedObject private var schedule = WeChatJournalSchedule.shared
     let followsSystemAppearance: Bool
     let detected: AIInstallations
-    @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
-    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
-    @AppStorage(CaptureModelPreferences.lastIssueKey) private var modelIssue = ""
-    @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var delivery = true
-    @AppStorage(AITaskTarget.key) private var target = AITaskTarget.codex.rawValue
+    private var status = WorkspaceSettingsStatus()
 
     var body: some View {
         List(selection: Binding<WorkspaceSetup.Page?>(get: { page }, set: { if let value = $0 { page = value } })) {
@@ -45,23 +40,43 @@ struct WorkspaceSettingsSidebar: View {
         switch item {
         case .general:
             return followsSystemAppearance ? "跟随系统" : "浅色"
+        case .explore: return "从第一条记录开始"
         case .capture:
             return clipboard.isRecording ? "剪贴板已开启" : "剪贴板已关闭"
         case .sync: return sync.connectionSummary
-        case .ai:
-            return CaptureModelSettingsView.serviceSummary(provider, approval: approval, issue: modelIssue)
-        case .tasks:
-            guard WorkspaceConfiguration.current.allowsPersonalConnections, delivery,
-                  let selected = AITaskTarget(rawValue: target) else { return "仅手动处理" }
-            if !detected.supportsTask(selected) { return selected.name + " · 未检测到" }
-            return selected.opensDraft ? selected.name + " · 复制" : selected.name
-        case .schedule:
-            if !schedule.enabled { return "已关闭" }
-            if !schedule.wakeError.isEmpty { return "后台启动异常" }
-            if !schedule.supportsBackgroundLaunch { return "需保持运行" }
-            if schedule.sources.usesWeChat && schedule.localUpdateProblem != nil { return "微信更新待检查" }
-            return String(format: "每天 %02d:%02d", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)
+        case .ai: return status.ai
+        case .tasks: return status.tasks(detected)
+        case .schedule: return status.diary
         }
+    }
+}
+
+@MainActor
+struct WorkspaceSettingsStatus: DynamicProperty {
+    @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
+    @AppStorage(CaptureModelPreferences.lastIssueKey) private var modelIssue = ""
+    @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var delivery = true
+    @AppStorage(AITaskTarget.key) private var target = AITaskTarget.codex.rawValue
+
+    var ai: String {
+        CaptureModelSettingsView.serviceSummary(provider, approval: approval, issue: modelIssue)
+    }
+
+    func tasks(_ detected: AIInstallations) -> String {
+        guard WorkspaceConfiguration.current.allowsPersonalConnections, delivery,
+              let selected = AITaskTarget(rawValue: target) else { return "仅手动处理" }
+        if !detected.supportsTask(selected) { return selected.name + " · 未检测到" }
+        return selected.opensDraft ? selected.name + " · 复制" : selected.name
+    }
+
+    var diary: String {
+        if !schedule.enabled { return "已关闭" }
+        if !schedule.wakeError.isEmpty { return "后台启动异常" }
+        if !schedule.supportsBackgroundLaunch { return "需保持运行" }
+        if schedule.sources.usesWeChat && schedule.localUpdateProblem != nil { return "微信更新待检查" }
+        return String(format: "每天 %02d:%02d", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60)
     }
 }
 
@@ -69,6 +84,7 @@ private extension WorkspaceSetup.Page {
     var tint: Color {
         switch self {
         case .general: .gray
+        case .explore: .teal
         case .capture: .orange
         case .sync: .cyan
         case .ai: .indigo
@@ -86,6 +102,7 @@ struct WorkspaceSettingIcon: View {
         Group {
             switch page {
             case .general: NevenActionIcon.settings.image()
+            case .explore: NevenActionIcon.idea.image()
             case .capture: NevenActionIcon.sources.image()
             case .sync: NevenActionIcon.cloud.image()
             case .ai: AIEyeArt.template(18)

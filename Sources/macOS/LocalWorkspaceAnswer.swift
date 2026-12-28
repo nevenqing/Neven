@@ -8,7 +8,9 @@ import FoundationModels
 enum LocalWorkspaceAnswer {
     static func answer(_ question: String, scope: WorkspaceAIScope, items: [WorkspaceAIItem],
                        now: Date = Date()) async throws -> WorkspaceAI.Result {
-        let q = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        let request = question.trimmingCharacters(in: .whitespacesAndNewlines)
+        // Words inside the title are search terms, never filters or commands.
+        let q = request.replacingOccurrences(of: #"[「“"][^」”"]+[」”"]"#, with: "", options: .regularExpression)
         func mentions(_ words: String...) -> Bool { words.contains(where: q.contains) }
         func result(_ text: String, _ matches: [WorkspaceAIItem]) -> WorkspaceAI.Result {
             .init(reply: .init(answer: text, references: matches.prefix(12).map(\.id), changes: []),
@@ -41,7 +43,7 @@ enum LocalWorkspaceAnswer {
         }
         let count = mentions("多少", "几条", "几项", "几个", "数量")
         let unfiled = mentions("待分类", "待整理", "未分类")
-        let keyword = searchTerm(q)
+        let keyword = searchTerm(request)
         let filter = WorkspaceAIQuery(categories: categories, recordIDs: [], keywords: keyword.map { [$0] } ?? [],
             completion: completion, createdFrom: byDeadline ? "" : start, createdTo: byDeadline ? "" : end,
             dueFrom: byDeadline ? start : "", dueTo: byDeadline ? end : "", unfiled: unfiled, count: count, needsRecords: true)
@@ -51,8 +53,23 @@ enum LocalWorkspaceAnswer {
         try Task.checkCancellation()
         if matches.isEmpty { return result("当前范围里没有找到符合条件的记录。", []) }
         if count { return result("找到 \(matches.count) 条符合条件的记录。", matches) }
+        if keyword != nil, mentions("当时是怎么安排的", "我记了什么", "我收藏了什么") {
+            let lines = matches.prefix(5).map { item in
+                let detail = item.body.isEmpty ? "" : "\n" + item.body.prefix(180)
+                return "· " + item.created + "  " + String(item.title.prefix(100)) + detail
+            }
+            return result("相关原文\n" + lines.joined(separator: "\n"), matches)
+        }
+        if keyword != nil, mentions("这项任务什么时候到期", "这项任务是什么状态") {
+            let lines = matches.prefix(5).map { item in
+                let date = item.completed == nil ? item.created : (item.completed == true ? "已完成"
+                    : "未完成 · " + (item.due.map { $0 + " 到期" } ?? "未设日期"))
+                return "· " + date + "  " + String(item.title.prefix(90))
+            }
+            return result(lines.joined(separator: "\n"), matches)
+        }
         if mentions("概括", "总结", "汇总", "回顾", "分析", "为什么", "如何", "怎么", "什么") || q.contains("？") {
-            if let text = await summarize(q, items: matches) { return result(text, matches) }
+            if let text = await summarize(request, items: matches) { return result(text, matches) }
         }
         let lines = matches.prefix(5).map { item in
             let title = item.title.isEmpty ? item.body : item.title

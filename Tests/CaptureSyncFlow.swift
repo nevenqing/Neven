@@ -704,7 +704,7 @@ struct CaptureSyncFlow {
             precondition((page.previewLabel == "智能分类") == filter.isUnsorted)
             for local in [true, false] {
                 let questions = page.suggestedQuestions(local: local)
-                precondition(questions.count == 2 && Set(questions).count == 2)
+                precondition(page.isEmpty && questions.isEmpty)
             }
             if filter == .taskOverdue { precondition(page.mode == .priority && page.previewLabel.contains("逾期")) }
         }
@@ -716,6 +716,24 @@ struct CaptureSyncFlow {
         }
         var catalog = CaptureBrowseCatalog().unifiedNotes
         catalog.sections["idea", default: []].append(.init(id: "custom", name: "分区", items: [.init(id: "sample", name: "产品与设计")]))
+        let launch = sample("和设计师确认了新版上线时间")
+        let selection = ContextInsightRequest(title: "搜索", category: .idea, filter: nil,
+                                              records: [launch, sample("其他模块", .task)])
+        for local in [true, false] {
+            let questions = selection.suggestedQuestions(local: local)
+            precondition(questions.count == 2 && questions[0] == "关于「新版上线时间」，当时是怎么安排的？")
+            precondition(questions[1] == "有多少条笔记？")
+        }
+        let link = sample("https://example.org/?token=private", .article)
+        let bookmarks = ContextInsightRequest(title: "收藏", category: .collection, filter: nil, records: [link])
+        precondition(!bookmarks.suggestedQuestions(local: true).joined().contains("private"))
+        var task = sample("提交设计稿", .task)
+        task.dueDate = now
+        let due = ContextInsightRequest.recordQuestions([task], category: .task, filter: .taskToday, local: true)
+        precondition(due.first?.contains("提交设计稿") == true && due.first?.contains("到期") == true)
+        task.completed = true
+        let done = ContextInsightRequest.recordQuestions([task], category: .task, filter: .taskCompleted, local: true)
+        precondition(done.first?.contains("状态") == true && done.last == "完成了多少项任务？")
         let note = sample("产品设计 · 用手表语音快速记录")
         let copy = sample(note.text)
         let action = sample("明天联系产品经理")
@@ -747,7 +765,9 @@ struct CaptureSyncFlow {
             "2026-12-11": [.init(id: UUID(), time: nil, section: "工作", sentence: "讨论产品设计", sources: ["微信"], supplemental: false)],
             "2026-12-12": [.init(id: UUID(), time: nil, section: "工作", sentence: "复盘产品设计", sources: ["飞书"], supplemental: false)]
         ]
-        let review = InsightAnalysis.build(.init(title: "日记", days: days), catalog: catalog, examples: [])
+        let diary = ContextInsightRequest(title: "日记", days: days)
+        precondition(diary.suggestedQuestions(local: true).first?.contains("复盘产品设计") == true)
+        let review = InsightAnalysis.build(diary, catalog: catalog, examples: [])
         precondition(review.input.mode == .recap && review.output.sections.count >= 2)
         for report in [priority, review, knowledge] {
             precondition(report.output.sections.allSatisfy { section in

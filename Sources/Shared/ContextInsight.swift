@@ -122,8 +122,7 @@ struct ContextInsightRequest: Identifiable, Sendable {
         filter = nil
     }
 
-    // Descriptors use navigation state only. Never inspect records or call a
-    // provider to propose actions when opening or switching a conversation.
+    // The preview label also works before resolving the current scope.
     var previewLabel: String {
         switch mode {
         case .organize: return "智能分类"
@@ -135,29 +134,69 @@ struct ContextInsightRequest: Identifiable, Sendable {
         }
     }
 
+    var isEmpty: Bool { records.isEmpty && days.values.allSatisfy(\.isEmpty) }
+
     func suggestedQuestions(local: Bool) -> [String] {
-        if category == nil { return ["总结主要进展", "还有哪些事需要跟进？"] }
-        if filter == .taskCompleted { return ["总结已完成的任务", "完成了多少项任务？"] }
-        if filter == .taskOverdue { return ["汇总逾期任务", "有多少逾期任务？"] }
-        if filter == .taskUndated { return ["汇总未完成的任务", "还有几项任务未完成？"] }
-        if mode == .organize && !local {
-            switch category {
-            case .idea, .memo: return ["哪些笔记有明确的行动计划？", "找出内容相近的笔记"]
-            case .collection: return ["找出可能重复的收藏", "哪些内容值得优先阅读？"]
-            default: return ["找出重复的待办", "建议先处理哪些任务？"]
-            }
+        if category == nil {
+            guard let day = days.keys.filter({ days[$0]?.isEmpty == false }).max(),
+                  let line = days[day]?.last else { return [] }
+            let question = Self.subject(line.sentence).map { "日记里关于「\($0)」有哪些记录？" }
+            return [question ?? "回顾最近的日记", "有多少条记录？"]
         }
+        return Self.recordQuestions(records, category: category, filter: filter, local: local)
+    }
+
+    // Use a literal excerpt so even a device without a language model can find
+    // the source. Do not load attachments, fetch links or call a provider here.
+    static func recordQuestions(_ records: [Capture], category: CaptureCategory?, filter: InboxSmartFilter?,
+                                local: Bool) -> [String] {
+        guard let record = records.max(by: { $0.createdAt < $1.createdAt }) else { return [] }
+        let raw = record.kind == .task ? record.taskDisplayTitle
+            : record.quickMemoText ?? record.noteTitle ?? record.capturedNoteTitle ?? record.link?.host ?? ""
+        let subject = subject(raw)
+        let first: String
+        if let subject {
+            switch record.category {
+            case .task:
+                first = record.dueDate != nil && !record.completed
+                    ? "「\(subject)」这项任务什么时候到期？" : "「\(subject)」这项任务是什么状态？"
+            case .collection:
+                first = local ? "关于「\(subject)」，我收藏了什么？" : "收藏里关于「\(subject)」有哪些要点？"
+            case .idea, .memo:
+                let focus = subject.firstMatch(of: #/(?:确认了|商量了|讨论了|敲定了|确定了|安排了)(.{2,})/#)
+                    .map { String($0.1) } ?? subject
+                let excerpt = String(raw.prefix(160))
+                if ["上线", "发布", "安排", "截止", "日期", "时间", "会议", "开会", "交付"].contains(where: excerpt.contains) {
+                    first = "关于「\(focus)」，当时是怎么安排的？"
+                } else {
+                    first = local ? "关于「\(focus)」，我记了什么？" : "关于「\(focus)」，我记下了哪些细节？"
+                }
+            }
+        } else {
+            first = "回顾最近的" + (category?.label ?? "记录")
+        }
+        let second: String
         switch category {
         case .task:
-            if filter == .taskTomorrow || filter == .taskNextSeven {
-                return ["汇总未完成的任务", "有多少任务未完成？"]
-            }
-            return local ? ["找出未完成的任务", "有多少逾期任务？"] : ["建议先处理哪些任务？", "哪些任务需要跟进？"]
-        case .collection:
-            return local ? ["回顾最近的收藏", "有多少条收藏？"] : ["找出内容相近的收藏", "推荐优先阅读的内容"]
-        default:
-            return local ? ["回顾最近的笔记", "有多少条笔记？"] : ["总结这些笔记", "提取需要跟进的事项"]
+            if filter == .taskOverdue { second = "有多少逾期任务？" }
+            else if records.allSatisfy(\.completed) { second = "完成了多少项任务？" }
+            else { second = "有多少任务未完成？" }
+        case .collection: second = "有多少条收藏？"
+        case .idea, .memo: second = "有多少条笔记？"
+        case nil: second = "有多少条记录？"
         }
+        return [first, second]
+    }
+
+    private static func subject(_ text: String) -> String? {
+        let fragment = String(text.prefix(100)).trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !fragment.contains("://"), !fragment.contains("@"),
+              fragment.range(of: #"(?i)密码|口令|验证码|bearer |token|sk-|api[ _-]?key"#,
+                             options: .regularExpression) == nil else { return nil }
+        let delimiters = CharacterSet(charactersIn: "「」“”\"。，,！？!?；;：:\n\r")
+        guard let part = fragment.components(separatedBy: delimiters).first(where: { $0.count >= 2 }) else { return nil }
+        let term = String(part.prefix(16)).trimmingCharacters(in: .whitespacesAndNewlines)
+        return term.count >= 2 ? term : nil
     }
 }
 

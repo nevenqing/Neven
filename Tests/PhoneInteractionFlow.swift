@@ -416,6 +416,80 @@ import XCTest
     XCTAssertFalse(pending.exists)
   }
 
+  func testFirstTaskAndFavorite() {
+    for (kind, name) in [("task", "Pack notebook"), ("collection", "Studio reference")] {
+      start("emptyGuide")
+      touch("welcome-" + kind)
+      verify("phoneSaveNewRecord")
+      XCTAssertEqual(node("phoneEntryDate").exists, kind == "task")
+      typeInEntry(name)
+      touch("phoneSaveNewRecord")
+      verifyRow(name)
+      XCTAssertTrue(node("phoneTab-" + kind).isSelected)
+      XCTAssertFalse(node("welcome-task").exists)
+    }
+  }
+
+  func testFirstWorkspace() {
+    start("emptyGuide")
+    func shot(_ name: String) {
+      let image = XCTAttachment(screenshot: app.screenshot())
+      image.name = name
+      image.lifetime = .keepAlways
+      add(image)
+    }
+    verify("welcome-idea")
+    verify("welcome-collection")
+    verify("welcome-task")
+    shot("Welcome")
+    touch("welcomeExplore")
+    verify("phoneExploreAI")
+    verify("phoneExploreBackTap")
+    shot("Explore")
+    touch("closeFirstExplore")
+    touch("welcome-ai")
+    touch("contextChatExample")
+    verify("contextChatExampleAnswer")
+    shot("Example")
+    touch("关闭对话")
+    touch("welcome-idea")
+    typeInEntry("Launch memo 57")
+    touch("phoneSaveNewRecord")
+    verifyRow("Launch memo 57")
+    touch("phoneContextInsight")
+    XCTAssertFalse(node("contextChatExample").exists)
+    let question = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Launch memo 57")).firstMatch
+    XCTAssertTrue(question.waitForExistence(timeout: 4), app.debugDescription)
+    question.tap()
+    verify("本机查阅")
+    verify("参考摘录（1）")
+    shot("Answer")
+    touch("关闭对话")
+    touch("phoneTab-task")
+    XCTAssertFalse(node("welcome-idea").exists)
+    touch("phoneSearch")
+    verify("phoneSearchScope")
+    node("phoneSearchInput").typeText("Launch")
+    verifyRow("Launch memo 57")
+    touch("phoneSearchScope")
+    touch("phoneSearchType-task")
+    touch("phoneEmptyAction")
+    XCTAssertEqual(node("phoneSearchInput").value as? String, "Launch")
+    verifyRow("Launch memo 57")
+    shot("Found")
+  }
+
+  func testExploreFromProfile() {
+    start("emptyGuide")
+    touch("phoneBrowseCategories")
+    touch("phoneProfile")
+    touch("phoneExplore")
+    verify("phoneExploreBackTap")
+    app.swipeUp()
+    touch("phoneExploreSync")
+    verify("chooseSyncFolder")
+  }
+
   func testFreshSyncGuide() {
     start("emptyGuide")
     touch("phoneTab-journal")
@@ -1869,10 +1943,10 @@ import XCTest
   func testScope() {
     start("notes")
     touch("phoneSearch")
-    verify("phoneSearchType")
+    verify("phoneSearchScope")
     node("phoneSearchInput").typeText("abc")
-    touch("phoneSearchType")
-    for type in ["all", "idea", "task", "collection"] {
+    touch("phoneSearchScope")
+    for type in ["all", "idea", "task", "collection", "journal"] {
       verify("phoneSearchType-" + type)
     }
     touch("phoneSearchType-task")
@@ -2334,11 +2408,15 @@ import XCTest
   func testDiarySearch() {
     start("journal")
     touch("phoneDiarySearch")
+    verify("phoneSearchInput")
+    node("phoneSearchInput").typeText("09")
+    touch("phoneSearchScope")
+    touch("phoneSearchType-journal")
     verify("phoneJournalQuery")
     XCTAssertFalse(node("phoneBrowseMenu").exists)
     let input = node("phoneJournalQuery")
-    input.tap()
-    input.typeText("09:30")
+    XCTAssertEqual(input.value as? String, "09")
+    input.typeText(":30")
     Thread.sleep(forTimeInterval: 0.45)
     XCTAssertTrue(app.debugDescription.contains("飞书 1"))
     XCTAssertFalse(app.debugDescription.contains("微信 1"))

@@ -24,6 +24,7 @@ final class ContextConversation: ObservableObject {
         let question, answer, source: String
         let approval: UUID?
         let revisions: [UUID: Date]
+        var evidence: [InsightEntry] = []
     }
 
     @Published var draft = ""
@@ -41,6 +42,7 @@ final class ContextConversation: ObservableObject {
         let question = (shortcut ?? draft).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !question.isEmpty, job == nil else { return }
         let request = scope()
+        guard !request.isEmpty else { return }
         let folders = catalog()
         let service = request.category == nil ? nil : CaptureModelPreferences.workspaceConfig
         if shortcut == nil { draft = "" }
@@ -50,7 +52,7 @@ final class ContextConversation: ObservableObject {
             defer { pending = nil; job = nil }
             do {
                 let material = await Task.detached(priority: .userInitiated) {
-                    ConversationMaterial(request, catalog: folders, question: question)
+                    ConversationMaterial(request, catalog: folders, question: question, local: service == nil)
                 }.value
                 try Task.checkCancellation()
                 let output: String
@@ -61,7 +63,7 @@ final class ContextConversation: ObservableObject {
                 }.map { "问 " + $0.question.prefix(250) + "\n答 " + $0.answer.prefix(450) }.joined(separator: "\n")
                 if let answer = material.exactAnswer {
                     output = answer
-                    source = "本机统计"
+                    source = "本机查阅"
                 } else if let service {
                     output = try await CaptureModelService.complete(service, system: ConversationMaterial.instructions,
                         prompt: material.prompt(question, prior: prior, local: false),
@@ -78,7 +80,8 @@ final class ContextConversation: ObservableObject {
                 }
                 try Task.checkCancellation()
                 turns.append(.init(question: question, answer: output, source: source,
-                                   approval: service?.approvalID, revisions: material.revisions))
+                                   approval: service?.approvalID, revisions: material.revisions,
+                                   evidence: Array(material.entries.prefix(service == nil || material.exactAnswer != nil ? 8 : 32))))
                 if turns.count > 30 { turns.removeFirst() }
             } catch {
                 if !Task.isCancelled { self.error = "暂时没能完成回答，请检查 AI 服务后再试。" }
@@ -99,7 +102,7 @@ struct ConversationMaterial: Sendable {
     let exactAnswer: String?
     let total: Int
 
-    init(_ request: ContextInsightRequest, catalog: CaptureBrowseCatalog, question: String, now: Date = Date()) {
+    init(_ request: ContextInsightRequest, catalog: CaptureBrowseCatalog, question: String, now: Date = Date(), local: Bool = true) {
         let snapshot = InsightAnalysis.excerpts(request, catalog: catalog)
         title = request.title
         revisions = Dictionary(snapshot.records.values.map { ($0.id, $0.updatedAt) }, uniquingKeysWith: max)
@@ -107,7 +110,9 @@ struct ConversationMaterial: Sendable {
         total = input.count
         let cal = request.category == nil ? DiaryBrowser.calendar : Calendar.current
         let today = cal.startOfDay(for: now)
-        let filterDate = ["今天": 0, "昨天": -1, "明天": 1].first { question.contains($0.key) }
+        // Relative dates and status words inside a quoted title are literal.
+        let filters = question.replacingOccurrences(of: #"[「“"][^」”"]+[」”"]"#, with: "", options: .regularExpression)
+        let filterDate = ["今天": 0, "昨天": -1, "明天": 1].first { filters.contains($0.key) }
         let key = filterDate.flatMap { cal.date(byAdding: .day, value: $0.value, to: today) }.map {
             let parts = cal.dateComponents([.year, .month, .day], from: $0)
             return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
@@ -118,9 +123,9 @@ struct ConversationMaterial: Sendable {
             if let term, !(entry.title + entry.body + entry.topic).localizedStandardContains(term) { return false }
             if let key, entry.day != key { return false }
             if request.category == .task, let record {
-                if question.contains("未完成"), record.completed { return false }
-                if question.contains("已完成"), !record.completed { return false }
-                if question.contains("逾期"), record.completed || (record.dueDate ?? .distantFuture) >= today { return false }
+                if filters.contains("未完成"), record.completed { return false }
+                if filters.contains("已完成"), !record.completed { return false }
+                if filters.contains("逾期"), record.completed || (record.dueDate ?? .distantFuture) >= today { return false }
             }
             return true
         }
@@ -135,6 +140,18 @@ struct ConversationMaterial: Sendable {
             exactAnswer = "当前范围还没有记录。"
         } else if matches.isEmpty {
             exactAnswer = "当前范围内没有符合条件的记录。"
+        } else if local, term != nil, ["关于，当时是怎么安排的？", "关于，我记了什么？", "关于，我收藏了什么？",
+                                      "日记里关于有哪些记录？"].contains(filters) {
+            let lines = entries.prefix(5).map { entry in
+                "· " + entry.day + "  " + entry.title + String(entry.body.prefix(180))
+            }
+            exactAnswer = "相关原文\n" + lines.joined(separator: "\n")
+        } else if term != nil, ["这项任务什么时候到期？", "这项任务是什么状态？"].contains(filters) {
+            exactAnswer = entries.prefix(5).map { entry in
+                let status = entry.due.isEmpty ? "未完成 · 未设日期" :
+                    (entry.due == "已完成" ? entry.due : "未完成 · " + entry.due + " 到期")
+                return "· " + (request.category == .task ? status : entry.day) + "  " + entry.title
+            }.joined(separator: "\n")
         } else if ["有多少条笔记？", "有多少条收藏？", "有多少逾期任务？", "完成了多少项任务？",
                    "还有几项任务未完成？", "有多少任务未完成？", "有多少条记录？"].contains(question) {
             exactAnswer = "当前范围内有 \(matches.count) 条符合条件的记录。"
@@ -192,6 +209,7 @@ struct ContextConversationView: View {
     }
 
     var body: some View {
+        let content = resolve()
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 AIEyes(size: 24, thinking: chat.pending != nil, completion: chat.turns.last?.id.uuidString)
@@ -200,7 +218,7 @@ struct ContextConversationView: View {
                     Text(verbatim: page.category.map { $0.label + " › " + page.title } ?? page.title).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
-                if !chat.turns.isEmpty {
+                if !chat.turns.isEmpty && !content.isEmpty {
                     Button(page.previewLabel) { preview(resolve()) }
                         .buttonStyle(.borderless).disabled(chat.pending != nil)
                 }
@@ -219,11 +237,26 @@ struct ContextConversationView: View {
             ScrollViewReader { proxy in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 14) {
-                        if chat.turns.isEmpty && chat.pending == nil { suggestions }
+                        if content.isEmpty && chat.pending == nil {
+                            ConversationExample(category: page.category, diary: page.category == nil)
+                        } else if chat.turns.isEmpty && chat.pending == nil {
+                            suggestions(content)
+                        }
                         ForEach(chat.turns) { turn in
                             question(turn.question)
                             AIResponseMarkdown(turn.answer).equatable()
                             Text(turn.source).font(.caption).foregroundStyle(.secondary)
+                            if !turn.evidence.isEmpty {
+                                DisclosureGroup("参考摘录（\(turn.evidence.count)）") {
+                                    ForEach(turn.evidence) { entry in
+                                        VStack(alignment: .leading, spacing: 4) {
+                                            Text(verbatim: [entry.day, entry.topic, entry.due].filter { !$0.isEmpty }
+                                                .joined(separator: " · ")).foregroundStyle(.secondary)
+                                            Text(verbatim: entry.title + entry.body.prefix(240)).textSelection(.enabled)
+                                        }.frame(maxWidth: .infinity, alignment: .leading).padding(.vertical, 5)
+                                    }
+                                }.font(.caption)
+                            }
                         }
                         if let pending = chat.pending {
                             question(pending)
@@ -237,36 +270,40 @@ struct ContextConversationView: View {
                 .onChange(of: chat.pending) { _, _ in proxy.scrollTo("end", anchor: .bottom) }
                 .onAppear { if !chat.turns.isEmpty { proxy.scrollTo("end", anchor: .bottom) } }
             }
-            VStack(spacing: 8) {
-                HStack(alignment: .bottom, spacing: 6) {
-                    TextField("问问当前内容…", text: $chat.draft, axis: .vertical)
-                        .textFieldStyle(.plain).focused($focused).lineLimit(1...5)
-                        .padding(.leading, 14).padding(.vertical, 12)
-                        .accessibilityIdentifier("contextChatInput")
-                    if chat.pending == nil {
-                        Button { send() } label: {
-                            NevenActionIcon.send.image(18).foregroundStyle(.white)
-                                .frame(width: 34, height: 34).background(accent, in: Circle())
-                                .frame(width: 44, height: 44)
-                        }.buttonStyle(.plain).accessibilityLabel("发送给 括号清单 AI")
-                            .keyboardShortcut(.return, modifiers: .command)
-                            .opacity(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
-                            .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
-                    } else {
-                        Button("停止", action: chat.cancel).buttonStyle(.borderless).frame(width: 52, height: 44)
-                    }
-                }
-                .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
-                Text(serviceName.map { "提问时将当前范围的摘录发送至 " + $0 } ?? "本机处理，仅查看当前范围")
-                    .font(.caption).foregroundStyle(.secondary)
-            }.padding(.horizontal, 16).padding(.vertical, 10)
+            if !content.isEmpty || chat.pending != nil { composer }
         }
         .accessibilityIdentifier("contextChat")
         #if os(iOS)
         .onChange(of: focused) { _, active in if active { expand() } }
         #else
-        .onAppear { focused = true }
+        .onAppear { focused = !content.isEmpty }
         #endif
+    }
+
+    private var composer: some View {
+        VStack(spacing: 8) {
+            HStack(alignment: .bottom, spacing: 6) {
+                TextField("问问当前内容…", text: $chat.draft, axis: .vertical)
+                    .textFieldStyle(.plain).focused($focused).lineLimit(1...5)
+                    .padding(.leading, 14).padding(.vertical, 12)
+                    .accessibilityIdentifier("contextChatInput")
+                if chat.pending == nil {
+                    Button { send() } label: {
+                        NevenActionIcon.send.image(18).foregroundStyle(.white)
+                            .frame(width: 34, height: 34).background(accent, in: Circle())
+                            .frame(width: 44, height: 44)
+                    }.buttonStyle(.plain).accessibilityLabel("发送给 括号清单 AI")
+                        .keyboardShortcut(.return, modifiers: .command)
+                        .opacity(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty ? 0.35 : 1)
+                        .disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                } else {
+                    Button("停止", action: chat.cancel).buttonStyle(.borderless).frame(width: 52, height: 44)
+                }
+            }
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 22, style: .continuous))
+            Text(serviceName.map { "提问时将当前范围的摘录发送至 " + $0 } ?? "本机处理，仅查看当前范围")
+                .font(.caption).foregroundStyle(.secondary)
+        }.padding(.horizontal, 16).padding(.vertical, 10)
     }
 
     private func question(_ text: String) -> some View {
@@ -275,7 +312,7 @@ struct ContextConversationView: View {
             .frame(maxWidth: .infinity, alignment: .trailing)
     }
 
-    private var suggestions: some View {
+    private func suggestions(_ content: ContextInsightRequest) -> some View {
         VStack(spacing: 8) {
             Button { preview(resolve()) } label: {
                 HStack(spacing: 10) {
@@ -289,7 +326,7 @@ struct ContextConversationView: View {
                 .background(accent.opacity(0.09), in: RoundedRectangle(cornerRadius: 14))
                 .contentShape(Rectangle())
             }.accessibilityIdentifier("contextChatPreview")
-            ForEach(page.suggestedQuestions(local: serviceName == nil), id: \.self) { text in
+            ForEach(content.suggestedQuestions(local: serviceName == nil), id: \.self) { text in
                 Button { send(text) } label: {
                     HStack(spacing: 10) {
                         NevenActionIcon.message.image(18).foregroundStyle(.secondary)
@@ -302,5 +339,54 @@ struct ContextConversationView: View {
                 }
             }
         }.buttonStyle(.plain)
+    }
+}
+
+/// Local demonstration only. None of the sample strings enter a chat, model prompt or capture store.
+struct ConversationExample: View {
+    let category: CaptureCategory?
+    var diary = false
+    @State private var revealed = false
+
+    private var example: (source: String, question: String, answer: String) {
+        if diary {
+            return ("周二 · 和小林在河边试走了新路线", "哪天和小林去散步了？", "周二，你们在河边试走了新路线。")
+        }
+        switch category {
+        case .task:
+            return ("周五 15:00 · 给设计师发新版文案", "什么时候要发新版文案？", "周五下午 3 点，发给设计师。")
+        case .collection:
+            return ("周三 · 收藏了《京都秋日步行地图》", "哪天收藏了京都地图？", "周三收藏了《京都秋日步行地图》。")
+        default:
+            return ("周一 · 和设计师确认新版周五上线", "新版什么时候上线？", "周五上线。周一和设计师确认了这个时间。")
+        }
+    }
+
+    var body: some View {
+        let sample = example
+        VStack(alignment: .leading, spacing: 12) {
+            Text("当前范围还没有记录，先试试示例").font(.headline)
+            Text("示例记录 · " + sample.source).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+            Button { revealed.toggle() } label: {
+                HStack(spacing: 8) {
+                    NevenActionIcon.message.image(17)
+                    Text(sample.question).multilineTextAlignment(.leading)
+                    Spacer(minLength: 0)
+                    NevenActionIcon.forward.image(13).rotationEffect(.degrees(revealed ? 90 : 0))
+                }
+                .padding(.horizontal, 12).frame(minHeight: 46).foregroundStyle(Color.accentColor)
+                .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 12))
+                .contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityIdentifier("contextChatExample")
+            .accessibilityHint(revealed ? "收起示例回答" : "查看示例回答")
+            if revealed {
+                Text("示例回答 · " + sample.answer).fixedSize(horizontal: false, vertical: true)
+                    .accessibilityIdentifier("contextChatExampleAnswer")
+            }
+            Text("示例仅在本机展示，不会保存到你的记录。").font(.caption).foregroundStyle(.secondary)
+        }
+        .frame(maxWidth: .infinity, alignment: .leading)
     }
 }

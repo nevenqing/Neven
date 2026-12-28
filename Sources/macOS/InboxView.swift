@@ -292,6 +292,7 @@ struct InboxView: View {
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @State private var journalDay = ""
     @State private var journalMatch: UUID?
+    @State private var journalSearchQuery: String?
     @State private var diaryHits = false
     @State private var journalSourceFilter = ""
     @State private var journalCategoryFilter = ""
@@ -642,6 +643,9 @@ struct InboxView: View {
             do { try await Task.sleep(for: .seconds(10)) } catch { return }
             classifications.dismissUndoNotice(notice)
         }
+        .onChange(of: store.records.isEmpty, initial: true) { _, empty in
+            if !hasRecorded && (!empty || !store.recentlyDeleted.isEmpty) { hasRecorded = true }
+        }
         .onChange(of: showingTrash) { _, active in
             selectedTrash.removeAll()
             if active { expireTrash() }
@@ -968,8 +972,9 @@ struct InboxView: View {
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
                    categoryFilter: $journalCategoryFilter,
                    presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
-                   draftDirectory: store.localDirectory, initialMatch: journalMatch)
-                    .onDisappear { journalMatch = nil }
+                   draftDirectory: store.localDirectory, initialMatch: journalMatch,
+                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch)
+                    .onDisappear { journalMatch = nil; journalSearchQuery = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if let category = selectedCategory, category == .idea || showingBoard {
                 let room = width - Self.railWidth - Self.railDividerWidth
@@ -1533,7 +1538,7 @@ struct InboxView: View {
                     overdue: todaySelection ? (results.taskGroups[.overdue] ?? []) : [],
                     onOpen: openRecord, onList: { showTaskList() },
                     onCategories: isImportedHistory ? nil : { changeLayout(.categories) },
-                    onSearch: { showTaskList(search: true) }
+                    onSearch: toggleGlobalSearch
                 ) {
                     browsePanel(.task)
                 }
@@ -1678,13 +1683,26 @@ struct InboxView: View {
         detailSession.leave { showingContextFlow = true }
     }
 
+    @AppStorage(FirstCaptureGuide.finishedKey) private var hasRecorded = false
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showSetupHint = false
     @Environment(\.openSettings) private var openSettings
 
+    private func openExplore() {
+        WorkspaceSetup.openExplore()
+        openSettings()
+    }
+
     @ViewBuilder private var profileActions: some View {
+        NevenActionIcon.idea.button("探索括号清单", action: openExplore)
+            .accessibilityIdentifier("openWorkspaceExplore")
         NevenActionIcon.chart.button(flowTitle, action: showContextFlow)
-        Button { openSettings() } label: {
-            NevenActionIcon.settings.label(showSetupHint ? "初次使用 · 连接与设置…" : "连接与设置…")
+        Button {
+            if UserDefaults.standard.string(forKey: WorkspaceSetup.selectionKey) == WorkspaceSetup.Page.explore.rawValue {
+                UserDefaults.standard.set(WorkspaceSetup.Page.general.rawValue, forKey: WorkspaceSetup.selectionKey)
+            }
+            openSettings()
+        } label: {
+            NevenActionIcon.settings.label("连接与设置…")
         }.accessibilityIdentifier("openWorkspaceSetup")
         Divider()
         Button { quickCapture.show() } label: { NevenActionIcon.compose.label("快速记录") }
@@ -1984,7 +2002,7 @@ struct InboxView: View {
         }
     }
 
-    private func showTaskList(search: Bool = false) {
+    private func showTaskList() {
         detailSession.leave {
             categoriesOpen = false
             taskView = .list
@@ -1993,10 +2011,6 @@ struct InboxView: View {
                 selectedID = records.contains(where: { $0.id == id }) ? id : records.first?.id
             } else {
                 selectedID = nil
-            }
-            if search {
-                showingSearch = true
-                searchFocusRequest += 1
             }
         }
     }
@@ -2334,6 +2348,12 @@ struct InboxView: View {
                 },
                                  expanded: $expandedAI, availableHeight: max(240, size.height - 52),
                                  preview: previewDescriptor(for: activeScope),
+                                 suggestionRecords: {
+                    aiList(for: activeScope).flatMap {
+                        activeScope.records(from: store.records, list: $0, in: classifications)
+                    } ?? []
+                }, auxiliaryCount: activeScope == .clipboard ? clipboardStore.entries.count :
+                    activeScope == .trash ? store.recentlyDeleted.count : nil,
                                  launchPreview: { launchInsight(for: activeScope) },
                                  close: { showingAI = false }, send: { shortcut in
                     detailSession.leave {
@@ -2413,11 +2433,14 @@ struct InboxView: View {
     }
 
     private var listSearchButton: some View {
-        let scope = searchAll ? "全部记录" : showingTrash ? "最近删除" : selectedCategory?.label ?? "当前列表"
-        return WorkspaceSearchButton(label: "搜索" + scope, active: showingSearch) {
-            detailSession.leave {
-                showingSearch = true
-                searchFocusRequest += 1
+        WorkspaceSearchButton(label: showingTrash ? "搜索最近删除" : "搜索全部记录", active: showingSearch) {
+            if !showingTrash && !showingSearch {
+                toggleGlobalSearch()
+            } else {
+                detailSession.leave {
+                    showingSearch = true
+                    searchFocusRequest += 1
+                }
             }
         }
     }
@@ -2751,9 +2774,19 @@ struct InboxView: View {
                              focusRequest: searchFocusRequest, move: stepSearch, open: openSearchResult, close: endSearch)
                 .frame(maxWidth: 430)
                 .onChange(of: search) { selectedResult = nil }
-            if selectedCategory != nil {
+            if selectedCategory != nil || searchReturn?.module == "journal" {
                 Menu(searchAll ? "全部记录" : "当前列表") {
-                    searchScopeOption("当前列表", all: false)
+                    if searchReturn?.module == "journal" {
+                        Button("只搜索日记") {
+                            let query = search
+                            detailSession.leave {
+                                endSearch()
+                                journalSearchQuery = query
+                            }
+                        }
+                    } else {
+                        searchScopeOption("当前列表", all: false)
+                    }
                     searchScopeOption("全部记录", all: true)
                 }
                 .menuStyle(.borderlessButton)
@@ -2979,10 +3012,38 @@ struct InboxView: View {
 
     private var emptyModule: NevenModule? { searchAll ? nil : selectedCategory?.moduleGlyph }
 
+    private var showFirstCapture: Bool {
+        !hasRecorded && !showingSearch && !searchAll && selectedCategory == .task &&
+        selection == InboxSmartFilter.taskAll.rawValue && activeTime == nil &&
+        store.records.isEmpty && store.recentlyDeleted.isEmpty && journalDocuments.days.isEmpty
+    }
+
+    private var firstCapture: some View {
+        GeometryReader { geometry in
+            ScrollView {
+                FirstCaptureGuide(create: { category in
+                    // The guide only appears in an empty workspace. Select the
+                    // destination before creating the scoped draft, even on rapid taps.
+                    boardVisit = nil
+                    module = category.rawValue
+                    selections[category] = InboxSmartFilter.initial(for: category).rawValue
+                    timeByScope[recordOrderScope] = nil
+                    beginInline()
+                }, ask: toggleAI, explore: openExplore)
+                .tint(SuishouTheme.accent)
+                .padding(.horizontal, 16)
+                .padding(.vertical, 24)
+                .frame(minHeight: geometry.size.height)
+            }
+            .scrollBounceBehavior(.basedOnSize)
+        }
+    }
+
     private var emptyDetail: some View {
         VStack(spacing: 10) {
-            // Only one empty message when there are no results in the adjacent column.
-            if !filtered.isEmpty {
+            if showFirstCapture {
+                firstCapture
+            } else if !filtered.isEmpty {
                 let name = searchAll ? "记录" : selectedCategory?.label ?? "记录"
                 WorkspaceEmptyMessage(symbol: "tray", title: "在左侧选择一条" + name + "查看详情", module: emptyModule)
             }
@@ -2991,7 +3052,9 @@ struct InboxView: View {
 
     private var emptyState: some View {
         VStack(spacing: 8) {
-            if searching && searchAll && diaryHits {
+            if compact && showFirstCapture {
+                firstCapture
+            } else if searching && searchAll && diaryHits {
                 EmptyView()
             } else if searching {
                 WorkspaceEmptyMessage(symbol: "magnifyingglass", title: "没有匹配的记录")
@@ -3010,7 +3073,7 @@ struct InboxView: View {
             } else if let category = selectedCategory, !searchAll {
                 let filter = selection.flatMap(InboxSmartFilter.init(rawValue:))
                 let initial = InboxSmartFilter.initial(for: category)
-                WorkspaceEmptyMessage(symbol: "tray", title: "暂无" + category.label, module: emptyModule)
+                WorkspaceEmptyMessage(symbol: "tray", title: filter == initial ? category.firstCaptureHint : "暂无" + category.label, module: emptyModule)
                 if let filter, filter != initial {
                     Button("查看" + initial.title) {
                         detailSession.leave {

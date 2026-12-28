@@ -64,7 +64,7 @@ final class WorkspaceAIChat: ObservableObject {
               shortcut: String? = nil) {
         let request = (shortcut ?? input).trimmingCharacters(in: .whitespacesAndNewlines)
         guard !request.isEmpty, job == nil else { return }
-        if scope.category == .task, TaskPartitionCleanup.matchesRequest(request) {
+        if shortcut == nil, scope.category == .task, TaskPartitionCleanup.matchesRequest(request) {
             guard canPreviewCleanup else {
                 error = "请在读取范围选择整个任务分区，再生成整理预览。"
                 return
@@ -145,9 +145,10 @@ final class WorkspaceAIChat: ObservableObject {
                 }
                 try Task.checkCancellation()
                 let lookup = Dictionary(uniqueKeysWithValues: items.map { ($0.id, $0) })
-                let deletes = Set(result.reply.changes.filter { $0.action == .delete }.map { $0.id.lowercased() })
+                let changes = shortcut == nil ? result.reply.changes : []
+                let deletes = Set(changes.filter { $0.action == .delete }.map { $0.id.lowercased() })
                 var seen: Set<String> = []
-                proposals = result.reply.changes.compactMap { change in
+                proposals = changes.compactMap { change in
                     let record = UUID(uuidString: change.id).flatMap { lookup[$0] }
                     let id = change.id.lowercased()
                     guard change.action == .delete || !deletes.contains(id) else { return nil }

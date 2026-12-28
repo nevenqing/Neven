@@ -99,6 +99,8 @@ struct WeChatJournalView: View {
     let createRequest: UUID?
     let draftDirectory: URL
     var initialMatch: UUID? = nil
+    var initialSearch: String? = nil
+    var searchEverywhere: (() -> Void)? = nil
     @State private var focusedMatch: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
@@ -314,6 +316,10 @@ struct WeChatJournalView: View {
         }
         .onAppear {
             focusedMatch = initialMatch
+            if let initialSearch {
+                showsSearch = true
+                searchText = initialSearch
+            }
             if !JournalInput.validDay(selectedDayKey) { selectDate(days.first ?? today) }
             else {
                 if !windowFilter.contains(selectedDay, now: clock, calendar: Self.calendar) { windowFilter = .all }
@@ -425,7 +431,8 @@ struct WeChatJournalView: View {
                     } else { selectDate(dayKey) }
                 }
             }.fixedSize()
-            WorkspaceSearchButton(label: "搜索日记", active: showsSearch) {
+            WorkspaceSearchButton(label: showsSearch ? "搜索日记" : "搜索全部记录", active: showsSearch) {
+                if !showsSearch, let searchEverywhere { searchEverywhere(); return }
                 showsSearch = true
                 searchFocused = true
             }.accessibilityIdentifier("journalSearch")
@@ -518,7 +525,7 @@ struct WeChatJournalView: View {
     private func emptyTimelineLabel(_ page: JournalDay) -> String {
         if !searchTerms.isEmpty { return "当前日期没有匹配的记录" }
         if page.items.isEmpty && page.pending.isEmpty && (page.otherRecords ?? []).isEmpty {
-            return "这一天还没有日记"
+            return documents.days.isEmpty ? "在上方补记今天的事，或点右上角的时钟设置自动日记。" : "这一天还没有日记"
         }
         if lens != .day && categoryFilter.isEmpty && activeSource == nil { return lens.empty }
         let category = activeCategory.map(\.rawValue) ?? ""

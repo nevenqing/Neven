@@ -25,6 +25,8 @@ struct WorkspaceAIPanel: View {
     @Binding var expanded: Bool
     let availableHeight: CGFloat
     let preview: ContextInsightRequest?
+    var suggestionRecords: () -> [Capture] = { [] }
+    var auxiliaryCount: Int? = nil
     let launchPreview: () -> Void
     let close: () -> Void
     let send: (String?) -> Void
@@ -42,14 +44,16 @@ struct WorkspaceAIPanel: View {
     private var selectedCount: Int { chat.proposals.filter(\.selected).count }
 
     var body: some View {
+        let records = showSuggestions ? suggestionRecords() : []
+        let empty = showSuggestions && (auxiliaryCount ?? records.count) == 0
         VStack(spacing: 0) {
-            header
+            header(empty: empty)
             Divider()
             ScrollViewReader { scroll in
                 ScrollView {
                     VStack(alignment: .leading, spacing: 16) {
                         if showSuggestions {
-                            suggestions
+                            suggestions(records, empty: empty)
                         }
                         ForEach(chat.messages) { message in
                             VStack(alignment: .leading, spacing: 8) {
@@ -94,13 +98,13 @@ struct WorkspaceAIPanel: View {
                     scroll.scrollTo(showing ? "workspaceAICleanupPreview" : "workspaceAIEnd", anchor: showing ? .top : .bottom)
                 }
             }
-            Divider()
+            if !empty { Divider() }
             if let plan = chat.cleanupPlan {
                 cleanupFooter(plan)
             } else if !chat.proposals.isEmpty {
                 reviewFooter
             }
-            composer
+            if !empty { composer }
         }
         .frame(height: min(availableHeight, expanded ? 800 : (showSuggestions ? 370 : 535)))
         .font(.system(size: 13))
@@ -109,16 +113,16 @@ struct WorkspaceAIPanel: View {
         .clipShape(RoundedRectangle(cornerRadius: 13))
         .overlay { RoundedRectangle(cornerRadius: 13).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
         .shadow(color: .black.opacity(0.17), radius: 15, y: 4)
-        .onAppear { composerFocused = true }
+        .onAppear { composerFocused = !empty }
         .accessibilityIdentifier("workspaceAIPanel")
     }
 
-    private var header: some View {
+    private func header(empty: Bool) -> some View {
         HStack(spacing: 8) {
             ChatEyes(chat: chat, size: 18)
             Text("括号清单 AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
-            if chat.canPreviewCleanup {
+            if chat.canPreviewCleanup && !empty {
                 Button("整理当前分区", action: previewCleanup)
                     .buttonStyle(.borderless)
                     .disabled(chat.progress != nil || scopeTitle == nil)
@@ -145,10 +149,16 @@ struct WorkspaceAIPanel: View {
         .frame(height: 43)
     }
 
-    private var suggestions: some View {
+    private func suggestions(_ records: [Capture], empty: Bool) -> some View {
         VStack(alignment: .leading, spacing: 10) {
             scopeMenu.controlSize(.large)
-            if let preview {
+            if scopeTitle == nil {
+                Text("当前范围已不可用，请重新选择。").foregroundStyle(.secondary)
+            } else if empty {
+                ConversationExample(category: scope.category)
+            } else if let preview, records.contains(where: {
+                $0.archivedTaskStatus == nil && (preview.filter != .taskAll || !$0.completed)
+            }) {
                 Button(action: launchPreview) {
                     HStack(spacing: 10) {
                         NevenActionIcon.stack.image(16)
@@ -165,7 +175,7 @@ struct WorkspaceAIPanel: View {
                 .buttonStyle(WorkspaceControlStyle())
                 .accessibilityIdentifier("workspaceAIPreview")
             }
-            ForEach(examples, id: \.self) { example in
+            ForEach(empty || scopeTitle == nil ? [] : questions(records), id: \.self) { example in
                 Button { send(example) } label: {
                     HStack {
                         Text(example).multilineTextAlignment(.leading)
@@ -183,28 +193,10 @@ struct WorkspaceAIPanel: View {
 
     private var local: Bool { WorkspaceIntelligence.provider?.usesLocalWorkspace == true }
 
-    private var examples: [String] {
-        if let preview { return preview.suggestedQuestions(local: local) }
-        if local {
-            switch scope.category {
-            case .task: return ["找出本周未完成的任务", "有多少逾期任务"]
-            case .idea, .memo: return ["今天有几条笔记", "回顾最近的笔记"]
-            case .collection: return ["本周有几条收藏", "回顾最近的收藏"]
-            case nil: return ["今天有几条记录", "回顾最近的记录"]
-            }
-        }
-        return switch scope.category {
-        case .task: ["找出本周未完成的任务", "汇总需要跟进的任务"]
-        case .memo: ["汇总最近的速记"]
-        case .idea: ["找出主题相近的笔记", "为这些笔记建议分类"]
-        case .collection: ["找出可能重复的收藏", "按主题整理这些收藏"]
-        case nil:
-            switch scope {
-            case .clipboard: ["找出可能重复的剪贴板记录"]
-            case .trash: ["帮我查看最近删除的记录"]
-            default: ["找出本周未完成的任务", "为待分类的笔记建议主题", "找出可能重复的收藏"]
-            }
-        }
+    private func questions(_ records: [Capture]) -> [String] {
+        if scope == .clipboard { return ["回顾最近的剪贴板记录", "有多少条剪贴板记录？"] }
+        if scope == .trash { return ["回顾最近的记录", "有多少条记录？"] }
+        return ContextInsightRequest.recordQuestions(records, category: scope.category, filter: preview?.filter, local: local)
     }
 
     private func question(_ value: String) -> some View {

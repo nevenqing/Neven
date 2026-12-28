@@ -219,7 +219,8 @@ struct PhoneInboxSnapshots: App {
             prefs.removeObject(forKey: "phone.profile.v1")
         }
         prefs.removeObject(forKey: "recordsSync.folderName")
-        prefs.set(scene != "tip", forKey: "phone.capture.holdHintSeen")
+        if scene.hasPrefix("empty") { prefs.removeObject(forKey: FirstCaptureGuide.finishedKey) }
+        prefs.set(scene != "tip" && scene != "emptyGuide", forKey: "phone.capture.holdHintSeen")
         let board = scene.hasPrefix("category")
         let page: CaptureCategory
         switch scene {

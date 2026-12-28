@@ -53,6 +53,7 @@
 		A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A03 /* FilingCategoryBoard.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
 		C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908121 /* ContextConversation.swift */; };
+		C19B60000000000000FA1710 /* FirstCaptureGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = C29B60000000000000FA1710 /* FirstCaptureGuide.swift */; };
 		C1049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */; };
 		C1049CEFF9EB8717CB908123 /* BrowseFilterPanel.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908123 /* BrowseFilterPanel.swift */; };
 		A100000000000000000000D7 /* DiaryBrowser.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D7 /* DiaryBrowser.swift */; };
@@ -163,6 +164,7 @@
 		A200000000000000000B7A03 /* FilingCategoryBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingCategoryBoard.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908121 /* ContextConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextConversation.swift; sourceTree = "<group>"; };
+		C29B60000000000000FA1710 /* FirstCaptureGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstCaptureGuide.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIResponseMarkdown.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908123 /* BrowseFilterPanel.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BrowseFilterPanel.swift; sourceTree = "<group>"; };
 		A200000000000000000000D7 /* DiaryBrowser.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryBrowser.swift; sourceTree = "<group>"; };
@@ -418,6 +420,7 @@
 				A200000000000000000B7A03 /* FilingCategoryBoard.swift */,
 				A200000000000000000000D3 /* ContextInsightView.swift */,
 				C2049CEFF9EB8717CB908121 /* ContextConversation.swift */,
+				C29B60000000000000FA1710 /* FirstCaptureGuide.swift */,
 				C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */,
 				C2049CEFF9EB8717CB908123 /* BrowseFilterPanel.swift */,
 				A200000000000000000000D7 /* DiaryBrowser.swift */,
@@ -717,6 +720,7 @@
 				A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */,
 				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
 				C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */,
+				C19B60000000000000FA1710 /* FirstCaptureGuide.swift in Sources */,
 				C1049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift in Sources */,
 				C1049CEFF9EB8717CB908123 /* BrowseFilterPanel.swift in Sources */,
 				A100000000000000000000D7 /* DiaryBrowser.swift in Sources */,

@@ -1293,7 +1293,7 @@ enum InboxSnapshots {
     }
 
     static func checkSettingsIcons() {
-        precondition(WorkspaceSetup.Page.allCases.count == 6)
+        precondition(WorkspaceSetup.Page.allCases.count == 7)
         for page in WorkspaceSetup.Page.allCases {
             for selected in [false, true] {
                 let icon = WorkspaceSettingIcon(page: page)
@@ -1315,7 +1315,7 @@ enum InboxSnapshots {
                              bounds.minY > 0 && bounds.maxX < 54 && bounds.maxY < 54, page.rawValue)
             }
         }
-        print("PASS six settings sidebar glyphs inherit row colors without clipping")
+        print("PASS seven settings sidebar glyphs inherit row colors without clipping")
     }
 
     static func checkActionIcons() {
@@ -1444,6 +1444,75 @@ enum InboxSnapshots {
         print("PASS category board moves, reload, undo and stale change protection for all three modules")
     }
 
+    private static func inspectFirstCapture(clipboard: ClipboardStore) async throws {
+        resetLayout()
+        UserDefaults.standard.removeObject(forKey: FirstCaptureGuide.finishedKey)
+        defer { UserDefaults.standard.removeObject(forKey: FirstCaptureGuide.finishedKey) }
+        try await prepareDrop("onboarding")
+        let root = temp.appendingPathComponent("empty")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let store = CaptureStore(fileURL: root.appendingPathComponent("records.json"))
+        let models = InboxClassificationStore(directory: root)
+        let session = InboxDetailSession()
+        let quick = QuickCaptureController(store: store, classifications: models)
+        let view = InboxView(store: store, quickCapture: quick, classifications: models,
+                             audioTranscription: AutomaticAudioTranscription(store: store, detailSession: session),
+                             detailSession: session, clipboardStore: clipboard, openClipboardHistory: {},
+                             weekRequest: .constant(nil), inboxRequest: .constant(nil), module: CaptureCategory.task.rawValue)
+        let host = NSHostingView(rootView: view)
+        let frame = NSRect(x: -15000, y: -15000, width: 1050, height: 620)
+        let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+        window.appearance = NSAppearance(named: .aqua)
+        window.isReleasedWhenClosed = false
+        defer { window.close() }
+        window.contentView = host
+        window.setContentSize(frame.size)
+        window.orderBack(nil)
+        try await Task.sleep(for: .milliseconds(650))
+        precondition(store.records.isEmpty)
+        try writeSnapshot(host, name: "welcome")
+        func click(_ x: CGFloat, _ y: CGFloat) async throws {
+            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                window.sendEvent(NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: frame.height - y),
+                    modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!)
+                try await Task.sleep(for: .milliseconds(40))
+            }
+        }
+        try await click(815, 251)
+        for _ in 0..<60 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(30)) }
+        try writeSnapshot(host, name: "welcome-editor")
+        guard let editor = window.firstResponder as? NSTextView, editor.delegate is CaptureTextEditor.Coordinator else {
+            print("FAIL welcome editor")
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        editor.insertText("和设计师确认了新版上线时间", replacementRange: editor.selectedRange())
+        editor.keyDown(with: NSEvent.keyEvent(with: .keyDown, location: .zero, modifierFlags: .command,
+            timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber, context: nil,
+            characters: "\r", charactersIgnoringModifiers: "\r", isARepeat: false, keyCode: 36)!)
+        try await Task.sleep(for: .milliseconds(550))
+        try writeSnapshot(host, name: "welcome-saved")
+        precondition(store.records.count == 1 && store.records.first?.category == .idea)
+        precondition(UserDefaults.standard.bool(forKey: FirstCaptureGuide.finishedKey))
+        try await click(36, 105)
+        for _ in 0..<80 where state != "task" { try await Task.sleep(for: .milliseconds(50)) }
+        precondition(state == "task")
+        try await Task.sleep(for: .milliseconds(350))
+        try await click(618, 34)
+        for _ in 0..<60 where state != "search" { try await Task.sleep(for: .milliseconds(50)) }
+        try await Task.sleep(for: .milliseconds(300))
+        try writeSnapshot(host, name: "welcome-search")
+        guard state == "search", let field = window.firstResponder as? NSTextView, field.isFieldEditor else {
+            print("FAIL task magnifier focus", state)
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        field.insertText("新版上线", replacementRange: field.selectedRange())
+        try await Task.sleep(for: .milliseconds(450))
+        try writeSnapshot(host, name: "welcome-found")
+        precondition(field.string == "新版上线" && store.records.count == 1)
+        print("PASS first note from blank workspace and search from tasks")
+    }
+
     static func snapshot() async throws {
         try await verifyConversation()
         try await aiConnectionPreview()
@@ -1462,6 +1531,7 @@ enum InboxSnapshots {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
         let clipboard = ClipboardStore(storageURL: temp.appendingPathComponent("clipboard.json"), pasteboard: board, sourceApplication: { nil })
+        try await inspectFirstCapture(clipboard: clipboard)
         try intake(clipboard, board: board)
         await clipboardNote()
         try await WorkspaceAIChat.verifyActions(in: temp.appendingPathComponent("assistant"), clipboard: clipboard)

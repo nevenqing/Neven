@@ -118,10 +118,18 @@ struct PhoneProfileHeader<Trailing: View>: View {
     }
 }
 
-struct PhoneProfileSheet: View {
+private struct PhoneModelStatus: DynamicProperty {
     @AppStorage(CaptureModelPreferences.providerKey) private var model = ""
     @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
     @AppStorage(CaptureModelPreferences.lastIssueKey) private var modelIssue = ""
+
+    @MainActor var summary: String {
+        CaptureModelSettingsView.serviceSummary(model, approval: approval, issue: modelIssue)
+    }
+}
+
+struct PhoneProfileSheet: View {
+    private var model = PhoneModelStatus()
     @ObservedObject var store: CaptureStore
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject var watch: PhoneWatchVoiceInbox
@@ -160,11 +168,14 @@ struct PhoneProfileSheet: View {
                 }
                 Section {
                     NavigationLink {
+                        PhoneExploreView(sync: sync, watch: watch)
+                    } label: {
+                        row("探索括号清单", value: "") { NevenActionIcon.idea.image() }
+                    }.accessibilityIdentifier("phoneExplore")
+                    NavigationLink {
                         CaptureModelSettingsView()
                     } label: {
-                        row("AI 服务", value: CaptureModelSettingsView.serviceSummary(model, approval: approval, issue: modelIssue)) {
-                            AIEyeGlyph(size: 22)
-                        }
+                        row("AI 服务", value: model.summary) { AIEyeGlyph(size: 22) }
                     }.accessibilityIdentifier("phoneCaptureModelSettings")
                     NavigationLink {
                         PhoneDiarySources(sync: sync)
@@ -267,6 +278,99 @@ struct PhoneProfileSheet: View {
             }
         }
         .frame(minHeight: 32)
+    }
+}
+
+struct PhoneExploreView: View {
+    @ObservedObject var sync: CaptureFolderSync
+    @ObservedObject var watch: PhoneWatchVoiceInbox
+    private var model = PhoneModelStatus()
+
+    var body: some View {
+        List {
+            Section("快速收集") {
+                tip("在本机记一条", "无需登录。点「笔记」右下角的加号写字，或按住录音，看到计时再说话，松开保存。") {
+                    NevenActionIcon.add.image()
+                }
+                tip("截图与系统分享", "分享截图或网页时，选「括号清单」再点「保存」。也可以先加一句备注。") {
+                    NevenActionIcon.share.image()
+                }
+                NavigationLink {
+                    BackTapGuide()
+                } label: {
+                    tip("轻点背面", "绑定快捷指令，轻点两下或三下，把截图或复制的内容存为收藏或任务。") {
+                        NevenActionIcon.tap.image()
+                    }
+                }.accessibilityIdentifier("phoneExploreBackTap")
+                NavigationLink {
+                    PhoneWatchVoiceList(inbox: watch)
+                } label: {
+                    tip("手表录音", "在表盘上添加「记一条」，轻点录音，结束后在 iPhone 查看转写。", status: watch.watchLink.rawValue) {
+                        NevenActionIcon.watch.image()
+                    }
+                }.accessibilityIdentifier("phoneExploreWatch")
+            }
+            .listRowBackground(PhonePalette.surface)
+            Section("智能整理") {
+                tip("智能分类", "打开「待分类」，点上方的 AI 按钮，选「智能分类」。确认后才会移动记录。") {
+                    NevenActionIcon.folder.image()
+                }
+                tip("向记录提问", "点列表上方的 AI 按钮，问问当前内容。比如在「任务」里问「还有几项任务未完成？」") {
+                    NevenActionIcon.messages.image()
+                }
+                NavigationLink {
+                    CaptureModelSettingsView()
+                } label: {
+                    tip("AI 服务", "本机智能无需密钥。启用外部模型后，问答和整理会按需发送相关内容。", status: model.summary) {
+                        AIEyeGlyph(size: 22)
+                    }
+                }.accessibilityIdentifier("phoneExploreAI")
+            }
+            .listRowBackground(PhonePalette.surface)
+            Section("连接与复用") {
+                NavigationLink {
+                    CaptureSyncSettings(sync: sync).phonePage
+                } label: {
+                    tip("跨端同步", "在 iPhone 和 Mac 上选择同一个私人 iCloud 云盘文件夹，验证双向同步。", status: sync.connectionSummary) {
+                        NevenActionIcon.cloud.image()
+                    }
+                }.accessibilityIdentifier("phoneExploreSync")
+                NavigationLink {
+                    PhoneDiarySources(sync: sync)
+                } label: {
+                    tip("自动日记", "在 Mac 的「连接与设置」开启自动日记。同步后在 iPhone 回顾，点这里选择日记来源。") {
+                        NevenModule.diary.glyph(22)
+                    }
+                }.accessibilityIdentifier("phoneExploreDiary")
+            }
+            .listRowBackground(PhonePalette.surface)
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(16)
+        .scrollContentBackground(.hidden)
+        .background(PhonePalette.canvas)
+        .navigationTitle("探索括号清单")
+        .navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func tip(_ title: String, _ detail: String, status: String? = nil,
+                     @ViewBuilder icon: () -> some View) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            icon().frame(width: 24, height: 24).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 5) {
+                LabeledContent {
+                    if let status {
+                        Text(status).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                    }
+                } label: {
+                    Text(title).font(.body.weight(.medium)).foregroundStyle(PhonePalette.ink)
+                }
+                Text(detail).font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
+            }
+            .fixedSize(horizontal: false, vertical: true)
+        }
+        .padding(.vertical, 4)
+        .accessibilityElement(children: .combine)
     }
 }
 
