@@ -64,11 +64,11 @@ PY
 for style in "${styles[@]}"; do
     for scene in "${scenes[@]}"; do
         case "$scene" in
-            (categoryNotes|categoryTasks|categoryCollections) ;;
+            (categoryNotes|categoryTasks|categoryCollections|backTapDemo|backTapTested) ;;
             (journal|journalExample|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|chat|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|contextSearch|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
-        if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
+        if [[ "$scene" == backTapDemo || "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
             rm -f "$reports/demo.play" "$reports/demo.done"
         fi
         # A sheet can receive its size category directly from UIKit.
@@ -85,7 +85,7 @@ for style in "${styles[@]}"; do
         [[ -f "$reports/$scene.ready" ]] || { print -u2 "FAIL $scene timed out"; exit 1; }
         xcrun simctl io "$device" screenshot "$out/$scene-$style.png"
         rm -f "$reports/$scene.ready"
-        if [[ "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
+        if [[ "$scene" == backTapDemo || "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then
             record_ui_demo
         fi
         if [[ -n "${SNAPSHOT_INTERACT_SECONDS:-}" ]]; then

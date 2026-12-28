@@ -1726,9 +1726,9 @@ struct PhoneInboxView: View {
 /// Visual feedback starts on touch-down. A short gap after the tap window
 /// lets the user abort a hold without opening the editor or the microphone.
 private struct PhoneCapturePress {
-    static let cueTime = Duration.milliseconds(150)
+    static let cueTime = Duration.milliseconds(100)
     static let tapLimit = Duration.milliseconds(280)
-    static let holdTime = Duration.milliseconds(420)
+    static let holdTime = Duration.milliseconds(300)
     static let travelLimit: CGFloat = 24
     enum Outcome { case create, voice, cancel }
     private(set) var start: ContinuousClock.Instant?
@@ -1779,13 +1779,13 @@ private struct PhoneVoiceHoldIndicator: View {
         }
         #if PHONE_INBOX_SNAPSHOTS
         if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
-            indicator(elapsed: .milliseconds(300))
+            indicator(elapsed: .milliseconds(240))
         }
         #endif
     }
 
     private func indicator(elapsed: Duration) -> some View {
-        let entry = reduceMotion ? 1.0 : min(1, max(0, (elapsed - PhoneCapturePress.cueTime) / .milliseconds(75)))
+        let entry = reduceMotion ? 1.0 : min(1, max(0, (elapsed - PhoneCapturePress.cueTime) / .milliseconds(50)))
         return PhoneVoiceHoldBadge(progress: min(1, elapsed / PhoneCapturePress.holdTime))
             .scaleEffect(0.96 + 0.04 * entry)
             .opacity(entry)
@@ -1991,7 +1991,7 @@ private struct PhoneCaptureButton: View {
             } else {
                 #if PHONE_INBOX_SNAPSHOTS
                 if ["hold", "holdLarge"].contains(PhoneInboxSnapshots.scene) {
-                    appearance(elapsed: .milliseconds(300), tip: false)
+                    appearance(elapsed: .milliseconds(240), tip: false)
                 } else {
                     appearance(elapsed: nil, tip: showTip)
                 }
@@ -2132,7 +2132,6 @@ private struct PhoneCaptureButton: View {
 
     private func beginVoice(holding: Bool = false) {
         hintSeen = true
-        if !holding { UIImpactFeedbackGenerator(style: .medium).impactOccurred() }
         record(holding)
     }
 
@@ -2140,8 +2139,8 @@ private struct PhoneCaptureButton: View {
         let elapsedTime = elapsed ?? .zero
         let pressed = elapsed != nil
         let entry = min(1, max(0, elapsedTime / PhoneCapturePress.cueTime))
-        let morph = reduceMotion ? (elapsedTime >= PhoneCapturePress.tapLimit ? 1.0 : 0.0)
-            : min(1, max(0, (elapsedTime - PhoneCapturePress.cueTime) / (PhoneCapturePress.tapLimit - PhoneCapturePress.cueTime)))
+        let morph = reduceMotion ? (elapsedTime >= PhoneCapturePress.cueTime ? 1.0 : 0.0)
+            : min(1, max(0, (elapsedTime - PhoneCapturePress.cueTime) / .milliseconds(100)))
         let scale = reduceMotion || !pressed ? 1.0 : 0.94 + 0.11 * morph
         return ZStack {
             Circle().fill(LinearGradient(colors: [PhonePalette.action, Color(red: 0.24, green: 0.38, blue: 0.91)],

@@ -227,14 +227,15 @@ struct PhoneSettingsView: View {
     @ObservedObject var watch: PhoneWatchVoiceInbox
     @ObservedObject var today: PhoneTodayActivity
     private var model = CaptureModelSettingStatus()
+    @AppStorage(BackTapGesture.swapKey) private var swapped = false
 
     var body: some View {
         List {
             Section("收集与整理") {
                 NavigationLink {
-                    PhoneCaptureSettings()
+                    BackTapGuide()
                 } label: {
-                    item("快速收集", "按住录音、系统分享和轻点背面") {
+                    item("快速收集", "轻点背面两下存入\(BackTapGesture.double.label(swapped: swapped))，三下存入\(BackTapGesture.triple.label(swapped: swapped))") {
                         NevenActionIcon.sources.image(22)
                     } status: { EmptyView() }
                 }.accessibilityIdentifier("phoneCaptureSettings")
@@ -342,55 +343,6 @@ struct PhoneSettingsView: View {
             .fixedSize(horizontal: false, vertical: true)
         }
         .padding(.vertical, 5)
-        .accessibilityElement(children: .combine)
-    }
-}
-
-private struct PhoneCaptureSettings: View {
-    @AppStorage(BackTapGesture.swapKey) private var swapped = false
-
-    var body: some View {
-        List {
-            Section {
-                tip("写字或说话", "在笔记、任务或收藏里，轻点加号输入文字。按住加号，看到计时后说话，松开就能保存。", .add)
-                tip("截图与系统分享", "分享截图或网页时，选择「括号清单」，再选择存为笔记、任务或收藏。", .share)
-            } header: {
-                Text("直接使用")
-            }
-            .listRowBackground(PhonePalette.surface)
-            Section {
-                NavigationLink {
-                    BackTapGuide()
-                } label: {
-                    let two = BackTapGesture.double.label(swapped: swapped)
-                    let three = BackTapGesture.triple.label(swapped: swapped)
-                    tip("轻点背面", "绑定后，轻点两下存为" + two + "，三下存为" + three + "。", .tap)
-                }.accessibilityIdentifier("phoneBackTap")
-            } header: {
-                Text("快捷指令")
-            } footer: {
-                Text("可在这里互换用途、添加指令并测试。")
-            }
-            .listRowBackground(PhonePalette.surface)
-        }
-        .listStyle(.insetGrouped)
-        .scrollContentBackground(.hidden)
-        .background(PhonePalette.canvas)
-        .navigationTitle("快速收集")
-        .navigationBarTitleDisplayMode(.inline)
-    }
-
-    private func tip(_ title: String, _ detail: String, _ icon: NevenActionIcon) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon.image(22).frame(width: 24, height: 24)
-                .foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 5) {
-                Text(title).font(.body.weight(.medium)).foregroundStyle(PhonePalette.ink)
-                Text(detail).font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
-            }
-            .fixedSize(horizontal: false, vertical: true)
-        }
-        .padding(.vertical, 4)
         .accessibilityElement(children: .combine)
     }
 }

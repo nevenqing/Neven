@@ -16,6 +16,16 @@ struct FilingBoardPlan {
     private(set) var selectedTasks = Set<FilingTask>()
     private(set) var selectedDates = Set<Int>()
     private var ids = [Int: UUID]()
+    private var counterparts = [Int: Int]()
+
+    // Undoing a pending deletion should also restore that row's in-progress
+    // edits, without rolling back changes made to other rows in the meantime.
+    private struct Suspended {
+        let decision: FilingDecision?
+        let tasks: Set<FilingTask>
+        let date: Bool
+    }
+    private var suspended = [Int: Suspended]()
 
     init() {}
 
@@ -25,6 +35,12 @@ struct FilingBoardPlan {
             Folder(id: $0, name: $1.name, appearance: byKey[$0]?.appearance)
         }
         ids = result.records.mapValues(\.id)
+        for choice in result.output.choices where choice.duplicate >= 0 {
+            guard let row = result.records[choice.entry], let other = result.records[choice.duplicate],
+                  row.id != other.id, row.category != .task, row.sameFilingContent(as: other) else { continue }
+            counterparts[choice.entry] = choice.duplicate
+            if counterparts[choice.duplicate] == nil { counterparts[choice.duplicate] = choice.entry }
+        }
         var counts = [String: Int]()
         let eligible = result.suggestedTopics
         for choice in result.output.choices where eligible.contains(choice.entry) {
@@ -40,9 +56,31 @@ struct FilingBoardPlan {
     }
 
     var changeCount: Int { Set(decisions.keys).union(selectedDates).count + selectedTasks.count }
-    var trashCount: Int { decisions.values.filter { if case .trash = $0 { return true }; return false }.count }
+    var trashCount: Int { suspended.count }
     var conversionCount: Int { decisions.values.filter { $0 == .task }.count }
     var filingOnly: Bool { selectedDates.isEmpty && selectedTasks.isEmpty && trashCount == 0 && conversionCount == 0 }
+
+    func isMarkedForDeletion(_ index: Int) -> Bool { suspended[index] != nil }
+
+    func isKeptForDuplicate(_ index: Int) -> Bool {
+        guard let other = counterparts[index] else { return false }
+        return isMarkedForDeletion(other) || suspended.keys.contains { counterparts[$0] == index }
+    }
+
+    mutating func toggleTrash(_ index: Int) {
+        guard let id = ids[index] else { return }
+        if let previous = suspended.removeValue(forKey: index) {
+            decisions[index] = previous.decision
+            if previous.date { selectedDates.insert(index) }
+            selectedTasks.formUnion(previous.tasks)
+            return
+        }
+        guard !isKeptForDuplicate(index) else { return }
+        let tasks = selectedTasks.filter { $0.source == id }
+        suspended[index] = Suspended(decision: decisions[index], tasks: tasks, date: selectedDates.remove(index) != nil)
+        selectedTasks.subtract(tasks)
+        decisions[index] = .trash(keeping: counterparts[index].flatMap { ids[$0] })
+    }
 
     func extraActionLabel(_ index: Int) -> String? {
         if selectedDates.contains(index) { return "日期" }
@@ -63,11 +101,15 @@ struct FilingBoardPlan {
 
     mutating func move(_ index: Int, to decision: FilingDecision?) {
         guard let id = ids[index] else { return }
+        // Drag targets cannot request a deletion.
+        if case .trash = decision { return }
         if case .topic(let key) = decision {
             guard folders.contains(where: { $0.id == key }) else { return }
+            if isMarkedForDeletion(index) { toggleTrash(index) }
             show(key)
         } else {
             // Returning a row to the tray cancels all proposed side effects.
+            suspended[index] = nil
             selectedDates.remove(index)
             selectedTasks = selectedTasks.filter { $0.source != id }
         }
@@ -75,10 +117,12 @@ struct FilingBoardPlan {
     }
 
     mutating func toggle(_ task: FilingTask) {
+        guard !suspended.keys.contains(where: { ids[$0] == task.source }) else { return }
         if !selectedTasks.insert(task).inserted { selectedTasks.remove(task) }
     }
 
     mutating func toggleDate(_ index: Int) {
+        guard !isMarkedForDeletion(index) else { return }
         if !selectedDates.insert(index).inserted { selectedDates.remove(index) }
     }
 }

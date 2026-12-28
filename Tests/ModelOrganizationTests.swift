@@ -52,6 +52,8 @@ enum ModelOrganizationTests {
         precondition(disabled.count == 0 && store.filingReceipts.isEmpty)
         let topic = [note.id: FilingDecision.topic("plants")]
         let revision = store.recordsRevision
+        precondition(!store.filePreview([note.id: .trash(keeping: nil)], category: .idea, preview: seen, catalog: catalog, tasks: tasks))
+        precondition(store.recordsRevision == revision && store.recentlyDeleted.isEmpty)
         precondition(store.filePreview(topic, category: .idea, preview: seen, catalog: catalog, tasks: tasks))
         let first = store.filingReceipts[.idea]!
         precondition(store.recordsRevision == revision + 1 && first.extracted.count == 2)
@@ -102,6 +104,16 @@ enum ModelOrganizationTests {
         precondition(store.records == unchanged && suggestions.tasks.isEmpty && suggestions.analysis.output.choices.allSatisfy { $0.topic == 0 })
         let snapshot = [existing.id: existing, scheduled.id: scheduled]
         let actions = [existing.id: FilingDecision.topic("garden"), scheduled.id: .topic("garden")]
+        var datesPlan = FilingBoardPlan(suggestions.analysis, items: [])
+        datesPlan.move(0, to: .topic("garden"))
+        datesPlan.toggleDate(0)
+        datesPlan.toggleTrash(0)
+        datesPlan.toggleDate(0)
+        precondition(datesPlan.selectedDates.isEmpty && datesPlan.decisions[0] == .trash(keeping: nil))
+        datesPlan.toggleTrash(0)
+        precondition(datesPlan.selectedDates == [0] && datesPlan.decisions[0] == .topic("garden"))
+        precondition(!store.filePreview([existing.id: .trash(keeping: nil)], category: .task, preview: snapshot, catalog: catalog, dates: dates))
+        precondition(store.records == unchanged && store.recentlyDeleted.isEmpty)
         precondition(!store.filePreview([existing.id: .task], category: .task, preview: snapshot, catalog: catalog))
         precondition(!store.filePreview([:], category: .task, preview: snapshot, catalog: catalog, tasks: tasks))
         precondition(store.filePreview(actions, category: .task, preview: snapshot, catalog: catalog, dates: dates))
@@ -120,6 +132,24 @@ enum ModelOrganizationTests {
         precondition(extracted.count == 1 && extracted.first?.phrase == "明天给物业打电话" && mixed.unifiedNoteText == words)
         print("PASS task filing preview, opt-in dates, stale batch, undo and mixed Watch notes")
         try await verifySuggestions(store: store, catalog: catalog, then: then)
+        verifyDuplicateProtection(store: store, catalog: catalog)
+    }
+
+    private static func verifyDuplicateProtection(store: CaptureStore, catalog: CaptureBrowseCatalog) {
+        let copies = (0..<3).map { _ in store.add("园艺工具价格对照表", kindOverride: .article)! }
+        let request = ContextInsightRequest(title: "待分类", category: .collection, filter: .collectionUnsorted, records: copies)
+        var plan = FilingBoardPlan(.build(request, catalog: catalog, examples: []), items: [])
+        precondition(plan.trashCount == 0)
+        plan.toggleTrash(2)
+        precondition(plan.isKeptForDuplicate(0) && plan.decisions[2] == .trash(keeping: copies[0].id))
+        plan.toggleTrash(0)
+        precondition(!plan.isMarkedForDeletion(0) && plan.trashCount == 1)
+        plan.toggleTrash(2)
+        plan.toggleTrash(0)
+        precondition(plan.isKeptForDuplicate(1) && plan.isKeptForDuplicate(2))
+        plan.toggleTrash(1)
+        precondition(!plan.isMarkedForDeletion(1) && plan.trashCount == 1 && store.recentlyDeleted.isEmpty)
+        print("PASS explicit filing deletion, duplicate counterpart protection in either order and preview cancellation")
     }
 
     private static func verifySuggestions(store: CaptureStore, catalog: CaptureBrowseCatalog, then: Date) async throws {
@@ -188,7 +218,18 @@ enum ModelOrganizationTests {
         let action = result.tasks[5]![0]
         plan.toggle(action)
         precondition(plan.changeCount == 3 && !plan.filingOnly)
+        plan.move(5, to: .topic(key))
+        plan.toggleTrash(5)
+        plan.toggle(action)
+        precondition(plan.trashCount == 1 && plan.changeCount == 3 && !plan.filingOnly && plan.selectedTasks.isEmpty)
+        plan.move(1, to: nil)
+        plan.toggleTrash(5)
+        precondition(plan.decisions[5] == .topic(key) && plan.selectedTasks == [action] && plan.decisions[1] == nil)
+        plan.move(1, to: .topic(other))
         plan.move(5, to: .task)
+        plan.toggleTrash(5)
+        precondition(plan.conversionCount == 0 && plan.trashCount == 1)
+        plan.toggleTrash(5)
         precondition(plan.selectedTasks.isEmpty && plan.conversionCount == 1)
         plan.move(5, to: nil)
         precondition(plan.changeCount == 2 && plan.filingOnly)

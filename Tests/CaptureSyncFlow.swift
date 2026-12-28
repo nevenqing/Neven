@@ -409,10 +409,11 @@ struct CaptureSyncFlow {
                                origin: note ? .watchVoice : .phoneShare)!
         let keep = store.add("参考资料", kindOverride: kind)!
         let duplicate = store.add("参考资料", kindOverride: kind)!
+        let discarded = store.add("手动清理一条旧摘录", kindOverride: kind)!
         let unchecked = store.add("不参与整理", kindOverride: kind)!
         try exchange()
         let decisions: [UUID: FilingDecision] = [
-            filed.id: .topic(topic), action.id: .task, duplicate.id: .trash(keeping: keep.id)
+            filed.id: .topic(topic), action.id: .task, duplicate.id: .trash(keeping: keep.id), discarded.id: .trash(keeping: nil)
         ]
         func reject(_ choices: [UUID: FilingDecision], _ preview: [UUID: Capture]) {
             let before = owner.document
@@ -424,8 +425,8 @@ struct CaptureSyncFlow {
         }
 
         // A remote edit to either a selected item or its unselected duplicate reference
-        // must invalidate the entire preview, even if the other two decisions are valid.
-        for id in [action.id, keep.id, duplicate.id, filed.id] {
+        // must invalidate the entire preview, even if the remaining decisions are valid.
+        for id in [action.id, keep.id, duplicate.id, discarded.id, filed.id] {
             let stale = records(owner)
             var edited = records(peer)[id]!
             edited.noteMarkdown = "另一端的补充：" + body
@@ -436,6 +437,7 @@ struct CaptureSyncFlow {
         let preview = records(owner)
         reject(decisions.merging([filed.id: .topic("missing")]) { _, new in new }, preview)
         reject(decisions.merging([keep.id: .trash(keeping: duplicate.id)]) { _, new in new }, preview)
+        reject(decisions.merging([keep.id: .trash(keeping: nil)]) { _, new in new }, preview)
         let revision = store.recordsRevision
         precondition(store.filePreview(decisions, category: category, preview: preview, catalog: catalog))
         let receipt = store.filingReceipts[category]!
@@ -448,8 +450,10 @@ struct CaptureSyncFlow {
             let saved = records(device)
             precondition(catalog.topicID(for: saved[filed.id]!) == topic)
             precondition(saved[action.id]?.category == .task && saved[action.id]?.taskMarkdown == preview[action.id]?.noteMarkdown)
-            precondition(saved[duplicate.id] == nil && device.store.recentlyDeleted.first?.record == preview[duplicate.id])
-            precondition(device.document.deletions.map(\.id) == [duplicate.id] && device.document.recentDeletions == nil)
+            for id in [duplicate.id, discarded.id] {
+                precondition(saved[id] == nil && device.store.recentlyDeleted.first { $0.id == id }?.record == preview[id])
+            }
+            precondition(Set(device.document.deletions.map(\.id)) == [duplicate.id, discarded.id] && device.document.recentDeletions == nil)
             precondition(saved[keep.id] == preview[keep.id] && saved[unchecked.id] == unchecked)
         }
         let beforeUndo = store.recordsRevision
@@ -496,6 +500,7 @@ struct CaptureSyncFlow {
             let kind: CaptureKind = desktop ? .article : category == .task ? .task : .thought
             let first = store.add("第一条", kindOverride: kind)!
             let second = store.add("第二条", kindOverride: kind)!
+            let discarded = store.add("第三条，手动删除", kindOverride: kind)!
             let a = try sync.draftFilingTopic("  计划  ", in: category, pending: [])
             let b = try sync.draftFilingTopic("阅读", in: category, pending: [a])
             let empty = try sync.draftFilingTopic("已拖空", in: category, pending: [a,b])
@@ -507,8 +512,9 @@ struct CaptureSyncFlow {
                 preconditionFailure("Duplicate draft name accepted")
             } catch SidebarAddition.Issue.duplicateTopic {}
 
-            let actions: [UUID: FilingDecision] = [first.id: .topic(a.id.uuidString), second.id: .topic(b.id.uuidString)]
-            let snapshot = [first.id: first, second.id: second]
+            let actions: [UUID: FilingDecision] = [first.id: .topic(a.id.uuidString), second.id: .topic(b.id.uuidString),
+                                                   discarded.id: .trash(keeping: nil)]
+            let snapshot = [first.id: first, second.id: second, discarded.id: discarded]
             let revision = store.recordsRevision
             func submit(_ preview: [UUID: Capture]) throws {
                 try sync.fileBoard(actions, category: category, preview: preview, additions: [a, b, empty])
@@ -536,7 +542,9 @@ struct CaptureSyncFlow {
                 precondition(persisted.topicID(for: record) == topic.id.uuidString)
             }
             let receipt = store.filingReceipts[category]!
-            precondition(receipt.count == 2 && store.undoFiling(receipt, catalog: persisted))
+            precondition(store.recentlyDeleted.first?.record == discarded && store.wasDeleted(discarded.id))
+            precondition(receipt.count == 3 && store.undoFiling(receipt, catalog: persisted))
+            precondition(store.recentlyDeleted.isEmpty && Set(store.records.map(\.id)) == Set(snapshot.keys))
             precondition(store.records.allSatisfy { persisted.topicID(for: $0) == nil })
         }
         print("PASS filing board drafts, conflicts, mobile queue, desktop acceptance and undo")

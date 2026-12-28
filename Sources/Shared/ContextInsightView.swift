@@ -15,6 +15,7 @@ struct ContextInsightView: View {
     @State private var eyeCompletion: String?
     @State private var plan = FilingBoardPlan()
     @State private var confirming = false
+    @State private var expandedTrash = false
     @State private var message: String?
     @State private var finished = false
     @State private var error: String?
@@ -80,7 +81,9 @@ struct ContextInsightView: View {
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.top, 8)
                 }
-                FilingBoardView(preview: request.id, entries: analysis.input.entries, plan: $plan, draft: {
+                FilingBoardView(preview: request.id, entries: analysis.input.entries.filter {
+                    !plan.isMarkedForDeletion($0.id)
+                }, plan: $plan, draft: {
                     try sync.draftFilingTopic($0, in: category, pending: plan.additions)
                 }, open: { entry in
                     var entries = [entry]
@@ -88,7 +91,7 @@ struct ContextInsightView: View {
                        analysis.input.entries.indices.contains(choice.duplicate) {
                         entries.append(analysis.input.entries[choice.duplicate])
                     }
-                    sources = InsightSourceList(title: entries.count == 1 ? "查看原文" : "对照记录 · 下方为保留项", entries: entries)
+                    sources = InsightSourceList(title: entries.count == 1 ? "查看原文" : "查看原文 · 下方为对照记录", entries: entries)
                 })
             } else if let analysis {
                 ScrollView {
@@ -129,11 +132,18 @@ struct ContextInsightView: View {
             }
             if showingBoard, let analysis {
                 Divider()
+                if plan.trashCount > 0 {
+                    pendingTrash(analysis.input.entries.filter { plan.isMarkedForDeletion($0.id) })
+                }
                 HStack {
                     Button("取消") { dismiss() }
                         .buttonStyle(.borderless).keyboardShortcut(.cancelAction)
                         .foregroundStyle(.secondary).frame(minHeight: NevenActionIcon.target)
                     Spacer()
+                    if plan.trashCount > 0, plan.changeCount > plan.trashCount {
+                        Text(otherChanges).font(.footnote).foregroundStyle(.secondary)
+                            .multilineTextAlignment(.trailing)
+                    }
                     Button(plan.filingOnly ? "确认分类（\(plan.changeCount)）" : "确认处理（\(plan.changeCount)）") {
                         if plan.filingOnly { apply(analysis) } else { confirming = true }
                     }
@@ -187,10 +197,18 @@ struct ContextInsightView: View {
                             }
                             Divider()
                         }
-                        if showingBoard, let entry = list.entries.first, let analysis {
-                            filingOptions(entry.id, result: analysis)
+                        if showingBoard, let entry = list.entries.first {
+                            filingOptions(entry.id)
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+                }
+            }
+            .safeAreaInset(edge: .bottom, spacing: 0) {
+                if showingBoard, let entry = list.entries.first {
+                    VStack(spacing: 0) {
+                        Divider()
+                        deletionControl(entry, comparison: list.entries.count > 1)
+                    }
                 }
             }
             #if os(macOS)
@@ -364,7 +382,7 @@ struct ContextInsightView: View {
 
     // Optional operations are only available after opening the original.
     // Never infer a conversion, deletion or date from a drop on a folder.
-    @ViewBuilder private func filingOptions(_ index: Int, result: InsightAnalysis) -> some View {
+    @ViewBuilder private func filingOptions(_ index: Int) -> some View {
         let picked = plan.decisions[index]
         HStack {
             Text("移至").foregroundStyle(.secondary)
@@ -386,7 +404,7 @@ struct ContextInsightView: View {
             }.buttonStyle(.borderless)
                 .accessibilityAddTraits(plan.selectedDates.contains(index) ? .isSelected : [])
         }
-        if let tasks = taskSuggestions[index], picked != .task, !isTrash(picked) {
+        if let tasks = taskSuggestions[index], picked != .task {
             Text("提取待办 · 保留原文").font(.caption).foregroundStyle(.secondary)
             ForEach(tasks) { task in extractionRow(task) }
         }
@@ -395,20 +413,79 @@ struct ContextInsightView: View {
                 plan.move(index, to: picked == .task ? nil : .task)
                 sources = nil
             }.buttonStyle(.borderless).frame(minHeight: NevenActionIcon.target)
-            if let choice = result.output.choices.first(where: { $0.entry == index }),
-               let duplicate = result.records[choice.duplicate],
-               result.records[index]?.sameFilingContent(as: duplicate) == true {
-                Button(isTrash(picked) ? "保留此条" : "将此条移至最近删除", role: isTrash(picked) ? nil : .destructive) {
-                    plan.move(index, to: isTrash(picked) ? nil : .trash(keeping: duplicate.id))
-                    sources = nil
-                }.buttonStyle(.borderless).frame(minHeight: NevenActionIcon.target)
-            }
         }
     }
 
-    private func isTrash(_ decision: FilingDecision?) -> Bool {
-        if case .trash = decision { return true }
-        return false
+    @ViewBuilder private func deletionControl(_ entry: InsightEntry, comparison: Bool) -> some View {
+        if plan.isKeptForDuplicate(entry.id) {
+            Text("另一条相同记录已标记删除。请先撤回，保留其中一条。")
+                .font(.footnote).foregroundStyle(.secondary).padding(16)
+        } else {
+            HStack(spacing: 10) {
+                Button(role: .destructive) {
+                    plan.toggleTrash(entry.id)
+                    sources = nil
+                } label: {
+                    NevenActionIcon.trash.label(comparison ? "删除上方记录" : "删除此条")
+                        .foregroundStyle(.red)
+                        .frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
+                }
+                .buttonStyle(.borderless)
+                .accessibilityIdentifier("filingMarkTrash")
+                Spacer(minLength: 0)
+                Text("确认后移至最近删除").font(.footnote).foregroundStyle(.secondary)
+            }.padding(.horizontal, 18).padding(.vertical, 8)
+        }
+    }
+
+    // Keep the pending deletion and its undo within reach even on a long board.
+    private func pendingTrash(_ rows: [InsightEntry]) -> some View {
+        VStack(spacing: 0) {
+            if rows.count == 1, let entry = rows.first {
+                restoreRow(entry, showLabel: true)
+            } else {
+                DisclosureGroup(isExpanded: $expandedTrash) {
+                    ScrollView {
+                        VStack(spacing: 0) {
+                            ForEach(rows) { entry in restoreRow(entry, showLabel: false) }
+                        }
+                    }
+                    .scrollBounceBehavior(.basedOnSize)
+                    .frame(height: CGFloat(min(3, rows.count)) * NevenActionIcon.target)
+                } label: {
+                    NevenActionIcon.trash.label("待删除 \(rows.count) 条")
+                        .foregroundStyle(.red).frame(minHeight: NevenActionIcon.target)
+                }
+            }
+        }
+        .font(.subheadline)
+        .padding(.horizontal, 18).padding(.vertical, 4)
+        .background(Color.red.opacity(0.05))
+    }
+
+    private func restoreRow(_ entry: InsightEntry, showLabel: Bool) -> some View {
+        HStack(spacing: 10) {
+            if showLabel {
+                NevenActionIcon.trash.label("待删除").foregroundStyle(.red).fixedSize()
+            }
+            Text(entry.title).lineLimit(1).foregroundStyle(.secondary)
+                .frame(maxWidth: .infinity, alignment: .leading)
+            Button { plan.toggleTrash(entry.id) } label: {
+                Text("撤回").fixedSize()
+                    .frame(minWidth: NevenActionIcon.target, minHeight: NevenActionIcon.target)
+                    .contentShape(Rectangle())
+            }
+            .buttonStyle(.borderless)
+            .accessibilityLabel("撤回删除 " + entry.title)
+            .accessibilityIdentifier("filingRestore-\(entry.id)")
+        }
+    }
+
+    private var otherChanges: String {
+        let count = plan.changeCount - plan.trashCount
+        let label = plan.selectedTasks.isEmpty && plan.selectedDates.isEmpty && plan.conversionCount == 0
+            ? "归类 \(count) 条" : "其他 \(count) 项"
+        return label + " · 删除 \(plan.trashCount) 条"
     }
 
     private func sourceMetadata(_ entry: InsightEntry) -> Text {
@@ -453,7 +530,8 @@ struct ContextInsightView: View {
     private var confirmationText: String {
         let converted = plan.conversionCount
         let counts = [(plan.decisions.count - converted - plan.trashCount, "归类"), (converted, "转为任务"),
-                      (plan.selectedTasks.count, "保留原文并新建任务"), (plan.trashCount, "移至最近删除")]
+                      (plan.selectedDates.count, "设置日期"), (plan.selectedTasks.count, "保留原文并新建任务"),
+                      (plan.trashCount, "移至最近删除")]
         return counts.filter { $0.0 > 0 }.map { "\($0.1) \($0.0) 条" }.joined(separator: "，") + "。可在本设备撤销最近一批。"
     }
 

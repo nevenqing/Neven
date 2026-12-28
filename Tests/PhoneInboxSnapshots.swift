@@ -28,6 +28,7 @@ struct PhoneInboxSnapshots: App {
     private let store: CaptureStore
     private let sync: CaptureFolderSync
     private let watch: PhoneWatchVoiceInbox
+    @State private var showingBackTapGuide = false
     @State private var keyboardWasShown = false
     @State private var keyboardWasDismissed = false
 
@@ -41,13 +42,17 @@ struct PhoneInboxSnapshots: App {
             precondition(press.finish(distance: 0, now: origin + .seconds(2)) == .cancel)
             return result
         }
-        precondition(PhoneCapturePress.cueTime < PhoneCapturePress.tapLimit)
+        precondition(PhoneCapturePress.cueTime == .milliseconds(100))
+        precondition(PhoneCapturePress.holdTime == .milliseconds(300))
         precondition(outcome(after: 85) == .create)
+        precondition(outcome(after: 100) == .create)
         precondition(outcome(after: 150) == .create)
         precondition(outcome(after: 279) == .create)
         precondition(outcome(after: 280) == .cancel)
-        precondition(outcome(after: 419) == .cancel)
-        precondition(outcome(after: 420) == .voice)
+        precondition(outcome(after: 299) == .cancel)
+        precondition(outcome(after: 300) == .voice)
+        precondition(outcome(after: 320) == .voice)
+        precondition(outcome(after: 300, travel: 25) == .cancel)
         precondition(outcome(after: 450, travel: 28) == .cancel)
         precondition(outcome(after: 90, travel: 28) == .cancel)
         precondition(PhoneVoiceRelease.gesture(CGSize(width: 0, height: 0)) == .lift)
@@ -219,6 +224,8 @@ struct PhoneInboxSnapshots: App {
             prefs.removeObject(forKey: "phone.profile.v1")
         }
         prefs.removeObject(forKey: "recordsSync.folderName")
+        prefs.set(scene == "backTapTested", forKey: BackTapGesture.trialKey)
+        prefs.set(scene == "backTapTested", forKey: BackTapGesture.swapKey)
         if scene.hasPrefix("empty") { prefs.removeObject(forKey: FirstCaptureGuide.finishedKey) }
         prefs.set(scene != "tip" && scene != "emptyGuide", forKey: "phone.capture.holdHintSeen")
         let board = scene.hasPrefix("category")
@@ -531,6 +538,17 @@ struct PhoneInboxSnapshots: App {
             PhoneInboxView(store: store, folderSync: sync, watchVoice: watch)
                 .task {
                     if Self.scene == "emptySyncPair" { await sync.runWhileOpen() }
+                    if Self.scene == "backTapDemo", await Self.waitForDemo() {
+                        showingBackTapGuide = true
+                        try? await Task.sleep(for: .seconds(8))
+                        Self.finishDemo()
+                    } else if Self.scene == "backTapTested" {
+                        showingBackTapGuide = true
+                    }
+                }
+                .sheet(isPresented: $showingBackTapGuide) {
+                    NavigationStack { BackTapGuide() }
+                        .preferredColorScheme(Self.dark ? .dark : .light)
                 }
                 .sheet(isPresented: .constant(["screenshotShare", "webShare"].contains(Self.scene))) {
                     let share = Self.scene == "webShare"

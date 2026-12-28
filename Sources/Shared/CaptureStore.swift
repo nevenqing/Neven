@@ -1538,7 +1538,10 @@ extension Capture {
 // A preview is read-only. A confirmed batch and its inverse each write one document.
 // Undo is local to the device that performed the action, like the other inbox receipts.
 enum FilingDecision: Hashable {
-    case topic(String), task, trash(keeping: UUID)
+    case topic(String), task
+    // Only an explicit user action can mark a row for deletion. When the
+    // preview identifies a true duplicate, its counterpart must also survive.
+    case trash(keeping: UUID?)
 }
 
 /// The model can point at an existing phrase. Task text and dates are derived locally.
@@ -1609,9 +1612,7 @@ extension CaptureStore {
                      dates: [UUID: FilingDate] = [:], saveTopics: () throws -> Void = {}) -> Bool {
         guard CaptureCategory.filingDestinations.contains(category), !decisions.isEmpty || !tasks.isEmpty || !dates.isEmpty,
               dates.isEmpty || category == .task else { return false }
-        if category == .task {
-            guard tasks.isEmpty, decisions.values.allSatisfy({ if case .topic = $0 { return true }; return false }) else { return false }
-        }
+        if category == .task, !tasks.isEmpty || decisions.values.contains(.task) { return false }
         let indexes = Dictionary(uniqueKeysWithValues: document.records.indices.map { (document.records[$0].id, $0) })
         func unchanged(_ id: UUID) -> Bool {
             guard let index = indexes[id], let original = preview[id] else { return false }
@@ -1667,9 +1668,17 @@ extension CaptureStore {
                 next.records[index].dueDateIsManual = true
                 stamps[id] = stamp
             case .trash(let keep):
-                guard id != keep, unchanged(keep), let other = preview[keep], original.sameFilingContent(as: other), decisions[keep].map({ if case .trash = $0 { return false }; return true }) ?? true else {
-                    errorMessage = "请保留至少一条原记录。若对照记录已变化，请重新预览。"
+                guard original == preview[id], dates[id] == nil else {
+                    errorMessage = "待删除记录已变化或同时设置了日期。整批未执行，请重新预览。"
                     return false
+                }
+                if let keep {
+                    guard category != .task, id != keep, unchanged(keep), let other = indexes[keep],
+                          original.sameFilingContent(as: document.records[other]),
+                          decisions[keep].map({ if case .trash = $0 { return false }; return true }) ?? true else {
+                        errorMessage = "请保留至少一条原记录。若对照记录已变化，请重新预览。"
+                        return false
+                    }
                 }
                 let stamp = timestamp(after: original.updatedAt)
                 removed.insert(id)

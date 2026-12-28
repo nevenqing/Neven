@@ -240,7 +240,9 @@ final class PhoneRecorder: ObservableObject {
             let candidates = try PhoneVoiceDraft.pending(in: store).filter {
                 $0.target.category == target.category || !$0.hasReview
             }
-            let pending = await Task.detached {
+            // A normal press has no interrupted audio to probe. Don't schedule
+            // a worker or wait for its result on that path.
+            let pending = candidates.isEmpty ? nil : await Task.detached(priority: .userInitiated) {
                 PhoneAudioSink.firstRecoverable(candidates)
             }.value
             guard !Task.isCancelled else { return }
@@ -268,7 +270,9 @@ final class PhoneRecorder: ObservableObject {
         phase = .preparing
         review = nil
         draft = nil
-        guard await AVAudioApplication.requestRecordPermission() else { phase = .blocked; return }
+        if AVAudioApplication.shared.recordPermission != .granted {
+            guard await AVAudioApplication.requestRecordPermission() else { phase = .blocked; return }
+        }
         // The first permission dialog can dismiss just before UIKit becomes active.
         for _ in 0..<15 where !Task.isCancelled && UIApplication.shared.applicationState == .inactive {
             try? await Task.sleep(for: .milliseconds(80))
@@ -321,6 +325,8 @@ final class PhoneRecorder: ObservableObject {
                 }
                 return
             }
+            let ready = isQuick ? UIImpactFeedbackGenerator(style: .light) : nil
+            ready?.prepare()
             let audio = AVAudioEngine()
             let input = audio.inputNode
             let format = input.outputFormat(forBus: 0)
@@ -349,11 +355,8 @@ final class PhoneRecorder: ObservableObject {
             levels = Array(repeating: 0, count: 31)
             message = retry ? "已切换录音输入，请对着手机顶部再说一遍" : ""
             phase = .recording
-            if isQuick {
-                UIImpactFeedbackGenerator(style: .medium).impactOccurred()
-            } else {
-                beginActivity(store)
-            }
+            ready?.impactOccurred()
+            if !isQuick { beginActivity(store) }
             monitor = Task { [weak self] in
                 var last = 0.0
                 var stalled = 0

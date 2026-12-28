@@ -153,6 +153,8 @@ struct PhoneCaptureMaterial {
 enum BackTapGesture: String, CaseIterable {
     case double, triple
 
+    // Only a completed trial may collapse setup; opening an install link proves nothing.
+    static let trialKey = "phone.backTap.completedTrial"
     static let swapKey = "phone.backTap.swapDestinations"
     var title: String { self == .double ? "轻点两下" : "轻点三下" }
 
