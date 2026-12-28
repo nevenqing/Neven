@@ -53,7 +53,7 @@ struct FirstCaptureGuide: View {
             #if os(iOS)
             .background(Color(uiColor: .systemBackground), in: RoundedRectangle(cornerRadius: 18))
             #endif
-            Button("探索括号清单", action: explore)
+            Button("设置与使用指引", action: explore)
                 .font(.callout).buttonStyle(.plain).foregroundStyle(.tint)
                 .frame(minHeight: NevenActionIcon.target).padding(.top, 12)
                 .accessibilityIdentifier("welcomeExplore")

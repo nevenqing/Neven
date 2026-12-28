@@ -275,9 +275,12 @@ enum WorkspaceIntelligenceFlow {
         WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: suite)
         precondition(suite.bool(forKey: delivery) && !suite.bool(forKey: analysis))
 
-        precondition(WorkspaceSetup.Page.allCases == [.general, .explore, .capture, .sync, .ai, .tasks, .schedule])
-        WorkspaceSetup.openExplore(in: suite)
-        precondition(suite.string(forKey: WorkspaceSetup.selectionKey) == WorkspaceSetup.Page.explore.rawValue)
+        let pages = WorkspaceSetup.Group.allCases.flatMap(\.pages)
+        precondition(pages == [.capture, .ai, .schedule, .sync, .tasks, .general])
+        precondition(pages == WorkspaceSetup.Page.allCases)
+        precondition(WorkspaceSetup.selection(nil) == .capture)
+        precondition(WorkspaceSetup.selection("explore") == .capture)
+        for page in pages { precondition(WorkspaceSetup.selection(page.rawValue) == page) }
         WorkspaceSetup.openJournal(in: suite)
         precondition(suite.string(forKey: WorkspaceSetup.selectionKey) == WorkspaceSetup.Page.schedule.rawValue)
         let status = await CodexCLI.checkLogin {

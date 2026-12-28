@@ -12,7 +12,7 @@ struct WorkBuddyClient: Sendable {
             case .missing: "没有找到 WorkBuddy 的运行工具。请重新连接或选择「复制并打开」。"
             case .incompatible: "当前 WorkBuddy 版本缺少必要选项，请升级或使用「复制并打开」。"
             case .unavailable: "WorkBuddy 未返回结果，请检查登录、网络与可用额度。"
-            case .login: "WorkBuddy 需要授权。请到「设置 → 任务与连接」连接 WorkBuddy。"
+            case .login: "WorkBuddy 需要授权。请到「设置 → 外部应用」连接 WorkBuddy。"
             case .timedOut: "WorkBuddy 等待超时，请先核对执行结果。"
             case .invalid: "WorkBuddy 返回格式有误，请重试。"
             case .tooLarge: "WorkBuddy 输出过长，已停止读取。"

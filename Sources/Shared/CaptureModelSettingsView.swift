@@ -1,5 +1,24 @@
 import SwiftUI
 
+@MainActor
+struct CaptureModelSettingStatus: DynamicProperty {
+    @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
+    @AppStorage(CaptureModelPreferences.lastIssueKey) private var issue = ""
+
+    var summary: SettingStatus {
+        guard !provider.isEmpty else { return .init("本机智能", tone: .choice) }
+        guard let config = CaptureModelPreferences.config, config.provider.rawValue == provider,
+              (config.approvalID?.uuidString ?? "") == approval else {
+            return .init("本机智能 · 需验证", tone: .attention)
+        }
+        let name = config.provider.name
+        if !issue.isEmpty { return .init(name + " · 需检查", tone: .attention) }
+        if approval.isEmpty { return .init(name + " · 仅整理", tone: .attention) }
+        return .init(name, tone: .choice)
+    }
+}
+
 /// One service per device. Only the connection editor can expand a legacy
 /// organizer's scope to workspace questions and on-demand summaries.
 struct CaptureModelSettingsView: View {
@@ -16,21 +35,12 @@ struct CaptureModelSettingsView: View {
         CaptureModelProvider(rawValue: value)?.name ?? "本机智能"
     }
 
-    static func serviceSummary(_ value: String, approval: String, issue: String) -> String {
-        let name = serviceName(value)
-        guard !value.isEmpty else { return name }
-        guard let config = CaptureModelPreferences.config, config.provider.rawValue == value,
-              (config.approvalID?.uuidString ?? "") == approval else { return "本机智能 · 需验证" }
-        if !issue.isEmpty { return name + " · 需检查" }
-        return approval.isEmpty ? name + " · 仅整理" : name
-    }
-
     var body: some View {
         #if os(macOS)
         if let editing { editor(editing) } else { settings }
         #else
         phoneSettings
-            .navigationTitle("AI 服务")
+            .navigationTitle("智能助手")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editing, onDismiss: { saved = Self.savedConnections() }) { service in
                 NavigationStack { editor(service) }
@@ -46,6 +56,7 @@ struct CaptureModelSettingsView: View {
     }
 
     @State private var confirmingLocal = false
+    @State private var demonstrating = false
 
     @State private var saved = CaptureModelSettingsView.savedConnections()
     @State private var switching: CaptureModelProvider?
@@ -79,11 +90,11 @@ struct CaptureModelSettingsView: View {
         let provider = config.provider
         let host = provider == .compatible ? URL(string: config.baseURL)?.host : nil
         let model = [host, config.model].compactMap { $0 }.joined(separator: " · ")
-        let hint = config.approvalID == nil ? "需更新授权" : "已保存 · 点按切换"
+        let hint = config.approvalID == nil ? "点按重新验证" : "已保存，点按切换"
         return HStack(spacing: 8) {
             Button { resume(config) } label: {
                 option(provider.name, symbol: .cloud, selected: current,
-                       detail: current ? model + " · 点按检查连接" : hint + " · " + model)
+                       detail: current ? model + " · 检查连接" : hint + " · " + model)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("model-use-" + provider.rawValue)
@@ -118,7 +129,7 @@ struct CaptureModelSettingsView: View {
                 if current != nil { confirmingLocal = true }
             } label: {
                 option("本机智能", symbol: deviceSymbol, selected: current == nil,
-                       detail: "在这台 \(deviceName) 上分析，无需密钥")
+                       detail: "在这台 \(deviceName) 上处理，无需密钥")
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("model-local")
@@ -139,17 +150,24 @@ struct CaptureModelSettingsView: View {
             if let first = available.first {
                 Button { editing = first } label: {
                     if saved.isEmpty {
-                        option("连接 API", symbol: .cloud, selected: false,
-                               detail: "DeepSeek、通义千问、智谱 GLM 等", opensEditor: true)
+                        option("连接其他 AI 服务", symbol: .cloud, selected: false,
+                               detail: "可选，用 API Key 连接 DeepSeek 等服务", opensEditor: true)
                     } else {
                         NevenActionIcon.add.label("添加其他服务").foregroundStyle(Color.accentColor)
+                            .frame(maxWidth: .infinity, minHeight: NevenActionIcon.target, alignment: .leading)
+                            .contentShape(Rectangle())
                     }
                 }
                 .buttonStyle(.plain)
                 .accessibilityIdentifier("captureModelSettings")
             }
         } header: {
-            Text("这台 \(deviceName) 使用的服务")
+            VStack(alignment: .leading, spacing: 12) {
+                Text("帮你从记录里找答案、整理分类和回顾进展。")
+                    .font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
+                    .fixedSize(horizontal: false, vertical: true)
+                Text("这台 \(deviceName) 使用的服务")
+            }.textCase(nil)
         } footer: {
             #if os(macOS)
             if current != nil && saved.count > 1 {
@@ -157,76 +175,108 @@ struct CaptureModelSettingsView: View {
             }
             #endif
             if legacy {
-                Text("当前授权仅用于整理。点服务右侧的详情按钮重新验证后，可启用问答和摘要。")
+                SettingStateLabel("仅授权整理，点右侧详情重新验证即可用于问答。", tone: .attention)
             } else if current == nil && !selection.isEmpty {
-                Text("上次的连接需要重新验证，当前使用本机智能。")
+                SettingStateLabel("上次的连接需要重新验证，当前使用本机智能。", tone: .attention)
             } else if current != nil && !lastIssue.isEmpty {
                 NevenActionIcon.warning.label(lastIssue).foregroundStyle(.orange)
             }
         }
     }
 
-    #if os(iOS)
-    private var phoneSettings: some View {
+    @ViewBuilder private var assistantSections: some View {
         let current = CaptureModelPreferences.config
         let legacy = current != nil && approval.isEmpty
-        return List {
-            serviceChoices
+        serviceChoices
 
+        Section {
             if let current {
-                Section {
-                    if !legacy {
-                        feature("对话与回顾", "点列表上方的 AI 按钮，提问、梳理笔记或安排任务优先级。") {
-                            AIEyeGlyph(size: 22)
-                        }
-                    }
-                    Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
-                    Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
-                } header: {
-                    Text("\(current.provider.name) · 按需使用")
-                } footer: {
-                    Text(classify || extract
-                         ? "整理时每条最多发送 800 字。\(classify ? "推荐分类还会发送分类名。" : "")建议经你确认才会应用。"
-                         : "分类与任务建议仅在本机处理。")
-                }
-                Section {
-                    Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
-                    Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
-                } header: {
-                    Text("自动处理新笔记")
-                } footer: {
-                    Text("开启后，生成标题会发送笔记前 3000 字。优化转写只发送 3000 字以内的转写文字。")
-                }
+                let route = legacy ? "本机智能" : current.provider.name
+                LabeledContent("向记录提问与回顾", value: route)
+                Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
+                Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
             } else {
-                Section("本机智能能做什么") {
-                    feature("查找与问答", "点列表上方的 AI 按钮，查找相关记录、统计任务数量。") {
-                        AIEyeGlyph(size: 22)
-                    }
-                    feature("整理待分类内容", "根据已有分类推荐去向，确认后再移动。") {
-                        NevenActionIcon.folder.image()
-                    }
-                    feature("梳理与回顾", "梳理笔记、查看任务优先级和阶段回顾。") {
-                        NevenActionIcon.paragraph.image()
-                    }
-                }
-                Section("连接 API 后") {
-                    feature("深入问答与整理", "让模型结合相关记录回答问题、推荐分类、提取任务。") {
-                        NevenActionIcon.messages.image()
-                    }
-                    feature("自动处理新笔记", "可分别开启标题生成和转写文字优化。") {
-                        NevenActionIcon.compose.image()
-                    }
-                }
+                LabeledContent("向记录提问", value: "查找原文、统计数量")
+                LabeledContent("智能分类", value: "推荐分类，确认后移动")
+                LabeledContent("整理与回顾", value: "梳理笔记、安排任务")
             }
+            Button {
+                demonstrating.toggle()
+            } label: {
+                HStack {
+                    Text("用本机示例试一试")
+                    Spacer()
+                    NevenActionIcon.forward.image(13)
+                        .rotationEffect(.degrees(demonstrating ? 90 : 0))
+                        .accessibilityHidden(true)
+                }
+                .foregroundStyle(.tint).contentShape(Rectangle())
+            }
+            .buttonStyle(.plain)
+            .accessibilityValue(demonstrating ? "已展开" : "已收起")
+            .accessibilityIdentifier("modelLocalDemo")
+            if demonstrating { LocalAssistantExample() }
+        } header: {
+            Text(current.map { "\($0.provider.name) · 按需使用" } ?? "本机智能能做什么")
+        } footer: {
+            VStack(alignment: .leading, spacing: 4) {
+                #if os(iOS)
+                Text("点列表上方的 AI 按钮提问。在「待分类」中可预览分类建议。")
+                #else
+                Text("点右下角的 AI 按钮提问。在「待分类」中可预览分类建议。")
+                #endif
+                if current != nil {
+                    Text(classify || extract
+                         ? "整理待分类内容时，每条最多发送 800 字。\(classify ? "推荐分类会附带分类名。" : "")确认后才会应用。"
+                         : "分类与任务建议仅在本机处理。")
+                } else {
+                    Text("连接外部服务还可提取任务、自动生成标题和优化转写文字。")
+                }
+            }.fixedSize(horizontal: false, vertical: true)
+        }
+
+        if let current {
             Section {
-                LabeledContent("单次录音与记一条", value: "Apple 语音识别")
-                DaySpeechMenu(inSettings: true).buttonStyle(.plain)
+                Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
+                Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
             } header: {
-                Text("语音转写")
+                Text("自动处理新笔记")
             } footer: {
-                Text("默认由 iPhone 转写。连接 DeepSeek 后，实时校正仅在查看全文时发送短片段。高精度还会在后台发送新录音的完整分段，按上传时长计费。")
+                Text("开启后，\(current.provider.name) 会收到笔记前 3000 字用于生成标题，或 3000 字以内的转写文字用于优化。只发送已开启项目所需的文字。")
+                    .fixedSize(horizontal: false, vertical: true)
             }
         }
+
+        #if os(iOS)
+        Section {
+            LabeledContent("单次录音与记一条", value: "Apple 语音识别")
+            DaySpeechMenu(inSettings: true).buttonStyle(.plain)
+        } header: {
+            Text("语音转写")
+        } footer: {
+            if current?.provider == .deepSeek && !legacy {
+                Text("全天录音的实时校正仅在查看全文时发送短片段。高精度还会在后台发送新录音的完整分段，按上传时长计费。")
+            } else {
+                Text("全天录音默认由 iPhone 转写。连接 DeepSeek 后可另行开启实时校正或高精度转写。")
+            }
+        }
+        #else
+        Section {
+            LabeledContent("语音转文字", value: "Apple 语音识别")
+            if current != nil {
+                LabeledContent("自动日记", value: "在「自动日记」中单独授权")
+            }
+        } header: {
+            Text("其他功能")
+        } footer: {
+            Text("Mac 和 iPhone 的智能助手分别设置。")
+        }
+        #endif
+    }
+
+    #if os(iOS)
+    private var phoneSettings: some View {
+        List { assistantSections }
         .disabled(switching != nil)
         .alert("未切换服务", isPresented: Binding(get: { switchIssue != nil }, set: { if !$0 { switchIssue = nil } })) {
             Button("好", role: .cancel) {}
@@ -271,15 +321,6 @@ struct CaptureModelSettingsView: View {
         .alignmentGuide(.listRowSeparatorLeading) { _ in 48 }
     }
 
-    private func feature(_ name: String, _ detail: String, @ViewBuilder icon: () -> some View) -> some View {
-        HStack(alignment: .top, spacing: 12) {
-            icon().frame(width: 22, height: 22).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
-                Text(name)
-                Text(detail).font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
-            }
-        }.padding(.vertical, 4).accessibilityElement(children: .combine)
-    }
     #else
     private func option(_ name: String, symbol: NevenActionIcon, selected: Bool, detail: String,
                         opensEditor: Bool = false) -> some View {
@@ -305,46 +346,7 @@ struct CaptureModelSettingsView: View {
     }
 
     private var settings: some View {
-        let current = CaptureModelPreferences.config
-        let legacy = current != nil && approval.isEmpty
-        return Form {
-            serviceChoices
-            if let current {
-                Section {
-                    LabeledContent("工作区问答", value: legacy ? "本机检索" : "提问时使用")
-                    LabeledContent("知识梳理、优先级与回顾", value: legacy ? "本机分析" : "点击时使用")
-                    Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
-                    Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
-                } header: {
-                    Text("主动使用")
-                } footer: {
-                    Text(classify || extract
-                         ? "整理时每条记录最多发送 800 字给 \(current.provider.name)。\(classify ? "推荐分类还会发送分类名。" : "")确认后再应用建议。"
-                         : "待分类的记录只在本机分析。")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-                Section {
-                    Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
-                    Toggle("优化转写文字", isOn: $speech).accessibilityIdentifier("modelSpeech")
-                } header: {
-                    Text("自动处理新笔记")
-                } footer: {
-                    Text("生成标题会发送笔记前 3000 字。转写优化只发送 3000 字以内的转写文字，原始录音不会发给模型。")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            } else {
-                Section {
-                    LabeledContent("分类建议", value: "本机分析")
-                    LabeledContent("工作区问答", value: "本机检索")
-                    LabeledContent("语音转文字", value: "Apple 语音识别")
-                } header: {
-                    Text("可用功能")
-                } footer: {
-                    Text("连接 API 后可提取任务、整理记录，还可按需开启标题生成和转写优化。Mac 和 iPhone 分别设置。")
-                        .fixedSize(horizontal: false, vertical: true)
-                }
-            }
-        }
+        Form { assistantSections }
         .formStyle(.grouped)
         .toggleStyle(.switch)
         .disabled(switching != nil)
@@ -353,6 +355,37 @@ struct CaptureModelSettingsView: View {
         } message: { Text(switchIssue ?? "") }
     }
     #endif
+}
+
+/// Use the same local lookup as a conversation, without visiting the
+/// user's library or starting a model session, even when an API is selected.
+private struct LocalAssistantExample: View {
+    private let question = "还有几项任务未完成？"
+
+    private var answer: String {
+        let now = Date()
+        let records = [("预约体检", true), ("给绿植浇水", false)].map { name, done in
+            Capture(id: UUID(), text: name, kind: .task, link: nil,
+                    createdAt: now, dueDate: nil, completed: done, updatedAt: now)
+        }
+        let request = ContextInsightRequest(title: "示例任务", category: .task, filter: nil, records: records)
+        let result = ConversationMaterial(request, catalog: CaptureBrowseCatalog(), question: question)
+        guard result.exactAnswer != nil, !result.entries.isEmpty else { return "暂时没有找到相关任务。" }
+        return "还有 \(result.entries.count) 项未完成 · \(result.entries.map(\.title).joined(separator: "、"))"
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 8) {
+            Text("示例任务 · 预约体检（已完成）、给绿植浇水（未完成）")
+                .font(.callout).foregroundStyle(.secondary)
+            Text(question).fontWeight(.medium)
+            Text(answer).accessibilityIdentifier("modelLocalDemoAnswer")
+            Text("只用本机示例，不读取你的记录，也不调用外部服务。")
+                .font(.caption).foregroundStyle(.secondary)
+        }
+        .fixedSize(horizontal: false, vertical: true)
+        .padding(.vertical, 4)
+    }
 }
 
 private struct CaptureModelEditor: View {

@@ -21,6 +21,10 @@ sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sources=("${(@)sources:#*/InboxView.swift}")
 cp "${sources[@]}" "$work/"
+sed -i '' -e 's/WeChatJournalSchedule.shared/InboxSnapshots.settingsSchedule/g' \
+    -e 's/JournalDocumentStore.shared/InboxSnapshots.settingsDocuments/g' \
+    "$work/JournalScheduleSettings.swift" "$work/JournalConnectionSettings.swift" "$work/WorkspaceSettingsSidebar.swift"
+sed -i '' 's/let tools = AIInstallations.scan()/let tools = AIInstallations()/' "$work/WorkspaceSettings.swift"
 cat Tests/WorkspaceActionFlow.swift Tests/AIResponseFixture.swift >> "$work/WorkspaceAIChat.swift"
 sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = true/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
 mkdir -p "$work/Brand"

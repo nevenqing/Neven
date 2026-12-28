@@ -25,6 +25,17 @@ struct JournalAutomationSettings: View {
     @State private var previewing = false
     @State private var previewDay: String?
     @State private var expanded = false
+    @State private var details = false
+    @AppStorage(DiarySettings.key(.note)) private var notes = true
+    @AppStorage(DiarySettings.key(.task)) private var tasks = true
+    @AppStorage(DiarySettings.key(.bookmark)) private var bookmarks = true
+    @AppStorage(DiarySettings.key(.watch)) private var recordings = true
+
+    private var localSummary: String {
+        let labels = [notes ? "笔记" : nil, tasks ? "任务" : nil, bookmarks ? "收藏" : nil, recordings ? "手表录音" : nil]
+            .compactMap { $0 }
+        return labels.isEmpty ? "未选记录" : labels.joined(separator: "、")
+    }
 
     private var choice: WeChatJournalSchedule.Sources { proposed ?? schedule.sources }
     private var revising: Bool { schedule.enabled && choice != schedule.sources }
@@ -38,24 +49,17 @@ struct JournalAutomationSettings: View {
     var body: some View {
         ScrollViewReader { scroll in
             Form {
-                if schedule.enabled {
-                    currentSchedule.id("activeSchedule")
+                currentSchedule.id("activeSchedule")
+                sources
+                if choice != .local && checked {
+                    JournalProcessingSettings(selection: choice, draft: $draftGrant)
+                }
+                if revising {
+                    commitSection
+                } else if schedule.enabled {
                     lastRun
                 }
-                if !schedule.enabled || schedule.allowsChatSources { sources }
-                if choice != .local {
-                    JournalConnectionSettings(selection: choice, wechat: $wechat, feishu: $feishu) {
-                        resetConsent()
-                    }
-                    if checked {
-                        JournalProcessingSettings(selection: choice, draft: $draftGrant)
-                    }
-                }
-                if !schedule.enabled || revising {
-                    if checked || revising { commitSection }
-                } else {
-                    DiaryActivitySettings()
-                }
+                runningDetails
             }
             .formStyle(.grouped)
             .disabled(starting)
@@ -80,62 +84,102 @@ struct JournalAutomationSettings: View {
 
     private var sources: some View {
         Section {
+            DisclosureGroup(isExpanded: $expanded) {
+                if schedule.enabled {
+                    DiaryActivitySettings()
+                } else {
+                    DiaryActivitySettings.captureSwitches.toggleStyle(.switch)
+                }
+            } label: {
+                HStack {
+                    Text(schedule.enabled ? "本机记录与日历" : "本机记录")
+                    Spacer()
+                    Text(localSummary).font(.callout).foregroundStyle(.secondary)
+                }
+            }
             if schedule.allowsChatSources {
                 Picker("聊天来源", selection: Binding(get: { choice }, set: { choose($0) })) {
-                    Text("仅本机").tag(WeChatJournalSchedule.Sources.local)
-                    Text("加微信").tag(WeChatJournalSchedule.Sources.wechat)
-                    Text("加飞书").tag(WeChatJournalSchedule.Sources.feishu)
-                    Text("加两者").tag(WeChatJournalSchedule.Sources.both)
+                    Text("不添加").tag(WeChatJournalSchedule.Sources.local)
+                    Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
+                    Text("飞书").tag(WeChatJournalSchedule.Sources.feishu)
+                    Text("微信和飞书").tag(WeChatJournalSchedule.Sources.both)
                 }
-                .labelsHidden().pickerStyle(.segmented)
+                .pickerStyle(.menu)
                 .accessibilityIdentifier("journalDailySources")
-            }
-            if !schedule.enabled {
-                HStack {
-                    DisclosureGroup("笔记、任务、收藏和手表录音", isExpanded: $expanded) {
-                        DiaryActivitySettings.captureSwitches.toggleStyle(.switch)
+                if choice != .local {
+                    JournalConnectionSettings(selection: choice, wechat: $wechat, feishu: $feishu) {
+                        resetConsent()
                     }
-                    Spacer()
-                    if !expanded { previewButton("预览日记", day: nil) }
                 }
-                if expanded { previewButton("预览日记", day: nil) }
+            }
+            if choice == .local {
+                LabeledContent("整理方式", value: "本机摘录")
             }
         } header: {
-            Text(schedule.enabled ? "日记来源" : (choice == .local ? "选择日记来源" : "1  连接来源，核对昨天"))
+            Text("记录来源")
         } footer: {
             if revising {
-                Text("正在使用\(schedule.sources.summary)。确认更改前，仍按原计划生成。")
-            } else if !schedule.enabled && choice == .local {
-                Text("直接用已有记录整理时间线，无需聊天账号或 API。以后可以随时添加来源。")
+                Text("确认更改前，仍按原计划使用\(schedule.sources.summary)。")
             } else if !checked {
-                Text("请先检查昨天的资料。检查不会发送给 AI，也不会开启定时任务。")
+                Text("请先连接来源并检查昨天的资料。检查不会发送给 AI。")
+            } else if !schedule.enabled && choice == .local {
+                Text("无需连接其他账号，按时间整理所选记录。")
             }
         }
     }
 
     private var currentSchedule: some View {
         Section {
-            Toggle("每天自动生成昨天的日记", isOn: .init(
-                get: { schedule.enabled }, set: { schedule.setEnabled($0) }
+            Toggle("每天自动生成", isOn: .init(
+                get: { schedule.enabled }, set: { enabled in
+                    if enabled { begin() }
+                    else { schedule.setEnabled(false) }
+                }
             ))
             .toggleStyle(.switch)
+            .disabled(!schedule.enabled && !checked)
             .accessibilityIdentifier("enableAutomaticWeChatJournal")
             time
-            if !schedule.wakeError.isEmpty {
-                Text(schedule.wakeError).foregroundStyle(.orange)
-                Button("重试后台设置") { schedule.refreshBackgroundLaunch() }
-            } else if schedule.supportsBackgroundLaunch {
-                LabeledContent("后台启动") {
-                    if schedule.backgroundRegistered {
-                        NevenActionIcon.done.label("已启用", size: 15).foregroundStyle(.secondary)
-                    } else { Text("正在设置…").foregroundStyle(.secondary) }
+            if !schedule.enabled {
+                LabeledContent("先看效果") { previewButton("预览本机记录", day: nil) }
+                if let startIssue { Text(startIssue).foregroundStyle(.orange) }
+            }
+            if schedule.enabled && !schedule.wakeError.isEmpty {
+                HStack {
+                    SettingStateLabel("后台启动异常", tone: .failure)
+                    Spacer()
+                    Button("重试后台设置") { schedule.refreshBackgroundLaunch() }
                 }
             }
         } footer: {
-            backgroundHint
-            if schedule.hasMorningReview && schedule.notificationsAllowed == false {
-                Text("未开启系统通知，缺失的资料仍会自动补跑。").foregroundStyle(.orange)
+            if !schedule.enabled {
+                Text(checked ? "开启时会立即生成昨天的日记。之后按设定时间运行。" : "检查所选来源后即可开启。")
+            } else if !schedule.supportsBackgroundLaunch {
+                Text("请保持应用运行，具体要求见「运行详情」。")
             }
+        }
+    }
+
+    private var runningDetails: some View {
+        Section {
+            DisclosureGroup("运行详情", isExpanded: $details) {
+                if schedule.enabled && schedule.supportsBackgroundLaunch {
+                    if !schedule.wakeError.isEmpty {
+                        Text(schedule.wakeError).foregroundStyle(.orange)
+                    } else {
+                        LabeledContent("后台启动") {
+                            if schedule.backgroundRegistered {
+                                SettingStateLabel("已启用", tone: .ok)
+                            } else { Text("正在设置…").foregroundStyle(.secondary) }
+                        }
+                    }
+                }
+                backgroundHint
+                if schedule.enabled && schedule.hasMorningReview && schedule.notificationsAllowed == false {
+                    Text("未开启系统通知，缺失的资料仍会自动补跑。").foregroundStyle(.secondary)
+                }
+            }
+            .accessibilityIdentifier("journalRunDetails")
         }
     }
 
@@ -153,7 +197,7 @@ struct JournalAutomationSettings: View {
     }
 
     private var time: some View {
-        DatePicker("每天开始时间", selection: .init(
+        DatePicker("生成时间", selection: .init(
             get: { schedule.runTime }, set: { schedule.setRunTime($0) }
         ), displayedComponents: .hourAndMinute)
         .datePickerStyle(.stepperField)
@@ -163,33 +207,22 @@ struct JournalAutomationSettings: View {
 
     private var commitSection: some View {
         Section {
-            if !schedule.enabled { time }
             if let startIssue { Text(startIssue).foregroundStyle(.orange) }
             HStack {
-                if revising {
-                    Button("保持原计划") { choose(schedule.sources) }
-                } else {
-                    Text(draftGrant?.config.provider.name ?? "本机整理").foregroundStyle(.secondary)
-                }
+                Button("保持原计划") { choose(schedule.sources) }
                 Spacer()
-                Button(starting ? "正在生成…" : revising ? "确认更改来源" : "开启并生成昨天的日记") { begin() }
+                Button("确认更改来源") { begin() }
                     .buttonStyle(.borderedProminent)
                     .disabled(!checked)
-                    .accessibilityIdentifier(revising ? "applyDiarySources" : "enableAutomaticWeChatJournal")
+                    .accessibilityIdentifier("applyDiarySources")
             }
-        } header: {
-            Text(revising ? "确认日记来源" : choice == .local ? "每天自动生成" : "3  开启自动日记")
         } footer: {
-            if revising {
-                if !checked { Text("连接并检查新增的来源后，即可确认更改。") }
-                if schedule.sources.usesWeChat && !choice.usesWeChat && schedule.updatesWeChatLocally {
-                    Text("微信自动更新将暂停，重新选用微信时会沿用原开关。")
-                }
-                Text(draftGrant == nil ? "确认后在本机整理，保留原日记。使用云端模型需重新授权。" :
-                     "确认后按新授权整理，保留原日记。")
-            } else {
-                backgroundHint
+            if !checked { Text("连接并检查新增的来源后，即可确认更改。") }
+            if schedule.sources.usesWeChat && !choice.usesWeChat && schedule.updatesWeChatLocally {
+                Text("微信自动更新将暂停，重新选用微信时会沿用原开关。")
             }
+            Text(draftGrant == nil ? "确认后在本机整理，保留原日记。使用云端模型需重新授权。" :
+                 "确认后按新授权整理，保留原日记。")
         }
     }
 
@@ -218,18 +251,25 @@ struct JournalAutomationSettings: View {
                     Text(day).monospacedDigit()
                     Spacer()
                     if documents.unsavedDays.contains(day) {
-                        Text("待保存").foregroundStyle(.orange)
-                    } else if !page.items.isEmpty {
-                        Text("正文 \(page.timelineItems.count) 条").foregroundStyle(.secondary)
-                        previewButton("查看日记", day: day)
-                    } else if !status.incomplete {
-                        Text("已核对，暂无正文").foregroundStyle(.secondary)
+                        SettingStateLabel("尚未保存", tone: .attention)
+                    } else {
+                        if status.incomplete || status.requiresFeishuLogin == true {
+                            SettingStateLabel("待补全", tone: .attention)
+                        } else if !page.items.isEmpty {
+                            SettingStateLabel("已生成 \(page.timelineItems.count) 条", tone: .ok)
+                        } else {
+                            SettingStateLabel("已核对，暂无正文", tone: .quiet)
+                        }
+                        if !page.items.isEmpty { previewButton("查看日记", day: day) }
                     }
                 }
                 if documents.unsavedDays.contains(day) {
                     NevenActionIcon.warning.label("日记尚未保存，请到日记页重试。").foregroundStyle(.orange)
-                } else if status.incomplete {
+                } else if status.incomplete || status.requiresFeishuLogin == true {
                     NevenActionIcon.clock.label(status.detail).foregroundStyle(.secondary)
+                    if status.requiresFeishuLogin == true, schedule.sources.usesFeishu {
+                        Text("展开上方「飞书」，按提示重新授权。").foregroundStyle(.orange)
+                    }
                     if let retry = schedule.retryDate(for: day) {
                         Text(retry > .now ? "预计重试时间 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")
                             .font(.caption).foregroundStyle(.secondary)
@@ -240,7 +280,9 @@ struct JournalAutomationSettings: View {
                 } else if page.items.isEmpty {
                     Text("今天新记下的内容会出现在下一篇日记里。").foregroundStyle(.secondary)
                 }
-            } header: { Text("最近日记") }
+            } header: { Text("最近生成的日记") }
+        } else {
+            Section { SettingStateLabel("暂无生成记录", tone: .quiet) }
         }
     }
 
@@ -263,7 +305,7 @@ struct JournalAutomationSettings: View {
         let available = DiarySettings.enabled(.standard)
         if selection == .local, available.intersection(DiarySettings.captures).isEmpty,
            !(available.contains(.calendar) && DiaryCalendarChoice.saved(.standard)?.provider != .feishu) {
-            startIssue = revising ? "所有本机记录已关闭。请点「保持原计划」，在「记录与行程」中开启至少一种记录后再切换。" :
+            startIssue = revising ? "所有本机记录已关闭。请点「保持原计划」，在「本机记录与日历」中开启至少一项后再切换。" :
                 "请至少选择一种本机记录，或添加聊天来源。"
             expanded = !revising
             return
@@ -271,7 +313,7 @@ struct JournalAutomationSettings: View {
         let grant = draftGrant
         if let grant, !grant.matches(CaptureModelPreferences.workspaceConfig, selection: selection.rawValue) {
             draftGrant = nil
-            startIssue = "AI 服务已变更，请重新选择整理方式。"
+            startIssue = "智能助手已变更，请重新选择整理方式。"
             return
         }
         startIssue = nil
@@ -310,7 +352,6 @@ struct JournalAutomationSettings: View {
 private struct JournalProcessingSettings: View {
     let selection: WeChatJournalSchedule.Sources
     @Binding var draft: JournalModelAccess.Grant?
-    @State private var settingUpService = false
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
     @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
     @AppStorage(CaptureModelPreferences.approvalIDKey) private var approvalID = ""
@@ -374,13 +415,11 @@ private struct JournalProcessingSettings: View {
                     Text("从 \(request.firstDay) 的日记起，相关\(scope)片段和事件摘要会发往 \(request.config.baseURL)，使用 \(request.config.model) 整理。可能产生 API 费用。")
                 }
             } else {
-                LabeledContent("本机摘录") {
-                    Button("设置 AI 服务…") { settingUpService = true }
-                }
+                LabeledContent("整理方式", value: "本机摘录")
             }
             if !issue.isEmpty { Text(issue).foregroundStyle(.orange) }
         } header: {
-            Text(live ? "整理方式" : "2  选择整理方式")
+            if service != nil { Text("整理方式") }
         } footer: {
             if authorized {
                 Text(live ? "仅发送所选来源的相关文字。更换服务、凭据或来源后需要重新授权。"
@@ -389,25 +428,14 @@ private struct JournalProcessingSettings: View {
                 Text("默认只在本机整理。使用云端模型需单独确认，不影响其他功能。")
             } else if service == nil {
                 Text(provider.isEmpty
-                     ? "无需 API 即可在本机整理。也可以设置 AI 服务后，单独授权整理日记。"
-                     : "请先在「AI 服务」验证并保存当前模型，再单独授权整理日记。")
+                     ? "无需 API 即可在本机整理。也可在「智能助手」连接模型，再单独授权整理日记。"
+                     : "请先在「智能助手」验证并保存当前模型，再单独授权整理日记。")
             } else {
                 Text(grantData == nil
                      ? "开启后才会发送日记资料，工作区问答和智能整理的授权不受影响。"
-                     : "AI 服务已变更，日记已切回本机摘录。请重新授权后再使用 API。")
+                     : "智能助手已变更，日记已切回本机摘录。请重新授权后再使用 API。")
             }
         }
         .onChange(of: approvalID) { _, _ in draft = nil }
-        .sheet(isPresented: $settingUpService) {
-            VStack(spacing: 0) {
-                HStack {
-                    Text("AI 服务").font(.headline)
-                    Spacer()
-                    Button("返回自动日记") { settingUpService = false }
-                }.padding(.horizontal, 20).padding(.top, 16)
-                CaptureModelSettingsView()
-            }
-            .frame(width: 540, height: 496)
-        }
     }
 }

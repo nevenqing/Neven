@@ -235,7 +235,7 @@ struct PhoneDiarySources: View {
         } footer: {
             switch choice.provider {
             case .feishu:
-                Text(sync.folderName == nil ? "请先在「同步」中连接 Mac 使用的文件夹。" : "由 Mac 读取所选飞书日历，同步到「这一天」。日程仅表示计划。")
+                Text(sync.folderName == nil ? "连接 Mac 后可显示飞书日历。" : "由 Mac 读取所选飞书日历，同步到「这一天」。日程仅表示计划。")
             case .apple:
                 Text("显示本机日程和 Mac 同步的苹果日历安排，重复日程只显示一次。")
             case .off:
@@ -278,12 +278,12 @@ struct PhoneDiarySources: View {
                 }
                 .accessibilityIdentifier("phoneDiarySourcesConnect")
             } else {
-                LabeledContent("同步", value: sync.connectionSummary)
+                LabeledContent("iCloud 同步") { SettingStateLabel(sync.settingsStatus) }
             }
         } header: {
-            Text("自动日记")
+            Text("在 Mac 上开启自动日记")
         } footer: {
-            Text("在 Mac 点头像 → 连接与设置 → 自动日记，开启后即可用笔记、任务、收藏和手表录音生成日记。微信和飞书可稍后连接。")
+            Text("在 Mac 点头像 → 设置 → 自动日记，可用笔记、任务、收藏和手表录音生成日记，也可加入微信和飞书。")
         }
     }
 
@@ -312,11 +312,16 @@ struct PhoneDiarySources: View {
                     if let latest = recent {
                         LabeledContent("最近一次", value: latest)
                     }
-                } else if sync.folderName == nil {
-                    Text("请先在「同步」中连接 Mac 使用的文件夹。")
                 }
             } footer: {
-                Text("从开启后开始，记录系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。不持续跟踪路线。系统可能延迟或漏报，关闭后保留已写入的日记。")
+                if sync.folderName == nil && !visits.enabled {
+                    Text("停留地点需要先连接 Mac。")
+                } else {
+                    Text("记录开启后系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。不持续跟踪路线，系统可能延迟或漏报。关闭后保留已写入的日记。")
+                    if visits.enabled {
+                        Text("另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。")
+                    }
+                }
             }
         }
         .onChange(of: phase, initial: true) { _, value in
@@ -325,7 +330,7 @@ struct PhoneDiarySources: View {
                 calendarAccess = EKEventStore.authorizationStatus(for: .event)
             }
         }
-        .navigationTitle("日记来源").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("自动日记").navigationBarTitleDisplayMode(.inline)
         .sheet(isPresented: $showingSync) {
             CaptureSyncSettings(sync: sync).phoneSheet(isPresented: $showingSync)
         }

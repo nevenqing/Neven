@@ -277,11 +277,13 @@ import XCTest
     start("tasks")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
+    touch("phoneSettings")
     touch("phoneIslandSettings")
     let settings = app.navigationBars["今日灵动岛"]
     XCTAssertTrue(settings.waitForExistence(timeout: 4))
     settings.buttons.firstMatch.tap()
     XCTAssertTrue(settings.waitForNonExistence(timeout: 4))
+    leaveSettingsPage("设置")
     touch("phoneProfileClose")
     XCTAssertTrue(node("phoneProfile").wait(for: \.isHittable, toEqual: true, timeout: 4))
   }
@@ -302,13 +304,14 @@ import XCTest
     touch("phoneDrawerTab-journal")
     verify("全部类型")
     touch("phoneProfile")
-    for (id, title) in [("phoneSync", "同步"), ("phoneWatchVoice", "手表录音"), ("phoneTrash", "最近删除")] {
+    touch("phoneSettings")
+    for (id, title) in [("phoneSync", "iCloud 同步"), ("phoneWatchVoice", "手表录音")] {
       touch(id)
-      let bar = app.navigationBars[title]
-      XCTAssertTrue(bar.waitForExistence(timeout: 4))
-      bar.buttons.firstMatch.tap()
-      XCTAssertTrue(bar.waitForNonExistence(timeout: 4))
+      leaveSettingsPage(title)
     }
+    leaveSettingsPage("设置")
+    touch("phoneTrash")
+    leaveSettingsPage("最近删除")
     touch("phoneHome")
     XCTAssertTrue(app.navigationBars["我的点滴"].waitForExistence(timeout: 4))
     touch("返回")
@@ -322,6 +325,8 @@ import XCTest
     start("notes")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
+    touch("phoneSettings")
+    touch("phoneCaptureSettings")
     touch("phoneBackTap")
     verify("doubleInstallShortcut")
     verify("tripleInstallShortcut")
@@ -338,6 +343,13 @@ import XCTest
       let options = app.buttons.matching(NSPredicate(format: "label == %@", target))
       let visible = try XCTUnwrap(options.allElementsBoundByIndex.last(where: \.isHittable))
       visible.tap()
+      // Wait for the menu dismissal and both rows to reflect the same preference.
+      for _ in 0..<12 {
+        if selection(item) == target && selection(two) != selection(three) { return }
+        Thread.sleep(forTimeInterval: 0.1)
+      }
+      settingsShot("Back tap selection")
+      XCTFail("The two back tap choices did not update together.")
     }
     let original = try XCTUnwrap(selection(two))
     let opposite = original == "收藏" ? "任务" : "收藏"
@@ -358,6 +370,7 @@ import XCTest
     start("notes")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
+    touch("phoneSettings")
     touch("phoneWatchVoice")
     func shot(_ name: String) {
       let picture = XCTAttachment(screenshot: app.screenshot())
@@ -367,7 +380,7 @@ import XCTest
     }
     verify("watchMethod-fingers")
     shot("watch-guide")
-    for (method, title) in [("fingers","双指互点录音"), ("face","从表盘录音"), ("siri","Siri 录音")] {
+    for (method, title) in [("fingers","双指互点录音"), ("face","专属表盘"), ("siri","Siri 录音")] {
       touch("watchMethod-" + method)
       verify("watchTry")
       if method == "fingers" {
@@ -378,7 +391,7 @@ import XCTest
       verify("watchTestResult")
       XCTAssertEqual(node("watchTestResult").label, "等待手表开始录音")
       if method == "face" {
-        XCTAssertTrue(app.staticTexts["请轻点表盘上的录音图标，选择「单次录音」。"].waitForExistence(timeout: 4))
+        XCTAssertTrue(app.staticTexts["请轻点表盘上的「记一条」，或在手表的括号清单里点「记一条」。"].waitForExistence(timeout: 4))
       }
       if method == "fingers" { shot("watch-trial") }
       touch("watchTrialBack")
@@ -394,6 +407,7 @@ import XCTest
     start("watchVoiceDelete")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
+    touch("phoneSettings")
     touch("phoneWatchVoice")
     XCTAssertTrue(app.navigationBars["手表录音"].waitForExistence(timeout: 4))
     let pending = app.descendants(matching: .any).matching(
@@ -443,9 +457,11 @@ import XCTest
     verify("welcome-task")
     shot("Welcome")
     touch("welcomeExplore")
-    verify("phoneExploreAI")
-    verify("phoneExploreBackTap")
-    shot("Explore")
+    verify("phoneCaptureModelSettings")
+    verify("phoneCaptureSettings")
+    verify("phoneDiarySources")
+    verify("phoneSync")
+    shot("First settings")
     touch("closeFirstExplore")
     touch("welcome-ai")
     touch("contextChatExample")
@@ -479,15 +495,71 @@ import XCTest
     shot("Found")
   }
 
-  func testExploreFromProfile() {
+  private func leaveSettingsPage(_ title: String, file: StaticString = #filePath, line: UInt = #line) {
+    let bar = app.navigationBars[title]
+    XCTAssertTrue(bar.waitForExistence(timeout: 4), title, file: file, line: line)
+    bar.buttons.firstMatch.tap()
+    XCTAssertTrue(bar.waitForNonExistence(timeout: 4), title, file: file, line: line)
+  }
+
+  private func settingsShot(_ name: String) {
+    let image = XCTAttachment(screenshot: app.screenshot())
+    image.name = name
+    image.lifetime = .keepAlways
+    add(image)
+  }
+
+  func testSettingsFromProfile() {
     start("emptyGuide")
     touch("phoneBrowseCategories")
     touch("phoneProfile")
-    touch("phoneExplore")
-    verify("phoneExploreBackTap")
-    app.swipeUp()
-    touch("phoneExploreSync")
+    verify("phoneSettings")
+    settingsShot("Profile")
+    for id in ["phoneExplore", "phoneSync", "phoneCaptureModelSettings", "phoneWatchVoice"] {
+      XCTAssertFalse(node(id).exists)
+    }
+    touch("phoneSettings")
+    verify("phoneCaptureSettings")
+    verify("phoneCaptureModelSettings")
+    verify("phoneDiarySources")
+    verify("phoneSync")
+    verify("phoneWatchVoice")
+    settingsShot("Settings")
+    touch("phoneCaptureSettings")
+    verify("phoneBackTap")
+    settingsShot("Quick capture")
+    leaveSettingsPage("快速收集")
+    touch("phoneDiarySources")
+    verify("phoneDiarySourcesConnect")
+    settingsShot("Diary")
+    leaveSettingsPage("自动日记")
+    touch("phoneSync")
     verify("chooseSyncFolder")
+    settingsShot("Sync")
+    leaveSettingsPage("iCloud 同步")
+    leaveSettingsPage("设置")
+    touch("phoneProfileClose")
+    verify("phoneProfile")
+  }
+
+  func testFirstLocalAssistant() {
+    start("emptyGuide")
+    touch("welcomeExplore")
+    touch("phoneCaptureModelSettings")
+    verify("modelLocalDemo")
+    settingsShot("Local intelligence")
+    touch("modelLocalDemo")
+    verify("modelLocalDemoAnswer")
+    XCTAssertEqual(node("modelLocalDemoAnswer").label, "还有 1 项未完成 · 给绿植浇水")
+    settingsShot("Local demo")
+    touch("captureModelSettings")
+    verify("modelAPIKey")
+    settingsShot("Connect model")
+    touch("取消")
+    verify("modelLocalDemo")
+    leaveSettingsPage("智能助手")
+    touch("closeFirstExplore")
+    verify("welcome-idea")
   }
 
   func testFreshSyncGuide() {
@@ -506,6 +578,7 @@ import XCTest
     touch("phoneProfile")
     XCTAssertTrue(node("phoneProfileEdit").waitForExistence(timeout: 4))
     XCTAssertTrue(node("phoneProfileEdit").label.contains("我的清单"))
+    touch("phoneSettings")
     touch("phoneDiarySources")
     touch("phoneDiarySourcesConnect")
     verify("chooseSyncFolder")

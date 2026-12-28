@@ -252,7 +252,7 @@ struct VoiceTaskReview: View {
                                 (cloud ? NevenActionIcon.check : .cloud).label("使用 " + service.provider.name)
                             }.disabled(plan.edited || busy)
                         }
-                        NevenActionIcon.settings.button("AI 服务设置") { settings = true }
+                        NevenActionIcon.settings.button("智能助手设置") { settings = true }
                     } label: {
                         HStack(spacing: 5) {
                             if busy { ProgressView().controlSize(.small) }

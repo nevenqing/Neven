@@ -86,7 +86,7 @@ enum NowDotAdapter {
                 if let result = request(payload, secret: secret) {
                     send(id, result)
                 } else {
-                    let message = "请打开 Mac 上的 NowDot，在设置 → 任务与连接 → 外部 AI 访问中检查连接。"
+                    let message = "请打开 Mac 上的括号清单，在设置 → 外部应用 → 访问权限中检查连接。"
                     if method == "tools/list" {
                         send(id, code: -32000, message: message)
                     } else {

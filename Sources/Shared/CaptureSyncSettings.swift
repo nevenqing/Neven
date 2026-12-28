@@ -1,6 +1,37 @@
 import SwiftUI
 import UniformTypeIdentifiers
 
+extension CaptureFolderSync {
+    var settingsStatus: SettingStatus {
+        #if os(iOS)
+        Self.describe(state, transfer: transfer, configured: folderName != nil, peer: "Mac")
+        #else
+        Self.describe(state, transfer: transfer, configured: folderName != nil, peer: "iPhone")
+        #endif
+    }
+
+    /// An update read from the other device is not evidence that it has read ours.
+    static func describe(_ state: State, transfer: CaptureTransfer, configured: Bool, peer: String) -> SettingStatus {
+        switch state {
+        case .failed: return .init("同步失败", tone: .failure)
+        case .ready: return .init(configured ? "等待检查" : "仅本机")
+        case .syncing: return .init("正在同步", tone: .choice)
+        case .finished:
+            switch transfer.phase {
+            case .uploadError: return .init("上传失败", tone: .failure)
+            case .downloadError: return .init("下载失败", tone: .failure)
+            case .uploading: return .init("等待上传")
+            case .downloading: return .init("正在下载", tone: .choice)
+            case .idle: break
+            }
+            if transfer.receivedReply { return .init("双向同步已验证", tone: .ok) }
+            if !transfer.readCounterpart { return .init("等待 \(peer) 连接") }
+            if transfer.verificationStarted != nil { return .init("等待 \(peer) 回复") }
+            return .init("已接收 · 待验证")
+        }
+    }
+}
+
 struct CaptureSyncSettings: View {
     @ObservedObject var sync: CaptureFolderSync
     @State private var choosingFolder = false
@@ -15,10 +46,10 @@ struct CaptureSyncSettings: View {
     }
     #if os(iOS)
     private let peer = "Mac"
-    private let counterpartPath = "在 Mac 点头像 → 连接与设置 → 同步与设备"
+    private let counterpartPath = "在 Mac 点头像 → 设置 → iCloud 同步"
     #else
     private let peer = "iPhone"
-    private let counterpartPath = "在 iPhone 点侧栏头像 → 同步"
+    private let counterpartPath = "在 iPhone 点侧栏头像 → 设置 → iCloud 同步"
     #endif
 
     var body: some View {
@@ -33,7 +64,7 @@ struct CaptureSyncSettings: View {
                 DisclosureGroup("手表录音如何同步？") {
                     Text("在配对的手表上打开括号清单并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
                     Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许括号清单在后台刷新。")
-                    Text("在 iPhone 点侧栏头像 → 手表录音，查看转写进度。转写结果会作为笔记或任务同步到 Mac。")
+                    Text("在 iPhone 点侧栏头像 → 设置 → 手表录音，查看转写进度。转写结果会作为笔记或任务同步到 Mac。")
                 }
             }
             #endif
@@ -77,6 +108,8 @@ struct CaptureSyncSettings: View {
 
     private var setup: some View {
         Section {
+            Text("仅保存在本机也可以正常使用。需要跨设备查看时，再连接 iCloud 云盘。")
+                .foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             step(1, "选择私人文件夹", "在 iCloud 云盘新建「括号清单」。如果另一台设备已连接，直接选择它用的文件夹。")
             Button("选择 iCloud 云盘文件夹…") { choosingFolder = true }
                 .accessibilityIdentifier("chooseSyncFolder")
@@ -109,22 +142,22 @@ struct CaptureSyncSettings: View {
 
     @ViewBuilder private func connection(_ name: String) -> some View {
         Section {
+            LabeledContent("iCloud 同步") { SettingStateLabel(sync.settingsStatus) }
+                .accessibilityIdentifier("syncConnectionState")
             LabeledContent("同步文件夹", value: name)
             switch sync.state {
-            case .ready: Text("等待检查").foregroundStyle(.secondary)
-            case .syncing:
-                HStack {
-                    ProgressView().controlSize(.small)
-                    Text("正在检查同步文件…")
-                }
+            case .ready, .syncing: EmptyView()
             case .finished(let date):
-                LabeledContent("本机已写入 · 最近检查", value: date.formatted(date: .omitted, time: .shortened))
-                transferStatus
+                LabeledContent("本机上次写入", value: date.formatted(date: .omitted, time: .shortened))
             case .failed(let message):
-                NevenActionIcon.warning.label(message).foregroundStyle(.orange)
+                NevenActionIcon.warning.label(message).foregroundStyle(.red)
             }
-            Button("立即同步", action: sync.syncNow).disabled(isSyncing)
-                .accessibilityIdentifier("syncNow")
+            HStack {
+                Button(sync.settingsStatus.tone == .failure ? "重试同步" : "立即同步", action: sync.syncNow)
+                    .disabled(isSyncing)
+                    .accessibilityIdentifier("syncNow")
+                if isSyncing { ProgressView().controlSize(.small) }
+            }
         } footer: {
             if case .failed = sync.state {
                 Text("若需换文件夹或重新授权，请先断开本机同步，再重新选择。")
@@ -172,22 +205,12 @@ struct CaptureSyncSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
         }
     }
-
-    @ViewBuilder private var transferStatus: some View {
-        switch sync.transfer.phase {
-        case .uploadError: Text("iCloud 暂时无法上传").foregroundStyle(.orange)
-        case .downloadError: Text("iCloud 暂时无法下载其他设备的更新").foregroundStyle(.orange)
-        case .uploading: NevenActionIcon.clock.label("等待 iCloud 上传").foregroundStyle(.secondary)
-        case .downloading: NevenActionIcon.clock.label("正在下载其他设备的更新").foregroundStyle(.secondary)
-        case .idle: EmptyView()
-        }
-    }
 }
 
 #if os(iOS)
 extension CaptureSyncSettings {
     var phonePage: some View {
-        self.navigationTitle("同步").navigationBarTitleDisplayMode(.inline)
+        self.navigationTitle("iCloud 同步").navigationBarTitleDisplayMode(.inline)
     }
 
     func phoneSheet(isPresented: Binding<Bool>) -> some View {

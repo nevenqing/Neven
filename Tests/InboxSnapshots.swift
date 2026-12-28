@@ -547,8 +547,11 @@ enum InboxSnapshots {
         }
         try await Task.sleep(for: .milliseconds(420))
         if let category {
+            for _ in 0..<40 where store.records.count == count { try await Task.sleep(for: .milliseconds(25)) }
             guard store.records.count == count + 1,
                   let record = store.records.first(where: { $0.category == category && $0.text.contains(text) }) else {
+                print("FAIL inline save", name, store.records.count - count, editor.string.count)
+                try writeSnapshot(window.contentView!, name: name + "-save-failure")
                 throw CocoaError(.validationMissingMandatoryProperty)
             }
             if name == "undated" {
@@ -1293,7 +1296,7 @@ enum InboxSnapshots {
     }
 
     static func checkSettingsIcons() {
-        precondition(WorkspaceSetup.Page.allCases.count == 7)
+        precondition(WorkspaceSetup.Page.allCases.count == 6)
         for page in WorkspaceSetup.Page.allCases {
             for selected in [false, true] {
                 let icon = WorkspaceSettingIcon(page: page)
@@ -1513,7 +1516,98 @@ enum InboxSnapshots {
         print("PASS first note from blank workspace and search from tasks")
     }
 
+    static let settingsSuite = "org.suishouji.fixture.settings." + UUID().uuidString
+    static let settingsPrefs = UserDefaults(suiteName: settingsSuite)!
+    static let settingsRoot = temp.appendingPathComponent("settings")
+    static let settingsDocuments = JournalDocumentStore(directory: settingsRoot)
+    static let settingsSchedule = WeChatJournalSchedule(defaults: settingsPrefs, store: WeChatJournalStore(directory: settingsRoot))
+
+    static func inspectSettings() async throws {
+        let prefs = settingsPrefs
+        defer { prefs.removePersistentDomain(forName: settingsSuite) }
+        try FileManager.default.createDirectory(at: settingsRoot, withIntermediateDirectories: true)
+        WorkspaceConfiguration.prepareInstallation(hasLocalData: false, defaults: prefs)
+        precondition(WorkspaceSetup.selection(prefs.string(forKey: WorkspaceSetup.selectionKey)) == .capture)
+        let store = CaptureStore(fileURL: settingsRoot.appendingPathComponent("blank.json"))
+        let models = InboxClassificationStore(directory: settingsRoot)
+        let board = NSPasteboard.withUniqueName()
+        defer { board.releaseGlobally() }
+        let clipboard = ClipboardStore(storageURL: settingsRoot.appendingPathComponent("clipboard.json"),
+                                       pasteboard: board, sourceApplication: { nil })
+        let sync = CaptureFolderSync(store: store, preferences: prefs)
+        precondition(sync.settingsStatus.title == "仅本机")
+        var transfer = CaptureTransfer()
+        func status() -> SettingStatus {
+            CaptureFolderSync.describe(.finished(.now), transfer: transfer, configured: true, peer: "iPhone")
+        }
+        precondition(status().title == "等待 iPhone 连接")
+        transfer.readCounterpart = true
+        precondition(status().tone != .ok)
+        transfer.receivedReply = true
+        precondition(status().tone == .ok)
+        transfer.phase = .uploadError
+        precondition(status().tone == .failure)
+        let view = WorkspaceSettings(sync: sync, feishu: FeishuInbox(store: store, preferences: prefs),
+                                     quick: QuickCaptureController(store: store, classifications: models),
+                                     clipboard: ClipboardShelfController(store: clipboard, inbox: store, attachmentDirectory: settingsRoot),
+                                     selection: SelectionCapture(store: store), followsSystemAppearance: .constant(true))
+        let host = NSHostingView(rootView: view.defaultAppStorage(prefs)
+            .background(Color(nsColor: .windowBackgroundColor)))
+        let rect = NSRect(x: -15000, y: -15000, width: 762, height: 574)
+        let window = NSWindow(contentRect: rect, styleMask: .borderless, backing: .buffered, defer: false)
+        window.isReleasedWhenClosed = false
+        window.contentView = host
+        window.appearance = NSAppearance(named: .aqua)
+        window.orderBack(nil)
+        defer { window.close() }
+        try await Task.sleep(for: .milliseconds(480))
+        func table(in view: NSView) -> NSTableView? {
+            if let table = view as? NSTableView { return table }
+            for child in view.subviews {
+                if let table = table(in: child) { return table }
+            }
+            return nil
+        }
+        guard let sidebar = table(in: host), sidebar.selectedRow >= 0 else {
+            print("FAIL missing settings sidebar selection")
+            throw CocoaError(.validationMissingMandatoryProperty)
+        }
+        let groups = WorkspaceSetup.Group.allCases
+        let pages = groups.flatMap { $0.pages }
+        // The native sidebar includes one heading before the items of each group.
+        var cursor = 0
+        var rows = [Int]()
+        for group in groups {
+            cursor += 1
+            for _ in group.pages { rows.append(cursor); cursor += 1 }
+        }
+        precondition(sidebar.numberOfRows == cursor && sidebar.selectedRow == rows.first)
+        for (row, page) in zip(rows, pages) {
+            if page != .capture {
+                sidebar.selectRowIndexes(IndexSet(integer: row), byExtendingSelection: false)
+            }
+            try await Task.sleep(for: .milliseconds(300))
+            try writeSnapshot(host, name: "settings-" + page.rawValue)
+            guard WorkspaceSetup.selection(prefs.string(forKey: WorkspaceSetup.selectionKey)) == page else {
+                print("FAIL settings navigation", page, sidebar.selectedRow)
+                throw CocoaError(.validationMissingMandatoryProperty)
+            }
+        }
+        WorkspaceSetup.openJournal(in: prefs)
+        try await Task.sleep(for: .milliseconds(250))
+        precondition(sidebar.selectedRow == rows[pages.firstIndex(of: .schedule)!])
+        let selected = sidebar.selectedRow
+        let reopened = NSHostingView(rootView: view.defaultAppStorage(prefs))
+        window.contentView = reopened
+        try await Task.sleep(for: .milliseconds(400))
+        precondition(table(in: reopened)?.selectedRow == selected)
+        precondition(!settingsSchedule.enabled && store.records.isEmpty)
+        print("PASS empty settings, six pages, disabled schedule and two-way sync verification")
+    }
+
     static func snapshot() async throws {
+        try await inspectSettings()
+        if ProcessInfo.processInfo.environment["SETTINGS_ONLY"] == "1" { return }
         try await verifyConversation()
         try await aiConnectionPreview()
         checkSettingsIcons()

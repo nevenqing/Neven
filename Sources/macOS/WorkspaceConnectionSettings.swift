@@ -29,29 +29,36 @@ struct WorkspaceConnectionSettings: View {
         }
     }
 
+    @State private var showMore = false
+
+    private var showCodex: Bool { detected.codex != nil || target == .codex }
+    private var showBuddy: Bool {
+        detected.buddyCommand != nil || detected.workBuddy != nil || target == .workBuddy || target == .workBuddyApp
+    }
+    private var showDoubao: Bool { detected.doubao != nil || target == .doubaoWork }
+
     var body: some View {
         Form {
             if WorkspaceConfiguration.current.allowsPersonalConnections {
                 Section {
-                    option("仅手动处理", subtitle: "右键点记录，在「交给智能体」中选择「复制纯文本」", selected: !delivery) {
+                    option("仅手动处理", subtitle: "右键点记录，可复制纯文本。", selected: !delivery) {
                         select(nil)
-                    }
-                    option("Codex", subtitle: "点按检查登录，登录成功后启用", status: codexStatus,
-                           selected: target == .codex, enabled: detected.codex != nil) {
-                        checking = true
-                    }.accessibilityIdentifier("checkCodexLogin")
-                    option("WorkBuddy", subtitle: target == .workBuddyApp ? "打开应用后手动粘贴任务和附件路径" : "检查登录和附件，也可选择手动粘贴",
-                           status: buddyStatus, selected: target == .workBuddy || target == .workBuddyApp) {
-                        showingBuddy = true
-                    }.accessibilityIdentifier("connectWorkBuddy")
-                    option("豆包工作", subtitle: "打开应用后手动粘贴任务和附件路径",
-                           status: detected.doubao == nil ? "未检测到" : "复制并打开",
-                           selected: target == .doubaoWork, enabled: detected.doubao != nil) {
-                        select(.doubaoWork)
+                    }.accessibilityIdentifier("settingsManualDelivery")
+                    if showCodex { codexRow }
+                    if showBuddy { buddyRow }
+                    if showDoubao { doubaoRow }
+                    if !showCodex || !showBuddy || !showDoubao {
+                        DisclosureGroup("更多应用", isExpanded: $showMore) {
+                            if !showCodex { codexRow }
+                            if !showBuddy { buddyRow }
+                            if !showDoubao { doubaoRow }
+                            Text("安装应用后点「重新检测」，再选择接收内容的工具。")
+                                .font(.callout).foregroundStyle(.secondary)
+                        }.accessibilityIdentifier("settingsMoreApps")
                     }
                 } header: {
                     HStack {
-                        Text("将内容交给桌面智能体")
+                        Text("默认接收应用")
                         Spacer()
                         Button("重新检测") {
                             let tools = AIInstallations.scan()
@@ -63,28 +70,26 @@ struct WorkspaceConnectionSettings: View {
                         }.accessibilityIdentifier("scanDesktopAgents")
                     }
                 } footer: {
-                    VStack(alignment: .leading, spacing: 6) {
-                        if delivery, let target, !detected.supportsTask(target) {
-                            Text("当前执行方式不可用。请连接所选工具或更改选择。").foregroundStyle(.orange)
-                        }
-                        if login == .notConfirmed {
-                            Text("请先在 Codex 中登录 ChatGPT，返回后再选择 Codex。")
-                        }
-                        if detected.codex == nil || login == .notConfirmed {
-                            Link("安装或登录 Codex ↗", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
-                        }
-                        if target == nil {
-                            Text("无需连接也能记录、整理和生成日记。安装智能体后，点「重新检测」，再选择要使用的工具。")
+                    VStack(alignment: .leading, spacing: 5) {
+                        if let target, !detected.supportsTask(target) {
+                            SettingStateLabel("找不到 \(target.name)，请重新检测或选择其他应用。", tone: .attention)
+                        } else if login == .notConfirmed {
+                            SettingStateLabel("请先在 Codex 登录，回来后再点一次 Codex。", tone: .attention)
+                        } else if target == nil {
+                            Text("无需连接外部应用，也能记录、整理和生成日记。")
                         } else if target?.opensDraft == true {
-                            Text("复制任务和附件路径后打开应用，手动粘贴发送。此操作会替换剪贴板。")
+                            Text("打开应用时会将内容和附件路径复制到剪贴板。请手动粘贴，编辑后再发送。")
                         } else {
-                            Text("把笔记、任务或收藏拖到右下角 AI，再拖到目标对话。内容和附件进入草稿，等你确认发送。")
+                            Text("拖到右下角 AI，再放到目标对话。正文和附件会放入草稿，由你决定何时发送。")
+                        }
+                        if (detected.codex == nil && (showMore || target == .codex)) || login == .notConfirmed {
+                            Link("安装或登录 Codex ↗", destination: URL(string: "https://developers.openai.com/codex/cli/")!)
                         }
                     }.fixedSize(horizontal: false, vertical: true)
                 }
                 .disabled(checking)
                 .accessibilityIdentifier("aiTaskTarget")
-                NowDotConnections(detected:detected)
+                NowDotConnections(detected: detected)
             } else {
                 Section {
                     NevenActionIcon.copy.label("右键点记录，选择「交给智能体」→「复制纯文本」")
@@ -110,6 +115,28 @@ struct WorkspaceConnectionSettings: View {
             guard tool == detected.codex else { return }
             login = status
             if status == .signedIn { select(.codex) }
+        }
+    }
+
+    private var codexRow: some View {
+        option("Codex", subtitle: "选择时检查登录状态，成功后启用。", status: codexStatus,
+               selected: target == .codex, enabled: detected.codex != nil) {
+            checking = true
+        }.accessibilityIdentifier("checkCodexLogin")
+    }
+
+    private var buddyRow: some View {
+        option("WorkBuddy", subtitle: target == .workBuddyApp ? "复制内容并打开应用，手动粘贴。" : "检查登录与附件，或选择手动粘贴。",
+               status: showBuddy ? buddyStatus : "未检测到", selected: target == .workBuddy || target == .workBuddyApp) {
+            showingBuddy = true
+        }.accessibilityIdentifier("connectWorkBuddy")
+    }
+
+    private var doubaoRow: some View {
+        option("豆包工作", subtitle: "复制内容并打开应用，手动粘贴。",
+               status: detected.doubao == nil ? "未检测到" : "已安装",
+               selected: target == .doubaoWork, enabled: detected.doubao != nil) {
+            select(.doubaoWork)
         }
     }
 

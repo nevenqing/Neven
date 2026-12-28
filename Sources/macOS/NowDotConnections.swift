@@ -6,53 +6,62 @@ struct NowDotConnections: View {
     @ObservedObject private var bridge = NowDotBridge.shared
     @State private var showing: NowDotClient?
     @State private var history = false
+    @State private var expanded = false
 
     var body: some View {
         Section {
-            ForEach(NowDotClient.allCases) { client in
-                HStack(spacing: 10) {
-                    let configured = bridge.configured.contains(client)
-                    let connected = configured && bridge.seen.contains(client)
-                    let available = client == .codex ? detected.codex != nil : detected.workBuddy != nil
-                    let status =
-                        !available
-                        ? "未检测到应用"
-                        : bridge.access[client] == nil ? "未连接" : !configured ? "配置已变更" : connected ? "已连接" : "已配置 · 等待客户端"
-                    Circle().fill(connected ? Color.green : configured ? Color.orange : Color.secondary.opacity(0.4))
-                        .frame(width: 7, height: 7).accessibilityHidden(true)
-                    Text(client.rawValue).fontWeight(.medium)
-                    Text(status).font(.caption).foregroundStyle(.secondary).lineLimit(2)
-                    Spacer(minLength: 0)
-                    if bridge.access[client] != nil {
-                        Button("管理…") { showing = client }.accessibilityLabel("管理 " + client.rawValue)
-                    } else {
-                        Button("连接") {
-                            do {
-                                try bridge.connect(client)
-                                showing = client
-                            } catch { bridge.issue = error.localizedDescription }
+            DisclosureGroup(isExpanded: $expanded) {
+                Text("允许应用新增记录、读取自己新增的内容并回传结果。读取已有记录需要另外授权。")
+                    .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                ForEach(NowDotClient.allCases) { client in
+                    HStack(spacing: 10) {
+                        let configured = bridge.configured.contains(client)
+                        let connected = configured && bridge.seen.contains(client)
+                        let available = client == .codex ? detected.codex != nil : detected.workBuddy != nil
+                        let status =
+                            !available
+                            ? "未检测到应用"
+                            : bridge.access[client] == nil ? "未连接" : !configured ? "配置已变更" : connected ? "已连接" : "已配置 · 等待客户端"
+                        Text(client.rawValue).fontWeight(.medium)
+                        SettingStateLabel(status, tone: !available || bridge.access[client] == nil ? .quiet :
+                                          connected ? .ok : configured ? .choice : .attention)
+                            .font(.caption).lineLimit(2)
+                        Spacer(minLength: 0)
+                        if bridge.access[client] != nil {
+                            Button("管理…") { showing = client }.accessibilityLabel("管理 " + client.rawValue)
+                        } else {
+                            Button("连接") {
+                                do {
+                                    try bridge.connect(client)
+                                    showing = client
+                                } catch { bridge.issue = error.localizedDescription }
+                            }
+                            .disabled(!available)
+                            .accessibilityLabel("连接 " + client.rawValue)
+                            .accessibilityIdentifier("nowdot-connect-" + client.rawValue)
                         }
-                        .disabled(!available)
-                        .accessibilityLabel("连接 " + client.rawValue)
-                        .accessibilityIdentifier("nowdot-connect-" + client.rawValue)
+                    }.frame(minHeight: 29)
+                }
+                if let issue = bridge.issue {
+                    HStack {
+                        Text(issue).foregroundStyle(.orange).font(.caption).fixedSize(horizontal: false, vertical: true)
+                        Spacer()
+                        Button("知道了") { bridge.issue = nil }
                     }
-                }.frame(minHeight: 29)
-            }
-            if let issue = bridge.issue {
+                }
+                Button("最近访问") { history = true }.buttonStyle(.link)
+            } label: {
                 HStack {
-                    Text(issue).foregroundStyle(.orange).font(.caption).fixedSize(horizontal: false, vertical: true)
+                    Text("访问权限")
                     Spacer()
-                    Button("知道了") { bridge.issue = nil }
+                    let count = bridge.access.count
+                    Text(count == 0 ? "未授权" : "已授权 \(count) 个应用")
+                        .foregroundStyle(.secondary)
                 }
             }
-        } header: {
-            HStack {
-                Text("允许智能体访问括号清单（可选）")
-                Spacer()
-                Button("最近访问") { history = true }.buttonStyle(.link).font(.caption)
-            }
+            .accessibilityIdentifier("externalPermissions")
         } footer: {
-            Text("拖入草稿无需开启。连接后，智能体可以新增记录、读取自己新增的内容和回传结果。读取已有内容需另行授权。")
+            Text("拖入草稿无需授权。仅当你希望其他应用主动访问括号清单时，再开启权限。")
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { bridge.refresh() }

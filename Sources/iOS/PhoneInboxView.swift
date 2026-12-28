@@ -403,7 +403,7 @@ struct PhoneInboxView: View {
     @State private var pendingClockID: UUID?
     @ObservedObject private var commands = PhoneEntryCommands.shared
     @State private var showingProfile = false
-    @State private var showingExplore = false
+    @State private var showingFirstSettings = false
     @AppStorage(FirstCaptureGuide.finishedKey) private var hasRecorded = false
     @State private var pendingToday = false
     @State private var filingNotice: FilingReceipt?
@@ -659,12 +659,12 @@ struct PhoneInboxView: View {
         .onChange(of: store.records.isEmpty, initial: true) { _, empty in
             if !hasRecorded && (!empty || !store.recentlyDeleted.isEmpty) { hasRecorded = true }
         }
-        .sheet(isPresented: $showingExplore) {
+        .sheet(isPresented: $showingFirstSettings) {
             NavigationStack {
-                PhoneExploreView(sync: folderSync, watch: watchVoice)
+                PhoneSettingsView(store: store, sync: folderSync, watch: watchVoice, today: todayActivity)
                     .toolbar {
                         ToolbarItem(placement: .confirmationAction) {
-                            Button("完成") { showingExplore = false }
+                            Button("完成") { showingFirstSettings = false }
                                 .accessibilityIdentifier("closeFirstExplore")
                         }
                     }
@@ -861,7 +861,7 @@ struct PhoneInboxView: View {
         // A text editor can overlay a restored detail without popping its navigation
         // stack. Wait for modal work and any previous quick draft to finish first.
         if case .entry = request.target,
-           creation != nil || showingProfile || showingExplore || showingPhoneVoice || sidebarAddition != nil || insight != nil || rowAction != nil {
+           creation != nil || showingProfile || showingFirstSettings || showingPhoneVoice || sidebarAddition != nil || insight != nil || rowAction != nil {
             return nil
         }
         return request
@@ -891,7 +891,7 @@ struct PhoneInboxView: View {
 
     // Never pull the user out of a draft to service a lock-screen deep link.
     private var canRouteToday: Bool {
-        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && !showingExplore && creation == nil &&
+        didRestoreWorkspace && path.isEmpty && !showingMemo && !showingProfile && !showingFirstSettings && creation == nil &&
         !showingPhoneVoice && sidebarAddition == nil &&
         insight == nil && rowAction == nil
     }
@@ -1102,7 +1102,7 @@ struct PhoneInboxView: View {
                 guard let tab = PhonePage(rawValue: category.rawValue) else { return }
                 selectPage(tab)
                 creation = EntryRequest(scope: scope)
-            }, ask: { openConversation(scope, terms: []) }, explore: { showingExplore = true })
+            }, ask: { openConversation(scope, terms: []) }, explore: { showingFirstSettings = true })
             .padding(.horizontal, 18).padding(.top, 22)
             .tint(PhonePalette.accent)
         }
@@ -3778,7 +3778,7 @@ struct PhoneWatchVoiceList: View {
             Section {
                 DisclosureGroup("全天记录") {
                     Text("征得在场人同意后，在手表录音页轻点「全天记录」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
-                    Text("默认在 iPhone 转写。可在「AI 服务」选择高精度模式，授权 DeepSeek 转写新的完整分段。在日记「这一天」中筛选「全天记录」查看本机摘录。连接 Mac 后会合并已有摘录。")
+                    Text("默认在 iPhone 转写。可在「智能助手」选择高精度模式，授权 DeepSeek 转写新的完整分段。在日记「这一天」中筛选「全天记录」查看本机摘录。连接 Mac 后会合并已有摘录。")
                     Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
                 }.font(.callout)
             }

@@ -217,11 +217,11 @@ struct DiaryActivitySettings: View {
     }
 
     var body: some View {
-        Section {
+        VStack(alignment: .leading, spacing: 10) {
             Self.captureSwitches
             calendarMenu
             LabeledContent {
-                Text("在 iPhone 头像 → 日记来源中开启停留和足迹地图").foregroundStyle(.secondary)
+                Text("在 iPhone 头像 → 设置 → 自动日记中开启停留和足迹地图").foregroundStyle(.secondary)
             } label: { NevenActionIcon.location.label("定位服务") }
             HStack {
                 Button(busy ? "正在补充…" : "补充昨天的记录") {
@@ -237,8 +237,8 @@ struct DiaryActivitySettings: View {
                 }.disabled(busy)
                 Text(message).foregroundStyle(.secondary)
             }
-        } header: { Text("记录与行程") } footer: {
-            Text("按记录时间或实际完成时间写入。日历只表示计划。新增来源在本机整理，摘要随日记同步，不会随定时任务发送给 AI。关闭后保留已有日记。")
+            Text("按记录或完成时间写入，日历仅表示计划。这些内容在本机整理，摘要随日记同步。关闭后保留已有日记。")
+                .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.switch)
         .onAppear { refresh() }

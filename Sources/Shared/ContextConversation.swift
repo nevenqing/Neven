@@ -84,7 +84,7 @@ final class ContextConversation: ObservableObject {
                                    evidence: Array(material.entries.prefix(service == nil || material.exactAnswer != nil ? 8 : 32))))
                 if turns.count > 30 { turns.removeFirst() }
             } catch {
-                if !Task.isCancelled { self.error = "暂时没能完成回答，请检查 AI 服务后再试。" }
+                if !Task.isCancelled { self.error = "暂时没能完成回答，请检查智能助手设置后再试。" }
                 if shortcut == nil && draft.isEmpty { draft = question }
             }
         }

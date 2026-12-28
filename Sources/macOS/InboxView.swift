@@ -1687,27 +1687,20 @@ struct InboxView: View {
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showSetupHint = false
     @Environment(\.openSettings) private var openSettings
 
-    private func openExplore() {
-        WorkspaceSetup.openExplore()
+    private func openCaptureSettings() {
+        UserDefaults.standard.set(WorkspaceSetup.Page.capture.rawValue, forKey: WorkspaceSetup.selectionKey)
         openSettings()
     }
 
     @ViewBuilder private var profileActions: some View {
-        NevenActionIcon.idea.button("探索括号清单", action: openExplore)
-            .accessibilityIdentifier("openWorkspaceExplore")
         NevenActionIcon.chart.button(flowTitle, action: showContextFlow)
-        Button {
-            if UserDefaults.standard.string(forKey: WorkspaceSetup.selectionKey) == WorkspaceSetup.Page.explore.rawValue {
-                UserDefaults.standard.set(WorkspaceSetup.Page.general.rawValue, forKey: WorkspaceSetup.selectionKey)
-            }
-            openSettings()
-        } label: {
-            NevenActionIcon.settings.label("连接与设置…")
-        }.accessibilityIdentifier("openWorkspaceSetup")
         Divider()
         Button { quickCapture.show() } label: { NevenActionIcon.compose.label("快速记录") }
         NevenActionIcon.clipboard.button("剪贴板历史", action: openClipboardHistory)
             .accessibilityIdentifier("openClipboardHistory")
+        Divider()
+        Button { openSettings() } label: { NevenActionIcon.settings.label("设置…") }
+            .accessibilityIdentifier("openWorkspaceSetup")
     }
 
     private var moduleRail: some View {
@@ -1731,7 +1724,7 @@ struct InboxView: View {
             }
             .menuStyle(.button).menuIndicator(.hidden)
             .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius))
-            .help("个人菜单 · 连接与设置")
+            .help("个人菜单 · 设置")
             .accessibilityLabel("个人菜单")
             .accessibilityIdentifier("contextFlow")
             .contextMenu { profileActions }
@@ -3029,7 +3022,7 @@ struct InboxView: View {
                     selections[category] = InboxSmartFilter.initial(for: category).rawValue
                     timeByScope[recordOrderScope] = nil
                     beginInline()
-                }, ask: toggleAI, explore: openExplore)
+                }, ask: toggleAI, explore: openCaptureSettings)
                 .tint(SuishouTheme.accent)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 24)

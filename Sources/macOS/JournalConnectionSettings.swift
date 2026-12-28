@@ -24,6 +24,8 @@ struct JournalConnectionSettings: View {
     @State private var hasFolder = false
     @State private var sourceLabel = ""
     @State private var sourceRevision = 0
+    @State private var showFeishu = false
+    @State private var showWeChat = false
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
 
     var body: some View {
@@ -31,8 +33,53 @@ struct JournalConnectionSettings: View {
         if selection.usesWeChat { wechatSection }
     }
 
+    private var feishuSummary: SettingStatus {
+        if flight.mode == .disconnected { return SettingStatus("未连接") }
+        if flight.requiresLogin || flight.health == .needsLogin { return SettingStatus("需要重新授权", tone: .attention) }
+        if flight.mode == .native && !flight.documentAccess && !feishuDocument.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty {
+            return SettingStatus("文档需授权", tone: .attention)
+        }
+        switch flight.health {
+        case .missingTool: return SettingStatus("连接工具不可用", tone: .attention)
+        case .unavailable: return SettingStatus("验证未完成", tone: .attention)
+        case .differentAccount: return SettingStatus("请切回原账号", tone: .attention)
+        default: break
+        }
+        if let feishu { return feishu.ready ? SettingStatus("已核对昨天", tone: .ok) : SettingStatus("待检查", tone: .attention) }
+        return flight.health == .verified ? SettingStatus("已连接", tone: .ok) : SettingStatus("待验证")
+    }
+
+    private var wechatSummary: SettingStatus {
+        if !hasConnection { return SettingStatus("未连接") }
+        if needsPublisherConfirmation { return SettingStatus("更新待确认", tone: .attention) }
+        if updateError != nil || schedule.localUpdateProblem != nil { return SettingStatus("更新异常", tone: .attention) }
+        if let wechat { return wechat.ready ? SettingStatus("已核对昨天", tone: .ok) : SettingStatus("待检查", tone: .attention) }
+        if schedule.preparing { return SettingStatus("正在更新…") }
+        return SettingStatus(schedule.updatesWeChatLocally ? "已设自动更新" : "已选来源", tone: .choice)
+    }
+
     private var feishuSection: some View {
-        Section {
+        DisclosureGroup(isExpanded: $showFeishu) {
+            feishuControls
+            Text("读取我发送和提及我的消息。填写文档后优先使用文档，日程按所选日历另行核对。")
+                .font(.caption).foregroundStyle(.secondary)
+        } label: {
+            HStack {
+                Text("飞书")
+                Spacer()
+                SettingStateLabel(feishuSummary)
+            }
+        }
+        .accessibilityIdentifier("journalFeishuDetails")
+        .onAppear { showFeishu = !schedule.enabled || !schedule.sources.usesFeishu }
+        .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
+        .onChange(of: canCheckFeishu) { _, usable in
+            if !usable { invalidateFeishu() }
+        }
+    }
+
+    private var feishuControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
             FeishuConnectRow(document: $feishuDocument) {
                 if schedule.sources.usesFeishu { schedule.revokeJournalAccess() }
                 invalidateFeishu()
@@ -47,20 +94,36 @@ struct JournalConnectionSettings: View {
                 .id(feishuRevision)
                 .disabled(flight.busy || flight.checking)
             }
-        } header: {
-            Text("飞书来源")
-        } footer: {
-            Text("读取我发送和提及我的消息。填写文档后优先使用文档，日程按所选日历另行核对。")
-                .font(.caption).foregroundStyle(.secondary)
-        }
-        .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
-        .onChange(of: canCheckFeishu) { _, usable in
-            if !usable { invalidateFeishu() }
         }
     }
 
     private var wechatSection: some View {
-        Section {
+        DisclosureGroup(isExpanded: $showWeChat) {
+            wechatControls
+            Text(updateDetail)
+                .font(.caption).foregroundStyle(.secondary)
+                .fixedSize(horizontal: false, vertical: true)
+        } label: {
+            HStack {
+                Text("微信")
+                Spacer()
+                SettingStateLabel(wechatSummary)
+            }
+        }
+        .accessibilityIdentifier("journalWeChatDetails")
+        .onAppear {
+            refresh()
+            showWeChat = !schedule.enabled || !schedule.sources.usesWeChat
+        }
+        .onChange(of: schedule.sources) { _, _ in refresh() }
+        .onChange(of: schedule.localUpdateProblem) { _, _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
+            refresh()
+        }
+    }
+
+    private var wechatControls: some View {
+        VStack(alignment: .leading, spacing: 10) {
             HStack {
                 Text(sourceLabel)
                     .lineLimit(2).truncationMode(.middle)
@@ -142,18 +205,6 @@ struct JournalConnectionSettings: View {
                     Text(updateError).foregroundStyle(.orange).fixedSize(horizontal: false, vertical: true)
                 }
             }
-        } header: {
-            Text("微信来源")
-        } footer: {
-            Text(updateDetail)
-                .font(.caption).foregroundStyle(.secondary)
-                .fixedSize(horizontal: false, vertical: true)
-        }
-        .onAppear(perform: refresh)
-        .onChange(of: schedule.sources) { _, _ in refresh() }
-        .onChange(of: schedule.localUpdateProblem) { _, _ in refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            refresh()
         }
     }
 
