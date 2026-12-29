@@ -1105,7 +1105,27 @@ final class CaptureFolderSync: ObservableObject {
         store.onLocalSyncChange = { [weak self] in self?.schedule() }
     }
 
+    #if BRACKET_CLOUD
+    private var cloud: (transport: any CloudTransport, replica: CloudReplica)?
+
+    // Only explicitly provisioned, empty pilot stores are eligible. No reading
+    // folder bookmarks or automatically migrating existing accounts.
+    func connectCloud(_ transport: any CloudTransport) throws {
+        guard job == nil, cloud == nil, folderName == nil,
+              preferences.data(forKey: bookmarkKey) == nil,
+              store.localDirectory.lastPathComponent == "CloudTrial" else {
+            throw CloudIdentityError.invalidContainer
+        }
+        let replica = CloudReplica(folder: store.localDirectory.appendingPathComponent("Replica"), writer: deviceID)
+        cloud = (transport, replica)
+        folderName = "CloudKit"
+    }
+    #endif
+
     func connect(to url: URL) {
+        #if BRACKET_CLOUD
+        guard cloud == nil else { return }
+        #endif
         guard job == nil else { return }
         if let issue = CaptureFolderExchange.selectionIssue(url) {
             state = .failed(issue)
@@ -1160,6 +1180,9 @@ final class CaptureFolderSync: ObservableObject {
     }
 
     func disconnect() {
+        #if BRACKET_CLOUD
+        guard cloud == nil else { return }
+        #endif
         guard job == nil else { return }
         scheduled?.cancel()
         scheduled = nil
@@ -1211,7 +1234,12 @@ final class CaptureFolderSync: ObservableObject {
     }
 
     func syncNow() {
+        #if BRACKET_CLOUD
+        let pilot = cloud
+        guard let bookmark = pilot == nil ? preferences.data(forKey: bookmarkKey) : Data() else { return }
+        #else
         guard let bookmark = preferences.data(forKey: bookmarkKey) else { return }
+        #endif
         guard job == nil else { shouldRepeat = true; return }
         guard let document = store.folderSyncDocument else {
             state = .failed("本机记录暂时无法读取。")
@@ -1246,7 +1274,13 @@ final class CaptureFolderSync: ObservableObject {
                 }
             }
             do {
+                #if BRACKET_CLOUD
+                if let pilot { try await pilot.transport.pull(pilot.replica) }
+                #endif
                 let url = try await Task.detached(priority: .utility) {
+                    #if BRACKET_CLOUD
+                    if let pilot { return pilot.replica.folder }
+                    #endif
                     var stale = false
                     let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
                     guard !stale else { throw CaptureFolderError.staleFolder }
@@ -1258,6 +1292,9 @@ final class CaptureFolderSync: ObservableObject {
                         .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
                                   recordingPresence: presence, phoneAlerts: alerts, sidebarAdditions: sidebar, diaryAdditions: additions, probe: probe)
                 }.value
+                #if BRACKET_CLOUD
+                if let pilot { try await pilot.transport.push(pilot.replica) }
+                #endif
                 if observeFolder(url) { scheduleIncoming() }
                 guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
                 // Resolve parents and topic IDs before applying assignments or drag positions.
@@ -1320,6 +1357,12 @@ final class CaptureFolderSync: ObservableObject {
                 state = .failed(error.localizedDescription)
                 if case .badAsset = error { retryPendingTransfer() }
             } catch {
+                #if BRACKET_CLOUD
+                if pilot != nil {
+                    state = .failed("CloudKit 暂未同步，记录已留在本机。" + String((error as NSError).code) + " " + error.localizedDescription)
+                    return
+                }
+                #endif
                 state = .failed("同步文件暂时无法读取或写入，请检查 iCloud 云盘后重试。")
             }
         }
@@ -1327,6 +1370,9 @@ final class CaptureFolderSync: ObservableObject {
 
     @discardableResult
     private func observeFolder(_ url: URL) -> Bool {
+        #if BRACKET_CLOUD
+        guard cloud == nil else { return false }
+        #endif
         guard openSession != nil, presenter == nil else { return false }
         let id = UUID()
         presenter = CaptureSnapshotPresenter(folder: url, deviceID: deviceID, cache: exchangeCache) { [weak self] in
