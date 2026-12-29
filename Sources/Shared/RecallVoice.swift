@@ -8,11 +8,30 @@ private final class RecallInput: @unchecked Sendable {
     private let lock = NSLock()
     private var lastActivity: TimeInterval = 0
     private var noise: Float = 0.002
+    private var strongSince: TimeInterval?
+    private var strongUntil: TimeInterval = 0
+
+    /// This is only a hint to pause TTS. It cannot submit, cancel a reply or
+    /// write any text. Require continuous input from a voice-processed route.
+    func speaking(since start: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        guard let since = strongSince, strongUntil - max(since, start) >= 0.12 else { return false }
+        return ProcessInfo.processInfo.systemUptime - strongUntil < 0.10
+    }
 
     var heardRecently: Bool {
         lock.lock()
         defer { lock.unlock() }
         return ProcessInfo.processInfo.systemUptime - lastActivity < 0.32
+    }
+
+    func stillTalking(after pause: TimeInterval) -> Bool {
+        lock.lock()
+        defer { lock.unlock() }
+        // Reject the loudspeaker tail. Give dictation time to resolve a word
+        // that sounds like part of the answer, even if the user just stopped.
+        return lastActivity - pause >= 0.16 && ProcessInfo.processInfo.systemUptime - lastActivity < 0.55
     }
 
     private var active: SFSpeechAudioBufferRecognitionRequest?
@@ -31,8 +50,15 @@ private final class RecallInput: @unchecked Sendable {
         if let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 {
             var rms: Float = 0
             vDSP_rmsqv(ch, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
+            let now = ProcessInfo.processInfo.systemUptime
+            if rms > max(0.028, noise * 6) {
+                if strongSince == nil || now - strongUntil > 0.08 { strongSince = now }
+                strongUntil = now
+            } else if now - strongUntil > 0.065 {
+                strongSince = nil
+            }
             if rms > max(0.008, noise * 3.5) {
-                lastActivity = ProcessInfo.processInfo.systemUptime
+                lastActivity = now
             } else {
                 noise = 0.95 * noise + 0.05 * rms
             }
@@ -51,7 +77,7 @@ enum RecallSpeechRule {
 
     /// Voice processing suppresses the loudspeaker. Filter recognizable residual
     /// output as well, including a transcript that begins with an echo.
-    static func userText(_ partial: String, during playback: String) -> String {
+    static func userText(_ partial: String, during playback: String, priorEcho: String? = nil) -> String {
         let text = partial.trimmingCharacters(in: .whitespacesAndNewlines)
         guard !playback.isEmpty else { return text }
         let words = VoicePlaybackEchoPolicy.words(playback)
@@ -63,6 +89,14 @@ enum RecallSpeechRule {
         if heard.count > 3 {
             let joined = words.joined()
             if joined.contains(heard.joined()) { return "" }
+            // A short partial such as “第二” can be the beginning of the
+            // user's “第二条呢”. Suppress it while ambiguous, never strip it.
+            if let echo = priorEcho, text.hasPrefix(echo), VoicePlaybackEchoPolicy.words(echo).count >= 4 {
+                let addition = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: echo))
+                if !addition.isEmpty && !joined.contains(VoicePlaybackEchoPolicy.words(addition).joined()) {
+                    return addition
+                }
+            }
             if heard.count > 5 {
                 let tail = String(text.suffix(2))
                 if ["等等","停下","暂停","打住","先停"].contains(tail),
@@ -76,15 +110,37 @@ enum RecallSpeechRule {
         }
     }
 
+    private static let commands = ["先停一下", "停一下", "听一下", "别说了", "等一下", "等等", "停下", "暂停", "打住", "先停", "停"]
+
     static func stopsPlayback(_ text: String) -> Bool {
-        let command = text.filter { $0.isLetter }
-        return ["停","等等","停下","暂停","打住","别说了","停一下","先停一下","等一下"].contains(command)
+        commands.contains(text.filter { $0.isLetter || $0.isNumber })
+    }
+
+    static func afterInterruption(_ text: String) -> String {
+        let phrase = text.trimmingCharacters(in: .whitespacesAndNewlines.union(.punctuationCharacters))
+        if stopsPlayback(phrase) { return "" }
+        for command in commands where text.hasPrefix(command) {
+            let rest = text.dropFirst(command.count)
+            let separated = rest.first.map { $0.isPunctuation || $0.isWhitespace } == true
+            if command == "停" && !separated { continue } // 停车、停电
+            return String(rest.drop(while: { $0.isPunctuation || $0.isWhitespace }))
+        }
+        return text
     }
 
     static func pause(_ text: String) -> Duration {
-        if text.hasSuffix("，") || text.hasSuffix("然后") || text.hasSuffix("还有") { return .milliseconds(1350) }
-        if text.last.map({ "。！？?!".contains($0) }) == true { return .milliseconds(480) }
-        return .milliseconds(880)
+        if text.last.map({ "！？?!".contains($0) }) == true { return .milliseconds(440) }
+        let words = text.filter { $0.isLetter || $0.isNumber }
+        if ["呢","吗","么","几项","几个","几条","多少","什么","哪些","怎么样"].contains(where: words.hasSuffix) {
+            return .milliseconds(540)
+        }
+        if text.last.map({ "，,、…".contains($0) }) == true ||
+            ["然后","还有","其中","那个","这个","就是","我想","关于","帮我","给我","我想问","有没有","以及","如果","的"].contains(where: words.hasSuffix) ||
+            words.wholeMatch(of: #/(?:那|在|我想问)?(?:昨天|今天|明天|前天|后天|[上这本下]?(?:周|星期)[一二三四五六日天]?)(?:上午|早上|晚上|下午|中午)?/#) != nil {
+            return .milliseconds(1550)
+        }
+        if text.hasSuffix("。") { return .milliseconds(570) }
+        return .milliseconds(970)
     }
 }
 
@@ -103,6 +159,10 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var playback = ""
     private var lastEcho: String?
     private var interruptedPrefix: String?
+    private var carriedPhrase = ""
+    private var interrupting = false
+    private var quickPause: Task<Void, Never>?
+    private var tailUntil: TimeInterval = 0
     private var recognizer: SFSpeechRecognizer?
     private var recognition: SFSpeechRecognitionTask?
     private var silence: Task<Void, Never>?
@@ -202,6 +262,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private func retire() {
         lastEcho = nil
         interruptedPrefix = nil
+        carriedPhrase = ""
+        interrupting = false
         generation += 1
         input.replace(nil)
         recognition?.cancel()
@@ -224,46 +286,73 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             Task { @MainActor in
                 guard let self, current == self.generation, self.phase != .off else { return }
                 if let text { self.receive(text) }
-                guard final || failed else { return }
-                if !self.partial.isEmpty {
-                    self.submit()
-                } else {
-                    self.failures = failed ? self.failures + 1 : 0
-                    if self.failures >= 3 { self.stop("暂时无法听清，请检查麦克风后重试。") }
-                    else { self.listen() }
-                }
+                if final || failed { self.recognitionEnded(failed: failed) }
             }
         }
     }
 
-    private func receive(_ text: String) {
-        let fresh = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
-        let value = RecallSpeechRule.userText(fresh, during: playback)
-        if value.isEmpty {
-            if phase == .speaking { lastEcho = text }
+    private func recognitionEnded(failed: Bool) {
+        guard !partial.isEmpty else {
+            failures = failed ? failures + 1 : 0
+            if failures >= 3 { stop("暂时无法听清，请检查麦克风后重试。") }
+            else { listen() }
             return
         }
-        guard value != partial else { return }
-        if phase == .waiting || phase == .speaking {
-            // Do not cancel an answer for a single stray syllable.
-            if RecallSpeechRule.stopsPlayback(value) {
-                interrupt()
-                return
-            }
-            guard value.filter({ $0.isLetter || $0.isNumber }).count >= 2 else { return }
-            if value != text, text.hasSuffix(value) {
-                interruptedPrefix = String(text.dropLast(value.count))
-            } else if let echo = lastEcho, text.hasPrefix(echo) {
-                interruptedPrefix = echo
-            }
-            interrupt(reset: false)
+        // The recognizer can finalize a fragment before a speaker has finished
+        // thinking. Keep the existing silence deadline and splice in the next
+        // recognition segment, instead of dispatching a premature request.
+        if !failed && RecallSpeechRule.pause(partial) > .seconds(1) {
+            listen()
+            carriedPhrase = partial
+        } else { submit() }
+    }
+
+    private func receive(_ text: String) {
+        guard phase == .waiting || phase == .speaking || phase == .listening else { return }
+        if phase == .listening && !playback.isEmpty && ProcessInfo.processInfo.systemUptime >= tailUntil {
+            playback = ""
+            if let echo = lastEcho, VoicePlaybackEchoPolicy.words(echo).count >= 4 { interruptedPrefix = echo }
+            lastEcho = nil
         }
+        let fresh = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
+        let value = RecallSpeechRule.userText(fresh, during: playback, priorEcho: lastEcho)
+        if value.isEmpty {
+            if !playback.isEmpty && !fresh.isEmpty { lastEcho = fresh }
+            return
+        }
+        if phase == .waiting || phase == .speaking {
+            guard RecallSpeechRule.stopsPlayback(value) ||
+                    value.filter({ $0.isLetter || $0.isNumber }).count >= 2 else { return }
+            // Stop the answer immediately but leave the current recognizer
+            // intact. “停一下” is often only the first half of the question.
+            interrupt(reset: false)
+            interrupting = true
+        }
+        if value != text, text.hasSuffix(value) {
+            interruptedPrefix = String(text.dropLast(value.count))
+        }
+        playback = ""
+        lastEcho = nil
+        let next = interrupting ? RecallSpeechRule.afterInterruption(value) : value
+        let question = carriedPhrase.isEmpty || next.hasPrefix(carriedPhrase) ? next : carriedPhrase + next
+        if question.isEmpty {
+            partial = ""
+            silence?.cancel()
+            resetIdle()
+            silence = Task { [weak self] in
+                do { try await Task.sleep(for: .milliseconds(1500)) } catch { return }
+                guard let self, phase == .listening, partial.isEmpty, !input.heardRecently else { return }
+                listen()
+            }
+            return
+        }
+        guard question != partial else { return }
         failures = 0
-        partial = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
+        partial = question
         resetIdle()
         silence?.cancel()
         silence = Task { [weak self] in
-            do { try await Task.sleep(for: RecallSpeechRule.pause(value)) } catch { return }
+            do { try await Task.sleep(for: RecallSpeechRule.pause(question)) } catch { return }
             // Dictation partials may lag speech; avoid cutting an active phrase.
             for _ in 0..<12 where self?.input.heardRecently == true {
                 do { try await Task.sleep(for: .milliseconds(90)) } catch { return }
@@ -286,13 +375,44 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     func interrupt(reset: Bool = true) {
         guard phase == .waiting || phase == .speaking else { return }
-        onInterrupt?()
+        quickPause?.cancel()
         spoken = nil
         playback = ""
         speaker.stopSpeaking(at: .immediate)
         phase = .listening
+        onInterrupt?()
         if reset { listen() }
         resetIdle()
+    }
+
+    /// Stop talking over the user even if dictation is still preparing its
+    /// first partial. A noise or cough alone only causes a short, reversible
+    /// pause. Never use energy alone to discard an answer or start a question.
+    private func watchForSpeech() {
+        quickPause?.cancel()
+        guard engine?.inputNode.isVoiceProcessingEnabled == true else { return }
+        quickPause = Task { [weak self] in
+            var start = ProcessInfo.processInfo.systemUptime
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .milliseconds(35)) } catch { return }
+                guard let self, phase == .speaking else { return }
+                guard input.speaking(since: start), speaker.isSpeaking,
+                      speaker.pauseSpeaking(at: .immediate) else { continue }
+                let pausedAt = ProcessInfo.processInfo.systemUptime
+                // A fixed timeout can resume TTS in the middle of a real
+                // question when dictation has not returned any words yet.
+                do {
+                    try await Task.sleep(for: .milliseconds(600))
+                    while input.stillTalking(after: pausedAt), ProcessInfo.processInfo.systemUptime - pausedAt < 2.5 {
+                        try await Task.sleep(for: .milliseconds(70))
+                    }
+                } catch { return }
+                guard phase == .speaking, !Task.isCancelled else { return }
+                speaker.continueSpeaking()
+                // Don't keep pausing for a noisy route.
+                start = ProcessInfo.processInfo.systemUptime + 1.2
+            }
+        }
     }
 
     func answer(_ text: String) {
@@ -313,6 +433,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         phase = .speaking
         resetIdle()
         speaker.speak(utterance)
+        watchForSpeech()
     }
 
     nonisolated func speechSynthesizer(_ synthesizer: AVSpeechSynthesizer, willSpeakRangeOfSpeechString range: NSRange,
@@ -332,10 +453,12 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let id = ObjectIdentifier(utterance)
         Task { @MainActor [weak self] in
             guard let self, self.phase == .speaking, let active = self.spoken, ObjectIdentifier(active) == id else { return }
+            self.quickPause?.cancel()
             self.spoken = nil
-            self.playback = ""
+            // Do not throw away the microphone window at the playback boundary.
+            // Dictation may not yet have delivered the first user syllable.
+            self.tailUntil = ProcessInfo.processInfo.systemUptime + 0.55
             self.phase = .listening
-            self.listen()
             self.resetIdle()
         }
     }
@@ -343,6 +466,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     func stop(_ message: String? = nil) {
         if phase == .waiting { onInterrupt?() }
         prepare?.cancel()
+        quickPause?.cancel()
         silence?.cancel()
         idle?.cancel()
         observers.forEach(NotificationCenter.default.removeObserver)

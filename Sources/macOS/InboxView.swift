@@ -2312,7 +2312,8 @@ struct InboxView: View {
         } else if showingTrash {
             focus = .init()
         } else {
-            focus = .init(title: listHeading, ids: Set(filtered.map(\.id)))
+            let ids = Set(filtered.map(\.id))
+            focus = .init(title: listHeading, ids: ids, selectedID: selectedID.flatMap { ids.contains($0) ? $0 : nil })
         }
         return RecallCorpus(records: store.records, catalog: catalog, pending: [], focus: focus)
     }
@@ -2330,7 +2331,7 @@ struct InboxView: View {
         guard recall == nil, recordDrag == nil else { return }
         detailSession.leave {
             showingAI = false
-            recall = RecallLaunch(voice: voice)
+            recall = RecallLaunch(voice: voice, selectedID: showingJournal || showingTrash ? nil : selectedRecord?.id)
         }
     }
 

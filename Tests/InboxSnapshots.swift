@@ -1851,6 +1851,51 @@ enum InboxSnapshots {
         chat.ask("有多少条记录", service: nil, scope: .diary, corpus: { data }) { calls.append($0 ?? "error") }
         for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(calls.count == 2 && calls[1].contains("1 条"))
+        let earlier = Calendar.current.date(byAdding: .day, value: -2, to: date)!
+        let later = Calendar.current.date(byAdding: .day, value: 1, to: date)!
+        func task(_ title: String, _ deadline: Date?, _ created: Date, done: Bool = false) -> Capture {
+            Capture(id: UUID(), text: title, kind: .task, link: nil, createdAt: created,
+                    dueDate: deadline, completed: done, updatedAt: date)
+        }
+        let tasks = [todo, task("浇花", nil, earlier), task("拿快递", nil, date), task("还书", earlier, earlier),
+                     task("出门", later, date), task("已办理", earlier, earlier, done: true)]
+        let sample = RecallCorpus(records: tasks + [note, link], catalog: data.catalog, pending: [],
+                                  focus: .init(title: "任务", ids: Set(tasks.map(\.id)), selectedID: todo.id))
+        let ranges = InboxSmartFilter.DateRanges(now: date, calendar: .current)
+        let rows = sample.sources(now: date)
+        let checks: [(InboxSmartFilter, String)] = [
+            (.taskAll, "还有几项任务没完成？"), (.taskUndated, "无日期任务有几项？"),
+            (.taskOverdue, "逾期任务有多少项？"), (.taskToday, "今天还有几项任务没完成？"),
+            (.taskTomorrow, "明天有几项待办？"), (.taskNextSeven, "未来 7 天有几项任务？"),
+            (.taskCompleted, "已完成的任务有多少项？")
+        ]
+        for (filter, query) in checks {
+            let expected = Set(tasks.filter { filter.matches($0, hasTopic: false, dates: ranges) }.map(\.id))
+            let found = RecallSearch(query, sources: rows, previous: [], now: date)
+            precondition(Set(found.evidence.map(\.id)) == expected && found.total == expected.count, query)
+        }
+        let dialogue = RecallConversation()
+        func ask(_ question: String, _ count: Int, scope: RecallSource.Kind? = nil) async throws {
+            let before = dialogue.turns.count
+            dialogue.ask(question, service: nil, scope: scope, corpus: { sample }) { _ in }
+            for _ in 0..<200 where dialogue.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
+            precondition(dialogue.turns.count == before + 1 && dialogue.turns.last!.answer.contains("\(count) 条"), question)
+        }
+        try await ask("还有几项任务没完成？", 5)
+        try await ask("其中有几项没有日期？", 2)
+        try await ask("那有日期的呢？", 3)
+        try await ask("明天呢？", 1)
+        try await ask("那后天呢？", 0)
+        try await ask("那今天呢？", 2)
+        try await ask("今天有几条日记？", 1, scope: .diary)
+        try await ask("那明天呢？", 1)
+        try await ask("「花市」相关的笔记和收藏有几条？", 2)
+        try await ask("其中有几条？", 1, scope: .bookmark)
+        dialogue.ask("明天有几项任务？", service: nil, scope: nil, corpus: { sample }) { _ in preconditionFailure("已打断") }
+        dialogue.interrupt()
+        try await ask("不对，我问的是今天", 2)
+        precondition(dialogue.turns.count == 11)
+        print("PASS seven list filters, continuous follow-ups, scope switching, corrections while thinking")
         for dark in [false, true] {
             let panel = RecallPanel(launch: .init(voice: false), corpus: { data }, open: { _ in }, close: {}, pageTools: {})
             let host = NSHostingView(rootView: panel.frame(width: 520, height: 570).environment(\.colorScheme, dark ? .dark : .light))

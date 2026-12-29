@@ -3,6 +3,7 @@ import SwiftUI
 struct RecallLaunch: Identifiable {
     let id = UUID()
     let voice: Bool
+    var selectedID: UUID?
 }
 
 struct RecallCorpus: Sendable {
@@ -11,7 +12,9 @@ struct RecallCorpus: Sendable {
     let pending: [CaptureBrowseCatalog.DiaryAddition]
     var focus: RecallFocus = .init()
 
-    func sources() -> [RecallSource] {
+    func sources(now: Date = Date(), calendar: Calendar = .current) -> [RecallSource] {
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
+        func day(_ date: Date) -> String { RecallSearch.day(date, calendar: calendar) }
         let names = Dictionary(catalog.sections.values.flatMap { $0 }.flatMap { section in
             section.items.map { ($0.id, section.name + " / " + $0.name) }
         }, uniquingKeysWith: { a, _ in a })
@@ -35,16 +38,22 @@ struct RecallCorpus: Sendable {
             let parts = text.split(maxSplits: 1, whereSeparator: \.isNewline)
             let first = parts.first.map(String.init) ?? "无标题"
             let body = String(first.dropFirst(100)) + (parts.count > 1 ? "\n" + parts[1] : "")
-            let date = kind == .task ? record.taskCompletedAt ?? record.dueDate ?? record.createdAt : record.createdAt
+            let isTask = kind == .task
+            let due = isTask ? record.dueDate.map(day) : nil
+            let completed = isTask && record.completed ? record.taskCompletedAt.map(day) : nil
+            let created = day(record.createdAt)
+            let time = due == nil ? "" : record.deadlineSuffix
             let status: String
             if kind != .task { status = "" }
             else if record.completed { status = "已完成" }
-            else if let deadline = record.dueDate { status = "未完成 · 截止 " + RecallSearch.day(deadline) + record.deadlineSuffix }
+            else if let due { status = "未完成 · 截止 " + due + time }
             else { status = "未完成 · 无截止日期" }
-            result.append(.init(id: record.id, kind: kind, day: RecallSearch.day(date),
+            result.append(.init(id: record.id, kind: kind, day: completed ?? due ?? created,
                                 title: String(first.prefix(100)), detail: body,
                                 topic: catalog.topicID(for: record).flatMap { names[$0] } ?? "",
-                                status: status, revision: record.updatedAt, done: record.completed))
+                                status: status, revision: record.updatedAt, done: record.completed,
+                                dueDay: due, dueTime: time, createdDay: created, completedDay: completed,
+                                overdue: isTask && InboxSmartFilter.taskOverdue.matches(record, hasTopic: false, dates: dates)))
         }
         var days = catalog.diary ?? [:]
         for item in pending where days[item.day]?.contains(where: { $0.id == item.id }) != true {
@@ -78,33 +87,62 @@ final class RecallConversation: ObservableObject {
     @Published private(set) var error: String?
     private var job: Task<Void, Never>?
     private var sequence = 0
-
-    func clear() { turns = []; error = nil }
+    private var interrupted: String?
 
     func cancel() {
         sequence += 1
         job?.cancel()
         job = nil
         pending = nil
+        error = nil
+        interrupted = nil
+    }
+
+    func interrupt() {
+        let unfinished = pending
+        cancel()
+        interrupted = unfinished
     }
 
     func ask(_ question: String, service: CaptureModelConfig?, scope: RecallSource.Kind?,
              corpus: @escaping @MainActor () -> RecallCorpus, reply: @escaping @MainActor (String?) -> Void) {
         let q = String(question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
         guard !q.isEmpty, pending == nil else { return }
+        let correction = interrupted
         cancel()
         error = nil
         let token = sequence
         let snapshot = corpus()
-        let past = turns
+        // Switching the visible scope keeps the timeline. Only consult turns made
+        // in this scope; a narrower request must never export a broader history.
+        let past = turns.filter { $0.scope == scope }
+        let carry = turns.last?.context
         pending = q
         job = Task {
             defer { if token == sequence { job = nil; pending = nil } }
             do {
                 let search = Task.detached(priority: .userInitiated) {
-                    let sources = snapshot.sources()
-                    return RecallSearch(q, sources: scope.map { kind in sources.filter { $0.kind == kind } } ?? sources, previous: past,
-                                        focus: scope == nil ? snapshot.focus : .init())
+                    let now = Date()
+                    let all = snapshot.sources(now: now)
+                    let sources = scope.map { kind in all.filter { $0.kind == kind } } ?? all
+                    var context = past
+                    // A spoken correction can arrive while the very first answer
+                    // is pending. Carry filters only, never invent an answer or
+                    // pass cancelled prompts / cross-scope excerpts to a model.
+                    var filters: RecallConstraints?
+                    if let correction {
+                        filters = RecallSearch(correction, sources: sources, previous: past, focus: snapshot.focus,
+                                               now: now, semantic: false).context
+                    } else if past.isEmpty, let scope, var carried = carry, carried.selectedID == nil {
+                        carried.kinds = [scope]
+                        if scope != .task { carried.state = nil }
+                        filters = carried
+                    }
+                    if let filters, filters.valid {
+                        context = [.init(question: "", answer: "", evidence: [], dependencies: [],
+                                         provider: "", context: filters, scope: scope)]
+                    }
+                    return RecallSearch(q, sources: sources, previous: context, focus: snapshot.focus, now: now)
                 }
                 let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
                 try Task.checkCancellation()
@@ -141,7 +179,7 @@ final class RecallConversation: ObservableObject {
                 }
                 let cited = RecallCitation(output, candidates: result.evidence)
                 turns.append(.init(question: q, answer: cited.answer, evidence: cited.ordered,
-                                   dependencies: result.dependencies, provider: origin))
+                                   dependencies: result.dependencies, provider: origin, context: result.context, scope: scope))
                 if turns.count > 16 { turns.removeFirst() }
                 reply(cited.answer)
             } catch {
@@ -188,6 +226,7 @@ struct RecallPanel: View {
                             NevenActionIcon.down.image(12)
                         }
                     }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                        .accessibilityIdentifier("recallScope")
                 } else { Text("问全部记录").font(.headline) }
                 Spacer()
                 if let pageTools, !onAir {
@@ -261,7 +300,8 @@ struct RecallPanel: View {
                         Text(scope == nil ? "笔记、任务、收藏和日记 · 只读" : "仅查找" + (scope?.rawValue ?? ""))
                             .font(.callout).foregroundStyle(.secondary)
                         if !onAir && scope == nil {
-                            ForEach(["最近有哪些值得回顾的记录？", "还有哪些任务没完成？", "昨天的日记里提到了什么？"], id: \.self) { example in
+                            ForEach([launch.selectedID == nil ? "最近有哪些值得回顾的记录？" : "帮我总结一下这条记录",
+                                     "还有哪些任务没完成？", "昨天的日记里提到了什么？"], id: \.self) { example in
                                 Button { ask(example) } label: {
                                     HStack {
                                         NevenActionIcon.message.image(16)
@@ -273,7 +313,11 @@ struct RecallPanel: View {
                             }
                         }
                     }
-                    ForEach(chat.turns) { turn in
+                    let timeline = chat.turns
+                    ForEach(Array(timeline.enumerated()), id: \.element.id) { index, turn in
+                        if index > 0 && timeline[index - 1].scope != turn.scope {
+                            scopeLabel(turn.scope)
+                        }
                         bubble(turn.question)
                         AIResponseMarkdown(turn.answer).equatable()
                         if turn.evidence.isEmpty {
@@ -299,6 +343,7 @@ struct RecallPanel: View {
                             }.font(.caption)
                         }
                     }
+                    if let last = chat.turns.last, last.scope != scope { scopeLabel(scope) }
                     if let question = chat.pending {
                         bubble(question)
                         ProgressView("正在查阅…").controlSize(.small)
@@ -308,6 +353,15 @@ struct RecallPanel: View {
             }
             .scrollDismissesKeyboard(.interactively)
             .onChange(of: chat.pending) { _, _ in proxy.scrollTo("last", anchor: .bottom) }
+            .onChange(of: scope) { _, _ in proxy.scrollTo("last", anchor: .bottom) }
+        }
+    }
+
+    private func scopeLabel(_ kind: RecallSource.Kind?) -> some View {
+        HStack {
+            Rectangle().fill(.quaternary).frame(height: 1)
+            Text(kind?.rawValue ?? "全部记录").font(.caption).foregroundStyle(.secondary).fixedSize()
+            Rectangle().fill(.quaternary).frame(height: 1)
         }
     }
 
@@ -375,17 +429,20 @@ struct RecallPanel: View {
 
     private func startVoice() {
         focused = false
+        connectVoice(to: scope)
+        voice.start()
+    }
+
+    private func connectVoice(to selection: RecallSource.Kind?) {
         let session = chat
         let provider = consent
-        let selection = scope
         let data = corpus
-        voice.onInterrupt = { [weak session] in session?.cancel() }
+        voice.onInterrupt = { [weak session] in session?.interrupt() }
         voice.onQuestion = { [weak session, weak voice] text in
             session?.ask(text, service: provider, scope: selection, corpus: data) { [weak voice] answer in
                 if let answer { voice?.answer(answer) } else { voice?.stop() }
             }
         }
-        voice.start()
     }
 
     private func ask(_ question: String) {
@@ -396,12 +453,13 @@ struct RecallPanel: View {
 
     private func switchScope(_ kind: RecallSource.Kind?) {
         guard scope != kind else { return }
-        let resume = onAir
-        finish()
+        // A scope change affects the next question. Do not tear down the audio
+        // session or throw away the first syllables of an in-progress question.
+        if onAir { voice.interrupt() }
+        chat.cancel()
         scope = kind
         stale = false
-        chat.clear()
-        if resume { startVoice() }
+        if onAir { connectVoice(to: kind) }
     }
 
     private func finish() {

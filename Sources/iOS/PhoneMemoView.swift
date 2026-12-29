@@ -181,6 +181,7 @@ struct PhoneMemoView: View {
     let close: (Bool) -> Void
     let remember: (UUID) -> Void
     let onSaved: (Capture, String) -> Void
+    let askAbout: (UUID, Bool) -> Void
     let initialTopic: String?
     @State private var moveTarget: Capture?
     @State private var conversionTarget: Capture?
@@ -208,7 +209,8 @@ struct PhoneMemoView: View {
 
     init(id: UUID, store: CaptureStore, sync: CaptureFolderSync, archive: PhoneMemoArchive, initialTopic: String?,
          close: @escaping (Bool) -> Void, remember: @escaping (UUID) -> Void,
-         onSaved: @escaping (Capture, String) -> Void) {
+         onSaved: @escaping (Capture, String) -> Void, askAbout: @escaping (UUID, Bool) -> Void) {
+        self.askAbout = askAbout
         self.onSaved = onSaved
         self.initialTopic = initialTopic
         self.store = store
@@ -373,6 +375,12 @@ struct PhoneMemoView: View {
         ToolbarItem(placement: .principal) {
             PhoneEditorTimestamp(date: memo.updatedAt)
         }
+        if !memo.isEmpty {
+            ToolbarItem(placement: .topBarTrailing) {
+                PhoneInsightButton(talk: { askAboutMemo(true) }) { askAboutMemo(false) }
+                    .disabled(saving || attachments.isImporting)
+            }
+        }
         ToolbarItem(placement: .primaryAction) {
             Menu {
                 NevenActionIcon.compose.button("保存并新建笔记") {
@@ -410,6 +418,14 @@ struct PhoneMemoView: View {
             .tint(PhonePalette.ink)
             .disabled(saving || attachments.isImporting || memo.isEmpty)
             .accessibilityIdentifier("phoneMemoClassify")
+        }
+    }
+
+    private func askAboutMemo(_ voice: Bool) {
+        input.dismissKeyboard()
+        saveAndPerform {
+            guard !memo.isEmpty else { return }
+            askAbout(memo.id, voice)
         }
     }
 

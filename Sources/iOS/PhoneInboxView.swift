@@ -635,7 +635,8 @@ struct PhoneInboxView: View {
                               initialTopic: page == .idea && scope.item?.smart == nil ? scope.item?.id : nil, close: { toMemoList in
                     if toMemoList { selectPage(.idea) }
                     closeMemo()
-                }, remember: { editorID = $0.uuidString }, onSaved: { showSaved($0, message: $1) })
+                }, remember: { editorID = $0.uuidString }, onSaved: { showSaved($0, message: $1) },
+                              askAbout: openRecordAI)
                     .transition(reduceMotion ? .identity : .move(edge: .trailing))
                     .zIndex(1)
             }
@@ -773,9 +774,9 @@ struct PhoneInboxView: View {
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
         .sheet(item: $insight, onDismiss: endChat) { request in
             if let start = recall {
-                RecallPanel(launch: start, corpus: { recallCorpus(request) },
+                RecallPanel(launch: start, corpus: { recallCorpus(request, selectedID: start.selectedID) },
                             open: { source in recallDestination = source; insight = nil },
-                            close: { insight = nil }, pageTools: { recall = nil })
+                            close: { insight = nil }, pageTools: start.selectedID == nil ? { recall = nil } : nil)
                 .tint(PhonePalette.accent)
             } else {
                 conversationSheet(request)
@@ -1234,6 +1235,7 @@ struct PhoneInboxView: View {
                     HStack(spacing: NevenActionIcon.spacing) {
                         if !searching && page.category != nil {
                             PhoneInsightButton(talk: {
+                                guard insight == nil else { return }
                                 recall = RecallLaunch(voice: true)
                                 openConversation(heading, terms: terms)
                             }) {
@@ -1257,7 +1259,7 @@ struct PhoneInboxView: View {
             }
             .navigationDestination(for: UUID.self) { id in
                 PhoneRecordView(id: id, now: now, store: store, folderSync: folderSync, completionMotion: completionMotion,
-                                onSaved: recordEdited, onJournalLink: { day in
+                                askAbout: openRecordAI, onSaved: recordEdited, onJournalLink: { day in
                     path.removeAll()
                     lastDetail = ""
                     feedback = nil
@@ -1532,19 +1534,33 @@ struct PhoneInboxView: View {
         groupVisibility = memory.visibility[scope.key] ?? [:]
     }
 
-    private func recallCorpus(_ page: ContextInsightRequest) -> RecallCorpus {
+    private func openRecordAI(_ id: UUID, voice: Bool) {
+        guard insight == nil, let current = store.records.first(where: { $0.id == id && $0.archivedTaskStatus == nil }) else { return }
+        chatScope = nil
+        chatTerms = []
+        recall = RecallLaunch(voice: voice, selectedID: id)
+        insight = ContextInsightRequest(title: current.category.label, category: current.category, filter: nil, records: [current])
+    }
+
+    private func recallCorpus(_ page: ContextInsightRequest, selectedID: UUID?) -> RecallCorpus {
         let context = chatScope?.insightRequest(records: store.records, terms: chatTerms) ?? page
         let ids = Set(context.records.map(\.id) + context.days.values.flatMap { $0.map(\.id) })
         return RecallCorpus(records: store.records, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
-                            focus: .init(title: context.title, ids: ids))
+                            focus: .init(title: context.title, ids: ids, selectedID: selectedID))
     }
 
     private func endChat() {
         chatPreview = nil
         chatHeight = .medium
+        let original = recall?.selectedID
         recall = nil
         guard let source = recallDestination else { return }
         recallDestination = nil
+        if let original {
+            guard source.id != original else { return }
+            if showingMemo { closeMemo() }
+            path.removeAll()
+        }
         clearSearch()
         if source.kind == .diary {
             linkedJournalMatch = source.id
@@ -4711,24 +4727,25 @@ private struct PhoneNewEntry: View {
     }
 }
 
-private struct PhoneInsightButton: View {
+struct PhoneInsightButton: View {
     let talk: (() -> Void)?
     let action: () -> Void
-    @State private var holdTime = Date.distantPast
-
+    @Environment(\.isEnabled) private var enabled
     var body: some View {
-        Button {
-            if Date().timeIntervalSince(holdTime) > 0.65 { action() }
-        } label: {
+        // A toolbar item must remain a native Button. Presentation is guarded
+        // by the current sheet, so a hold cannot replace itself on finger-up.
+        Button(action: action) {
             AIEyeGlyph(size: 22)
                 .frame(width: NevenActionIcon.target, height: NevenActionIcon.target)
                 .contentShape(Rectangle())
         }
             .tint(PhonePalette.accent)
-            .accessibilityLabel("打开 括号清单 AI 对话")
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
-                if let talk { holdTime = Date(); talk() }
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.42, maximumDistance: 12).onEnded { _ in
+                guard enabled else { return }
+                talk?()
             })
+            .accessibilityAction(named: "开始连续语音对话") { (talk ?? action)() }
+            .accessibilityLabel("打开 括号清单 AI 对话")
             .accessibilityHint("长按开始连续语音对话")
             .accessibilityIdentifier("phoneContextInsight")
     }

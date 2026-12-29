@@ -38,6 +38,65 @@ extension RecallVoice {
         session.receive("停")
         precondition(session.phase == .listening && sent.count == 2 && cancelled == 3)
         session.stop()
+        let response = "今天有两项工作。第一项是整理笔记，第二项是确认文案。"
+        func speaking() {
+            session.stop()
+            session.phase = .speaking
+            session.playback = response
+        }
+        speaking()
+        let initial = session.generation
+        for partial in ["第", "第二", "第二条", "第二条呢？"] { session.receive(partial) }
+        precondition(session.generation == initial && session.partial == "第二条呢？")
+        session.submit()
+        precondition(sent.last == "第二条呢？")
+        speaking()
+        let uninterrupted = session.generation
+        for partial in ["停", "停一", "停一下", "停一下，明天", "停一下，明天有几项任务？"] { session.receive(partial) }
+        precondition(session.generation == uninterrupted && session.phase == .listening)
+        precondition(session.partial == "明天有几项任务？")
+        session.submit()
+        speaking()
+        session.receive("等等")
+        try await Task.sleep(for: .milliseconds(580))
+        precondition(session.phase == .listening && session.partial.isEmpty && sent.count == 4)
+        session.receive("等等先说第二条")
+        precondition(session.partial == "先说第二条")
+        session.submit()
+        speaking()
+        session.receive("今天有两项工作")
+        session.receive("今天有两项工作第二条呢")
+        precondition(session.partial == "第二条呢")
+        session.stop()
+        session.phase = .listening
+        session.receive("明天")
+        try await Task.sleep(for: .milliseconds(1050))
+        precondition(session.phase == .listening && session.partial == "明天")
+        session.receive("明天有哪些安排？")
+        try await Task.sleep(for: .milliseconds(700))
+        precondition(sent.count == 6 && sent.last == "明天有哪些安排？")
+        session.stop()
+        session.phase = .listening
+        session.receive("下周一")
+        session.recognitionEnded(failed: false)
+        precondition(session.phase == .listening && session.partial == "下周一")
+        session.receive("有几项")
+        session.receive("有几项任务？")
+        session.submit()
+        precondition(sent.count == 7 && sent.last == "下周一有几项任务？")
+        let clock = ContinuousClock()
+        var elapsed = Duration.zero
+        for text in ["停", "等等", "那第二条呢？", "换个话题", "先说第二条", "明天呢？", "不对，我说的是今天"] {
+            speaking()
+            let before = cancelled
+            let start = clock.now
+            session.receive(text)
+            elapsed = max(elapsed, start.duration(to: clock.now))
+            precondition(cancelled == before + 1 && session.phase == .listening)
+        }
+        precondition(elapsed < .milliseconds(200))
+        print("PASS longest detected interruption to stop request \(elapsed)")
+        session.stop()
         precondition(RecallSpeechRule.spoken("**第一项** [2]") == "第一项")
         precondition(RecallSpeechRule.pause("稍后还有") > RecallSpeechRule.pause("好。"))
         print("PASS partial → automatic submit → interrupt pending → follow-up → echo / overlap → stop")
@@ -49,9 +108,11 @@ extension RecallVoice {
         let now = Date()
         let today = RecallSearch.day(now)
         let yesterday = RecallSearch.day(Calendar.current.date(byAdding: .day, value: -1, to: now)!)
-        func item(_ kind: RecallSource.Kind, _ title: String, _ date: String, _ body: String = "", done: Bool = false) -> RecallSource {
+        func item(_ kind: RecallSource.Kind, _ title: String, _ date: String, _ body: String = "", done: Bool = false, undated: Bool = false) -> RecallSource {
             .init(id: UUID(), kind: kind, day: date, title: title, detail: body, topic: "",
-                  status: kind == .task ? (done ? "已完成" : "未完成 · 截止 " + date) : "", revision: now, done: done)
+                  status: kind == .task ? (done ? "已完成" : undated ? "未完成 · 无截止日期" : "未完成 · 截止 " + date) : "",
+                  revision: now, done: done, dueDay: kind == .task && !undated ? date : nil,
+                  completedDay: done ? date : nil, overdue: kind == .task && !done && !undated && date < today)
         }
         let before = item(.note, "小林确认蓝莓先打样", yesterday)
         let after = item(.diary, "小林决定蓝莓改在周五发", today)
@@ -88,6 +149,81 @@ extension RecallVoice {
         precondition(ask("昨天的日记里提到了什么？", records: [item(.diary,"材料",yesterday)]).evidence.count == 1)
         let long = item(.note, "较长笔记", today, String(repeating: "水", count: 3000) + "蓝莓")
         precondition(ask("蓝莓", records: [long]).prompt(local: false).contains("水蓝莓"))
+        let noDate = item(.task, "买花", yesterday, undated: true)
+        let tasks = [todo, noDate, unrelated, after, item(.task, "完成的事", yesterday, done: true)]
+        func turn(_ result: RecallSearch) -> RecallTurn {
+            .init(question: result.question, answer: result.exact ?? result.fallback, evidence: result.evidence,
+                  dependencies: result.dependencies, provider: "fixture", context: result.context)
+        }
+        let pending = ask("还有几项任务没完成？", records: tasks)
+        let longForm = ask("我现在还有多少个待办任务没有完成？", records: tasks)
+        precondition(longForm.evidence == pending.evidence && longForm.total == 2)
+        let listing = ask("把这些列出来", previous: [turn(longForm)], records: tasks)
+        precondition(listing.total == 2 && listing.exact?.contains(todo.title) == true)
+        let second = ask("第二个呢？", previous: [turn(listing)], records: tasks)
+        let firstAgain = ask("再说第一项", previous: [turn(listing), turn(second)], records: tasks)
+        precondition(second.evidence == [listing.evidence[1]] && firstAgain.evidence == [listing.evidence[0]])
+        let outside = ask("第十条呢", previous: [turn(listing)], records: tasks)
+        let recovered = ask("不对，第二条", previous: [turn(listing), turn(outside)], records: tasks)
+        precondition(outside.evidence.isEmpty && recovered.evidence == second.evidence)
+        let newTopic = ask("换个话题，今天有多少项任务？", previous: [turn(result)], records: tasks)
+        let brief = ask("列一下", previous: [turn(result), turn(newTopic)], records: tasks)
+        precondition(newTopic.evidence == [todo] && brief.evidence == [todo])
+        let describe = ask("仔细说说第二条", previous: [turn(result), turn(listing)], records: tasks)
+        precondition(!describe.history.contains(article.title))
+        let undated = ask("其中有几项没有日期？", previous: [turn(pending)], records: tasks)
+        let scheduled = ask("剩下的呢", previous: [turn(undated)], records: tasks)
+        precondition(scheduled.evidence == [todo] && scheduled.exact?.contains("1 条") == true)
+        precondition(undated.evidence == [noDate] && undated.exact?.contains("1 条") == true)
+        precondition(ask("有几项逾期任务？", records: tasks).exact?.contains("0 条") == true)
+        precondition(ask("今天有几项任务？", records: tasks).evidence == [todo])
+        let empty = ask("明天有几项任务？", records: tasks)
+        precondition(empty.exact?.contains("0 条") == true && empty.evidence.isEmpty)
+        let back = ask("那今天呢？", previous: [turn(empty)], records: tasks)
+        precondition(back.evidence == [todo] && back.exact?.contains("1 条") == true)
+        let selected = RecallFocus(title: "全部待办", ids: Set(tasks.map(\.id)), selectedID: todo.id)
+        let deadline = ask("这条任务什么时候到期？", records: tasks, page: selected)
+        precondition(deadline.evidence == [todo] && deadline.exact?.contains(today) == true)
+        precondition(ask("这条任务完成了吗？", records: tasks, page: selected).exact?.contains("还没完成") == true)
+        precondition(ask("我还有多少个任务？", records: tasks).total == 2)
+        precondition(ask("今天需要做什么？", records: tasks).evidence == [todo])
+        precondition(ask("所有任务里有几项还没有完成？", records: tasks).total == 2)
+        let byName = ask("买花什么时候到期？", records: tasks, page: selected)
+        precondition(byName.evidence == [noDate] && byName.exact?.contains("没有设置截止") == true)
+        precondition(ask("买菜完成了吗？", records: tasks, page: selected).evidence.isEmpty)
+        precondition(ask("有日期吗？", previous: [turn(byName)], records: tasks, page: selected).evidence == [noDate])
+        let done = item(.task, "打样", yesterday, done: true)
+        precondition(ask("打样什么时候完成的？", records: tasks + [done], page: selected).exact?.contains("已于 " + yesterday) == true)
+        let named = ask("「买花」是哪一条任务？", records: tasks, page: selected)
+        let none = ask("这项任务什么时候到期？", previous: [turn(named)], records: tasks, page: selected)
+        precondition(none.evidence == [noDate] && none.exact?.contains("没有设置截止") == true)
+        let cal = Calendar.current
+        let offset = 7 - ((cal.component(.weekday, from: now) + 5) % 7)
+        let monday = item(.task, "打样", RecallSearch.day(cal.date(byAdding: .day, value: offset, to: now)!))
+        let tuesday = item(.task, "签字", RecallSearch.day(cal.date(byAdding: .day, value: offset + 1, to: now)!))
+        let nextWeek = ask("下周一有几项任务？", records: [monday, tuesday])
+        precondition(nextWeek.evidence == [monday])
+        precondition(ask("那下周二呢？", previous: [turn(nextWeek)], records: [monday, tuesday]).evidence == [tuesday])
+        let mixed = (0..<11).map { item(.note, "AI 产品设计 \($0)", today) }
+            + (0..<3).map { item(.bookmark, "AI 工具 \($0)", yesterday) }
+            + [item(.bookmark,"产品设计",today)]
+        for query in ["「AI」相关的笔记和收藏有多少条？", "和AI相关的笔记和收藏有多少条？"] {
+            let all = ask(query, records: mixed)
+            precondition(all.total == 14 && all.evidence.count == 10 && all.exact != nil)
+            let subset = ask("其中有几条是收藏？", previous: [turn(all)], records: mixed)
+            precondition(subset.total == 3 && subset.evidence.allSatisfy { $0.title.contains("AI") })
+        }
+        let many = ask("所有笔记有多少篇", records: mixed)
+        precondition(many.total == 11)
+        precondition(ask("它们有多少篇？", previous: [turn(many)], records: mixed).total == 11)
+        let priorDay = RecallSearch.day(Calendar.current.date(byAdding: .day, value: -2, to: now)!)
+        let lines = [item(.diary, "日记一", yesterday), item(.diary,"日记二",priorDay), item(.task, "三",priorDay)]
+        let diaries = ask("昨天有多少条日记？",records: lines)
+        for q in ["那前天呢？", "那前天有多少条？", "前天呢", "前天有几条", "前天有几个？"] {
+            let next = ask(q, previous: [turn(diaries)], records: lines)
+            precondition(next.evidence == [lines[1]] && next.exact?.contains("1 条") == true)
+        }
+        print("PASS multi-turn constraints, no dates, zero results, page selection, deadlines and >10 results")
         print("PASS four sources / long body / date / unfinished counts / page / ordered citations / deletion")
         try await RecallVoice.verifyInterruptions()
     }

@@ -231,6 +231,31 @@ import XCTest
     verify("phoneDrawerTab-idea")
     XCTAssertLessThan(node("phoneDrawerTab-idea").frame.midX, node("phoneDrawerTab-task").frame.midX)
   }
+  func testRecallDetailContext() {
+    for scene in ["detail", "memo", "bookmarkDetail"] {
+      start(scene)
+      // The note editor overlays its own navigation bar above the list.
+      let menu = scene == "memo" ? "phoneMemoClassify" : "phoneDetailMore"
+      let ai = app.navigationBars.containing(.button, identifier: menu).buttons["phoneContextInsight"].firstMatch
+      // Wait for the editor's first layout, not a moving navigation-bar proxy.
+      let editor = scene == "memo" ? "phoneMemoInput" : "phoneEditTitle"
+      XCTAssertTrue(node(editor).waitForExistence(timeout: 8))
+      XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
+      ai.tap()
+      XCTAssertTrue(node("recallInput").waitForExistence(timeout: 8), app.debugDescription)
+      XCTAssertFalse(node("recallStop").exists)
+      touch("帮我总结一下这条记录")
+      let receipt = row(containing: "参考原文")
+      XCTAssertTrue(receipt.waitForExistence(timeout: 12), app.debugDescription)
+      XCTAssertTrue(receipt.label.contains("（1）"), receipt.label)
+      receipt.tap()
+      verify("recallSource-0")
+      XCTAssertFalse(node("recallSource-1").exists)
+      touch("关闭对话")
+      verify(menu)
+      app.terminate()
+    }
+  }
   func testRecallEntry() {
     start("tasks")
     touch("phoneBrowseCategories")
@@ -258,6 +283,27 @@ import XCTest
     ai.press(forDuration: 0.65)
     touch("recallStop")
     verify("recallInput")
+    touch("关闭对话")
+    verify("phoneNewRecord")
+  }
+
+  func testRecallScopeContinuity() {
+    start("tasks")
+    touch("phoneContextInsight")
+    touch("还有哪些任务没完成？")
+    let sources = row(containing: "参考原文")
+    XCTAssertTrue(sources.waitForExistence(timeout: 10))
+    touch("recallMic")
+    verify("recallStop")
+    touch("recallScope")
+    let diaries = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "日记", "phoneTab-journal")).firstMatch
+    XCTAssertTrue(diaries.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    diaries.tap()
+    XCTAssertTrue(node("recallScope").wait(for: \.label, toEqual: "日记", timeout: 4))
+    verify("recallStop")
+    touch("recallStop")
+    verify("recallInput")
+    XCTAssertTrue(sources.exists, "Changing scope and input method must preserve the answer")
     touch("关闭对话")
     verify("phoneNewRecord")
   }
