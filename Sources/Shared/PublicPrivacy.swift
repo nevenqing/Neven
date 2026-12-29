@@ -50,11 +50,21 @@ struct PublicPrivacy: View {
                 #endif
                 Text("可在应用内删除不再需要的记录。需要同步删除时，请保持 iCloud 同步开启，等待其他设备收到变更。清空回收站前请确认内容无需找回。")
             } header: { Text("权限与删除") }
+            if let email = value("BracketSupportEmail"), let url = URL(string: "mailto:" + email) {
+                Section {
+                    Link(email, destination: url)
+                    if let name = value("BracketOperator") { LabeledContent("开发者", value: name) }
+                } header: { Text("内测反馈") } footer: {
+                    Text("反馈时请勿附上私人记录、密码或 API Key。")
+                }
+            }
             if let policy = link("BracketPrivacyURL"), let support = link("BracketSupportURL") {
                 Section {
                     Link("隐私政策", destination: policy)
                     Link("联系开发者", destination: support)
-                    if let name = value("BracketOperator") { LabeledContent("开发者", value: name) }
+                    if value("BracketSupportEmail") == nil, let name = value("BracketOperator") {
+                        LabeledContent("开发者", value: name)
+                    }
                     if let number = value("BracketFiling"), let registry = URL(string: "https://beian.miit.gov.cn/") {
                         LabeledContent("APP 备案号") { Link(number, destination: registry) }
                     }

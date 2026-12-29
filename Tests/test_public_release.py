@@ -1,6 +1,7 @@
 """No Apple account or internet access. Exercise the release checks against staged files."""
 from datetime import datetime, timedelta, timezone
 import hashlib
+import json
 from pathlib import Path
 import stat
 import zipfile
@@ -48,6 +49,28 @@ class PublicReleaseTests(unittest.TestCase):
         info = pub.read(self.root / "macOS/Info.plist")
         self.assertEqual(info["CFBundleIdentifier"], pub.MAC)
         self.assertNotIn("SuishouFeishuPresetChatID", info)
+
+    def test_separate_beta_and_store_metadata(self):
+        beta = dict(teamID="T" * 10, operator="示例", supportEmail="review@demo.cn",
+                    privacyURL="https://demo.cn/privacy", supportURL="https://demo.cn/support")
+        with tempfile.TemporaryDirectory() as tmp, patch("cloud_project.paid_team", return_value=beta["teamID"]):
+            path = Path(tmp) / "test.json"
+            path.write_text(json.dumps(beta))
+            self.assertEqual(pub.beta_metadata(path), beta)
+            with self.assertRaises(SystemExit):
+                pub.validate_contact(beta, self.config)
+            for change in ({"filingNotApplicableConfirmed": True}, {"apiKey": "test"}, {"teamID": "B"*10},
+                           {"supportEmail": "invalid"}, {"privacyURL": "http://demo.cn/"},
+                           {"supportURL": "https://demo.cn/?token=secret"}):
+                path.write_text(json.dumps({**beta, **change}))
+                with self.subTest(change=change), self.assertRaises(SystemExit):
+                    pub.beta_metadata(path)
+        info = pub.read(self.root / "macOS/Info.plist")
+        pub.public_info(info, self.config, beta)
+        pub.validate_info(info, "Mac", self.config, beta)
+        self.assertNotIn("BracketFiling", info)
+        with self.assertRaises(SystemExit):
+            pub.validate_info(info, "Mac", self.config, None)
 
     def test_public_config_rejects_credentials_and_unplanned_storefronts(self):
         for change in ({"apiKey": "unused"}, {"Territories": []}, {"Territories": ["USA"]},

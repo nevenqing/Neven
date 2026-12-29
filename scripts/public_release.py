@@ -88,8 +88,12 @@ def public_info(info, config, contact):
     info["BracketPublicDistribution"] = True
     info["BracketExternalAI"] = config["ExternalAI"]
     if contact:
-        info["BracketPrivacyURL"] = contact["privacyURL"]
-        info["BracketSupportURL"] = contact["supportURL"]
+        if "supportEmail" in contact:
+            info["BracketBeta"] = True
+            info["BracketSupportEmail"] = contact["supportEmail"]
+        if "privacyURL" in contact:
+            info["BracketPrivacyURL"] = contact["privacyURL"]
+            info["BracketSupportURL"] = contact["supportURL"]
         info["BracketOperator"] = contact["operator"]
         if contact.get("filing"):
             info["BracketFiling"] = contact["filing"]
@@ -229,6 +233,10 @@ def validate_info(info, label, config, contact):
             f"{label} 仍引用个人版")
     validate_ai_scope(info, label, config)
     if label in ("Phone", "Mac"):
+        beta = bool(contact and "supportEmail" in contact)
+        require(info.get("BracketBeta", False) is beta and
+                info.get("BracketSupportEmail") == (contact or {}).get("supportEmail"),
+                f"{label} 内测渠道或联系方式不符")
         if contact:
             for key, field in [("BracketPrivacyURL", "privacyURL"), ("BracketSupportURL", "supportURL"),
                                ("BracketOperator", "operator"), ("BracketFiling", "filing")]:
@@ -395,6 +403,26 @@ def verify_mac(output, config, contact=None):
     print("通过 Mac", MAC, "本地临时签名，不供分发")
 
 
+def beta_metadata(path):
+    """A distinct track, never an ICP exemption or a store release declaration."""
+    from cloud_project import paid_team
+    path = path.expanduser().resolve()
+    require(not path.is_relative_to(ROOT), "内测资料保存在仓库外")
+    contact = json.loads(path.read_text())
+    fields = {"teamID", "operator", "supportEmail"}
+    require(isinstance(contact, dict) and set(contact) in (fields, fields | {"privacyURL", "supportURL"}),
+            "请只提供内测主体、团队、反馈邮箱和可选的两条网站链接")
+    require(contact["teamID"] == paid_team(), "内测团队与本机付费团队不一致")
+    name, email = contact["operator"], contact["supportEmail"]
+    require(isinstance(name, str) and 0 < len(name) <= 100 and name == name.strip() and
+            name.isprintable() and "$" not in name, "请核对内测开发者名称")
+    require(isinstance(email, str) and re.fullmatch(r"[a-zA-Z0-9._+-]+@[a-zA-Z0-9.-]+\.[a-zA-Z]{2,}", email),
+            "请核对反馈邮箱")
+    if "privacyURL" in contact:
+        validate_urls(contact)
+    return contact
+
+
 def validate_contact(contact, config):
     require(isinstance(contact, dict), "发行资料必须是 JSON 对象")
     require(set(contact) <= {"operator", "filing", "filingNotApplicableConfirmed", "privacyURL", "supportURL",
@@ -412,7 +440,16 @@ def validate_contact(contact, config):
                 and not contact.get("filingNotApplicableConfirmed"), "请核对 APP 备案号和对应应用")
     else:
         require(contact.get("filingNotApplicableConfirmed") is True, "请核实中国大陆 APP 备案适用情况")
+    validate_urls(contact)
+    if config["ExternalAI"]:
+        require(contact.get("externalAIReviewed") is True, "启用外部 AI 前请复核模型范围、隐私和地区要求")
+    return contact
+
+
+def validate_urls(contact):
     for key in ("privacyURL", "supportURL"):
+        require(isinstance(contact[key], str) and not any(x in contact[key] for x in ("$(", "${", chr(0))),
+                "请检查链接字段")
         try:
             url = urlsplit(contact[key])
             host = (url.hostname or "").rstrip(".").lower()
@@ -430,9 +467,6 @@ def validate_contact(contact, config):
         except (ValueError, UnicodeError):
             valid = False
         require(valid, f"请填写正式、公开可访问的 HTTPS 地址 {key}")
-    if config["ExternalAI"]:
-        require(contact.get("externalAIReviewed") is True, "启用外部 AI 前请复核模型范围、隐私和地区要求")
-    return contact
 
 
 def distribution_options(team):

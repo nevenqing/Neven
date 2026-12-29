@@ -51,8 +51,10 @@ def verify_mobile(app, team):
         raise RuntimeError('手机或手表扩展不完整')
 
 
-def build(platform, root, team, trial, phone):
+def build(platform, root, team, trial, phone, *, public_trial=False):
     relay = trial is None
+    if public_trial and (relay or platform not in ('mac', 'iphone')):
+        raise ValueError("The public CloudKit trial must use a dedicated development zone")
     if relay and (platform != 'mac' or not team):
         raise ValueError("The cloud helper requires a provisioned Mac")
     name = 'CloudRelay' if relay else 'Pilot'
@@ -64,12 +66,22 @@ def build(platform, root, team, trial, phone):
     proj = work / (name + '.xcodeproj')
     proj.mkdir(exist_ok=True)
     bundle = 'com.neven.dotlist.sync' if relay else 'com.neven.dotlist.cloudtrial.' + platform
-    ent = {'com.apple.developer.icloud-container-identifiers': [CONTAINER],
+    container = CONTAINER
+    if public_trial:
+        from public_release import MAC, PHONE, CLOUD
+        bundle = MAC if mac else PHONE
+        container = CLOUD
+        if container != 'iCloud.com.neven.bracketlist' or not bundle.startswith('com.neven.bracketlist.'):
+            raise ValueError("Incorrect public CloudKit trial identity")
+        sources.append('Sources/Shared/PublicEdition.swift')
+    ent = {'com.apple.developer.icloud-container-identifiers': [container],
            'com.apple.developer.icloud-services': ['CloudKit'],
            'com.apple.developer.icloud-container-environment': 'Production' if relay else 'Development'}
     if mac and not relay:
         ent.update({'com.apple.security.app-sandbox': True, 'com.apple.security.network.client': True})
-    ent['com.apple.developer.aps-environment' if mac else 'aps-environment'] = 'development'
+    push = not (mac and public_trial)
+    if push:
+        ent['com.apple.developer.aps-environment' if mac else 'aps-environment'] = 'development'
     (work / 'Pilot.entitlements').write_bytes(plistlib.dumps(ent))
     settings = dict(ALWAYS_SEARCH_USER_PATHS='NO', PRODUCT_NAME=name, PRODUCT_BUNDLE_IDENTIFIER=bundle,
                     SWIFT_VERSION='5.0', SWIFT_ACTIVE_COMPILATION_CONDITIONS='BRACKET_CLOUD',
@@ -78,6 +90,11 @@ def build(platform, root, team, trial, phone):
                     MACOSX_DEPLOYMENT_TARGET='14.0', IPHONEOS_DEPLOYMENT_TARGET='17.0',
                     CODE_SIGN_STYLE='Automatic', CODE_SIGN_ENTITLEMENTS='Pilot.entitlements',
                     SDKROOT='macosx' if mac else 'iphoneos', SWIFT_OPTIMIZATION_LEVEL='-Onone')
+    if public_trial:
+        # Connect only to Pilot-<UUID> via connectCloud. Do not enable automatic
+        # subscription management or publish a helper for the normal record zone.
+        settings.update(SWIFT_ACTIVE_COMPILATION_CONDITIONS='BRACKET_CLOUD BRACKET_PUBLIC_CN',
+                        INFOPLIST_KEY_CFBundleDisplayName='括号内测验证')
     if relay:
         settings.update(INFOPLIST_KEY_LSUIElement='YES', INFOPLIST_KEY_CFBundleDisplayName='括号清单同步',
                         SWIFT_OPTIMIZATION_LEVEL='-O', SWIFT_ACTIVE_COMPILATION_CONDITIONS='BRACKET_CLOUD CLOUD_RELAY',
@@ -111,16 +128,21 @@ def build(platform, root, team, trial, phone):
                  buildConfigurationList=configs(settings), buildPhases=[phase], dependencies=[],
                  productType='com.apple.product-type.application')
     group = obj('PBXGroup', children=refs + [app], sourceTree='<group>')
+    capabilities = {'com.apple.iCloud': {'enabled': '1'}}
+    if push:
+        capabilities['com.apple.Push'] = {'enabled': '1'}
     project = obj('PBXProject', mainGroup=group, targets=[target], projectDirPath='', projectRoot='',
                   compatibilityVersion='Xcode 14.0', buildConfigurationList=configs({}), developmentRegion='en',
-                  attributes={'TargetAttributes': {target: {'SystemCapabilities': {'com.apple.iCloud': {'enabled': '1'}, 'com.apple.Push': {'enabled': '1'}}}}})
+                  attributes={'TargetAttributes': {target: {'SystemCapabilities': capabilities}}})
     pbx = dict(archiveVersion='1', objectVersion='56', classes={}, objects=objects, rootObject=project)
     (proj / 'project.pbxproj').write_bytes(plistlib.dumps(pbx))
     cmd = ['xcodebuild', '-project', str(proj), '-scheme', name, '-configuration', config,
            '-derivedDataPath', str(work / 'DD'), '-jobs', '3', 'COMPILER_INDEX_STORE_ENABLE=NO',
            '-destination', 'platform=macOS' if mac else ('platform=iOS,id=' + phone if phone else 'generic/platform=iOS')]
     if team:
-        cmd += ['-allowProvisioningUpdates', '-allowProvisioningDeviceRegistration']
+        cmd += ['-allowProvisioningUpdates']
+        if not public_trial:
+            cmd += ['-allowProvisioningDeviceRegistration']
     subprocess.run(cmd + ['build'], check=True, cwd=work)
     product = work / 'DD/Build/Products' / (config if mac else 'Debug-iphoneos') / (name + '.app')
     if team:

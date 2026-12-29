@@ -96,6 +96,15 @@ iPhone 通过「设置 → 偏好 → 隐私与数据」，Mac 通过「设置 �
 
 向审核人员说明选填入口、支持的协议、密钥归属、可能收到资料的服务方、数据范围和关闭方式。可用「用本机示例试一试」查看离线体验。外部服务测试使用专用测试资料，不能提供个人密钥。在[中国大陆合规声明](https://developer.apple.com/cn/help/app-store-connect/manage-compliance-information/view-china-mainland-compliance-information/)中按实际提供的功能填写，保留使用自带密钥的说明，不将自带密钥视为已获豁免。各地区可用性以后台实际配置和审核结果为准。
 
+## 独立内测流程
+
+对外仅提供[隐私政策](beta-privacy.md)和[支持说明](beta-support.md)等已审核材料。不要上传测试设备标识、审核联系信息、签名文件或本机内测资料。内测信息不代表正式版的备案或模型服务审核结论。原有 `scripts/testflight.py` 绑定个人版，不用于此流程。
+
+- 在仓库外准备内测 JSON，含 `teamID`、`operator`、`supportEmail`。测试阶段可暂不带网址，交付前同时填写 `privacyURL` 和 `supportURL`，核实两个 HTTPS 页面无需登录。用 `python3 -B -m unittest discover -s Tests -p 'test_public*.py'` 检查两种渠道。先完成公开版的独立同步实测和结构核查，再启用正式库。
+- 仅在未安装同标识公开版的测试设备上使用 `python3 -B scripts/cloud-trial.py "$RUN" --public --team "$TEAM"`。核对签名、开发库和随机试验区后分别启动两端 Pilot，等待两端回执。Mac 端同一测试程序可用 `--audit` 复核。只在手机验证结束、两端通过和试验区内容符合预期后用 `--cleanup` 清理本次模拟数据。不得混用普通 App 和测试探针。开发环境验证不能替代最终测试包的正式库验收。
+- iPhone 及配套手表用 `python3 -B scripts/public_testflight.py archive --metadata "$META" --package "$BETA"`。归档目录必须是新目录。用同一参数将 `archive` 换成 `export`，核对五个组件和正式签名。仅当明确需要上传时再调用 `upload`。上传后在 TestFlight 查看处理结果、出口合规和 Beta 审核，独立管理测试组和邀请。
+- Mac 用 `python3 -B scripts/public_mac_beta.py check --metadata "$META"` 检查。提交并校验源码后，使用 `package --metadata "$META" --profile "$PROFILE" --identity "$IDENTITY" --package "$DMG_DIR"`，提供开发者 ID 应用证书指纹和专用描述文件。随后执行 `notarize --metadata "$META" --package "$DMG_DIR" --keychain-profile "$NOTARY_PROFILE"` 和 `verify --metadata "$META" --package "$DMG_DIR"`。只提供通过公证和系统检查的最终安装盘。按实际构建架构说明兼容性。
+
 ## 签名与上传分开执行
 
 正式资料使用仓库外的 JSON 文件。以下字段只放已经核对的值，不提交真实发行资料、授权文件、认证密钥或构建包。
