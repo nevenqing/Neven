@@ -80,13 +80,13 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
     }
 
     func checkLink() {
-        #if os(iOS)
-        if !WCSession.isSupported() { watchLink = .unsupported }
-        else if connection.activationState != .activated { watchLink = .checking }
-        else if !connection.isPaired { watchLink = .unpaired }
-        else if !connection.isWatchAppInstalled { watchLink = .missing }
-        else { watchLink = connection.isReachable ? .live : .paired }
-        #endif
+        let next: Connection
+        if !WCSession.isSupported() { next = .unsupported }
+        else if connection.activationState != .activated { next = .checking }
+        else if !connection.isPaired { next = .unpaired }
+        else if !connection.isWatchAppInstalled { next = .missing }
+        else { next = connection.isReachable ? .live : .paired }
+        if next != watchLink { watchLink = next }
     }
 
     struct RecordingTest: Equatable {
@@ -292,7 +292,11 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         start()
     }
 
-    func resumePending() { start() }
+    func resumePending() {
+        // Installation in Watch.app may finish while this app is suspended.
+        checkLink()
+        start()
+    }
 
     #if PHONE_INBOX_SNAPSHOTS
     func loadFixtureRecordings() { refreshItems() }
@@ -611,6 +615,7 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         dayLive.link(connection.isReachable)
         queriedIDs = WatchVoiceQuery(metadata: connection.receivedApplicationContext)?.ids ?? []
         refreshItems()
+        if job == nil && workItems.isEmpty { report("idle") }
         publishFeedback(force: true)
     }
 

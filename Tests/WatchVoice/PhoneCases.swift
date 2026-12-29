@@ -176,6 +176,22 @@ private final class PreviewDictation: DayLocalSpeech {
             Fixture.prefs.removePersistentDomain(forName: "test.suishou.voice." + Fixture.base.lastPathComponent)
             try? FileManager.default.removeItem(at: Fixture.base)
         }
+        let inbox = PhoneWatchVoiceInbox(store: store, sync: sync)
+        wc.isWatchAppInstalled = false
+        inbox.resumePending()
+        precondition(inbox.watchLink == .missing)
+        wc.isWatchAppInstalled = true
+        inbox.sessionWatchStateDidChange(wc)
+        for _ in 0..<100 where !inbox.watchLink.ready { try await Task.sleep(for: .milliseconds(5)) }
+        let diagnostic = try String(contentsOf: Fixture.base.appendingPathComponent("voice-state.txt"), encoding: .utf8)
+        precondition(inbox.watchLink == .paired && diagnostic.contains("watch=true"))
+        wc.isPaired = false
+        inbox.resumePending()
+        precondition(inbox.watchLink == .unpaired)
+        wc.isPaired = true
+        inbox.resumePending()
+        precondition(inbox.watchLink == .paired && Fixture.attempts.isEmpty && sync.requests == 0)
+        print("PASS companion install and foreground pairing refresh without recording")
         let entries = (0...7).map { WatchVoiceRecording(startedAt: Date(timeIntervalSince1970: Double($0))) }
         func insert(_ entry: WatchVoiceRecording) throws {
             try Data([1, 2]).write(to: spool.makeRecording(entry))
@@ -184,7 +200,6 @@ private final class PreviewDictation: DayLocalSpeech {
             try insert(entry)
             Fixture.failing.insert(entry.id)
         }
-        let inbox = PhoneWatchVoiceInbox(store: store, sync: sync)
         inbox.resumePending()
         try await complete(inbox)
         precondition(wc.updates.last?.saved == [old])

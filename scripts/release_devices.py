@@ -29,10 +29,9 @@ def _ctl(*args: str, timeout: int = 30) -> dict:
         raise RuntimeError(f"无法完成 devicectl {action} 或读取其结果。") from exc
 
 
-def _select_device(platform: str, device: str | None) -> str:
+def _candidates(platform: str, device: str | None, entries: list[dict], *, offline=False):
     system, model, _ = TARGETS[platform]
-    candidates = []
-    for entry in _ctl("list", "devices").get("devices", []):
+    for entry in entries:
         # Xcode 27 moved device and connection details under properties.
         props = entry.get("properties", {})
         hw = props.get("hardware") or entry.get("hardwareProperties", {})
@@ -42,20 +41,56 @@ def _select_device(platform: str, device: str | None) -> str:
         if link.get("pairingState") != "paired":
             continue
         # A paired Watch can be disconnected until devicectl opens its tunnel.
-        if link.get("state", link.get("tunnelState")) == "unavailable":
+        if not offline and link.get("state", link.get("tunnelState")) == "unavailable":
             continue
         identifier = entry.get("identifier")
         ids = [v.casefold() for v in (identifier, hw.get("udid")) if v]
         if identifier and (device is None or device.casefold() in ids):
-            candidates.append(identifier)
+            yield identifier, hw.get("udid")
+
+
+def _target(platform: str, device: str | None, entries: list[dict]) -> tuple[str, str]:
+    system = TARGETS[platform][0]
+    candidates = list(_candidates(platform, device, entries))
     if not candidates:
         raise RuntimeError(f"没有找到匹配的 {system} 已配对真机。请检查连接、解锁状态和设备 ID。")
     if len(candidates) > 1:
         raise RuntimeError(f"有多台 {system} 真机，请指定 UDID 或 CoreDevice identifier。")
+    if not candidates[0][1]:
+        raise RuntimeError(f"无法确认 {system} 的设备标识，未安装。")
     return candidates[0]
 
 
-def install_device(platform: str, app: Path, device: str | None = None) -> None:
+def _select_device(platform: str, device: str | None) -> str:
+    return _target(platform, device, _ctl("list", "devices").get("devices", []))[0]
+
+
+def _read_profile(bundle: Path) -> dict:
+    try:
+        result = subprocess.run(
+            ["security", "cms", "-D", "-i", str(bundle / "embedded.mobileprovision")],
+            capture_output=True, check=True, timeout=15)
+        return plistlib.loads(result.stdout)
+    except (OSError, subprocess.SubprocessError, plistlib.InvalidFileException) as exc:
+        raise RuntimeError(f"无法读取 {bundle.name} 的设备签名，未安装。") from exc
+
+
+def _check_profiles(platform: str, app: Path, udid: str) -> None:
+    # A generic build may sign the Watch with a valid wildcard profile that
+    # only lists the Mac and the phone. Check the embedded file of each target,
+    # using its actual hardware UDID, never the Mac's CoreDevice identifier.
+    for unit in [app, *sorted((app / "PlugIns").glob("*.appex"))]:
+        profile = _read_profile(unit)
+        if profile.get("ProvisionsAllDevices") is True:
+            continue
+        ids = profile.get("ProvisionedDevices") or []
+        if not udid or udid.casefold() not in {s.casefold() for s in ids if isinstance(s, str)}:
+            raise RuntimeError(f"{unit.name} 的签名没有包含这台 {TARGETS[platform][0]} 设备。"
+                               "请在当前开发团队登记设备并刷新描述文件后重试。")
+
+
+def install_device(platform: str, app: Path, device: str | None = None, *,
+                   check_companion: bool = False, watch_id: str | None = None) -> None:
     """Return only after the selected device reports the expected app and build."""
     if platform not in TARGETS:
         raise RuntimeError(f"不支持的平台 {platform}")
@@ -65,7 +100,15 @@ def install_device(platform: str, app: Path, device: str | None = None) -> None:
         version, build = info["CFBundleShortVersionString"], info["CFBundleVersion"]
         if info["CFBundleIdentifier"] != bundle or not version or not build:
             raise RuntimeError(f"{system} 安装包的应用标识或版本不正确。")
-        target = _select_device(platform, device)
+        entries = _ctl("list", "devices").get("devices", [])
+        target, udid = _target(platform, device, entries)
+        _check_profiles(platform, app, udid)
+        if platform == "iphone" and check_companion:
+            # iOS can deliver the bundled companion even when the watch is
+            # offline from the Mac. Do not guess between multiple watches.
+            watches = list(_candidates("watch", watch_id, entries, offline=True))
+            if len(watches) == 1:
+                _check_profiles("watch", app / "Watch/SuishouWatch.app", watches[0][1])
         _ctl("device", "install", "app", "--device", target, str(app.resolve()), timeout=150)
         result = _ctl("device", "info", "apps", "--device", target, "--bundle-id", bundle)
         expected = (bundle, str(version), str(build))

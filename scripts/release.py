@@ -172,7 +172,8 @@ def release(args):
                     if key == "mac":
                         mac_script("update-local-macos", app, INSTALLED)
                     else:
-                        install_device(key, app, getattr(args, key + "_id"))
+                        install_device(key, app, getattr(args, key + "_id"),
+                                       check_companion="watch" in args.platforms, watch_id=args.watch_id)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     failures.append(f"{key} 安装未核实：{exc}")
                     print(failures[-1], file=sys.stderr)

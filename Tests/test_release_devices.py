@@ -28,6 +28,9 @@ class DeviceReleaseTests(unittest.TestCase):
         mock = patch.object(devices, "_ctl")
         self.addCleanup(mock.stop)
         self.ctl = mock.start()
+        read = patch.object(devices, "_read_profile", return_value={"ProvisionedDevices": ["ID-PHONE"]})
+        self.addCleanup(read.stop)
+        self.profile = read.start()
 
     def test_selects_only_paired_physical_device_and_verifies_build(self):
         rows = [device("sim", reality="simulated"), device("unpaired", pairing="unpaired"),
@@ -68,6 +71,60 @@ class DeviceReleaseTests(unittest.TestCase):
         with self.assertRaises(RuntimeError):
             devices.install_device("watch", self.app)
         self.ctl.assert_not_called()
+
+    def test_phone_and_embedded_watch_use_different_hardware_ids(self):
+        rows = [device("phone"), device("wrist", "watch", state="disconnected")]
+        watch = self.app / "Watch/SuishouWatch.app"
+        widget = watch / "PlugIns/Widget.appex"
+        widget.mkdir(parents=True)
+        installed = dict(bundleIdentifier=self.bundle, version="1.2", bundleVersion="8")
+        for stale in (self.app, watch, widget):
+            with self.subTest(stale=stale.name):
+                self.ctl.reset_mock()
+                self.ctl.return_value = dict(devices=rows)
+                # The Mac-local CoreDevice identifier is not a hardware UDID.
+                def sign(unit):
+                    ids = ["phone", "wrist"] if unit == stale else ["id-phone" if unit == self.app else "id-wrist"]
+                    return {"ProvisionedDevices": ids}
+                self.profile.side_effect = sign
+                with self.assertRaisesRegex(RuntimeError, "签名没有包含"):
+                    devices.install_device("iphone", self.app, check_companion=True)
+                self.ctl.assert_called_once_with("list", "devices")
+        self.profile.side_effect = lambda unit: {"ProvisionedDevices": ["ID-PHONE" if unit == self.app else "id-wrist"]}
+        self.ctl.side_effect = [dict(devices=rows), {}, dict(deviceIdentifier="phone", apps=[installed])]
+        with patch("builtins.print"):
+            devices.install_device("iphone", self.app, check_companion=True)
+
+    def test_explicit_watch_and_legacy_device_inventory(self):
+        row = device("first", "watch", state="unavailable")
+        old = dict(identifier="second", hardwareProperties=dict(
+            platform="watchOS", deviceType="appleWatch", reality="physical", udid="real-id"),
+            connectionProperties=dict(pairingState="paired", tunnelState="disconnected"))
+        self.ctl.return_value = dict(devices=[row, old, device("phone")])
+        with self.assertRaisesRegex(RuntimeError, "watchOS"):
+            devices.install_device("iphone", self.app, check_companion=True, watch_id="real-id")
+        self.ctl.assert_called_once_with("list", "devices")
+        self.ctl.reset_mock()
+        (self.app / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier=devices.TARGETS["watch"][2], CFBundleShortVersionString="1.2", CFBundleVersion="8")))
+        with self.assertRaisesRegex(RuntimeError, "watchOS"):
+            devices.install_device("watch", self.app, "second")
+        self.ctl.assert_called_once_with("list", "devices")
+
+    def test_rejects_unsigned_extension_and_missing_device_info(self):
+        (self.app / "PlugIns/Share.appex").mkdir(parents=True)
+        self.ctl.return_value = dict(devices=[device("phone")])
+        self.profile.side_effect = [{"ProvisionedDevices": ["id-phone"]}, {}]
+        with self.assertRaisesRegex(RuntimeError, "Share.appex"):
+            devices.install_device("iphone", self.app)
+        self.ctl.assert_called_once_with("list", "devices")
+        self.ctl.reset_mock()
+        row = device("phone")
+        del row["properties"]["hardware"]["udid"]
+        self.ctl.return_value = dict(devices=[row])
+        with self.assertRaisesRegex(RuntimeError, "设备标识"):
+            devices.install_device("iphone", self.app)
+        self.ctl.assert_called_once_with("list", "devices")
 
 
 if __name__ == "__main__":

@@ -77,6 +77,7 @@ class WCSession {
     static func isSupported() -> Bool { true }
     weak var delegate: WCSessionDelegate?
     var activationState: WCSessionActivationState = .activated
+    var isPaired = true
     var isReachable = false
     var isWatchAppInstalled = true
     var receivedApplicationContext: [String: Any] = [:]
