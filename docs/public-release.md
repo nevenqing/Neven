@@ -4,7 +4,7 @@
 
 ## 本次发行范围
 
-首发拟采用个人开发者账号，免费提供 iPhone App 和配套 Apple Watch App。中国大陆、美国、日本、新加坡和台湾地区并行准备。公开版从 1.0（1）开始。Mac 同步维护独立的本地验证版本。Apple 后台的名称、标识、签名、云容器、价格和地区还需要分别确认。运行本地检查不会改变任何线上状态。
+首发采用个人开发者账号，仅在中国大陆免费提供 iPhone App 和配套 Apple Watch App。公开版从 1.0（1）开始。Mac 同步维护独立的本地验证版本。本地检查要求发行地区仅为 CHN，不会更改 Apple 后台。送审前需另行核对商店的供应范围。
 
 | 能力 | 首发公开版 | 已安装的个人版 |
 | --- | --- | --- |
@@ -89,7 +89,7 @@ iPhone 通过「设置 → 偏好 → 隐私与数据」，Mac 通过「设置 �
 2. 核对「括号清单」名称可用性。注册独立标识和组，关联配套手表、推送和公开版专用 iCloud 容器。同步数据仅进入私有库。先在新容器的开发环境验证模拟资料，再核对并[部署记录结构](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)。不要修改现有个人容器或导入个人资料。
 3. 确认中国大陆 APP 备案适用性、主体、名称、包标识和网络服务信息。若适用，应完成备案并使商店简体中文资料与备案一致。[工信部通知](https://www.miit.gov.cn/zwgk/zcwj/wjfb/tz/art/2023/art_920db564162e4312916a01bed6540ad8.html)和 [Apple 中国大陆信息](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/app-and-compliance-information)可用于核对。具体情况按主管部门和平台的实际要求确认。
 4. 发布可直接访问的中文隐私政策与技术支持页，核对联系方式、数据撤回和删除方式。对外部生成式 AI 另行核实服务范围、登记或备案、披露和标识义务。开启前仍需用户明确同意和撤回入口。[审核指南](https://developer.apple.com/cn/app-store/review/guidelines/)、[网信办公告](https://www.cac.gov.cn/2026-09/14/c_1791136833136332.htm)和[生成合成内容标识办法](https://www.cac.gov.cn/2025-03/14/c_1743654684782215.htm)
-5. 在后台新建独立应用记录。选择简体中文，按实际计划核对[销售范围](https://developer.apple.com/cn/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)与拟发行地区一致，[价格](https://developer.apple.com/cn/help/app-store-connect/manage-app-pricing/set-a-price)为免费。检查地区自动扩展选项。准备用于 iPhone 和 Apple Watch 的真实界面截图，填写分级、隐私、出口合规与审核说明。
+5. 核对公开版的独立应用记录。使用简体中文，[销售范围](https://developer.apple.com/cn/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)仅选中国大陆，关闭自动加入未来新地区，[价格](https://developer.apple.com/cn/help/app-store-connect/manage-app-pricing/set-a-price)为免费，选择手动发布。准备用于 iPhone 和 Apple Watch 的真实界面截图，填写分级、隐私、出口合规与审核说明。
 6. 在本机配置与该团队匹配的分发签名材料和所有目标的描述文件。Mac 单独准备 Developer ID、强化运行时、iCloud 授权与公证，另行验证全新 Mac 安装。[Mac 分发说明](https://developer.apple.com/macos/distribution/)
 
 ## 审核说明要点

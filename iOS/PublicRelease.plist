@@ -9,10 +9,6 @@
 	<key>Territories</key>
 	<array>
 		<string>CHN</string>
-		<string>USA</string>
-		<string>JPN</string>
-		<string>SGP</string>
-		<string>TWN</string>
 	</array>
 	<key>Price</key>
 	<string>Free</string>

@@ -36,7 +36,7 @@ class PublicReleaseTests(unittest.TestCase):
                 raise AssertionError("staging touched the original project")
 
     def test_channel(self):
-        self.assertEqual(self.config["Territories"], ["CHN", "USA", "JPN", "SGP", "TWN"])
+        self.assertEqual(self.config["Territories"], ["CHN"])
         self.assertEqual(self.config["Price"], "Free")
         self.assertEqual(self.config["DeveloperType"], "Individual")
         self.assertIs(self.config["ExternalAI"], True)
@@ -50,7 +50,8 @@ class PublicReleaseTests(unittest.TestCase):
         self.assertNotIn("SuishouFeishuPresetChatID", info)
 
     def test_public_config_rejects_credentials_and_unplanned_storefronts(self):
-        for change in ({"apiKey": "unused"}, {"Territories": ["CHN"]}, {"ExternalAI": "true"}):
+        for change in ({"apiKey": "unused"}, {"Territories": []}, {"Territories": ["USA"]},
+                       {"Territories": ["CHN", "USA"]}, {"ExternalAI": "true"}):
             with self.subTest(change=change), patch.object(pub, "read", return_value={**self.config, **change}), \
                  self.assertRaises(SystemExit):
                 pub.settings()

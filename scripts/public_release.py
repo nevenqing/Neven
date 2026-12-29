@@ -39,7 +39,7 @@ PRIVATE_ASSETS = {"FlowLark.imageset", "FlowWeChat.imageset", "Lark.icns", "WeCh
 PROJECT = Path("iOS/SuishouJi.xcodeproj")
 CONFIG = Path("iOS/PublicRelease.plist")
 # Local launch plan only. The build never updates storefront availability.
-STOREFRONTS = {"CHN": "中国大陆", "USA": "美国", "JPN": "日本", "SGP": "新加坡", "TWN": "台湾地区"}
+STOREFRONTS = {"CHN": "中国大陆"}
 PUBLIC_SOURCES = ["PublicEdition.swift", "PublicPrivacy.swift"]
 # During a dry run, include only these new paths in addition to tracked files.
 EXTRA = {CONFIG, Path("macOS/PrivacyInfo.xcprivacy"), Path("macOS/Public.entitlements"),
