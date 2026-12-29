@@ -46,6 +46,9 @@ class PublicReleaseTests(unittest.TestCase):
         self.assertFalse(any((self.ios / name).exists() for name in pub.EXCLUDED))
         self.assertEqual(pub.read(self.ios / "Watch-Info.plist")["WatchFaceAccessGroup"],
                          "$(AppIdentifierPrefix)" + pub.FACE)
+        watch_info = pub.read(self.ios / "Watch-Info.plist")
+        self.assertNotIn("WKBackgroundModes", watch_info)
+        self.assertEqual(watch_info["UIBackgroundModes"], ["audio"])
         info = pub.read(self.root / "macOS/Info.plist")
         self.assertEqual(info["CFBundleIdentifier"], pub.MAC)
         self.assertNotIn("SuishouFeishuPresetChatID", info)

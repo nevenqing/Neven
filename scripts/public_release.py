@@ -116,6 +116,11 @@ def prepare_plists(root, config, contact):
             info["WatchFaceAccessGroup"] = "$(AppIdentifierPrefix)" + FACE
             if label == "Watch":
                 info["CFBundleURLTypes"][0]["CFBundleURLSchemes"] = ["bracketlist-watch"]
+                # watchOS audio belongs to UIBackgroundModes. TestFlight rejects it in WKBackgroundModes.
+                modes = info.pop("WKBackgroundModes", [])
+                require(modes in ([], ["audio"]) and info.get("UIBackgroundModes", ["audio"]) == ["audio"],
+                        "手表后台能力已变，请先核对")
+                info["UIBackgroundModes"] = ["audio"]
         write(path, info)
 
     for name in ("Phone", "Capture", "WatchFace"):
@@ -248,6 +253,8 @@ def validate_info(info, label, config, contact):
             ([schemes[label]] if label in schemes else []), f"{label} 快捷入口不符")
     if label == "Watch":
         require(info.get("WKCompanionAppBundleIdentifier") == PHONE, "手表未关联公开版")
+        require("WKBackgroundModes" not in info and info.get("UIBackgroundModes") == ["audio"],
+                "手表后台录音必须声明为 UIBackgroundModes audio")
     if label == "Phone":
         require(info.get("BGTaskSchedulerPermittedIdentifiers") == [PHONE + ".watch-voice"], "后台录音任务配置错误")
         require(set(info["UIBackgroundModes"]) == {"processing", "remote-notification", "audio"}, "后台能力已变")
