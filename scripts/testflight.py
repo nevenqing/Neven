@@ -1,4 +1,4 @@
-"""Build an isolated internal beta from committed sources, never install over personal builds."""
+"""Build an internal beta of the paid application identity from committed sources."""
 import argparse
 import os
 from pathlib import Path
@@ -8,7 +8,6 @@ import subprocess
 import tempfile
 
 ROOT = Path(__file__).resolve().parents[1]
-OLD = "com.neven.suishouinbox.ios"
 APP = "com.neven.dotlist.mobile"
 SUFFIXES = {"", ".share", ".today", ".watchkitapp", ".watchkitapp.widgets"}
 
@@ -28,11 +27,7 @@ def stage(tmp):
         require(not src.is_symlink(), "Unexpected symlink: " + name)
         dst = tmp / name
         dst.parent.mkdir(parents=True, exist_ok=True)
-        data = src.read_bytes()
-        if src.suffix in (".swift", ".plist", ".pbxproj", ".xcconfig", ".entitlements"):
-            data = data.replace(OLD.encode(), APP.encode())
-            data = data.replace(b"suishouji", b"dotlist-beta").replace(b"suishou-watch", b"dotlist-beta-watch")
-        dst.write_bytes(data)
+        dst.write_bytes(src.read_bytes())
 
 
 def verify(archive, team):
@@ -56,6 +51,9 @@ def verify(archive, team):
             groups = ["group." + APP + ".capture"] if ident in (APP, APP + ".share") else []
             require(ent.get("com.apple.security.application-groups", []) == groups, "Invalid App Group")
         print(ident)
+    if team:
+        from cloud_project import verify_mobile
+        verify_mobile(phone, team)
     require(found == {APP + s for s in SUFFIXES} and len(versions) == 1, "Incomplete beta")
     print(versions)
 

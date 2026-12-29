@@ -25,6 +25,10 @@ struct CloudRow: Codable, Equatable, Sendable {
         SHA256.hash(data: data).map { String(format: "%02x", $0) }.joined()
     }
 
+    static func deletionBucket(_ id: UUID) -> String {
+        "removed." + id.uuidString.prefix(1)
+    }
+
     func validate() throws {
         guard !key.contains("/"), key.utf8.count < 150 else { throw CaptureFolderError.badSnapshot }
         if let asset {
@@ -33,6 +37,11 @@ struct CloudRow: Codable, Equatable, Sendable {
             let s = try JSONDecoder().decode(CaptureSyncSnapshot.self, from: body)
             try s.validate()
             guard s.document == CaptureDocument() else { throw CaptureFolderError.badSnapshot }
+        } else if key.hasPrefix("removed.") {
+            let d = try JSONDecoder().decode(CaptureDocument.self, from: body)
+            guard d.recentDeletions == nil, d.records.isEmpty, !d.deletions.isEmpty,
+                  d.deletions.allSatisfy({ Self.deletionBucket($0.id) == key }),
+                  Set(d.deletions.map(\.id)).count == d.deletions.count else { throw CaptureFolderError.badSnapshot }
         } else if key.hasPrefix("day.") {
             _ = try JSONDecoder().decode([CaptureBrowseCatalog.DiaryLine].self, from: body)
         } else {
@@ -47,6 +56,10 @@ struct CloudRow: Codable, Equatable, Sendable {
 struct CloudReplica: Sendable {
     let folder: URL
     let writer: UUID
+    static func account(in directory: URL, writer: UUID) -> Self {
+        Self(folder: directory.appendingPathComponent("CloudKit-v1", isDirectory: true), writer: writer)
+    }
+
     var root: URL { CaptureFolderExchange.snapshotDirectory(in: folder) }
     var assets: URL { root.appendingPathComponent("附件", isDirectory: true) }
 
@@ -78,8 +91,11 @@ struct CloudReplica: Sendable {
             try value.feishuMedia?.items.compactMap(\.localURL).forEach(include)
             try add("item." + value.id.uuidString, CaptureDocument(records: [value]))
         }
-        for deletion in input.document.deletions {
-            try add("item." + deletion.id.uuidString, CaptureDocument(deletions: [deletion]))
+        // Deleted IDs include a timestamp and origin only. Stable shards keep
+        // thousands of historical removals out of the per-record write path.
+        let deleted = Dictionary(grouping: input.document.deletions, by: { CloudRow.deletionBucket($0.id) })
+        for (key, values) in deleted {
+            try add(key, CaptureDocument(deletions: values.sorted { $0.id < $1.id }))
         }
         if let rev = catalog {
             var c = rev.catalog
@@ -114,7 +130,7 @@ struct CloudReplica: Sendable {
             var doc = CaptureDocument()
             for row in group.sorted(by: { $0.key < $1.key }) {
                 try row.validate()
-                if row.key.hasPrefix("item.") {
+                if row.key.hasPrefix("item.") || row.key.hasPrefix("removed.") {
                     let item = try decoder.decode(CaptureDocument.self, from: row.body)
                     doc.records += item.records
                     doc.deletions += item.deletions
@@ -127,6 +143,9 @@ struct CloudReplica: Sendable {
                 c.diary = days
                 catalog = .init(catalog: c, updatedAt: rev.updatedAt)
             }
+            // When a batch is interrupted a removal and its old record
+            // can coexist. Use the same last-edit/delete rules as the store.
+            doc = try CaptureDocument.reconcile([doc])
             var copy = CaptureSyncSnapshot(doc, browseCatalog: catalog)
             copy.sidebarOrders = header.sidebarOrders
             copy.sidebarAdditions = header.sidebarAdditions
@@ -139,7 +158,10 @@ struct CloudReplica: Sendable {
             copy.recordingPresence = header.recordingPresence
             try copy.validate()
             let target = path(peer)
-            if let data = try? Data(contentsOf: target), try decoder.decode(CaptureSyncSnapshot.self, from: data) == copy { continue }
+            // A peer projection is reproducible. Repair a truncated cache only
+            // after validating the replacement. Never touch our own outbox.
+            if let data = try? Data(contentsOf: target),
+               (try? decoder.decode(CaptureSyncSnapshot.self, from: data)) == copy { continue }
             try JSONEncoder().encode(copy).write(to: target, options: .atomic)
         }
     }
@@ -161,7 +183,21 @@ protocol CloudTransport: Sendable {
     func push(_ replica: CloudReplica) async throws
 }
 
-enum CloudIdentityError: Error { case unavailable, accountChanged, invalidContainer, incomplete }
+enum CloudIdentityError: String, LocalizedError {
+    case unavailable, accountChanged, invalidContainer, incomplete, offline, busy, quota, damaged
+    var errorDescription: String? {
+        switch self {
+        case .unavailable: return "请在系统设置中登录 iCloud 并允许括号清单使用 iCloud。"
+        case .accountChanged: return "iCloud 账号已更换。为避免合并不同账号的内容，请切回原账号。"
+        case .invalidContainer: return "当前版本无法连接 iCloud，请检查应用签名和权限。"
+        case .incomplete: return "iCloud 暂未完成同步，记录已保留在本机。"
+        case .offline: return "暂时无法连接 iCloud，联网后会继续同步。"
+        case .busy: return "iCloud 正忙，稍后会自动重试。"
+        case .quota: return "iCloud 空间不足，腾出空间后请重试。"
+        case .damaged: return "同步数据未通过校验，已保留本机内容，请重试。"
+        }
+    }
+}
 
 struct CloudOwner {
     static func matches(_ name: String, in directory: URL) -> Bool {

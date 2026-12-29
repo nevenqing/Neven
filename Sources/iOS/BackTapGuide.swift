@@ -6,29 +6,16 @@ enum GestureShortcut: String {
 
     var name: String {
         switch self {
-        case .watch: "NowDot 双指录音"
-        case .double: "NowDot 轻点两下"
-        case .triple: "NowDot 轻点三下"
-        }
-    }
-
-    private var linkID: String {
-        switch self {
-        case .watch: "e4d2537ca58047e6ab1daa3e076a51c8"
-        case .double: "c259a0ebe40045138662fb1e62259afe"
-        case .triple: "473deff50d6747498526b5fee5117710"
+        case .watch: "括号清单 双指录音"
+        case .double: "括号清单 轻点两下"
+        case .triple: "括号清单 轻点三下"
         }
     }
 
     @MainActor var addButton: some View { addButton(title: name) }
 
     @MainActor func addButton(title: String) -> some View {
-        Link(destination: URL(string: "https://www.icloud.com/shortcuts/" + linkID)!) {
-            NevenActionIcon.add.label(title, size: 22).font(.body.weight(.medium))
-                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
-        }
-        .accessibilityLabel("添加" + name)
-        .accessibilityIdentifier(rawValue + "InstallShortcut")
+        InstallGestureShortcut(template: self, title: title)
     }
 
     func offlineURL() throws -> URL {
@@ -43,27 +30,41 @@ enum GestureShortcut: String {
     }
 }
 
-struct ShortcutHelp: View {
-    let templates: [GestureShortcut]
-    @State private var file: URL?
+// Public links for the earlier app point to the old bundle even when both
+// versions are installed. The signed file travels with the matching app.
+private struct InstallGestureShortcut: View {
+    let template: GestureShortcut
+    let title: String
+    private struct Export: Identifiable {
+        let id = UUID()
+        let file: URL
+    }
+    @State private var export: Export?
     @State private var failed = false
+
     var body: some View {
-        Link("打开「快捷指令」", destination: URL(string: "shortcuts://")!)
-        Link("重新下载「快捷指令」", destination: URL(string: "https://apps.apple.com/app/id915249334")!)
-        Text("链接打不开？可用内置文件，在分享菜单选择「快捷指令」，或存到「文件」后点开。")
-            .font(.footnote).foregroundStyle(.secondary)
-        ForEach(templates, id: \.self) { template in
-            Button("使用内置文件 · " + template.name) {
-                do { file = try template.offlineURL() }
-                catch { failed = true }
-            }
+        Button {
+            do { export = Export(file: try template.offlineURL()) }
+            catch { failed = true }
+        } label: {
+            NevenActionIcon.add.label(title, size: 22).font(.body.weight(.medium))
+                .frame(maxWidth: .infinity, minHeight: 44, alignment: .leading)
         }
-        .sheet(isPresented: Binding(get: { file != nil }, set: { if !$0 { file = nil } })) {
-            if let file { ShortcutShare(file: file) }
-        }
+        .accessibilityLabel("添加" + template.name)
+        .accessibilityIdentifier(template.rawValue + "InstallShortcut")
+        .sheet(item: $export) { ShortcutShare(file: $0.file) }
         .alert("暂时无法打开模板", isPresented: $failed) {
             Button("好", role: .cancel) {}
-        } message: { Text("请检查可用存储空间，或使用上方的添加链接。") }
+        } message: { Text("请检查可用存储空间后重试。") }
+    }
+}
+
+struct ShortcutHelp: View {
+    var body: some View {
+        Text("如果分享菜单中找不到「快捷指令」，请选「存储到文件」，再到「文件」中点开刚保存的指令。")
+            .font(.footnote).foregroundStyle(.secondary)
+        Link("打开「快捷指令」", destination: URL(string: "shortcuts://")!)
+        Link("重新下载「快捷指令」", destination: URL(string: "https://apps.apple.com/app/id915249334")!)
     }
 }
 
@@ -163,7 +164,7 @@ struct BackTapGuide: View {
                             GestureShortcut.triple.addButton(title: BackTapGesture.triple.title)
                         }
                         .buttonStyle(.borderless)
-                        Text("分别添加两条指令，已有同名指令可跳过。")
+                        Text("分别点开两条指令，在分享菜单中选「快捷指令」并确认添加。请使用「括号清单」开头的新指令。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
                 } label: {
@@ -182,7 +183,7 @@ struct BackTapGuide: View {
                     Text("2   绑定轻点背面").fontWeight(.medium)
                 }
                 DisclosureGroup("添加遇到问题？") {
-                    ShortcutHelp(templates: [.double, .triple])
+                    ShortcutHelp()
                 }.font(.subheadline).foregroundStyle(.secondary)
             }.listRowBackground(PhonePalette.surface)
         }
@@ -261,7 +262,7 @@ private struct BackTapTest: View {
             }
             if !done {
                 DisclosureGroup("没有反应？") {
-                    Text("检查系统「轻点背面」中的两项是否都选了 NowDot 同名指令。如果只有一行亮起，请检查两个手势是否绑到了同一条。")
+                    Text("检查系统「轻点背面」中的两项是否都选了 括号清单 同名指令。如果只有一行亮起，请检查两个手势是否绑到了同一条。")
                         .font(.callout).foregroundStyle(.secondary)
                 }
             }

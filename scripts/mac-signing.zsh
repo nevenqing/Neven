@@ -1,6 +1,22 @@
 # Sourced by the personal build and installer. The first certificate-backed
 # release replaces the ad-hoc build. Thereafter refuse a different identity
 # before quitting the installed app or replacing any files.
+# Xcode can install a second development identity when adding a paid
+# team. Reuse the installed leaf while it is valid, never weaken the
+# designated requirement checked again before replacing the app.
+neven_match_installed_identity() {
+    local app="$1" authority fingerprint
+    [[ -z "${NEVEN_MAC_SIGN_IDENTITY:-}" && -d "$app" ]] || return 0
+    authority=$(/usr/bin/codesign -dvv "$app" 2>&1 | sed -n 's/^Authority=//p' | sed -n '1p') || return 1
+    [[ "$authority" == 'Apple Development: '* ]] || return 0
+    fingerprint=$(/usr/bin/security find-identity -v -p codesigning |
+        /usr/bin/awk -F '"' -v wanted="$authority" '$2 == wanted { split($1, parts, " "); print parts[2] }')
+    if [[ "${#fingerprint}" == 40 && "$fingerprint" != *[^[:xdigit:]]* ]]; then
+        NEVEN_MAC_SIGN_IDENTITY="$fingerprint"
+    fi
+    return 0
+}
+
 neven_sign_mac_code() {
     local target="$1" identifier="$2"
     local identity="${NEVEN_MAC_SIGN_IDENTITY:-Apple Development}"

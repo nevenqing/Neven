@@ -2,6 +2,8 @@
 import json
 import re
 import subprocess
+import plistlib
+import zipfile
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,6 +34,30 @@ def needs_render(files):
 def check_mobile_build(app):
     """Verify the catalogs Xcode actually embedded, including each extension."""
     watch = app / "Watch/SuishouWatch.app"
+    with zipfile.ZipFile(app / "BracketModular.watchface") as archive:
+        face = json.loads(archive.read("face.json"))["complications"]
+        metadata = json.loads(archive.read("metadata.json"))["complications_bundle_ids"]
+    watch_id = plistlib.loads((watch / "Info.plist").read_bytes())["CFBundleIdentifier"]
+    for position, action in (("left", "day"), ("center", "quick"), ("right", "review")):
+        slot = face["bottom " + position]
+        info = slot["descriptor"]
+        if (metadata["bottom-" + position] != watch_id or slot["app"] != watch_id or
+                slot["extension"] != watch_id or info["containerBundleIdentifier"] != watch_id or
+                info["extensionBundleIdentifier"] != watch_id + ".widgets" or info["kind"] != "suishou.watch." + action):
+            raise RuntimeError("随附表盘没有连接到本次安装的手表应用")
+
+    shortcuts = plistlib.loads((app / "GestureShortcuts.plist").read_bytes())
+    for key, title, target, action in (("double", "轻点两下", app, "DoubleBackTapIntent"),
+                                        ("triple", "轻点三下", app, "TripleBackTapIntent"),
+                                        ("watch", "双指录音", watch, "ToggleWatchRecording")):
+        ident = plistlib.loads((target / "Info.plist").read_bytes())["CFBundleIdentifier"]
+        intents = json.loads((target / "Metadata.appintents/extract.actionsdata").read_bytes())["actions"]
+        template = shortcuts[key]
+        if (template["name"] != "括号清单 " + title or template["bundle"] != ident or
+                template["action"] != action or action not in intents or intents[action]["parameters"] or
+                not template["signedShortcut"].startswith(b"AEA1")):
+            raise RuntimeError(f"{title}模板与本次应用的快捷指令不匹配")
+
     targets = [(app, MODULES), (app / "PlugIns/SuishouShare.appex", MODULES),
                (app / "PlugIns/SuishouToday.appex", {"NevenTaskSelected"}),
                (watch, MODULES), (watch / "PlugIns/SuishouWatchWidget.appex", WATCH)]

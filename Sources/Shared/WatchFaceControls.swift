@@ -138,7 +138,7 @@ enum WatchFaceBridge {
 
     static func link(for action: WatchFaceAction) -> URL? {
         guard action != .home else { return nil }
-        let base = "suishou-watch://face/" + action.rawValue
+        let base = "dotlist-watch://face/" + action.rawValue
         guard action == .quick else { return URL(string: base) }
         if read("launch") == nil {
             write(Data(UUID().uuidString.utf8), account: "launch", replace: false)
@@ -148,7 +148,7 @@ enum WatchFaceBridge {
     }
 
     static func resolve(_ url: URL) -> WatchFaceAction? {
-        guard url.scheme == "suishou-watch", url.host == "face", url.pathComponents.count >= 2,
+        guard url.scheme == "dotlist-watch", url.host == "face", url.pathComponents.count >= 2,
               let action = WatchFaceAction(rawValue: url.pathComponents[1]), action != .home else { return nil }
         if action == .quick {
             guard url.pathComponents.count == 3, let key = read("launch"),

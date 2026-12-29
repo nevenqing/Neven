@@ -93,10 +93,76 @@ struct CloudReplicaTests {
         print("PASS CKRecord, CKAsset, oversized payload, stable header, wrong zone and corrupt bytes")
     }
 
+    static func testMigration(_ root: URL) async throws {
+        let local = root.appendingPathComponent("migration")
+        let writer = CloudReplica.account(in: local, writer: UUID())
+        let fresh = CloudReplica.account(in: root.appendingPathComponent("empty"), writer: UUID())
+        try FileManager.default.createDirectory(at: writer.root, withIntermediateDirectories: true)
+        let clock = Date(timeIntervalSinceReferenceDate: 123456789)
+        let deleted = (0..<4500).map { _ in CaptureDeletion(id: UUID(), updatedAt: clock) }
+        let doc = CaptureDocument(deletions: deleted)
+        try JSONEncoder().encode(CaptureSyncSnapshot(doc)).write(to: writer.path(writer.writer))
+        let rows = try writer.outgoing()
+        precondition(rows.count <= 17)
+        let batches = CloudRecordCodec.batches(Array(rows.values))
+        precondition(batches.flatMap { $0 }.count == rows.count && batches.allSatisfy { !$0.isEmpty && $0.count <= 160 })
+        let old = Capture(id: deleted[0].id, text: "不应恢复", kind: .task, createdAt: clock,
+                          completed: false, updatedAt: clock)
+        var stale = CloudRow(writer: writer.writer, key: "item." + old.id.uuidString,
+                             body: try JSONEncoder().encode(CaptureDocument(records: [old])))
+        try fresh.materialize(Array(rows.values.filter { $0.key != "header" }))
+        precondition(!FileManager.default.fileExists(atPath: fresh.path(writer.writer).path))
+        try fresh.materialize(Array(rows.values) + [stale])
+        func read() throws -> CaptureDocument {
+            try JSONDecoder().decode(CaptureSyncSnapshot.self, from: Data(contentsOf: fresh.path(writer.writer))).document
+        }
+        let first = try read()
+        precondition(first.records.isEmpty && Set(first.deletions) == Set(deleted))
+        let own = Data("local outbox".utf8)
+        try own.write(to: fresh.path(fresh.writer))
+        try Data("{".utf8).write(to: fresh.path(writer.writer))
+        try fresh.materialize(Array(rows.values))
+        let repaired = try read()
+        let untouched = try Data(contentsOf: fresh.path(fresh.writer))
+        precondition(repaired == first && untouched == own)
+        var restored = old
+        restored.updatedAt = clock.addingTimeInterval(1)
+        stale = CloudRow(writer: writer.writer, key: stale.key,
+                         body: try JSONEncoder().encode(CaptureDocument(records: [restored])))
+        try fresh.materialize(Array(rows.values) + [stale])
+        let second = try read()
+        precondition(second.records == [restored] && second.deletions.count == 4499)
+        let malformed = CloudRow(writer: writer.writer, key: "removed.wrong", body: try JSONEncoder().encode(doc))
+        do { try malformed.validate(); throw CloudIdentityError.incomplete } catch CaptureFolderError.badSnapshot {}
+        let scope = UUID().uuidString
+        let prefs = UserDefaults(suiteName: scope)!
+        defer { prefs.removePersistentDomain(forName: scope) }
+        let key = "recordsSync.folderBookmark"
+        let marker = Data("original".utf8)
+        prefs.set(marker, forKey: key)
+        prefs.set("原文件夹", forKey: "recordsSync.folderName")
+        let store = CaptureStore(fileURL: local.appendingPathComponent("captures.json"))
+        let legacy = CaptureFolderSync(store: store, preferences: prefs)
+        precondition(!legacy.usingCloudKit && legacy.folderName == "原文件夹")
+        // A non-app directory must never reach a real CloudKit helper.
+        legacy.setCloudKitEnabled(true)
+        await legacy.flushPendingChanges()
+        guard case .failed = legacy.state else { throw CloudIdentityError.incomplete }
+        precondition(legacy.usingCloudKit && legacy.folderName == "iCloud" && prefs.data(forKey: key) == marker)
+        legacy.setCloudKitEnabled(false)
+        let paused = CaptureFolderSync(store: store, preferences: prefs)
+        paused.syncNow()
+        await paused.flushPendingChanges()
+        precondition(!paused.usingCloudKit && paused.state == .ready && paused.folderName == nil)
+        precondition(paused.legacyFolderName == "原文件夹" && prefs.data(forKey: key) == marker)
+        print("PASS staged migration, 4500 deletions, interrupted restore, pause and no silent folder fallback")
+    }
+
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try testCodec(root)
+        try await testMigration(root)
         let wire = TestWire()
         let sandbox = UserDefaults(suiteName: UUID().uuidString)!
         let realPath = CaptureStore(fileURL: root.appendingPathComponent("existing/captures.json"))

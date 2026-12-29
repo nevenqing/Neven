@@ -21,9 +21,9 @@ struct SuishouWidgetBundle: WidgetBundle {
 struct TodayWidget: Widget {
     private func todayURL(_ context: TodayContext) -> URL? {
         if context.attributes.countdown == true, let id = context.state.current?.id {
-            return URL(string: "suishouji://task/\(id.uuidString)")
+            return URL(string: "dotlist://task/\(id.uuidString)")
         }
-        return URL(string: "suishouji://today")
+        return URL(string: "dotlist://today")
     }
 
     var body: some WidgetConfiguration {
@@ -491,7 +491,7 @@ private struct SessionWidget: Widget {
 private typealias WatchContext = ActivityViewContext<WatchRecordingAttributes>
 
 private extension ActivityViewContext where Attributes == WatchRecordingAttributes {
-    var dayURL: URL? { URL(string: "suishouji://day-recording/" + attributes.session.uuidString) }
+    var dayURL: URL? { URL(string: "dotlist://day-recording/" + attributes.session.uuidString) }
     var dayInk: Color { isStale ? .secondary : state.phase == .paused ? .orange : .red }
     var dayTitle: String {
         if isStale { return "等待手表同步" }

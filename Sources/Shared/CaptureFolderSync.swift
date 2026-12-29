@@ -306,6 +306,9 @@ struct CaptureFolderExchange {
     let localDirectory: URL
     let deviceID: UUID
     var cache = CaptureExchangeCache()
+    // CloudKit pulls, file exchange and publish are strictly serialized.
+    // Only a user-selected folder needs the iCloud Drive file coordinator.
+    var localProjection = false
     private var cacheDirectory: URL {
         localDirectory.appendingPathComponent("Attachments/同步附件", isDirectory: true)
     }
@@ -374,7 +377,7 @@ struct CaptureFolderExchange {
                     transfer.phase = .downloading
                 }
             }
-            let snapshot = try CaptureSyncSnapshot.read(from: url, cache: cache)
+            let snapshot = try CaptureSyncSnapshot.read(from: url, cache: cache, localProjection: localProjection)
             if let update = snapshot.calendarChoice ?? snapshot.browseCatalog?.catalog.calendarChoice, update.newer(than: choice) {
                 choice = update
             }
@@ -573,10 +576,10 @@ struct CaptureFolderExchange {
                 try makeDirectory(localDirectory)
                 try JSONEncoder().encode(nextBases).write(to: baseURL, options: .atomic)
             }
-            try snapshot.write(to: own)
+            try snapshot.write(to: own, localProjection: localProjection)
             if nextBases.isEmpty && previous?.editParents != nil { try? FileManager.default.removeItem(at: baseURL) }
         }
-        transfer.checkUpload(at: own)
+        if !localProjection { transfer.checkUpload(at: own) }
         return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
                       sidebarAdditions: sidebar, recordingPresence: peerRecording, phoneAlerts: confirmed, hasPeerSnapshot: !snapshots.isEmpty,
                       transfer: transfer)
@@ -735,9 +738,9 @@ struct CaptureFolderExchange {
             try manager.copyItem(at: url, to: staging)
             guard try Self.digest(staging) == digest else { throw CaptureFolderError.badAsset }
         }
-        if coordinatedSource { try coordinate(source, read: true, action: stage) }
+        if coordinatedSource && !localProjection { try coordinate(source, read: true, action: stage) }
         else { try stage(source) }
-        try coordinate(destination, read: false) { target in
+        try coordinate(destination, read: false, localProjection: localProjection) { target in
             if manager.fileExists(atPath: target.path) {
                 if (try? Self.digest(target)) == digest { return }
                 _ = try manager.replaceItemAt(target, withItemAt: staging)
@@ -749,8 +752,8 @@ struct CaptureFolderExchange {
 }
 
 private extension CaptureSyncSnapshot {
-    static func read(from url: URL, cache: CaptureExchangeCache) throws -> CaptureSyncSnapshot {
-        return try coordinate(url, read: true) { target in
+    static func read(from url: URL, cache: CaptureExchangeCache, localProjection: Bool) throws -> CaptureSyncSnapshot {
+        return try coordinate(url, read: true, localProjection: localProjection) { target in
             let values = try target.resourceValues(forKeys: [.isRegularFileKey, .isSymbolicLinkKey])
             guard values.isRegularFile == true, values.isSymbolicLink != true else { throw CaptureFolderError.badSnapshot }
             return try cache.snapshot(target) {
@@ -761,15 +764,16 @@ private extension CaptureSyncSnapshot {
         }
     }
 
-    func write(to url: URL) throws {
+    func write(to url: URL, localProjection: Bool) throws {
         let encoder = JSONEncoder()
         encoder.outputFormatting = .withoutEscapingSlashes
         let data = try encoder.encode(self)
-        try coordinate(url, read: false) { target in try data.write(to: target, options: .atomic) }
+        try coordinate(url, read: false, localProjection: localProjection) { target in try data.write(to: target, options: .atomic) }
     }
 }
 
-private func coordinate<Value>(_ url: URL, read: Bool, action: (URL) throws -> Value) throws -> Value {
+private func coordinate<Value>(_ url: URL, read: Bool, localProjection: Bool = false, action: (URL) throws -> Value) throws -> Value {
+    if localProjection { return try action(url) }
     let coordinator = NSFileCoordinator()
     var error: NSError?
     var result: Result<Value, Error>?
@@ -891,11 +895,17 @@ final class CaptureFolderSync: ObservableObject {
         SHA256.hash(data: bookmark).map { String(format: "%02x", $0) }.joined()
     }
 
-    var diaryScope: String? { preferences.data(forKey: bookmarkKey).map(queueScope) }
+    var diaryScope: String? {
+        #if DOT_CLOUD
+        if cloud != nil { return preferences.data(forKey: bookmarkKey).map(queueScope) ?? "local" }
+        if folderName == nil { return nil }
+        #endif
+        return preferences.data(forKey: bookmarkKey).map(queueScope)
+    }
 
     private var diaryQueueURL: URL? {
         guard localBrowseCatalog == nil else { return nil }
-        return diaryFile(diaryScope ?? "local")
+        return diaryFile(preferences.data(forKey: bookmarkKey).map(queueScope) ?? "local")
     }
 
     private func diaryFile(_ scope: String) -> URL {
@@ -1100,6 +1110,15 @@ final class CaptureFolderSync: ObservableObject {
                     }
                 }
         }
+        #if DOT_CLOUD
+        if preferences.bool(forKey: cloudKey) {
+            attachPrivateCloud()
+            if !preferences.bool(forKey: verifiedKey) { pendingProbe = .init(id: UUID(), started: Date()) }
+        } else if preferences.object(forKey: cloudKey) != nil {
+            // Pausing CloudKit must never silently re-enable the old folder.
+            folderName = nil
+        }
+        #endif
         loadDiaryQueue()
         loadSidebarQueue()
         store.onLocalSyncChange = { [weak self] in self?.schedule() }
@@ -1119,6 +1138,74 @@ final class CaptureFolderSync: ObservableObject {
         let replica = CloudReplica(folder: store.localDirectory.appendingPathComponent("Replica"), writer: deviceID)
         cloud = (transport, replica)
         folderName = "CloudKit"
+    }
+    #endif
+
+    #if DOT_CLOUD
+    private let cloudKey = "recordsSync.cloudKit.enabled"
+    private let verifiedKey = "recordsSync.cloudKit.verified"
+    private var idleRefresh: Task<Void, Never>?
+    var onCloudActivation: (() -> Void)?
+    var usingCloudKit: Bool { cloud != nil }
+    var legacyFolderName: String? {
+        guard preferences.data(forKey: bookmarkKey) != nil else { return nil }
+        return preferences.string(forKey: folderNameKey)
+    }
+
+    private func attachPrivateCloud() {
+        let replica = CloudReplica.account(in: store.localDirectory, writer: deviceID)
+        #if os(macOS)
+        cloud = (MacRelayClient(), replica)
+        // The menu bar and quick capture remain available with no open window.
+        idleRefresh?.cancel()
+        idleRefresh = Task { [weak self] in
+            while !Task.isCancelled {
+                do { try await Task.sleep(for: .seconds(90)) } catch { return }
+                guard let self, self.usingCloudKit else { return }
+                if self.openSession == nil && self.job == nil { self.syncNow() }
+            }
+        }
+        #else
+        cloud = (PrivateCloud(), replica)
+        #endif
+        folderName = "iCloud"
+        onCloudActivation?()
+    }
+
+    private func changeTransport() {
+        scheduled?.cancel()
+        scheduled = nil
+        idleRefresh?.cancel()
+        idleRefresh = nil
+        stopObservingFolder()
+        exchangeCache = CaptureExchangeCache()
+        cloud = nil
+        folderName = nil
+        pendingProbe = nil
+        hasPeerSnapshot = nil
+        transfer = CaptureTransfer()
+        confirmedPhoneAlerts = [:]
+        preferences.removeObject(forKey: verifiedKey)
+        state = .ready
+    }
+
+    func setCloudKitEnabled(_ enabled: Bool) {
+        guard job == nil, enabled != usingCloudKit else { return }
+        changeTransport()
+        preferences.set(enabled, forKey: cloudKey)
+        guard enabled else { return }
+        attachPrivateCloud()
+        verifyConnection()
+    }
+
+    // Deliberate rollback only. Do not resolve or write the legacy bookmark
+    // on launch, a temporary network error or an iCloud account change.
+    func resumeLegacyFolder() {
+        guard job == nil, let name = legacyFolderName else { return }
+        changeTransport()
+        preferences.removeObject(forKey: cloudKey)
+        folderName = name
+        verifyConnection()
     }
     #endif
 
@@ -1164,6 +1251,9 @@ final class CaptureFolderSync: ObservableObject {
             stopObservingFolder()
             exchangeCache = CaptureExchangeCache()
             updateBrowseCatalog(nil)
+            #if DOT_CLOUD
+            preferences.removeObject(forKey: cloudKey)
+            #endif
             preferences.set(bookmark, forKey: bookmarkKey)
             loadDiaryQueue()
             loadSidebarQueue()
@@ -1209,7 +1299,8 @@ final class CaptureFolderSync: ObservableObject {
         defer { if openSession == session { stopWatching() } }
         syncNow()
         while openSession == session {
-            do { try await Task.sleep(for: .seconds(20)) } catch { return }
+            let checking = transfer.verificationStarted.map { Date().timeIntervalSince($0) < 90 } == true && !transfer.receivedReply
+            do { try await Task.sleep(for: .seconds(checking ? 4 : 20)) } catch { return }
             guard openSession == session else { return }
             if job == nil { syncNow() }
         }
@@ -1234,9 +1325,12 @@ final class CaptureFolderSync: ObservableObject {
     }
 
     func syncNow() {
+        #if DOT_CLOUD
+        guard folderName != nil else { return }
+        #endif
         #if BRACKET_CLOUD
-        let pilot = cloud
-        guard let bookmark = pilot == nil ? preferences.data(forKey: bookmarkKey) : Data() else { return }
+        let route = cloud
+        guard let bookmark = route == nil ? preferences.data(forKey: bookmarkKey) : Data() else { return }
         #else
         guard let bookmark = preferences.data(forKey: bookmarkKey) else { return }
         #endif
@@ -1275,11 +1369,11 @@ final class CaptureFolderSync: ObservableObject {
             }
             do {
                 #if BRACKET_CLOUD
-                if let pilot { try await pilot.transport.pull(pilot.replica) }
+                if let route { try await route.transport.pull(route.replica) }
                 #endif
                 let url = try await Task.detached(priority: .utility) {
                     #if BRACKET_CLOUD
-                    if let pilot { return pilot.replica.folder }
+                    if let route { return route.replica.folder }
                     #endif
                     var stale = false
                     let url = try URL(resolvingBookmarkData: bookmark, bookmarkDataIsStale: &stale)
@@ -1287,13 +1381,19 @@ final class CaptureFolderSync: ObservableObject {
                     return url
                 }.value
                 observeFolder(url)
+                #if BRACKET_CLOUD
+                let localProjection = route != nil
+                #else
+                let localProjection = false
+                #endif
                 let incoming = try await Task.detached(priority: .utility) {
-                    try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache)
+                    try CaptureFolderExchange(folder: url, localDirectory: directory, deviceID: deviceID, cache: cache,
+                                              localProjection: localProjection)
                         .exchange(document, localBrowseCatalog: outgoingCatalog, mobileOrders: mobileOrders, mobileCalendar: mobileCalendar,
                                   recordingPresence: presence, phoneAlerts: alerts, sidebarAdditions: sidebar, diaryAdditions: additions, probe: probe)
                 }.value
                 #if BRACKET_CLOUD
-                if let pilot { try await pilot.transport.push(pilot.replica) }
+                if let route { try await route.transport.push(route.replica) }
                 #endif
                 if observeFolder(url) { scheduleIncoming() }
                 guard try store.applyFolderSync(incoming.document, since: document) else { throw CaptureFolderError.localSaveFailed }
@@ -1350,6 +1450,11 @@ final class CaptureFolderSync: ObservableObject {
                 if hasPeerSnapshot != incoming.hasPeerSnapshot { hasPeerSnapshot = incoming.hasPeerSnapshot }
                 pendingProbe = nil
                 if transfer != incoming.transfer { transfer = incoming.transfer }
+                #if DOT_CLOUD
+                if usingCloudKit && incoming.transfer.receivedReply && !preferences.bool(forKey: verifiedKey) {
+                    preferences.set(true, forKey: verifiedKey)
+                }
+                #endif
                 if incoming.transfer.pending { retryPendingTransfer() }
                 else { retryIndex = 0 }
                 state = .finished(Date())
@@ -1358,8 +1463,10 @@ final class CaptureFolderSync: ObservableObject {
                 if case .badAsset = error { retryPendingTransfer() }
             } catch {
                 #if BRACKET_CLOUD
-                if pilot != nil {
-                    state = .failed("CloudKit 暂未同步，记录已留在本机。" + String((error as NSError).code) + " " + error.localizedDescription)
+                if route != nil {
+                    let reason = (error as? CloudIdentityError) ?? .incomplete
+                    state = .failed(reason.localizedDescription)
+                    if [.offline, .incomplete].contains(reason) { retryPendingTransfer() }
                     return
                 }
                 #endif

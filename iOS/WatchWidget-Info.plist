@@ -3,7 +3,7 @@
 <plist version="1.0">
 <dict>
     <key>WatchFaceAccessGroup</key>
-    <string>$(AppIdentifierPrefix)com.neven.suishouinbox.ios.watchkitapp.faces</string>
+    <string>$(AppIdentifierPrefix)com.neven.dotlist.mobile.watchkitapp.faces</string>
     <key>NSExtension</key>
     <dict>
         <key>NSExtensionPointIdentifier</key>

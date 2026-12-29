@@ -3,14 +3,14 @@
 <plist version="1.0">
 <dict>
     <key>WatchFaceAccessGroup</key>
-    <string>$(AppIdentifierPrefix)com.neven.suishouinbox.ios.watchkitapp.faces</string>
+    <string>$(AppIdentifierPrefix)com.neven.dotlist.mobile.watchkitapp.faces</string>
     <key>CFBundleURLTypes</key>
     <array>
         <dict>
             <key>CFBundleURLName</key>
             <string>$(PRODUCT_BUNDLE_IDENTIFIER)</string>
             <key>CFBundleURLSchemes</key>
-            <array><string>suishou-watch</string></array>
+            <array><string>dotlist-watch</string></array>
         </dict>
     </array>
     <key>WKBackgroundModes</key>

@@ -7,7 +7,7 @@ import WatchConnectivity
 
 @MainActor
 final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate {
-    static let processingIdentifier = "com.neven.suishouinbox.ios.watch-voice"
+    static let processingIdentifier = "com.neven.dotlist.mobile.watch-voice"
 
     // Finished transfers may still need local file cleanup; they are never
     // recordings the user needs to listen to or retry.

@@ -35,7 +35,7 @@ struct SharedCapture: Codable, Sendable {
 
     static func folder() throws -> URL {
         guard let base = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.neven.suishouinbox.ios.capture"
+            forSecurityApplicationGroupIdentifier: "group.com.neven.dotlist.mobile.capture"
         ) else { throw CocoaError(.fileWriteNoPermission) }
         let root = base.appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)

@@ -6,8 +6,12 @@ output_dir=${1:-"$project_dir/build"}
 # Separate development profile for exercising the app without personal services.
 # Its output is never promoted over the installed personal application.
 profile=${2:-personal}
+cloud_sources=()
 case "$profile" in
-    personal) profile_flags=() ;;
+    personal)
+        profile_flags=(-D BRACKET_CLOUD -D DOT_CLOUD)
+        cloud_sources=("$project_dir"/Sources/Cloud/{CloudReplica,MacRelayClient}.swift)
+        ;;
     --standalone) profile_flags=(-D NEVEN_STANDALONE) ;;
     *) print -u2 "Unknown build profile"; exit 2 ;;
 esac
@@ -72,6 +76,7 @@ xcrun --sdk macosx swiftc \
     -sdk "$sdk_path" \
     -module-cache-path "$output_dir/ModuleCache" \
     "$project_dir"/Sources/Shared/*.swift \
+    "${cloud_sources[@]}" \
     "$project_dir"/Sources/ContextFlow/*.swift \
     "$project_dir"/Sources/macOS/*.swift \
     -o "$app/Contents/MacOS/SuishouInbox"
@@ -92,6 +97,8 @@ if [[ "$profile" == personal ]]; then
         -sdk "$sdk_path" -module-cache-path "$output_dir/ModuleCache" \
         "$project_dir/Sources/macOS/NowDotProtocol.swift" "$project_dir/Sources/NowDotMCP/main.swift" \
         -o "$app/Contents/Helpers/nowdot-mcp"
+    python3 -B "$project_dir/scripts/cloud_project.py" "$output_dir/cloud" "$app/Contents/Helpers/CloudRelay.app"
+    neven_match_installed_identity "$project_dir/../括号清单.app"
     for helper in journal-daily-open journal-sqlcipher nowdot-mcp snip-ocr; do
         neven_sign_mac_code "$app/Contents/Helpers/$helper" "com.neven.suishouinbox.$helper"
     done

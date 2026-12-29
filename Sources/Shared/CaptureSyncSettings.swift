@@ -38,6 +38,10 @@ struct CaptureSyncSettings: View {
     @State private var pendingFolder: URL?
     @State private var confirmDisconnect = false
     @State private var folderError: String?
+    #if DOT_CLOUD
+    @State private var switchingToCloud = false
+    @State private var reverting = false
+    #endif
 
     private var isSyncing: Bool { sync.state == .syncing }
     private var showVerification: Bool {
@@ -54,11 +58,11 @@ struct CaptureSyncSettings: View {
 
     var body: some View {
         Form {
-            if let name = sync.folderName {
-                connection(name)
-            } else {
-                setup
-            }
+            #if DOT_CLOUD
+            cloudSettings
+            #else
+            if let name = sync.folderName { connection(name) } else { setup }
+            #endif
             #if os(macOS)
             Section("Apple Watch") {
                 DisclosureGroup("手表录音如何同步？") {
@@ -70,6 +74,20 @@ struct CaptureSyncSettings: View {
             #endif
         }
         .formStyle(.grouped)
+        #if DOT_CLOUD
+        .confirmationDialog("切换到 iCloud 同步？", isPresented: $switchingToCloud, titleVisibility: .visible) {
+            Button("切换并合并") { sync.setCloudKitEnabled(true) }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机将停止更新旧文件夹，保留其中的文件。请确认旧版内容已同步，再在另一台设备上开启 iCloud 同步。")
+        }
+        .confirmationDialog("恢复旧版文件夹同步？", isPresented: $reverting, titleVisibility: .visible) {
+            Button("恢复并合并") { sync.resumeLegacyFolder() }
+            Button("取消", role: .cancel) {}
+        } message: {
+            Text("本机将停止更新 iCloud 私有库，把当前内容与原文件夹合并。请确保该文件夹仅限本人访问。")
+        }
+        #endif
         .fileImporter(isPresented: $choosingFolder, allowedContentTypes: [.folder]) { result in
             switch result {
             case .success(let url):
@@ -105,6 +123,85 @@ struct CaptureSyncSettings: View {
             Button("取消", role: .cancel) {}
         } message: { issue in Text(issue) }
     }
+
+    #if DOT_CLOUD
+    @ViewBuilder private var cloudSettings: some View {
+        let legacyActive = !sync.usingCloudKit && sync.folderName != nil
+        Section {
+            Toggle("iCloud 同步", isOn: Binding(get: { sync.usingCloudKit }, set: { enabled in
+                if enabled && legacyActive { switchingToCloud = true }
+                else { sync.setCloudKitEnabled(enabled) }
+            }))
+            .accessibilityIdentifier("cloudKitEnabled")
+            .disabled(isSyncing)
+            if sync.usingCloudKit {
+                LabeledContent("同步状态") { SettingStateLabel(sync.settingsStatus) }
+                    .accessibilityIdentifier("syncConnectionState")
+                if case .finished(let date) = sync.state {
+                    LabeledContent("上次同步", value: date.formatted(date: .abbreviated, time: .shortened))
+                }
+                if case .failed(let message) = sync.state {
+                    NevenActionIcon.warning.label(message).foregroundStyle(.red)
+                        .fixedSize(horizontal: false, vertical: true)
+                }
+                HStack {
+                    Button(sync.settingsStatus.tone == .failure ? "重试同步" : "立即同步", action: sync.syncNow)
+                        .disabled(isSyncing)
+                        .accessibilityIdentifier("syncNow")
+                    if isSyncing { ProgressView().controlSize(.small) }
+                }
+            }
+        } footer: {
+            if legacyActive {
+                Text("正在使用旧版文件夹同步。开启后会切换到当前 Apple 账户的私有库。")
+            } else if sync.usingCloudKit {
+                if !sync.transfer.readCounterpart {
+                    Text("在 \(peer) 上登录同一 Apple 账户，并在「设置 → iCloud 同步」中开启。无需选择文件夹。")
+                } else {
+                    Text("资料保存在你的 iCloud 私有库。关闭后，本机和云端的内容都会保留。")
+                }
+            } else {
+                Text("开启后，本机的笔记、任务、收藏、附件、分类和日记会与当前 Apple 账户的私有库合并。")
+            }
+        }
+        if sync.usingCloudKit && showVerification {
+            Section {
+                if let date = sync.transfer.verificationStarted {
+                    LabeledContent(sync.transfer.receivedReply ? "已收到 \(peer) 的回复" : "等待 \(peer) 回复",
+                                   value: date.formatted(date: .abbreviated, time: .shortened))
+                }
+                Button(sync.transfer.verificationStarted == nil ? "验证双向同步" : "重新验证", action: sync.verifyConnection)
+                    .disabled(isSyncing)
+                    .accessibilityIdentifier("verifySyncConnection")
+            } header: {
+                Text("双向验证")
+            } footer: {
+                Text("同时打开两端应用即可验证连接。验证不会添加笔记，也不代表所有内容已同步。")
+            }
+        }
+        if legacyActive, let name = sync.folderName {
+            connection(name)
+        } else if let name = sync.legacyFolderName {
+            Section {
+                DisclosureGroup("旧版同步") {
+                    LabeledContent("原文件夹", value: name)
+                    Button("恢复文件夹同步…") { reverting = true }.disabled(isSyncing)
+                }
+            }
+        } else if !sync.usingCloudKit {
+            Section {
+                DisclosureGroup("从旧版迁移") {
+                    Text("如有旧版未合并的内容，先连接原来的私人文件夹，完成同步后再开启 iCloud 同步。")
+                    Button("选择原文件夹…") { choosingFolder = true }
+                        .accessibilityIdentifier("chooseSyncFolder")
+                    if case .failed(let issue) = sync.state {
+                        NevenActionIcon.warning.label(issue).foregroundStyle(.orange)
+                    }
+                }
+            }
+        }
+    }
+    #endif
 
     private var setup: some View {
         Section {
@@ -142,7 +239,7 @@ struct CaptureSyncSettings: View {
 
     @ViewBuilder private func connection(_ name: String) -> some View {
         Section {
-            LabeledContent("iCloud 同步") { SettingStateLabel(sync.settingsStatus) }
+            LabeledContent("文件夹同步") { SettingStateLabel(sync.settingsStatus) }
                 .accessibilityIdentifier("syncConnectionState")
             LabeledContent("同步文件夹", value: name)
             switch sync.state {

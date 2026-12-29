@@ -1,5 +1,8 @@
 import Combine
 import UIKit
+#if DOT_CLOUD
+import CloudKit
+#endif
 
 @MainActor
 final class PhoneEntryCommands: ObservableObject {
@@ -36,6 +39,49 @@ final class PhoneEntryCommands: ObservableObject {
 }
 
 final class PhoneAppDelegate: NSObject, UIApplicationDelegate {
+    #if DOT_CLOUD
+    @MainActor private static weak var privateSync: CaptureFolderSync?
+
+    @MainActor static func installCloudUpdates(_ sync: CaptureFolderSync) {
+        privateSync = sync
+        sync.onCloudActivation = { UIApplication.shared.registerForRemoteNotifications() }
+    }
+
+    func application(_ application: UIApplication,
+                     didFinishLaunchingWithOptions options: [UIApplication.LaunchOptionsKey: Any]? = nil) -> Bool {
+        if Self.privateSync?.usingCloudKit == true { application.registerForRemoteNotifications() }
+        return true
+    }
+
+    func application(_ application: UIApplication, didReceiveRemoteNotification userInfo: [AnyHashable: Any],
+                     fetchCompletionHandler completion: @escaping (UIBackgroundFetchResult) -> Void) {
+        guard CKNotification(fromRemoteNotificationDictionary: userInfo)?.subscriptionID == PrivateCloud.subscriptionID,
+              let sync = Self.privateSync, sync.usingCloudKit else { completion(.noData); return }
+        let previous = sync.transfer.peerModified
+        let reply = FetchReply(completion)
+        Task { @MainActor in
+            sync.syncNow()
+            await sync.flushPendingChanges()
+            if case .failed = sync.state { reply.send(.failed) }
+            else { reply.send(sync.transfer.peerModified == previous ? .noData : .newData) }
+        }
+        Task { @MainActor in
+            try? await Task.sleep(for: .seconds(22))
+            reply.send(.noData)
+        }
+    }
+
+    @MainActor private final class FetchReply {
+        var callback: ((UIBackgroundFetchResult) -> Void)?
+        init(_ completion: @escaping (UIBackgroundFetchResult) -> Void) { callback = completion }
+        func send(_ result: UIBackgroundFetchResult) {
+            let handler = callback
+            callback = nil
+            handler?(result)
+        }
+    }
+    #endif
+
     func application(_ application: UIApplication, configurationForConnecting session: UISceneSession,
                      options: UIScene.ConnectionOptions) -> UISceneConfiguration {
         let configuration = UISceneConfiguration(name: nil, sessionRole: session.role)

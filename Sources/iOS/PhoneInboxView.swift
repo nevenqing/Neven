@@ -694,7 +694,7 @@ struct PhoneInboxView: View {
             pendingToday = true
         }
         .onOpenURL { url in
-            guard url.scheme == "suishouji" else { return }
+            guard url.scheme == "dotlist" else { return }
             if url.host == "today", url.path.isEmpty {
                 pendingClockID = nil
                 pendingToday = true

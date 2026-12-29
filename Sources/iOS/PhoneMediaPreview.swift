@@ -585,7 +585,7 @@ struct PhonePreviewFile: View {
         } else if sync.folderName != nil {
             if sync.state != .syncing { sync.syncNow() }
         } else {
-            message = "本机没有这份原件，可连接同步文件夹后重试。"
+            message = "本机没有这份原件，可开启 iCloud 同步后重试。"
             loading = false
             return
         }

@@ -717,7 +717,7 @@ struct DayWorkspace: ViewModifier {
                 if value != nil { destination = nil }
             }
             .onOpenURL { url in
-                guard url.scheme == "suishouji", url.host == "day-recording",
+                guard url.scheme == "dotlist", url.host == "day-recording",
                       let id = UUID(uuidString: url.lastPathComponent) else { return }
                 if active == id, !transcript, !live.watching { open() }
                 else if active == nil { destination = id }

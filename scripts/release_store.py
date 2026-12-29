@@ -36,13 +36,18 @@ def digest(path):
     return result.hexdigest()
 
 
-def inspect(platform, app):
+def inspect(platform, app, *, retained=False):
     directory(app)
     plist = app / ("Contents/Info.plist" if platform == "mac" else "Info.plist")
     info = plistlib.loads(plist.read_bytes())
     version, build = info["CFBundleShortVersionString"], str(info["CFBundleVersion"])
     sdk = {"iphone": "iphoneos", "watch": "watchos"}.get(platform)
-    if (info["CFBundleIdentifier"] != BUNDLES[platform] or (sdk and info.get("DTPlatformName") != sdk)
+    # Only inspect an already sealed pre-migration slot. Never accept these
+    # identities for a new build, installation, or release receipt.
+    allowed = {BUNDLES[platform]}
+    if retained and app == LATEST / platform / APPS[platform] and sdk:
+        allowed.add("com.neven.suishouinbox.ios" + (".watchkitapp" if platform == "watch" else ""))
+    if (info["CFBundleIdentifier"] not in allowed or (sdk and info.get("DTPlatformName") != sdk)
             or not build.isdigit() or not all(n.isdigit() for n in version.split("."))):
         raise RuntimeError(f"构建的标识、版本或平台不符：{app}")
     subprocess.run(["codesign", "--verify", "--deep", "--strict", str(app)], check=True)

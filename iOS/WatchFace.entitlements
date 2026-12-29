@@ -4,6 +4,6 @@
     <key>keychain-access-groups</key>
     <array>
         <string>$(AppIdentifierPrefix)$(PRODUCT_BUNDLE_IDENTIFIER)</string>
-        <string>$(AppIdentifierPrefix)com.neven.suishouinbox.ios.watchkitapp.faces</string>
+        <string>$(AppIdentifierPrefix)com.neven.dotlist.mobile.watchkitapp.faces</string>
     </array>
 </dict></plist>

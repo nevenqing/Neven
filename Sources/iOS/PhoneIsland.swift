@@ -55,7 +55,7 @@ private final class PhoneTransientIsland {
     private typealias Live = Activity<IslandNoticeAttributes>
     private var active: Live?
     private var token: String?
-    private let logger = Logger(subsystem: "com.neven.suishouinbox.ios", category: "TransientIsland")
+    private let logger = Logger(subsystem: "com.neven.dotlist.mobile", category: "TransientIsland")
 
     func present(_ notice: PhoneIslandNotice, seconds: Int) async {
         guard !Task.isCancelled, UIApplication.shared.applicationState == .active else { return }
@@ -339,7 +339,7 @@ final class PhoneRecordingActivity {
                     _ = try Live.request(attributes: .init(session: report.session), content: content, pushType: nil)
                     requested = report.session
                 } catch {
-                    Logger(subsystem: "com.neven.suishouinbox.ios", category: "RecordingActivity")
+                    Logger(subsystem: "com.neven.dotlist.mobile", category: "RecordingActivity")
                         .error("Watch recording Live Activity unavailable")
                 }
             }

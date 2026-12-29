@@ -140,7 +140,7 @@ final class PhoneDiaryVisits: NSObject, ObservableObject, @preconcurrency CLLoca
                 issue = ""
                 await sync.flushPendingChanges()
             } catch {
-                issue = "地点摘要未保存，请检查同步文件夹和可用空间。"
+                issue = "地点摘要未保存，请检查同步状态和可用空间。"
             }
         }
     }

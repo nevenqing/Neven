@@ -106,14 +106,14 @@ private struct WatchRecordingGuide: View {
                 }
             case .fingers:
                 Section {
-                    step(1, "添加双指录音", "在系统页面确认添加。已有可用的「双指录音」可以跳过。")
+                    step(1, "添加双指录音", "在分享菜单中选「快捷指令」并确认添加。请使用「括号清单」开头的新指令。")
                     GestureShortcut.watch.addButton
-                    step(2, "在手表上试一下", "等指令同步到手表，在「快捷指令」中点「NowDot 双指录音」。允许麦克风，看到计时后点停止。")
+                    step(2, "在手表上试一下", "等指令同步到手表，在「快捷指令」中点「括号清单 双指录音」。允许麦克风，看到计时后点停止。")
                 } footer: {
                     Text("需要 watchOS 26 或更高版本。手表上找不到时，在 iPhone 的指令详情中打开「在 Apple Watch 上显示」。")
                 }
                 Section {
-                    step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」中选择刚添加的「NowDot 双指录音」。")
+                    step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」中选择刚添加的「括号清单 双指录音」。")
                     step(4, "检查启用手势", "在「手势」里找到「启用手势」。如有「无」可选，可选它直接使用。若保留默认设置，抬腕后先握拳两次激活。")
                 } header: {
                     Text("在 Apple Watch 上设置")
@@ -134,7 +134,7 @@ private struct WatchRecordingGuide: View {
                          ? "先在手表直接点录音指令。能录音就检查手势绑定和启用手势，再到手势的「进一步了解」练习。找不到指令时，先检查 iPhone「快捷指令」的 Apple Watch 分组，等待同步。"
                          : "确认手表戴紧并已解锁，抬腕亮屏后再试。检查麦克风权限。系统互点不可用时，检查低电量模式、睡眠专注模式和辅助触控，或点红色停止键。")
                         .font(.callout).foregroundStyle(.secondary)
-                    if method == .fingers { ShortcutHelp(templates: [.watch]) }
+                    if method == .fingers { ShortcutHelp() }
                     Link("查看 Apple 手势说明", destination: URL(string: method == .fingers
                         ? "https://support.apple.com/zh-cn/111111" : "https://support.apple.com/zh-cn/108413")!)
                 }

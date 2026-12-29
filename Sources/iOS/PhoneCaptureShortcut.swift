@@ -18,7 +18,7 @@ struct PhoneCaptureShortcut: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if BackTapTrial.shared.observe(nil) { return .result(dialog: "这是固定用途的指令，请改绑 NowDot 轻点指令") }
+        if BackTapTrial.shared.observe(nil) { return .result(dialog: "这是固定用途的指令，请改绑「括号清单」的轻点指令") }
         switch try await PhoneCaptureSource.capture(.collection, source: source, to: .phoneInbox) {
         case .saved: return .result(dialog: "已存入收藏")
         case .alreadySaved: return .result(dialog: "这条内容已收藏")
@@ -38,7 +38,7 @@ struct PhoneTaskCaptureShortcut: AppIntent {
 
     @MainActor
     func perform() async throws -> some IntentResult & ProvidesDialog {
-        if BackTapTrial.shared.observe(nil) { return .result(dialog: "这是固定用途的指令，请改绑 NowDot 轻点指令") }
+        if BackTapTrial.shared.observe(nil) { return .result(dialog: "这是固定用途的指令，请改绑「括号清单」的轻点指令") }
         switch try await PhoneCaptureSource.capture(.task, source: source, to: .phoneInbox) {
         case .saved: return .result(dialog: "已添加任务")
         case .alreadySaved: return .result(dialog: "这条内容已添加为任务")

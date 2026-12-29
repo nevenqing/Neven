@@ -65,17 +65,18 @@
             <string>$(PRODUCT_BUNDLE_IDENTIFIER).today</string>
             <key>CFBundleURLSchemes</key>
             <array>
-                <string>suishouji</string>
+                <string>dotlist</string>
             </array>
         </dict>
     </array>
     <key>BGTaskSchedulerPermittedIdentifiers</key>
     <array>
-        <string>com.neven.suishouinbox.ios.watch-voice</string>
+        <string>com.neven.dotlist.mobile.watch-voice</string>
     </array>
     <key>UIBackgroundModes</key>
     <array>
         <string>processing</string>
+        <string>remote-notification</string>
         <string>audio</string>
     </array>
 </dict>

@@ -47,15 +47,19 @@ def build(work, platforms):
     if "mac" in platforms:
         mac_script("build-macos", work / "Mac")
     if set(platforms) & {"iphone", "watch"}:
+        from cloud_project import paid_team, verify_mobile
+        team = paid_team()
         # One phone build also generates the matching watch companion and both dSYMs.
         subprocess.run([
             "xcodebuild", "-project", "iOS/SuishouJi.xcodeproj", "-scheme", "SuishouJi",
             "-configuration", "Release", "-destination", "generic/platform=iOS",
             "-derivedDataPath", str(work / "Device"), "-jobs", "2",
-            "COMPILER_INDEX_STORE_ENABLE=NO", "build"
+            "COMPILER_INDEX_STORE_ENABLE=NO", "-allowProvisioningUpdates",
+            "DEVELOPMENT_TEAM=" + team, "build"
         ], check=True)
     products = work / "Device/Build/Products"
     if set(platforms) & {"iphone", "watch"}:
+        verify_mobile(products / "Release-iphoneos" / APPS["iphone"], team)
         check_icons.check_mobile_build(products / "Release-iphoneos" / APPS["iphone"])
     paths = {"mac": work / "Mac", "iphone": products / "Release-iphoneos",
              "watch": products / "Release-watchos"}
@@ -123,7 +127,7 @@ def release(args):
             slot = LATEST / key
             if slot.exists():
                 data = receipt(slot, key)
-                inspect(key, slot / APPS[key])
+                inspect(key, slot / APPS[key], retained=True)
                 print(f"{key}: {data['version']} ({data['build']}) · {data['commit'][:12]}")
         print(f"待发布源码树 {tree[:12]}")
         return

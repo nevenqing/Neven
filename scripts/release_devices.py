@@ -8,8 +8,8 @@ from pathlib import Path
 
 
 TARGETS = {
-    "iphone": ("iOS", "iPhone", "com.neven.suishouinbox.ios"),
-    "watch": ("watchOS", "appleWatch", "com.neven.suishouinbox.ios.watchkitapp"),
+    "iphone": ("iOS", "iPhone", "com.neven.dotlist.mobile"),
+    "watch": ("watchOS", "appleWatch", "com.neven.dotlist.mobile.watchkitapp"),
 }
 
 

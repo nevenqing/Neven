@@ -17,6 +17,9 @@ struct SuishouPhoneApp: App {
         let store = CaptureStore.phoneInbox
         NoteEnrichment.install(on: store)
         let sync = CaptureFolderSync(store: store)
+        #if DOT_CLOUD
+        PhoneAppDelegate.installCloudUpdates(sync)
+        #endif
         store.recurringTaskTopic = { [weak sync] in sync?.browseCatalog?.topicID(for: $0) }
         _store = StateObject(wrappedValue: store)
         _folderSync = StateObject(wrappedValue: sync)

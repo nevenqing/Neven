@@ -1,6 +1,8 @@
 """End-to-end publication with fixture bundles and a private, offline Git remote."""
 import argparse
 import sys
+import plistlib
+import tempfile
 import unittest
 from pathlib import Path
 from unittest.mock import patch
@@ -9,6 +11,25 @@ sys.path.insert(0, str(Path(__file__).resolve().parents[1] / "scripts"))
 import release
 import release_store as store
 import test_release_git as fixture
+
+
+class CloudUpgradeIdentity(unittest.TestCase):
+    def test_previous_signed_identifiers_are_for_inspection_only(self):
+        with tempfile.TemporaryDirectory() as tmp, patch.object(store, "LATEST", Path(tmp).resolve()), \
+                patch("release_store.subprocess.run") as verify:
+            for key, suffix, sdk in [("iphone", "", "iphoneos"), ("watch", ".watchkitapp", "watchos")]:
+                bundle = store.LATEST / key / store.APPS[key]
+                bundle.mkdir(parents=True)
+                info = dict(CFBundleIdentifier="com.neven.suishouinbox.ios" + suffix,
+                            CFBundleVersion="1", CFBundleShortVersionString="1.0", DTPlatformName=sdk)
+                (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+                with self.assertRaises(RuntimeError):
+                    store.inspect(key, bundle)
+                self.assertEqual(store.inspect(key, bundle, retained=True)["build"], "1")
+                verify.assert_called_with(["codesign", "--verify", "--deep", "--strict", str(bundle)], check=True)
+                info["CFBundleIdentifier"] = store.BUNDLES[key]
+                (bundle / "Info.plist").write_bytes(plistlib.dumps(info))
+                self.assertEqual(store.inspect(key, bundle)["build"], "1")
 
 
 class PublishBuilds(unittest.TestCase):
