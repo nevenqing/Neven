@@ -6,7 +6,7 @@ struct WorkspaceConfiguration: Sendable {
     static let taskConnectionKey = "neven.connections.taskDelivery"
     static let analysisKey = "neven.connections.workspaceAnalysis"
 
-    #if NEVEN_STANDALONE
+    #if NEVEN_STANDALONE || BRACKET_PUBLIC_CN
     static let current = Self(allowsPersonalConnections: false)
     #else
     static let current = Self(allowsPersonalConnections: true)

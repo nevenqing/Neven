@@ -335,6 +335,10 @@ struct PhoneRecordView: View {
     @State private var feedback: PhoneSaveFeedback?
     @State private var undoAttachmentUntil: Date?
     @State private var pageTitle: String?
+    #if BRACKET_PUBLIC_CN
+    @AppStorage(PublicEdition.linkPreviewsKey) private var automaticPreview = false
+    @State private var previewRequest: URL?
+    #endif
     @State private var previousFocus: Field?
     @State private var isSaving = false
     @FocusState private var titleFocused: Bool
@@ -552,6 +556,15 @@ struct PhoneRecordView: View {
         }
     }
 
+    private func article(_ link: URL, _ record: Capture, _ geometry: GeometryProxy) -> some View {
+        PhoneWebArticle(url: link, savedTitle: heading(record),
+                        height: max(180, geometry.size.height * 0.55), showsHeading: false,
+                        compact: activeField != nil) {
+            pageTitle = $0
+        }
+        .id(link)
+    }
+
     private func content(_ record: Capture) -> some View {
         GeometryReader { geometry in
             ScrollView {
@@ -568,12 +581,26 @@ struct PhoneRecordView: View {
                         }
                     }
                     if let link = record.phonePreviewURL {
-                        PhoneWebArticle(url: link, savedTitle: heading(record),
-                                        height: max(180, geometry.size.height * 0.55), showsHeading: false,
-                                        compact: activeField != nil) {
-                            pageTitle = $0
+                        #if BRACKET_PUBLIC_CN
+                        if isPreviewURL(link) {
+                            if automaticPreview || previewRequest == link {
+                                article(link, record, geometry)
+                            } else {
+                                HStack(spacing: 14) {
+                                    Link(destination: link) {
+                                        Text(link.host ?? link.absoluteString).lineLimit(1).truncationMode(.middle)
+                                    }
+                                    Spacer(minLength: 0)
+                                    Button("预览网页") { previewRequest = link }
+                                        .accessibilityIdentifier("publicPreviewOnce")
+                                }
+                                .font(.subheadline).frame(minHeight: 44)
+                                .foregroundStyle(PhonePalette.accent)
+                            }
                         }
-                        .id(link)
+                        #else
+                        article(link, record, geometry)
+                        #endif
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

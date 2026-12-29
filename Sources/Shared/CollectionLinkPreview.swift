@@ -110,6 +110,9 @@ struct SharePreview: Codable, Sendable {
     }
 
     static func fetch(_ url: URL, configuration: URLSessionConfiguration = .ephemeral, draft: Bool = false) async -> SharePreview? {
+        #if BRACKET_PUBLIC_CN
+        guard UserDefaults.standard.bool(forKey: PublicEdition.linkPreviewsKey) else { return nil }
+        #endif
         let platform = CollectionLinkPlatform(url)
         guard var destination = URLComponents(url: url, resolvingAgainstBaseURL: false),
               url.port == nil || url.port == 80 || url.port == 443 else { return nil }
@@ -199,6 +202,9 @@ struct SharePreview: Codable, Sendable {
 
     private static func request(_ url: URL, through session: URLSession, allow: @escaping @Sendable (URL) -> Bool,
                                 accepts: [String], limit: Int) async -> (Data, URL)? {
+        #if BRACKET_PUBLIC_CN
+        guard UserDefaults.standard.bool(forKey: PublicEdition.linkPreviewsKey) else { return nil }
+        #endif
         guard allow(url), !Task.isCancelled else { return nil }
         var request = URLRequest(url: url)
         request.setValue(accepts.joined(separator: ", "), forHTTPHeaderField: "Accept")

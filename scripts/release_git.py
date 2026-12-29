@@ -7,7 +7,7 @@ import subprocess
 import tempfile
 
 REMOTE = "https://github.com/nevenqing/Neven.git"
-ROOT_FILES = {".gitignore", "README.md", "docs/release.md", "docs/wechat-diary.md"}
+ROOT_FILES = {".gitignore", "README.md", "docs/release.md", "docs/wechat-diary.md", "docs/public-release.md"}
 SUFFIXES = {
     "Sources": ".swift .h .c .m .mm .modulemap .js .strings .xcstrings",
     "Tests": ".swift .py .js .zsh .sh .h .c",
@@ -51,6 +51,9 @@ def allowed(name):
     path = Path(name)
     # The reviewed system export contains no user recordings or personal photos.
     if name == "iOS/BracketModular.watchface":
+        return True
+    if name == "macOS/PrivacyInfo.xcprivacy" or re.fullmatch(
+            r"iOS/Privacy/(?:Phone|Watch|WatchWidget|Share|Today)/PrivacyInfo\.xcprivacy", name):
         return True
     if name in ROOT_FILES:
         return True

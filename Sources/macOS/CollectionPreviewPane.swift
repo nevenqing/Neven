@@ -20,6 +20,7 @@ struct CollectionPreviewPane: View {
     let webpageTitle: String?
     var sourceOnly = false
     var expandPreview: (() -> Void)? = nil
+    var loadPreview: (() -> Void)? = nil
     let onEditLink: () -> Void
 
     var body: some View {
@@ -46,7 +47,11 @@ struct CollectionPreviewPane: View {
                 }
             }
             Spacer(minLength: 4)
-            if let expandPreview {
+            if let loadPreview {
+                Button("预览网页", action: loadPreview)
+                    .buttonStyle(.link)
+                    .accessibilityIdentifier("publicPreviewOnce")
+            } else if let expandPreview {
                 Button(action: expandPreview) {
                     NevenActionIcon.expand.control(target: 26)
                 }
@@ -130,6 +135,9 @@ actor CollectionPreviewCache {
         let file = cacheFile(for: url)
         if let bytes = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(SharePreview.self, from: bytes),
            saved.url == url { return saved }
+        #if BRACKET_PUBLIC_CN
+        guard UserDefaults.standard.bool(forKey: PublicEdition.linkPreviewsKey) else { return nil }
+        #endif
         if let until = retryAfter[url], until > Date() { return nil }
 
         let task = Task { await fetch(url) }

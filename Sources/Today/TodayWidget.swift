@@ -3,6 +3,14 @@ import AppIntents
 import SwiftUI
 import WidgetKit
 
+#if BRACKET_PUBLIC_CN
+private let appScheme = PublicEdition.phoneScheme
+private let controlPrefix = PublicEdition.phone + ".capture."
+#else
+private let appScheme = "dotlist"
+private let controlPrefix = "com.neven.capture."
+#endif
+
 @main
 struct SuishouWidgetBundle: WidgetBundle {
     var body: some Widget {
@@ -21,9 +29,9 @@ struct SuishouWidgetBundle: WidgetBundle {
 struct TodayWidget: Widget {
     private func todayURL(_ context: TodayContext) -> URL? {
         if context.attributes.countdown == true, let id = context.state.current?.id {
-            return URL(string: "dotlist://task/\(id.uuidString)")
+            return URL(string: appScheme + "://task/\(id.uuidString)")
         }
-        return URL(string: "dotlist://today")
+        return URL(string: appScheme + "://today")
     }
 
     var body: some WidgetConfiguration {
@@ -371,7 +379,7 @@ private extension NevenControl {
         }
     }
     var body: some ControlWidgetConfiguration {
-        StaticControlConfiguration(kind: "com.neven.capture." + target.rawValue) {
+        StaticControlConfiguration(kind: controlPrefix + target.rawValue) {
             ControlWidgetButton(action: OpenCaptureIntent(target)) {
                 Label { Text(caption) } icon: { Image(systemName: symbol) }
             }
@@ -491,7 +499,7 @@ private struct SessionWidget: Widget {
 private typealias WatchContext = ActivityViewContext<WatchRecordingAttributes>
 
 private extension ActivityViewContext where Attributes == WatchRecordingAttributes {
-    var dayURL: URL? { URL(string: "dotlist://day-recording/" + attributes.session.uuidString) }
+    var dayURL: URL? { URL(string: appScheme + "://day-recording/" + attributes.session.uuidString) }
     var dayInk: Color { isStale ? .secondary : state.phase == .paused ? .orange : .red }
     var dayTitle: String {
         if isStale { return "等待手表同步" }

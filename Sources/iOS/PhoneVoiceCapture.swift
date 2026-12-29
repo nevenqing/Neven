@@ -204,6 +204,12 @@ private final class PhoneAudioSink: @unchecked Sendable {
 @MainActor
 final class PhoneRecorder: ObservableObject {
     enum Phase: Equatable { case preparing, recording, paused, saving, review, draft, empty, blocked, error }
+    #if BRACKET_PUBLIC_CN
+    @Published private(set) var speechSetup: PublicSpeechSetup?
+    private(set) var audioOnly = false
+    #else
+    let audioOnly = false
+    #endif
     @Published private(set) var phase: Phase = .preparing
     @Published private(set) var message = ""
     @Published private(set) var draft: PhoneVoiceDraft?
@@ -266,6 +272,41 @@ final class PhoneRecorder: ObservableObject {
     }
 
     func start(_ store: CaptureStore) async {
+        #if BRACKET_PUBLIC_CN
+        guard engine == nil, work == nil else { return }
+        audioOnly = false
+        phase = .preparing
+        let setup = await PublicSpeechSetup.check()
+        guard !Task.isCancelled else { return }
+        if setup != .ready {
+            speechSetup = setup
+            message = setup.explanation
+            phase = .error
+            return
+        }
+        speechSetup = nil
+        #endif
+        await startMicrophone(store)
+    }
+
+    #if BRACKET_PUBLIC_CN
+    func prepareSpeech() async {
+        let result = await PublicSpeechSetup.check(download: true)
+        guard !Task.isCancelled else { return }
+        speechSetup = result
+        message = result.explanation
+    }
+
+    func startAudioOnly(_ store: CaptureStore) async {
+        guard engine == nil, work == nil else { return }
+        isQuick = false
+        audioOnly = true
+        speechSetup = nil
+        await startMicrophone(store)
+    }
+    #endif
+
+    private func startMicrophone(_ store: CaptureStore) async {
         guard engine == nil, work == nil else { return }
         phase = .preparing
         review = nil
@@ -607,6 +648,7 @@ final class PhoneRecorder: ObservableObject {
 
     func save(_ store: CaptureStore, keepAudio: Bool = false, didSave: @escaping (Capture) -> Void) {
         guard let draft, inSession || phase == .draft, work == nil else { return }
+        let keepAudio = keepAudio || (inSession && audioOnly)
         let progress = activity ?? PhoneLiveSession(.voice)
         activity = nil
         phase = .saving
@@ -703,6 +745,9 @@ struct PhoneVoiceCapture: View {
     @Environment(\.dismiss) private var dismiss
     @Environment(\.scenePhase) private var scene
     @State private var confirmDelete = false
+    #if BRACKET_PUBLIC_CN
+    @State private var preparingSpeech = false
+    #endif
     @Environment(\.dynamicTypeSize) private var typeSize
 
     private var busy: Bool { [.preparing, .recording, .paused, .saving].contains(mic.phase) }
@@ -744,7 +789,7 @@ struct PhoneVoiceCapture: View {
     private var recording: some View {
         VStack(spacing: 12) {
             HStack {
-                if (mic.draft?.target ?? target).category == .task && mic.inSession {
+                if !mic.audioOnly && (mic.draft?.target ?? target).category == .task && mic.inSession {
                     VoiceAIModeButton(enabled: $ai)
                     Spacer()
                     Text("语音任务").font(.headline)
@@ -779,13 +824,13 @@ struct PhoneVoiceCapture: View {
                     Button(action: save) {
                         NevenActionIcon.stop.control(28, target: 60)
                             .foregroundStyle(.white).background(.red, in: Circle())
-                    }.accessibilityLabel("停止录音并转写").accessibilityIdentifier("phoneVoiceStop")
+                    }.accessibilityLabel(mic.audioOnly ? "停止并保存音频" : "停止录音并转写").accessibilityIdentifier("phoneVoiceStop")
                 }
-                Text(mic.message.isEmpty ? (mic.phase == .paused ? "已暂停，点播放继续" :
+                Text(mic.audioOnly ? "仅录音，停止后保存为音频附件" : mic.message.isEmpty ? (mic.phase == .paused ? "已暂停，点播放继续" :
                     mic.canContinueInBackground ? "切到后台继续录音，停止后自动转写" : "离开时自动停止并转写") : mic.message)
                     .font(.footnote).foregroundStyle(.secondary)
             case .saving:
-                ProgressView("正在转写录音…")
+                ProgressView(mic.audioOnly ? "正在保存音频…" : "正在转写录音…")
             case .empty:
                 Text(mic.message).font(.callout).foregroundStyle(.secondary)
                     .task {
@@ -799,8 +844,30 @@ struct PhoneVoiceCapture: View {
                     dismiss()
                 }.buttonStyle(.borderedProminent)
             case .error:
-                Text(mic.message)
+                Text(mic.message).multilineTextAlignment(.center)
+                #if BRACKET_PUBLIC_CN
+                if let setup = mic.speechSetup {
+                    if preparingSpeech {
+                        ProgressView("正在准备中文语音…").task {
+                            await mic.prepareSpeech()
+                            preparingSpeech = false
+                        }
+                    } else if setup == .ready {
+                        Button("开始录音") { Task { await mic.start(store) } }.buttonStyle(.borderedProminent)
+                    } else {
+                        if setup.canDownload {
+                            Button("准备中文转写") { preparingSpeech = true }.buttonStyle(.borderedProminent)
+                                .accessibilityIdentifier("prepareChineseSpeech")
+                        }
+                        Button("仅录音，保存为附件") { Task { await mic.startAudioOnly(store) } }
+                            .accessibilityIdentifier("voiceAudioOnly")
+                    }
+                } else {
+                    Button("重试") { Task { await mic.open(store, target: target) } }.buttonStyle(.borderedProminent)
+                }
+                #else
                 Button("重试") { Task { await mic.open(store, target: target) } }.buttonStyle(.borderedProminent)
+                #endif
             case .draft:
                 if let draft = mic.draft {
                     Text(draft.date.formatted(date: .abbreviated, time: .shortened)).font(.footnote).foregroundStyle(RecordTimeColor.metadata)

@@ -29,15 +29,20 @@ actor PrivateCloud: CloudTransport, CKSyncEngineDelegate {
     private(set) var stage = "检查 iCloud 账号"
     private var database: CKDatabase { container.privateCloudDatabase }
 
+    #if BRACKET_PUBLIC_CN
+    private static let containerID = PublicEdition.cloudContainer
+    #else
+    private static let containerID = "iCloud.com.neven.dotlist"
+    #endif
     static let subscriptionID = "Bracket-changes-v1"
 
     init() {
-        container = CKContainer(identifier: "iCloud.com.neven.dotlist")
+        container = CKContainer(identifier: Self.containerID)
         zone = CKRecordZone(zoneName: "Bracket-v1")
     }
 
     init(trial: UUID) {
-        container = CKContainer(identifier: "iCloud.com.neven.dotlist")
+        container = CKContainer(identifier: Self.containerID)
         zone = CKRecordZone(zoneName: "Pilot-" + trial.uuidString)
     }
 

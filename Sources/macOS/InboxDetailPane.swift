@@ -113,6 +113,10 @@ struct InboxDetailPane: View {
     @State private var editingLink = false
     @State private var linkAddress = ""
     @State private var loadedPageTitles: [URL: String] = [:]
+    #if BRACKET_PUBLIC_CN
+    @AppStorage(PublicEdition.linkPreviewsKey) private var automaticPreview = false
+    @State private var previewRequest: URL?
+    #endif
     @State private var editingWebRemark = false
     @FocusState private var titleFocused: Bool
     @State private var autoSave: Task<Void, Never>?
@@ -388,7 +392,14 @@ struct InboxDetailPane: View {
 
     private func detailContent(viewport: CGSize) -> some View {
         let audio = IdeaAudio(record: draft)
+        #if BRACKET_PUBLIC_CN
+        let previewURL = (automaticPreview || previewRequest == webPreviewURL) ? webPreviewURL : nil
+        let requestPreview: (() -> Void)? = previewURL == nil && webPreviewURL != nil
+            ? { previewRequest = webPreviewURL } : nil
+        #else
         let previewURL = webPreviewURL
+        let requestPreview: (() -> Void)? = nil
+        #endif
         let compactRemark = previewURL != nil && !editingWebRemark
             && draft.noteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let editorMinimum: CGFloat
@@ -416,7 +427,8 @@ struct InboxDetailPane: View {
                 if let audioTranscriptionStatus { transcriptionStatus(audioTranscriptionStatus) }
                 if draft.kind != .task, let link = draft.link {
                     CollectionPreviewPane(url: link, webpageTitle: resolvedWebpageTitle, sourceOnly: previewURL != nil,
-                                          expandPreview: previewURL == nil ? nil : { webReader.expand(title: heading) }) {
+                                          expandPreview: previewURL == nil ? nil : { webReader.expand(title: heading) },
+                                          loadPreview: requestPreview) {
                         linkAddress = link.absoluteString
                         editingLink = true
                     }

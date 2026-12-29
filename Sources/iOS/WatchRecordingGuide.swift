@@ -71,9 +71,32 @@ private struct WatchRecordingGuide: View {
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.scenePhase) private var phase
     @State private var testing = false
+    #if BRACKET_PUBLIC_CN
+    @State private var speechSetup: PublicSpeechSetup?
+    @State private var downloading = false
+    #endif
 
     var body: some View {
         List {
+            #if BRACKET_PUBLIC_CN
+            Section("iPhone 本机转写") {
+                if let speechSetup, !downloading {
+                    Text(speechSetup.explanation).font(.callout)
+                    if speechSetup.canDownload {
+                        Button("准备中文转写") { downloading = true }
+                    }
+                } else {
+                    ProgressView(downloading ? "正在准备中文语音…" : "正在检查…")
+                }
+            }
+            .task(id: downloading) {
+                let result = await PublicSpeechSetup.check(download: downloading)
+                guard !Task.isCancelled else { return }
+                speechSetup = result
+                if downloading && result == .ready { inbox.retryPending() }
+                downloading = false
+            }
+            #endif
             if method == .face {
                 BracketFaceGuide(connection: inbox.watchLink)
             } else {
@@ -106,14 +129,27 @@ private struct WatchRecordingGuide: View {
                 }
             case .fingers:
                 Section {
+                    #if BRACKET_PUBLIC_CN
+                    step(1, "在手表上找录音动作", "在手表打开一次括号清单，再到手表「快捷指令」查找「速记开关」或「开始或结束录音」。")
+                    step(2, "试一下开关", "如果能看到这项动作，轻点一次。允许麦克风，看到计时后点停止。")
+                    #else
                     step(1, "添加双指录音", "在分享菜单中选「快捷指令」并确认添加。请使用「括号清单」开头的新指令。")
                     GestureShortcut.watch.addButton
                     step(2, "在手表上试一下", "等指令同步到手表，在「快捷指令」中点「括号清单 双指录音」。允许麦克风，看到计时后点停止。")
+                    #endif
                 } footer: {
+                    #if BRACKET_PUBLIC_CN
+                    Text("需要 watchOS 26 或更高版本。系统未列出录音动作时，请先用表盘的「记一条」或 Siri。")
+                    #else
                     Text("需要 watchOS 26 或更高版本。手表上找不到时，在 iPhone 的指令详情中打开「在 Apple Watch 上显示」。")
+                    #endif
                 }
                 Section {
+                    #if BRACKET_PUBLIC_CN
+                    step(3, "绑定互点两下", "手表「设置 → 辅助功能 → 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」选择刚试过的录音动作。列表没有这项时请改用表盘录音。")
+                    #else
                     step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」中选择刚添加的「括号清单 双指录音」。")
+                    #endif
                     step(4, "检查启用手势", "在「手势」里找到「启用手势」。如有「无」可选，可选它直接使用。若保留默认设置，抬腕后先握拳两次激活。")
                 } header: {
                     Text("在 Apple Watch 上设置")
@@ -134,7 +170,9 @@ private struct WatchRecordingGuide: View {
                          ? "先在手表直接点录音指令。能录音就检查手势绑定和启用手势，再到手势的「进一步了解」练习。找不到指令时，先检查 iPhone「快捷指令」的 Apple Watch 分组，等待同步。"
                          : "确认手表戴紧并已解锁，抬腕亮屏后再试。检查麦克风权限。系统互点不可用时，检查低电量模式、睡眠专注模式和辅助触控，或点红色停止键。")
                         .font(.callout).foregroundStyle(.secondary)
+                    #if !BRACKET_PUBLIC_CN
                     if method == .fingers { ShortcutHelp() }
+                    #endif
                     Link("查看 Apple 手势说明", destination: URL(string: method == .fingers
                         ? "https://support.apple.com/zh-cn/111111" : "https://support.apple.com/zh-cn/108413")!)
                 }
@@ -153,6 +191,9 @@ private struct WatchRecordingGuide: View {
                 .font(.headline).tint(PhonePalette.action)
                 .padding(.horizontal, 20).padding(.vertical, 10).background(.bar)
                 .accessibilityIdentifier("watchTry")
+                #if BRACKET_PUBLIC_CN
+                .disabled(speechSetup != .ready || downloading)
+                #endif
         }
         .navigationDestination(isPresented: $testing) {
             RecordingTrial(inbox: inbox, method: method)
@@ -218,6 +259,14 @@ private struct BracketFaceGuide: View {
             .listRowInsets(.init(top: 4, leading: 8, bottom: 6, trailing: 8))
             .listRowBackground(Color.clear)
         }
+        #if BRACKET_PUBLIC_CN
+        if !connection.ready {
+            Section {
+                Text(connection == .missing ? "先在 Watch App 里安装括号清单。" : "确认 Apple Watch 已配对并且在附近。")
+                    .foregroundStyle(.secondary)
+            }
+        }
+        #else
         Section {
             if connection.ready {
                 Button {
@@ -244,6 +293,7 @@ private struct BracketFaceGuide: View {
         } footer: {
             Text("在系统页面确认添加。开发版可能无法导入或缺少按钮，可按下方说明编辑已有表盘。")
         }
+        #endif
         Section {
             ForEach(slots) { action in
                 HStack(spacing: 14) {

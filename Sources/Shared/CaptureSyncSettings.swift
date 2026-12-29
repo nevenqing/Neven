@@ -125,6 +125,14 @@ struct CaptureSyncSettings: View {
     }
 
     #if DOT_CLOUD
+    private var supportsCloud: Bool {
+        #if BRACKET_PUBLIC_CN
+        PublicEdition.supportsCloud
+        #else
+        true
+        #endif
+    }
+
     @ViewBuilder private var cloudSettings: some View {
         let legacyActive = !sync.usingCloudKit && sync.folderName != nil
         Section {
@@ -133,7 +141,7 @@ struct CaptureSyncSettings: View {
                 else { sync.setCloudKitEnabled(enabled) }
             }))
             .accessibilityIdentifier("cloudKitEnabled")
-            .disabled(isSyncing)
+            .disabled(isSyncing || !supportsCloud)
             if sync.usingCloudKit {
                 LabeledContent("同步状态") { SettingStateLabel(sync.settingsStatus) }
                     .accessibilityIdentifier("syncConnectionState")
@@ -152,7 +160,9 @@ struct CaptureSyncSettings: View {
                 }
             }
         } footer: {
-            if legacyActive {
+            if !supportsCloud {
+                Text("此版本仅在本机保存记录。")
+            } else if legacyActive {
                 Text("正在使用旧版文件夹同步。开启后会切换到当前 Apple 账户的私有库。")
             } else if sync.usingCloudKit {
                 if !sync.transfer.readCounterpart {
@@ -179,6 +189,7 @@ struct CaptureSyncSettings: View {
                 Text("同时打开两端应用即可验证连接。验证不会添加笔记，也不代表所有内容已同步。")
             }
         }
+        #if !BRACKET_PUBLIC_CN
         if legacyActive, let name = sync.folderName {
             connection(name)
         } else if let name = sync.legacyFolderName {
@@ -200,6 +211,7 @@ struct CaptureSyncSettings: View {
                 }
             }
         }
+        #endif
     }
     #endif
 

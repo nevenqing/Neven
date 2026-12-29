@@ -75,7 +75,7 @@ extension FlowFrame {
             flowCtx.addRect(R(origin: .zero, size: l.size))
             flowCtx.addEllipse(in: center(l.markCenter, clearance, clearance))
             flowCtx.clip(using: .evenOdd)
-            for s in FlowSource.allCases {
+            for s in flowFeeds {
                 route(l.incoming(s), matched: matches(s), count: amount(s), incoming: true, index: s.rawValue)
             }
             for d in FlowDestination.allCases {
@@ -93,7 +93,7 @@ extension FlowFrame {
         text(SuishouBrand.name, o.move(0, 88*u), 22*u, .bold, pal.fg, tracking: -0.65*u)
         text(headline, o.move(0, 116*u), l.width < 870 ? 12 : 13.5, .medium, pal.sub, mono: true)
         chrome()
-        for s in FlowSource.allCases { source(s) }
+        for s in flowFeeds { source(s) }
         for d in FlowDestination.allCases { destination(d) }
         if let current = scene {
             example(current)
@@ -199,7 +199,7 @@ extension FlowFrame {
         if case .destination = hover { reverse = true } else { reverse = false }
         let t: F
         if telling {
-            let delay: F = scene == .journal && incoming && index == FlowSource.feishu.rawValue ? 0.12 : 0
+            let delay: F = scene == .journal && incoming && index == scene?.sources.last?.rawValue ? 0.12 : 0
             t = incoming ? (progress - delay) / (0.46-delay) : (progress - 0.48) / 0.44
         } else {
             let phase = highlightTime / 0.62
@@ -241,7 +241,9 @@ extension FlowFrame {
         }
     }
 
+    #if !BRACKET_PUBLIC_CN
     private static let journalIcons = [image("Lark.icns"), image("WeChat.icns")]
+    #endif
 
     private func example(_ scene: FlowStory) {
         let p = palette
@@ -263,7 +265,12 @@ extension FlowFrame {
             if scene == .journal {
                 for (i, row) in ["09:30    和团队敲定了新版设计", "18:20    约好周末去看海"].enumerated() {
                     let line = a.move(8, F(i)*24-12)
-                    Self.journalIcons[i].draw(in: center(line, 22, 22), from: .zero, operation: .sourceOver,
+                    #if BRACKET_PUBLIC_CN
+                    let icon = FlowGlyphs.destination(i == 0 ? .note : .task, dark: dark, active: true)
+                    #else
+                    let icon = Self.journalIcons[i]
+                    #endif
+                    icon.draw(in: center(line, 22, 22), from: .zero, operation: .sourceOver,
                                      fraction: 1, respectFlipped: true, hints: nil)
                     text(row, line.move(19,0), 13, .medium, p.fg, 0, mono: true)
                 }

@@ -694,7 +694,12 @@ struct PhoneInboxView: View {
             pendingToday = true
         }
         .onOpenURL { url in
-            guard url.scheme == "dotlist" else { return }
+            #if BRACKET_PUBLIC_CN
+            let scheme = PublicEdition.phoneScheme
+            #else
+            let scheme = "dotlist"
+            #endif
+            guard url.scheme == scheme else { return }
             if url.host == "today", url.path.isEmpty {
                 pendingClockID = nil
                 pendingToday = true
@@ -3777,7 +3782,11 @@ struct PhoneWatchVoiceList: View {
             Section {
                 DisclosureGroup("全天记录") {
                     Text("征得在场人同意后，在手表录音页轻点「全天记录」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
+                    #if BRACKET_PUBLIC_CN
+                    Text("由 iPhone 在本机转写。需要 iOS 26 或更高版本和中文语音资源。在日记「这一天」中筛选「全天记录」可查看摘录。")
+                    #else
                     Text("默认在 iPhone 转写。可在「智能助手」选择高精度模式，授权 DeepSeek 转写新的完整分段。在日记「这一天」中筛选「全天记录」查看本机摘录。连接 Mac 后会合并已有摘录。")
+                    #endif
                     Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
                 }.font(.callout)
             }
@@ -4675,7 +4684,11 @@ private struct PhoneDiaryFilters: View {
     let close: () -> Void
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    #if BRACKET_PUBLIC_CN
+    private let sources = DiaryActivity.allCases.filter { $0 != .feishuCalendar }.map(\.rawValue) + [DiaryBrowser.manual]
+    #else
     private let sources = ["微信", "飞书"] + DiaryActivity.allCases.map(\.rawValue) + [DiaryBrowser.manual, "随手记"]
+    #endif
 
     var body: some View {
         ScrollViewReader { proxy in

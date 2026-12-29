@@ -122,7 +122,12 @@ struct CaptureModelSettingsView: View {
 
     private var serviceChoices: some View {
         let current = CaptureModelPreferences.config
-        let available = CaptureModelProvider.allCases.filter { provider in !saved.contains { $0.provider == provider } }
+        #if BRACKET_PUBLIC_CN
+        let providers = PublicEdition.externalAI ? CaptureModelProvider.allCases : []
+        #else
+        let providers = CaptureModelProvider.allCases
+        #endif
+        let available = providers.filter { provider in !saved.contains { $0.provider == provider } }
         let legacy = current != nil && approval.isEmpty
         return Section {
             Button {
@@ -230,7 +235,11 @@ struct CaptureModelSettingsView: View {
                          ? "整理待分类内容时，每条最多发送 800 字。\(classify ? "推荐分类会附带分类名。" : "")确认后才会应用。"
                          : "分类与任务建议仅在本机处理。")
                 } else {
+                    #if BRACKET_PUBLIC_CN
+                    Text("可先试用示例，确认后才会更改自己的记录。")
+                    #else
                     Text("连接外部服务还可提取任务、自动生成标题和优化转写文字。")
+                    #endif
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
@@ -257,7 +266,11 @@ struct CaptureModelSettingsView: View {
             if current?.provider == .deepSeek && !legacy {
                 Text("全天录音的实时校正仅在查看全文时发送短片段。高精度还会在后台发送新录音的完整分段，按上传时长计费。")
             } else {
+                #if BRACKET_PUBLIC_CN
+                Text("本机转写需要 iOS 26 或更高版本和中文语音资源。")
+                #else
                 Text("全天录音默认由 iPhone 转写。连接 DeepSeek 后可另行开启实时校正或高精度转写。")
+                #endif
             }
         }
         #else

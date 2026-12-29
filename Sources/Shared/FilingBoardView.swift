@@ -12,7 +12,11 @@ struct FilingDrag: Codable, Transferable {
     let preview: UUID
     let item: Item
 
+    #if BRACKET_PUBLIC_CN
+    static let type = UTType(exportedAs: PublicEdition.base + ".filing-row")
+    #else
     static let type = UTType(exportedAs: "com.neven.suishouinbox.filing-row")
+    #endif
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: type).visibility(.ownProcess)
     }

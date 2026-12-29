@@ -7,7 +7,11 @@ import WatchConnectivity
 
 @MainActor
 final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate {
+    #if BRACKET_PUBLIC_CN
+    static let processingIdentifier = PublicEdition.phone + ".watch-voice"
+    #else
     static let processingIdentifier = "com.neven.dotlist.mobile.watch-voice"
+    #endif
 
     // Finished transfers may still need local file cleanup; they are never
     // recordings the user needs to listen to or retry.
@@ -752,9 +756,16 @@ final class PhoneWatchVoiceInbox: NSObject, ObservableObject, WCSessionDelegate 
         _ url: URL, using module: any SpeechModule, results: Results,
         text: @escaping @Sendable (Results.Element) -> String
     ) async throws -> String where Results.Element: SpeechModuleResult & Sendable {
+        #if BRACKET_PUBLIC_CN
+        // No background download for audio arriving over WatchConnectivity.
+        guard try await AssetInventory.assetInstallationRequest(supporting: [module]) == nil else {
+            throw TranscriptionError.unavailable
+        }
+        #else
         if let installation = try await AssetInventory.assetInstallationRequest(supporting: [module]) {
             try await installation.downloadAndInstall()
         }
+        #endif
         try Task.checkCancellation()
         let file = try AVAudioFile(forReading: url)
         let analyzer = SpeechAnalyzer(modules: [module])

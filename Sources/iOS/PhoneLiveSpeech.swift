@@ -1,6 +1,65 @@
 import AVFoundation
 import Speech
 
+#if BRACKET_PUBLIC_CN && os(iOS)
+/// Probe on demand. Only the explicit download button may install a missing asset.
+/// Never reuse a negative result after the user has changed system settings.
+enum PublicSpeechSetup: Equatable {
+    case ready, olderSystem, unsupported, needsDownload, failed
+
+    var explanation: String {
+        switch self {
+        case .ready: "本机中文转写已就绪"
+        case .olderSystem: "本机转写需要 iOS 26 或更高版本。"
+        case .unsupported: "这台 iPhone 暂不支持本机中文转写。"
+        case .needsDownload: "首次转写需要下载中文语音资源。完成前不会打开麦克风。"
+        case .failed: "暂时无法准备中文语音资源，请联网重试。"
+        }
+    }
+    var canDownload: Bool { self == .needsDownload || self == .failed }
+
+    @MainActor private static var lastReady: Date?
+    @MainActor static func check(download: Bool = false) async -> Self {
+        guard #available(iOS 26, *) else { return .olderSystem }
+        if !download, let lastReady, (0..<600).contains(Date.now.timeIntervalSince(lastReady)) { return .ready }
+        let result = await probe(download: download)
+        if result == .ready { lastReady = .now }
+        return result
+    }
+
+    @available(iOS 26, *)
+    private static func probe(download: Bool) async -> Self {
+        let chinese = Locale(identifier: "zh-CN")
+        var modules: [any SpeechModule] = []
+        if let locale = await DictationTranscriber.supportedLocale(equivalentTo: chinese) {
+            modules.append(DictationTranscriber(locale: locale, preset: .progressiveLongDictation))
+        }
+        if SpeechTranscriber.isAvailable,
+           let locale = await SpeechTranscriber.supportedLocale(equivalentTo: chinese) {
+            modules.append(SpeechTranscriber(locale: locale, preset: .progressiveTranscription))
+        }
+        var pending: AssetInstallationRequest?
+        var issue = Self.unsupported
+        for module in modules {
+            if Task.isCancelled { return .failed }
+            guard await AssetInventory.status(forModules: [module]) != .unsupported else { continue }
+            do {
+                guard let request = try await AssetInventory.assetInstallationRequest(supporting: [module])
+                else { return .ready }
+                if pending == nil { pending = request }
+            } catch { issue = .failed }
+        }
+        guard let pending else { return issue }
+        guard download else { return .needsDownload }
+        do {
+            try Task.checkCancellation()
+            try await pending.downloadAndInstall()
+            return .ready
+        } catch { return .failed }
+    }
+}
+#endif
+
 /// A disposable tap on the recording. The CAF remains authoritative whenever
 /// a frame was lost, recognition failed or finalization took too long.
 final class PhoneLiveSpeech: Sendable {

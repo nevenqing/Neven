@@ -36,7 +36,9 @@ enum CaptureModelProvider: String, Codable, CaseIterable, Identifiable, Sendable
         case .compatible: nil
         }
     }
-    #if NEVEN_STANDALONE
+    #if BRACKET_PUBLIC_CN
+    fileprivate static let namespace = PublicEdition.modelService
+    #elseif NEVEN_STANDALONE
     fileprivate static let namespace = "com.neven.suishouinbox.standalone.capture-model.v1"
     #else
     fileprivate static let namespace = "com.neven.suishouinbox.capture-model.v1"
@@ -60,6 +62,9 @@ struct CaptureModelConfig: Codable, Equatable, Sendable {
     }
 
     fileprivate func normalized() throws -> Self {
+        #if BRACKET_PUBLIC_CN
+        guard PublicEdition.externalAI else { throw CaptureModelService.Failure.changed }
+        #endif
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         if base.hasSuffix("/chat/completions") { base.removeLast("/chat/completions".count) }
@@ -253,7 +258,11 @@ enum CaptureModelService {
             let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
             if status == errSecItemNotFound {
                 query.merge(fields) { _, new in new }
+                #if BRACKET_PUBLIC_CN
+                query[kSecAttrLabel as String] = "括号清单 · " + provider.name
+                #else
                 query[kSecAttrLabel as String] = "Neven · " + provider.name
+                #endif
                 guard SecItemAdd(query as CFDictionary, nil) == errSecSuccess else { throw Failure.storage }
             } else if status != errSecSuccess { throw Failure.storage }
         })
@@ -403,6 +412,9 @@ enum CaptureModelService {
         }
 
         private func perform(_ request: URLRequest) async throws -> Data {
+            #if BRACKET_PUBLIC_CN
+            guard PublicEdition.externalAI else { throw Failure.changed }
+            #endif
             try Task.checkCancellation()
             let data: Data
             let response: HTTPURLResponse

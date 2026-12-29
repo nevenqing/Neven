@@ -7,7 +7,9 @@ import Foundation
 /// Keep development builds with no personal connectors out of the existing
 /// application's record, attachment, clipboard and journal directories.
 enum NevenStorage {
-    #if NEVEN_STANDALONE
+    #if BRACKET_PUBLIC_CN
+    static let folder = PublicEdition.folder
+    #elseif NEVEN_STANDALONE
     static let folder = "NevenStandalone"
     #else
     static let folder = "SuishouInbox"

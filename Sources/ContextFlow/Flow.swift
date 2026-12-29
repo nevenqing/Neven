@@ -86,7 +86,11 @@ enum FlowStory: Int, CaseIterable, Sendable {
         case .voice: [.watch]
         case .schedule: [.mac]
         case .article: [.phone]
+        #if BRACKET_PUBLIC_CN
+        case .journal: [.phone, .mac]
+        #else
         case .journal: [.wechat, .feishu]
+        #endif
         }
     }
     var destination: FlowDestination { [FlowDestination.note, .task, .bookmark, .diary][rawValue] }
@@ -124,7 +128,7 @@ struct FlowLayout {
     var top: F { max(96, height / 2 - 298) }
     var bottom: F { min(height - 104, height / 2 + 270) }
     var middle: F { (top + bottom) / 2 }
-    var row: F { (bottom - top) / F(FlowSource.allCases.count) }
+    var row: F { (bottom - top) / F(flowFeeds.count) }
     var unit: F { min(1.14, min(row / 78, (width - 2 * margin) / 900)) }
     var hub: P { P(x: width / 2 - 4, y: middle - 9) }
     var sourceWidth: F { min(228, max(180, (width - margin * 2) * 0.223)) }
@@ -260,6 +264,9 @@ struct FlowFrame {
 }
 #endif
 
-#if os(iOS)
+/// Keep all source IDs decodable, but only present channels this build can capture.
+#if BRACKET_PUBLIC_CN
+let flowFeeds: [FlowSource] = [.watch, .phone, .mac]
+#else
 let flowFeeds = FlowSource.allCases
 #endif

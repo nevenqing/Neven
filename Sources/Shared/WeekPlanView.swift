@@ -6,7 +6,11 @@ private struct WeekTaskDrag: Codable, Transferable {
     let id: UUID
     let revision: Date
 
+    #if BRACKET_PUBLIC_CN
+    static let type = UTType(exportedAs: PublicEdition.base + ".week-task")
+    #else
     static let type = UTType(exportedAs: "com.neven.suishouinbox.week-task")
+    #endif
     static var transferRepresentation: some TransferRepresentation {
         CodableRepresentation(contentType: type)
             .visibility(.ownProcess)

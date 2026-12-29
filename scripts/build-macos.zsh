@@ -13,6 +13,14 @@ case "$profile" in
         cloud_sources=("$project_dir"/Sources/Cloud/{CloudReplica,MacRelayClient}.swift)
         ;;
     --standalone) profile_flags=(-D NEVEN_STANDALONE) ;;
+    --public-cn)
+        # Only a staged tree prepared by public_release.py may use this profile.
+        [[ "$(plutil -extract CFBundleIdentifier raw "$project_dir/macOS/Info.plist")" == com.neven.bracketlist.mac ]] || {
+            print -u2 "请使用 public_release.py 在独立目录构建公开版"; exit 2
+        }
+        profile_flags=(-j 2 -D BRACKET_PUBLIC_CN -D NEVEN_STANDALONE -D BRACKET_CLOUD -D DOT_CLOUD)
+        cloud_sources=("$project_dir"/Sources/Cloud/{CloudReplica,PrivateCloud}.swift)
+        ;;
     *) print -u2 "Unknown build profile"; exit 2 ;;
 esac
 if [[ "$profile" == personal && -z "${NEVEN_RELEASE_ACTIVE:-}" && "$(git -C "$project_dir" config --local --bool --get neven.autoPublish 2>/dev/null || true)" == true ]]; then
@@ -26,6 +34,9 @@ bundle_name="括号清单"
 if [[ "$profile" == --standalone ]]; then
     bundle_name="括号清单 Standalone"
     [[ ! -e "$output_dir/$bundle_name.app" ]] || { print -u2 "Standalone build requires a fresh output path"; exit 2; }
+elif [[ "$profile" == --public-cn ]]; then
+    bundle_name="括号清单 公开版"
+    [[ ! -e "$output_dir/$bundle_name.app" ]] || { print -u2 "Public build requires a fresh output path"; exit 2; }
 fi
 app="$output_dir/$bundle_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCache"
@@ -34,6 +45,8 @@ if [[ "$profile" == --standalone ]]; then
     plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "括号清单 Standalone" "$app/Contents/Info.plist"
     plutil -replace CFBundleName -string "括号清单 Standalone" "$app/Contents/Info.plist"
+elif [[ "$profile" == --public-cn ]]; then
+    cp "$project_dir/macOS/PrivacyInfo.xcprivacy" "$app/Contents/Resources/"
 elif [[ -n "${SUISHOU_FEISHU_PRESET_CHAT_ID:-}" ]]; then
     preset_start=${SUISHOU_FEISHU_PRESET_ENABLED_AT:-$(date +%s)}
     plutil -insert SuishouFeishuInboxChatID -string "$SUISHOU_FEISHU_PRESET_CHAT_ID" "$app/Contents/Info.plist"
@@ -55,8 +68,10 @@ cp "$project_dir"/macOS/Brand/*.png "$app/Contents/Resources/Brand/"
 cp "$project_dir/ThirdParty/markdown-it/markdown-it.min.js" "$project_dir/macOS/MarkdownDocument.js" "$app/Contents/Resources/"
 cp "$project_dir/ThirdParty/markdown-it/LICENSE" "$app/Contents/Resources/markdown-it-LICENSE.txt"
 
-mkdir -p "$app/Contents/Resources/ContextFlow"
-cp "$project_dir"/macOS/ContextFlow/*.icns "$app/Contents/Resources/ContextFlow/"
+if [[ "$profile" != --public-cn ]]; then
+    mkdir -p "$app/Contents/Resources/ContextFlow"
+    cp "$project_dir"/macOS/ContextFlow/*.icns "$app/Contents/Resources/ContextFlow/"
+fi
 
 sdk_path=$(xcrun --sdk macosx --show-sdk-path)
 zstd_flags=()

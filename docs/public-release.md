@@ -1,0 +1,115 @@
+# 括号清单 · 中国大陆首发准备
+
+括号清单是 AI 时代的个人上下文管理工具。第一次使用只需要一部 iPhone。先随手记一条，随时能找回，整理前由用户确认。手表、Mac 和 iCloud 都是可选项。
+
+## 本次发行范围
+
+首发拟采用个人开发者账号，仅在中国大陆免费提供 iPhone App 和配套 Apple Watch App。公开版从 1.0（1）开始。Mac 同步维护独立的本地验证版本。Apple 后台的名称、标识、签名、云容器、价格和地区还需要分别确认。运行本地检查不会改变任何线上状态。
+
+| 能力 | 首发公开版 | 已安装的个人版 |
+| --- | --- | --- |
+| 记录和查找 | 本机保存，可直接编辑、搜索、查看分类建议 | 沿用现有资料 |
+| 同步 | 默认关闭。用户选择开启后，只使用公开版专用的 CloudKit 私有库 | 原云库、历史同步设置保持不变 |
+| 语音 | iPhone 本机中文转写。缺少资源时先提示，可手动下载或单独选择录音附件 | 沿用原来的转写和服务授权 |
+| 网页 | 默认不自动请求链接或打开网页，可逐条预览，也可在隐私设置中开启 | 沿用原逻辑 |
+| 智能助手 | 首版仅本机查找、统计和整理。外部模型未启用 | 保留用户已配置的 API 与桌面工具 |
+| 日记 | iPhone 可以手写。自动回顾本机内容依赖另行提供的 Mac 版保持运行 | 原定时任务、微信、飞书和本机来源照常使用 |
+| 手势 | 保留动作和设置说明。手动绑定到新应用，公开版不带个人版预签名模板 | 个人快捷指令及表盘不改动 |
+
+正式销售前，用真实发行签名和独立测试账户完成文末验收。测试与截图只用虚构资料。
+
+## 版本与身份
+
+[公开版方案](../iOS/PublicRelease.plist) 记录主体类型、地区、价格、版本和外部模型开关。公开版构建从受控源码复制到临时目录，在临时工程为下列组件设置身份、权限、资源和编译条件 `BRACKET_PUBLIC_CN`。个人版的 Xcode 工程、配置文件、安装路径与 `build/latest` 不参与替换。不要把个人版的快捷指令模板、配对资料、导出数据或私有云记录复制给公开版。
+
+| 组件或用途 | 公开版拟用标识 |
+| --- | --- |
+| iPhone | `com.neven.bracketlist.mobile` |
+| 系统分享 | `com.neven.bracketlist.mobile.share` |
+| 今日与实时活动 | `com.neven.bracketlist.mobile.today` |
+| Apple Watch | `com.neven.bracketlist.mobile.watchkitapp` |
+| 表盘组件 | `com.neven.bracketlist.mobile.watchkitapp.widgets` |
+| Mac | `com.neven.bracketlist.mac` |
+| 手机和分享扩展的 App Group | `group.com.neven.bracketlist.mobile.capture` |
+| 手表与表盘共享的钥匙串组 | `$(AppIdentifierPrefix)com.neven.bracketlist.mobile.watchkitapp.faces` |
+| iPhone 与 Mac 的 CloudKit 容器 | `iCloud.com.neven.bracketlist` |
+| 链接跳转 | `bracketlist`、`bracketlist-watch`、`bracketlist-mac` |
+| Mac 本地资料目录名 | `BracketList` |
+| 可选模型服务的独立钥匙串名称 | `com.neven.bracketlist.capture-model.v1` |
+
+新标识须在开发者后台确认可用。若需要改名，构建脚本、跨端代码、授权配置、测试和本表一起更新。不能借用现有个人版的容器来通过验证。
+
+## 本地检查
+
+在项目根目录运行。常规开发、个人版设备更新和公开版准备使用不同命令。
+
+```sh
+python3 -B scripts/public_release.py plan
+zsh scripts/test-public-release.zsh
+python3 -B scripts/test-public-iphone.py
+python3 -B scripts/public_release.py check
+```
+
+- `plan` 核对临时工程、组件、权限、公开版资源和隐私清单，不编译。
+- `test-public-release.zsh` 使用临时资料目录、合成记录与模拟同步，验证旧配置和外部模型隔离，并运行发行检查的失败用例。
+- `test-public-iphone.py` 在 Apple 芯片 Mac 上先编译，再临时创建一台空白 iPhone 模拟器，验证首次打开、设置、保存、重启和搜索。需要已安装的 iOS 26 或更高版本模拟器。测试后只清理本次新建的设备与临时目录。
+- `check` 顺序检查 iPhone、手表、扩展和 Mac。可用 `--target phone` 或 `--target mac` 单独检查。移动端归档不签名，Mac 仅作本地临时签名验证，不启动应用、不安装、也不发布。
+- 日常的 `scripts/release.py update` 继续更新个人设备。原来的 `scripts/testflight.py` 用于个人身份的内部测试，不用于公开首发。
+
+## 数据与权限核对
+
+iPhone 通过「设置 → 偏好 → 隐私与数据」，Mac 通过「设置 → 通用 → 隐私与数据」查看离线说明。每一端的链接预览选项独立。正式发行资料会把隐私政策、支持链接及公开主体信息带进应用。
+
+| 用户操作 | 数据流和需要确认的行为 |
+| --- | --- |
+| 新建记录、添加附件、填写日记 | 使用本地资料目录。用户主动开启同步后，与其 Apple 账户下的公开版私有库合并。关闭同步保留既有副本，删除时要考虑回收站和离线设备。 |
+| 长按加号、手表录音 | iPhone 从 iOS 17 起可安装，手表从 watchOS 10 起可安装。本机中文转写需要 iOS 26 和可用的系统语音资源。单次录音成功保存文字后清理临时音频，明确保留为附件的音频例外。资源缺失或转写失败时提供重试。 |
+| 表盘、双指录音、轻点背面 | 手表录音开关动作需要 watchOS 26。系统是否显示动作要用公开版真机核对。背面轻点由用户在系统中绑定并按选择读取最近截图或剪贴板。 |
+| 全天记录 | 手动开启，核对持续录音提示、暂停、停止、失败恢复、原音清理。说明可能录到旁人，须先征得同意。 |
+| 照片、相机、日历、地点停留 | 逐项按需授权。区分仅在本机查看的相册、用户主动加入的附件、日记里的日程及地点。地图坐标另行选择。拒绝权限后仍应能手工记录。 |
+| 网页和图片 | 自动预览默认关闭。访问原网页或加载外部图片会连接对应网站。需说明第三方网页可以加载自己的资源。 |
+| Mac 快速收集 | 剪贴板历史默认关闭。选词、截图和录屏按需授权。公开版不带个人版的聊天提取、桌面智能体中转或后台启动助手。 |
+
+[手机、手表及扩展的清单](../iOS/Privacy/) 和 [Mac 清单](../macOS/PrivacyInfo.xcprivacy) 按组件单独打包。清单记录不跟踪及受管 API 的使用理由，包括偏好设置、文件元数据、时间间隔与手表剩余空间检查。新增能力或依赖后，应对照[苹果允许的 API 使用理由](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons?language=objc)复核。App Store 的[隐私问卷](https://developer.apple.com/cn/app-store/app-privacy-details/)需另按最终数据流填写。逐项确认开发者和第三方是否能够访问所传数据。
+
+
+## Apple 后台与大陆首发
+
+1. 账户持有人审阅 [App Store Connect](https://appstoreconnect.apple.com/apps) 的待确认条款，核对付费个人团队。个人开发者的法定姓名会作为供应商显示。[Apple 会员说明](https://developer.apple.com/cn/help/account/membership/program-enrollment)
+2. 核对「括号清单」名称可用性。注册独立标识和组，关联配套手表、推送和公开版专用 iCloud 容器。同步数据仅进入私有库。先在新容器的开发环境验证模拟资料，再核对并[部署记录结构](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)。不要修改现有个人容器或导入个人资料。
+3. 确认中国大陆 APP 备案适用性、主体、名称、包标识和网络服务信息。若适用，应完成备案并使商店简体中文资料与备案一致。[工信部通知](https://www.miit.gov.cn/zwgk/zcwj/wjfb/tz/art/2023/art_920db564162e4312916a01bed6540ad8.html)和 [Apple 中国大陆信息](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/app-and-compliance-information)可用于核对。具体情况按主管部门和平台的实际要求确认。
+4. 发布可直接访问的中文隐私政策与技术支持页，核对联系方式、数据撤回和删除方式。对外部生成式 AI 另行核实服务范围、登记或备案、披露和标识义务。开启前仍需用户明确同意和撤回入口。[审核指南](https://developer.apple.com/cn/app-store/review/guidelines/)、[网信办公告](https://www.cac.gov.cn/2026-09/14/c_1791136833136332.htm)和[生成合成内容标识办法](https://www.cac.gov.cn/2025-03/14/c_1743654684782215.htm)
+5. 在后台新建独立应用记录。选择简体中文，核对[销售范围](https://developer.apple.com/cn/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)仅为中国大陆，[价格](https://developer.apple.com/cn/help/app-store-connect/manage-app-pricing/set-a-price)为免费。检查地区自动扩展选项。准备用于 iPhone 和 Apple Watch 的真实界面截图，填写分级、隐私、出口合规与审核说明。
+6. 在本机配置与该团队匹配的分发签名材料和所有目标的描述文件。Mac 单独准备 Developer ID、强化运行时、iCloud 授权与公证，另行验证全新 Mac 安装。[Mac 分发说明](https://developer.apple.com/macos/distribution/)
+
+## 签名与上传分开执行
+
+正式资料使用仓库外的 JSON 文件。以下字段只放已经核对的值，不提交真实发行资料、授权文件、认证密钥或构建包。
+
+| 字段 | 用途 |
+| --- | --- |
+| `teamID` | 与现有受信的开发团队一致。仅用于签名检查。 |
+| `operator` | 公开主体名称，会出现在隐私设置页。 |
+| `privacyURL`、`supportURL` | 正式 HTTPS 链接。用一台没有登录过的设备确认能打开，不能带密钥或临时授权参数。 |
+| `filing` | 如需备案，填写已核实的应用备案号。只有经核实不适用时，省略此项并记录 `filingNotApplicableConfirmed` 为布尔值 true。程序不会代办或判断法律适用性。 |
+| `externalAIReviewed` | 首版省略。以后如需开放外部 AI，须先审查地区、授权及数据范围，再同时更新方案、首发测试和说明。 |
+
+在工程已提交、签名材料就绪后，将下列变量指向真实的仓库外路径。导出目录必须是新目录。命令按阶段单独执行。
+
+| 阶段 | 命令 | 作用 |
+| --- | --- | --- |
+| 检查配置 | `python3 -B scripts/public_release.py plan --metadata "$META"` | 本地核对字段和临时工程，不能证明网页可达或备案有效。 |
+| 本地导出 | `python3 -B scripts/public_release.py export --metadata "$META" --package "$PACKAGE"` | 用指定团队归档，导出 App Store 包并检查最终签名。不会安装或上传。 |
+| 苹果校验 | `python3 -B scripts/public_release.py validate --metadata "$META" --package "$PACKAGE"` | 重新核验发行包后通过 Apple 工具向苹果提交校验。 |
+| 上传构建 | `python3 -B scripts/public_release.py upload --metadata "$META" --package "$PACKAGE"` | 重新校验，成功后上传并等待处理。不会提交审核或自动上架。 |
+
+本地团队读取 `DOT_TEAM_ID` 或本仓库的 `neven.cloudTeam`。远程校验和上传读取 `BRACKET_ASC_KEY_ID`、`BRACKET_ASC_ISSUER_ID`，私钥由 Apple 工具从本机受保护的位置读取。不要在代码、聊天或命令历史里粘贴私钥。该流程不自动注册身份或创建证书。仅在明确授权后执行联网校验和上传。
+
+## 外部测试前的验收
+
+- [ ] 用单独的测试 Apple 账户和公开版签名，确认首次打开没有个人记录、既有授权和旧版提醒。不启用 iCloud、不连接 Mac，也能写笔记、完成任务、收藏网页、手写日记和全局搜索。
+- [ ] 拒绝相机、照片、麦克风、日历或位置后能继续使用其他功能。默认不访问收藏站点。单次预览只授权这一条，关闭自动预览后再打开另一条检查网络请求。
+- [ ] 从系统分享带图内容，检查任务截止时间、附件和回到应用后的接收。检查今日组件、灵动岛和表盘跳转都只打开公开版。
+- [ ] 分别检查旧系统、缺少中文语音资源、下载中断、无声和正常输入。验证表盘录音、离线保存、重连转写、清理音频与失败重试。确认双指录音与轻点背面的绑定目标。
+- [ ] 验证 iPhone 与 Mac 公开版分别开关同步、并发编辑、断网重连、删除恢复、附件、切换 Apple 账户。现有个人版不能收到任何公开版测试记录。
+- [ ] 使用公开版真机完成外部 TestFlight 验收后再单独决定提交审核与发布。保存每轮测试的构建号，不用内部测试专用包送审。

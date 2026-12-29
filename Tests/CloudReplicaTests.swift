@@ -143,6 +143,15 @@ struct CloudReplicaTests {
         prefs.set("原文件夹", forKey: "recordsSync.folderName")
         let store = CaptureStore(fileURL: local.appendingPathComponent("captures.json"))
         let legacy = CaptureFolderSync(store: store, preferences: prefs)
+        #if BRACKET_PUBLIC_CN
+        precondition(!legacy.usingCloudKit && legacy.folderName == nil && legacy.legacyFolderName == nil)
+        // Ad hoc builds have no CloudKit entitlement. Refuse without constructing a container.
+        legacy.setCloudKitEnabled(true)
+        guard case .failed = legacy.state else { throw CloudIdentityError.incomplete }
+        precondition(!legacy.usingCloudKit && prefs.data(forKey: key) == marker)
+        precondition(!prefs.bool(forKey: "recordsSync.cloudKit.enabled"))
+        print("PASS public isolation, 4500 deletions, interrupted restore and unsigned cloud refusal")
+        #else
         precondition(!legacy.usingCloudKit && legacy.folderName == "原文件夹")
         // A non-app directory must never reach a real CloudKit helper.
         legacy.setCloudKitEnabled(true)
@@ -156,6 +165,7 @@ struct CloudReplicaTests {
         precondition(!paused.usingCloudKit && paused.state == .ready && paused.folderName == nil)
         precondition(paused.legacyFolderName == "原文件夹" && prefs.data(forKey: key) == marker)
         print("PASS staged migration, 4500 deletions, interrupted restore, pause and no silent folder fallback")
+        #endif
     }
 
     static func main() async throws {

@@ -1,9 +1,15 @@
 import SwiftUI
 
+#if BRACKET_PUBLIC_CN
+private let anchors: [CGPoint] = [
+    .init(x: 0.50, y: 0.15), .init(x: 0.18, y: 0.71), .init(x: 0.82, y: 0.71)
+]
+#else
 private let anchors: [CGPoint] = [
     .init(x: 0.50, y: 0.12), .init(x: 0.17, y: 0.36), .init(x: 0.83, y: 0.36),
     .init(x: 0.22, y: 0.77), .init(x: 0.78, y: 0.77)
 ]
+#endif
 
 private struct SourceGlyph: View {
     let source: FlowSource
@@ -131,7 +137,11 @@ struct PhoneContextFlow: View {
                                 } label: { method.icon.label(method.title) }
                             }
                         } footer: {
+                            #if BRACKET_PUBLIC_CN
+                            Text("按首次收集日期统计，删除后保留次数。")
+                            #else
                             Text("普通记录按首次收集日期统计，删除后保留次数。微信和飞书按已同步的日记日期统计，每条内容在同一来源只计一次，待确认的补充不计入。")
+                            #endif
                         }
                     }.navigationTitle(feed.name + " · " + flowPeriods[period]).navigationBarTitleDisplayMode(.inline)
                 }.presentationDetents([.height(440), .large]).presentationDragIndicator(.visible)

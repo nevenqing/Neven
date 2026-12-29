@@ -212,7 +212,11 @@ struct PhoneDiarySources: View {
                 if next == .apple { requestCalendar() }
             })) {
                 ForEach(DiaryCalendarChoice.Provider.allCases, id: \.self) { provider in
+                    #if BRACKET_PUBLIC_CN
+                    if provider != .feishu { Text(provider.rawValue).tag(provider) }
+                    #else
                     Text(provider.rawValue).tag(provider)
+                    #endif
                 }
             } label: { NevenActionIcon.calendar.label("日历", size: 22) }
                 .pickerStyle(.menu).disabled(askingCalendar)
@@ -283,7 +287,11 @@ struct PhoneDiarySources: View {
         } header: {
             Text("在 Mac 上开启自动日记")
         } footer: {
+            #if BRACKET_PUBLIC_CN
+            Text("可以直接在 iPhone 写日记。如需每天自动回顾笔记、任务、收藏和手表录音，请在 Mac「设置 → 自动日记」中开启，并保持应用运行。")
+            #else
             Text("在 Mac 点头像 → 设置 → 自动日记，可用笔记、任务、收藏和手表录音生成日记，也可加入微信和飞书。")
+            #endif
         }
     }
 

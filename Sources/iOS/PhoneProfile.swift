@@ -304,6 +304,15 @@ struct PhoneSettingsView: View {
                         else { SettingStateLabel(today.mode.rawValue, tone: .choice) }
                     }
                 }.accessibilityIdentifier("phoneIslandSettings")
+                #if BRACKET_PUBLIC_CN
+                NavigationLink {
+                    PublicPrivacy()
+                } label: {
+                    item("隐私与数据", "查看记录保存位置，管理网页预览") {
+                        NevenActionIcon.lock.image(22)
+                    } status: { EmptyView() }
+                }.accessibilityIdentifier("phonePrivacySettings")
+                #endif
             } header: {
                 Text("偏好")
             } footer: {

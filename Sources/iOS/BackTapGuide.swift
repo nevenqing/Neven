@@ -12,6 +12,7 @@ enum GestureShortcut: String {
         }
     }
 
+    #if !BRACKET_PUBLIC_CN
     @MainActor var addButton: some View { addButton(title: name) }
 
     @MainActor func addButton(title: String) -> some View {
@@ -28,8 +29,10 @@ enum GestureShortcut: String {
         try template.signedShortcut.write(to: file, options: .atomic)
         return file
     }
+    #endif
 }
 
+#if !BRACKET_PUBLIC_CN
 // Public links for the earlier app point to the old bundle even when both
 // versions are installed. The signed file travels with the matching app.
 private struct InstallGestureShortcut: View {
@@ -59,10 +62,17 @@ private struct InstallGestureShortcut: View {
     }
 }
 
+#endif
+
 struct ShortcutHelp: View {
     var body: some View {
+        #if BRACKET_PUBLIC_CN
+        Text("找不到动作时，先打开一次括号清单，再到「快捷指令」新建指令并按 App 查找。")
+            .font(.footnote).foregroundStyle(.secondary)
+        #else
         Text("如果分享菜单中找不到「快捷指令」，请选「存储到文件」，再到「文件」中点开刚保存的指令。")
             .font(.footnote).foregroundStyle(.secondary)
+        #endif
         Link("打开「快捷指令」", destination: URL(string: "shortcuts://")!)
         Link("重新下载「快捷指令」", destination: URL(string: "https://apps.apple.com/app/id915249334")!)
     }
@@ -157,6 +167,11 @@ struct BackTapGuide: View {
 
             Section {
                 DisclosureGroup(isExpanded: $adding) {
+                    #if BRACKET_PUBLIC_CN
+                    Text("在「快捷指令」中点加号，搜索「括号清单」，选「轻点两下」，命名为「括号清单 轻点两下」。再新建一条，选择「轻点三下」，命名为「括号清单 轻点三下」。")
+                        .font(.subheadline).foregroundStyle(.secondary)
+                    Link("打开「快捷指令」", destination: URL(string: "shortcuts://")!)
+                    #else
                     VStack(alignment: .leading, spacing: 4) {
                         let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout()) : AnyLayout(HStackLayout(spacing: 10))
                         layout {
@@ -167,6 +182,7 @@ struct BackTapGuide: View {
                         Text("分别点开两条指令，在分享菜单中选「快捷指令」并确认添加。请使用「括号清单」开头的新指令。")
                             .font(.footnote).foregroundStyle(.secondary)
                     }
+                    #endif
                 } label: {
                     Text("1   添加快捷指令").fontWeight(.medium)
                 }

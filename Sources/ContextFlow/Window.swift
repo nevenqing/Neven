@@ -33,7 +33,7 @@ extension FlowFrame {
         var items: [FlowHit] = [.back] + flowPeriods.indices.map { .period($0) }
         if intro { items.append(.pause) }
         items += [.restart, .theme]
-        items += FlowSource.allCases.map { .node(.source($0)) }
+        items += flowFeeds.map { .node(.source($0)) }
         items.append(.hub)
         items += FlowDestination.allCases.map { .node(.destination($0)) }
         items.append(.info)
@@ -150,7 +150,11 @@ private struct FlowExplanation: View {
         VStack(alignment: .leading, spacing: 10) {
             Text("关于" + flowTitle).font(.headline)
             Text("按创建日期统计当前记录，日记按写入的日期统计。通过剪贴板保存的内容计入对应的 Mac 或 iPhone。")
+            #if BRACKET_PUBLIC_CN
+            Text("左侧按设备统计收集的记录，右侧的日记按天统计。同一天有多条内容，只算一天。")
+            #else
             Text("一条日记内容可以来自微信和飞书。左侧分别计算各来源的条数，右侧同一天只算一次。手动补记和没有来源的记录只计入右侧。")
+            #endif
             Text("演示使用虚构内容，不会新增或更改记录。").foregroundStyle(.secondary)
         }.fixedSize(horizontal: false, vertical: true).padding(18).frame(width: 305)
     }
@@ -364,7 +368,7 @@ final class FlowBoard: NSView, NSPopoverDelegate {
                 let items = FlowDestination.allCases
                 highlight(.destination(items[(index + items.count) % items.count]))
             } else {
-                let items = FlowSource.allCases
+                let items = flowFeeds
                 highlight(.source(items[(index + items.count) % items.count]))
             }
         case 36:

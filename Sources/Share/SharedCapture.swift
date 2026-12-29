@@ -34,9 +34,12 @@ struct SharedCapture: Codable, Sendable {
     }
 
     static func folder() throws -> URL {
-        guard let base = FileManager.default.containerURL(
-            forSecurityApplicationGroupIdentifier: "group.com.neven.dotlist.mobile.capture"
-        ) else { throw CocoaError(.fileWriteNoPermission) }
+        #if BRACKET_PUBLIC_CN
+        let group = PublicEdition.captureGroup
+        #else
+        let group = "group.com.neven.dotlist.mobile.capture"
+        #endif
+        guard let base = FileManager.default.containerURL(forSecurityApplicationGroupIdentifier: group) else { throw CocoaError(.fileWriteNoPermission) }
         let root = base.appendingPathComponent("Inbox", isDirectory: true)
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         return root

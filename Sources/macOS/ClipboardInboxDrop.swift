@@ -5,7 +5,11 @@ import SwiftUI
 // session so the pointer can cross the window edge without dropping the card.
 @MainActor
 final class ClipboardInboxDrop: ObservableObject {
+    #if BRACKET_PUBLIC_CN
+    static let entryType = NSPasteboard.PasteboardType(PublicEdition.base + ".clipboard-entry")
+    #else
     static let entryType = NSPasteboard.PasteboardType("com.neven.suishouinbox.clipboard-entry")
+    #endif
     weak var anchor: ClipboardDropButton?
     private var choices: NSPanel?
     @Published private(set) var entryID: UUID?

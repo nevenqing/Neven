@@ -181,7 +181,12 @@ struct SuishouMacApp: App {
                     reopenHandler.openInbox?()
                 }
                 .onOpenURL { url in
-                    guard url.scheme == "nowdot", url.host == "record",
+                    #if BRACKET_PUBLIC_CN
+                    let scheme = PublicEdition.macScheme
+                    #else
+                    let scheme = "nowdot"
+                    #endif
+                    guard url.scheme == scheme, url.host == "record",
                           let id = UUID(uuidString:url.lastPathComponent),
                           store.records.contains(where: { $0.id == id }) else { return }
                     inboxRequest = InboxNavigationRequest(target:.record(id))

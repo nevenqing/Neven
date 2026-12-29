@@ -13,7 +13,11 @@ enum WorkspaceSetup {
         var pages: [Page] {
             switch self {
             case .capture: [.capture, .ai, .schedule]
+            #if BRACKET_PUBLIC_CN
+            case .devices: [.sync]
+            #else
             case .devices: [.sync, .tasks]
+            #endif
             case .preferences: [.general]
             }
         }
@@ -37,7 +41,11 @@ enum WorkspaceSetup {
 
         var purpose: String {
             switch self {
+            #if BRACKET_PUBLIC_CN
+            case .schedule: "用这台 Mac 上的记录回顾昨天。"
+            #else
             case .schedule: "每天回顾昨天的记录。按需加入微信和飞书。"
+            #endif
             case .tasks: "把笔记、任务和收藏放进其他应用，编辑后再发送。"
             case .capture, .ai, .sync, .general: ""
             }
@@ -46,7 +54,12 @@ enum WorkspaceSetup {
 
     /// Older installations could leave the retired Explore page selected.
     static func selection(_ value: String?) -> Page {
+        #if BRACKET_PUBLIC_CN
+        let page = value.flatMap(Page.init(rawValue:)) ?? .capture
+        return page == .tasks ? .capture : page
+        #else
         value.flatMap(Page.init(rawValue:)) ?? .capture
+        #endif
     }
 
     static func openJournal(in defaults: UserDefaults = .standard) {

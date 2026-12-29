@@ -1098,9 +1098,11 @@ final class CaptureFolderSync: ObservableObject {
         let key = "recordsSync.deviceID"
         deviceID = preferences.string(forKey: key).flatMap(UUID.init(uuidString:)) ?? UUID()
         preferences.set(deviceID.uuidString, forKey: key)
+        #if !BRACKET_PUBLIC_CN
         if preferences.data(forKey: bookmarkKey) != nil {
             folderName = preferences.string(forKey: folderNameKey)
         }
+        #endif
         if localBrowseCatalog == nil, let data = preferences.data(forKey: browseCatalogKey) {
                 if let saved = try? JSONDecoder().decode(CaptureBrowseCatalog.self, from: data) {
                     let normalized = saved.unifiedNotes
@@ -1148,14 +1150,28 @@ final class CaptureFolderSync: ObservableObject {
     var onCloudActivation: (() -> Void)?
     var usingCloudKit: Bool { cloud != nil }
     var legacyFolderName: String? {
+        #if BRACKET_PUBLIC_CN
+        return nil
+        #else
         guard preferences.data(forKey: bookmarkKey) != nil else { return nil }
         return preferences.string(forKey: folderNameKey)
+        #endif
     }
 
     private func attachPrivateCloud() {
+        #if BRACKET_PUBLIC_CN
+        guard PublicEdition.supportsCloud else {
+            state = .failed("此版本暂不支持 iCloud 同步，记录保存在本机。")
+            return
+        }
+        #endif
         let replica = CloudReplica.account(in: store.localDirectory, writer: deviceID)
-        #if os(macOS)
+        #if os(macOS) && !BRACKET_PUBLIC_CN
         cloud = (MacRelayClient(), replica)
+        #else
+        cloud = (PrivateCloud(), replica)
+        #endif
+        #if os(macOS)
         // The menu bar and quick capture remain available with no open window.
         idleRefresh?.cancel()
         idleRefresh = Task { [weak self] in
@@ -1165,8 +1181,6 @@ final class CaptureFolderSync: ObservableObject {
                 if self.openSession == nil && self.job == nil { self.syncNow() }
             }
         }
-        #else
-        cloud = (PrivateCloud(), replica)
         #endif
         folderName = "iCloud"
         onCloudActivation?()
@@ -1195,6 +1209,10 @@ final class CaptureFolderSync: ObservableObject {
         preferences.set(enabled, forKey: cloudKey)
         guard enabled else { return }
         attachPrivateCloud()
+        guard usingCloudKit else {
+            preferences.set(false, forKey: cloudKey)
+            return
+        }
         verifyConnection()
     }
 
@@ -1210,6 +1228,7 @@ final class CaptureFolderSync: ObservableObject {
     #endif
 
     func connect(to url: URL) {
+        #if !BRACKET_PUBLIC_CN
         #if BRACKET_CLOUD
         guard cloud == nil else { return }
         #endif
@@ -1267,6 +1286,7 @@ final class CaptureFolderSync: ObservableObject {
         } catch {
             state = .failed("无法使用这个文件夹，请在 iCloud 云盘里重新选择。")
         }
+        #endif
     }
 
     func disconnect() {
@@ -1330,6 +1350,10 @@ final class CaptureFolderSync: ObservableObject {
         #endif
         #if BRACKET_CLOUD
         let route = cloud
+        #if BRACKET_PUBLIC_CN
+        // No import or rollback path into a personal iCloud Drive snapshot.
+        guard route != nil else { return }
+        #endif
         guard let bookmark = route == nil ? preferences.data(forKey: bookmarkKey) : Data() else { return }
         #else
         guard let bookmark = preferences.data(forKey: bookmarkKey) else { return }

@@ -4,7 +4,11 @@ enum WatchFaceAction: String, CaseIterable, Identifiable {
     case day, quick, home
     var id: String { rawValue }
     // The shipped modular face and previously installed faces persist this kind.
+    #if BRACKET_PUBLIC_CN
+    var kind: String { PublicEdition.phone + ".face." + rawValue }
+    #else
     var kind: String { self == .home ? "suishou.watch.review" : "suishou.watch." + rawValue }
+    #endif
     var title: String {
         switch self {
         case .day: "全天记录"
@@ -138,7 +142,11 @@ enum WatchFaceBridge {
 
     static func link(for action: WatchFaceAction) -> URL? {
         guard action != .home else { return nil }
+        #if BRACKET_PUBLIC_CN
+        let base = PublicEdition.watchScheme + "://face/" + action.rawValue
+        #else
         let base = "dotlist-watch://face/" + action.rawValue
+        #endif
         guard action == .quick else { return URL(string: base) }
         if read("launch") == nil {
             write(Data(UUID().uuidString.utf8), account: "launch", replace: false)
@@ -148,7 +156,12 @@ enum WatchFaceBridge {
     }
 
     static func resolve(_ url: URL) -> WatchFaceAction? {
-        guard url.scheme == "dotlist-watch", url.host == "face", url.pathComponents.count >= 2,
+        #if BRACKET_PUBLIC_CN
+        let scheme = PublicEdition.watchScheme
+        #else
+        let scheme = "dotlist-watch"
+        #endif
+        guard url.scheme == scheme, url.host == "face", url.pathComponents.count >= 2,
               let action = WatchFaceAction(rawValue: url.pathComponents[1]), action != .home else { return nil }
         if action == .quick {
             guard url.pathComponents.count == 3, let key = read("launch"),
