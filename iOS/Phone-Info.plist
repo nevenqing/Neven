@@ -2,6 +2,8 @@
 <!DOCTYPE plist PUBLIC "-//Apple//DTD PLIST 1.0//EN" "http://www.apple.com/DTDs/PropertyList-1.0.dtd">
 <plist version="1.0">
 <dict>
+    <key>NSSpeechRecognitionUsageDescription</key>
+    <string>语音对话时，在本机把你的问题转成文字。结束对话后停止收音。</string>
     <key>UTExportedTypeDeclarations</key>
     <array>
         <dict>

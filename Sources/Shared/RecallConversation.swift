@@ -1,0 +1,429 @@
+import SwiftUI
+
+struct RecallLaunch: Identifiable {
+    let id = UUID()
+    let voice: Bool
+}
+
+struct RecallCorpus: Sendable {
+    let records: [Capture]
+    let catalog: CaptureBrowseCatalog
+    let pending: [CaptureBrowseCatalog.DiaryAddition]
+    var focus: RecallFocus = .init()
+
+    func sources() -> [RecallSource] {
+        let names = Dictionary(catalog.sections.values.flatMap { $0 }.flatMap { section in
+            section.items.map { ($0.id, section.name + " / " + $0.name) }
+        }, uniquingKeysWith: { a, _ in a })
+        var result = [RecallSource]()
+        for record in records where record.archivedTaskStatus == nil {
+            if Task.isCancelled { return [] }
+            let kind: RecallSource.Kind
+            let text: String
+            switch record.category {
+            case .idea, .memo:
+                kind = .note
+                text = record.unifiedNoteText
+            case .collection:
+                kind = .bookmark
+                text = [record.noteTitle ?? record.text, record.collectionNote, record.noteMarkdown, record.link?.host]
+                    .compactMap { $0 }.joined(separator: "\n")
+            case .task:
+                kind = .task
+                text = [record.taskDisplayTitle, record.taskMarkdown ?? ""].joined(separator: "\n")
+            }
+            let parts = text.split(maxSplits: 1, whereSeparator: \.isNewline)
+            let first = parts.first.map(String.init) ?? "无标题"
+            let body = String(first.dropFirst(100)) + (parts.count > 1 ? "\n" + parts[1] : "")
+            let date = kind == .task ? record.taskCompletedAt ?? record.dueDate ?? record.createdAt : record.createdAt
+            let status: String
+            if kind != .task { status = "" }
+            else if record.completed { status = "已完成" }
+            else if let deadline = record.dueDate { status = "未完成 · 截止 " + RecallSearch.day(deadline) + record.deadlineSuffix }
+            else { status = "未完成 · 无截止日期" }
+            result.append(.init(id: record.id, kind: kind, day: RecallSearch.day(date),
+                                title: String(first.prefix(100)), detail: body,
+                                topic: catalog.topicID(for: record).flatMap { names[$0] } ?? "",
+                                status: status, revision: record.updatedAt, done: record.completed))
+        }
+        var days = catalog.diary ?? [:]
+        for item in pending where days[item.day]?.contains(where: { $0.id == item.id }) != true {
+            days[item.day, default: []].append(item.line)
+        }
+        for (day, lines) in days {
+            for line in lines where !line.sentence.isEmpty {
+                let info = ([line.section, line.time ?? ""] + line.sources).filter { !$0.isEmpty }.joined(separator: " · ")
+                result.append(.init(id: line.id, kind: .diary, day: day, title: String(line.sentence.prefix(100)),
+                                    detail: String(line.sentence.dropFirst(100)), topic: info, status: "", revision: nil, done: false))
+            }
+        }
+        return result
+    }
+
+    func stillContains(_ source: RecallSource) -> Bool {
+        if source.kind == .diary {
+            let current = catalog.diary?[source.day]?.first { $0.id == source.id }
+                ?? pending.first { $0.day == source.day && $0.id == source.id }?.line
+            return current?.sentence == source.title + source.detail
+        }
+        return records.contains { $0.id == source.id && $0.updatedAt == source.revision && $0.archivedTaskStatus == nil }
+    }
+}
+
+@MainActor
+final class RecallConversation: ObservableObject {
+    @Published var draft = ""
+    @Published private(set) var turns = [RecallTurn]()
+    @Published private(set) var pending: String?
+    @Published private(set) var error: String?
+    private var job: Task<Void, Never>?
+    private var sequence = 0
+
+    func clear() { turns = []; error = nil }
+
+    func cancel() {
+        sequence += 1
+        job?.cancel()
+        job = nil
+        pending = nil
+    }
+
+    func ask(_ question: String, service: CaptureModelConfig?, scope: RecallSource.Kind?,
+             corpus: @escaping @MainActor () -> RecallCorpus, reply: @escaping @MainActor (String?) -> Void) {
+        let q = String(question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
+        guard !q.isEmpty, pending == nil else { return }
+        cancel()
+        error = nil
+        let token = sequence
+        let snapshot = corpus()
+        let past = turns
+        pending = q
+        job = Task {
+            defer { if token == sequence { job = nil; pending = nil } }
+            do {
+                let search = Task.detached(priority: .userInitiated) {
+                    let sources = snapshot.sources()
+                    return RecallSearch(q, sources: scope.map { kind in sources.filter { $0.kind == kind } } ?? sources, previous: past,
+                                        focus: scope == nil ? snapshot.focus : .init())
+                }
+                let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
+                try Task.checkCancellation()
+                var origin = "本机查阅"
+                let output: String
+                if let exact = result.exact {
+                    output = exact
+                } else if let service {
+                    guard CaptureModelPreferences.workspaceConfig == service else { throw CaptureModelService.Failure.changed }
+                    let current = corpus()
+                    guard result.dependencies.allSatisfy(current.stillContains) else {
+                        error = "记录刚刚发生了变化，请重新提问。"
+                        reply(nil)
+                        return
+                    }
+                    output = try await CaptureModelService.complete(service, system: RecallSearch.instructions,
+                        prompt: result.prompt(local: false), stillAuthorized: { CaptureModelPreferences.workspaceConfig == service })
+                    guard CaptureModelPreferences.workspaceConfig == service else { throw CaptureModelService.Failure.changed }
+                    origin = service.recipientName
+                } else if let text = await InsightSynthesis.localSummary(result.prompt(local: true), instructions: RecallSearch.instructions) {
+                    output = text
+                    origin = "本机智能"
+                } else {
+                    output = result.fallback
+                    origin = "本机检索"
+                }
+                try Task.checkCancellation()
+                guard token == sequence else { return }
+                let live = corpus()
+                guard result.dependencies.allSatisfy(live.stillContains) else {
+                    error = "相关记录有更新，请重新提问。"
+                    reply(nil)
+                    return
+                }
+                let cited = RecallCitation(output, candidates: result.evidence)
+                turns.append(.init(question: q, answer: cited.answer, evidence: cited.ordered,
+                                   dependencies: result.dependencies, provider: origin))
+                if turns.count > 16 { turns.removeFirst() }
+                reply(cited.answer)
+            } catch {
+                guard !Task.isCancelled, token == sequence else { return }
+                self.error = "回答未完成。请检查 AI 服务，或重新进入对话选择本机处理。"
+                if draft.isEmpty { draft = q }
+                reply(nil)
+            }
+        }
+    }
+}
+
+struct RecallPanel: View {
+    let launch: RecallLaunch
+    let corpus: @MainActor () -> RecallCorpus
+    let open: (RecallSource) -> Void
+    let close: () -> Void
+    var pageTools: (() -> Void)? = nil
+    @StateObject private var chat = RecallConversation()
+    @StateObject private var voice = RecallVoice()
+    @Environment(\.scenePhase) private var scenePhase
+    @FocusState private var focused: Bool
+    @State private var scope: RecallSource.Kind?
+    @State private var consent: CaptureModelConfig?
+    @State private var started = false
+    @State private var ready = false
+    @State private var stale = false
+
+    private var onAir: Bool { voice.phase != .off }
+
+    var body: some View {
+        VStack(spacing: 0) {
+            HStack(spacing: 10) {
+                AIEyes(size: 24, thinking: chat.pending != nil, completion: chat.turns.last?.id.uuidString)
+                if ready {
+                    Menu {
+                        Button("全部记录") { switchScope(nil) }
+                        ForEach(RecallSource.Kind.allCases, id: \.self) { kind in
+                            Button(kind.rawValue) { switchScope(kind) }
+                        }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text(scope?.rawValue ?? "全部记录").font(.headline)
+                            NevenActionIcon.down.image(12)
+                        }
+                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
+                } else { Text("问全部记录").font(.headline) }
+                Spacer()
+                if let pageTools, !onAir {
+                    Button("本页工具") { finish(); pageTools() }.font(.callout.weight(.medium))
+                        .foregroundStyle(Color.accentColor).frame(minHeight: 44).accessibilityIdentifier("recallPageTools")
+                }
+                Button { finish(); close() } label: {
+                    NevenActionIcon.close.image(16).padding(9).background(.quaternary, in: Circle()).frame(width: 44, height: 44)
+                }.accessibilityLabel("关闭对话").keyboardShortcut(.cancelAction)
+            }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 8)
+            Divider()
+            if !ready, let service = CaptureModelPreferences.workspaceConfig {
+                choice(service)
+            } else {
+                conversation
+                if stale { Text("这条原文已变更，请重新提问。").font(.caption).foregroundStyle(.secondary) }
+                if let issue = voice.issue ?? chat.error {
+                    Text(issue).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16)
+                }
+                if onAir { voiceBar } else { composer }
+                Text((consent?.recipientName ?? "本机处理") + (onAir ? " · 不保存录音" : " · 关闭后清空对话"))
+                    .font(.caption).foregroundStyle(.secondary).padding(.bottom, 12)
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 440, idealWidth: 520, maxWidth: 840, minHeight: 400, idealHeight: 570, maxHeight: 940)
+        .background(SuishouTheme.paper)
+        #else
+        .presentationDetents([.large])
+        .presentationDragIndicator(.visible)
+        .presentationBackground(PhonePalette.surface)
+        #endif
+        .onAppear {
+            guard !started else { return }
+            started = true
+            if CaptureModelPreferences.workspaceConfig == nil { begin(nil) }
+        }
+        .onChange(of: scenePhase) { _, phase in
+            if phase == .background || (phase == .inactive && voice.phase != .preparing) { finish() }
+        }
+        .onDisappear { finish() }
+        #if os(macOS)
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didResignActiveNotification)) { _ in
+            if voice.phase != .preparing { finish() }
+        }
+        #endif
+    }
+
+    private func choice(_ service: CaptureModelConfig) -> some View {
+        ScrollView {
+            VStack(alignment: .leading, spacing: 16) {
+                Text("这次对话用什么回答？").font(.title3.bold())
+                Text("先在本机查找笔记、任务、收藏和日记。使用\(service.recipientName)时会发送提问、相关对话和匹配的原文摘录，可能包含日记。").foregroundStyle(.secondary)
+                Text("语音在本机转文字，不保存录音。此选择仅用于本次对话。").font(.callout).foregroundStyle(.secondary)
+                Button { begin(service) } label: {
+                    Text("本次允许使用 " + service.recipientName).frame(maxWidth: .infinity, minHeight: 36)
+                }.buttonStyle(.borderedProminent)
+                Button { begin(nil) } label: { Text("仅在本机处理").frame(maxWidth: .infinity, minHeight: 36) }
+                    .buttonStyle(.bordered)
+            }.frame(maxWidth: 460).padding(24)
+        }
+    }
+
+    private var conversation: some View {
+        ScrollViewReader { proxy in
+            ScrollView {
+                LazyVStack(alignment: .leading, spacing: 14) {
+                    if chat.turns.isEmpty && chat.pending == nil {
+                        Text(onAir ? "可以直接说，也可以在回答时打断我。" : "问问过去记下的事，或接着追问。")
+                            .font(.headline).padding(.top, 8)
+                        Text(scope == nil ? "笔记、任务、收藏和日记 · 只读" : "仅查找" + (scope?.rawValue ?? ""))
+                            .font(.callout).foregroundStyle(.secondary)
+                        if !onAir && scope == nil {
+                            ForEach(["最近有哪些值得回顾的记录？", "还有哪些任务没完成？", "昨天的日记里提到了什么？"], id: \.self) { example in
+                                Button { ask(example) } label: {
+                                    HStack {
+                                        NevenActionIcon.message.image(16)
+                                        Text(example).multilineTextAlignment(.leading)
+                                        Spacer()
+                                        NevenActionIcon.forward.image(12)
+                                    }.padding(13).background(.quaternary.opacity(0.55), in: RoundedRectangle(cornerRadius: 14))
+                                }.buttonStyle(.plain)
+                            }
+                        }
+                    }
+                    ForEach(chat.turns) { turn in
+                        bubble(turn.question)
+                        AIResponseMarkdown(turn.answer).equatable()
+                        if turn.evidence.isEmpty {
+                            Text(turn.provider).font(.caption).foregroundStyle(.secondary)
+                        } else {
+                            DisclosureGroup("\(turn.provider) · 参考原文（\(turn.evidence.count)）") {
+                                ForEach(Array(turn.evidence.enumerated()), id: \.offset) { index, item in
+                                    Button {
+                                        guard corpus().stillContains(item) else { stale = true; return }
+                                        finish()
+                                        open(item)
+                                    } label: {
+                                        HStack {
+                                            VStack(alignment: .leading, spacing: 3) {
+                                                Text("[\(index + 1)] " + item.caption).font(.caption).foregroundStyle(.secondary)
+                                                Text(verbatim: item.title).font(.callout).lineLimit(2)
+                                            }
+                                            Spacer()
+                                            NevenActionIcon.forward.image(12)
+                                        }.frame(minHeight: 44).contentShape(Rectangle())
+                                    }.buttonStyle(.plain).accessibilityIdentifier("recallSource-\(index)")
+                                }
+                            }.font(.caption)
+                        }
+                    }
+                    if let question = chat.pending {
+                        bubble(question)
+                        ProgressView("正在查阅…").controlSize(.small)
+                    }
+                    Color.clear.frame(height: 1).id("last")
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            }
+            .scrollDismissesKeyboard(.interactively)
+            .onChange(of: chat.pending) { _, _ in proxy.scrollTo("last", anchor: .bottom) }
+        }
+    }
+
+    private func bubble(_ text: String) -> some View {
+        Text(verbatim: text).textSelection(.enabled).padding(11)
+            .background(Color.accentColor.opacity(0.10), in: RoundedRectangle(cornerRadius: 14))
+            .frame(maxWidth: .infinity, alignment: .trailing)
+    }
+
+    private var composer: some View {
+        HStack(spacing: 4) {
+            Button { startVoice() } label: {
+                NevenActionIcon.microphone.image(20).frame(width: 44, height: 44).contentShape(Rectangle())
+            }.accessibilityLabel("开启连续语音对话").disabled(chat.pending != nil).accessibilityIdentifier("recallMic")
+            TextField("提问或追问…", text: $chat.draft, axis: .vertical)
+                .textFieldStyle(.plain).focused($focused).lineLimit(1...5).accessibilityIdentifier("recallInput")
+            if chat.pending != nil {
+                Button("停止") { chat.cancel() }.frame(width: 46, height: 44)
+            } else {
+                Button { ask(chat.draft); chat.draft = "" } label: {
+                    NevenActionIcon.send.image(18).foregroundStyle(.white).frame(width: 34, height: 34)
+                        .background(Color.accentColor, in: Circle()).frame(width: 44, height: 44)
+                }.keyboardShortcut(.return, modifiers: .command).disabled(chat.draft.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+                    .accessibilityLabel("发送问题").accessibilityIdentifier("recallSend")
+            }
+        }.buttonStyle(.plain).padding(5)
+            .background(.quaternary.opacity(0.6), in: RoundedRectangle(cornerRadius: 25)).padding(14)
+    }
+
+    private var voiceLabel: String {
+        switch voice.phase {
+        case .off: "已结束"
+        case .preparing: "正在准备麦克风…"
+        case .waiting: "正在思考 · 说话可打断"
+        case .speaking: "正在回答 · 说话可打断"
+        case .listening: voice.partial.isEmpty ? "正在听 · 停顿后提问" : voice.partial
+        }
+    }
+
+    private var voiceBar: some View {
+        HStack(spacing: 10) {
+            Button {
+                if voice.phase == .listening { voice.submit() } else { voice.interrupt() }
+            } label: {
+                HStack(spacing: 10) {
+                    RecallSoundBars(phase: voice.phase)
+                    Text(verbatim: voiceLabel).multilineTextAlignment(.leading).lineLimit(4).truncationMode(.head)
+                    Spacer(minLength: 0)
+                }.frame(minHeight: 46).contentShape(Rectangle())
+            }.disabled(voice.phase == .preparing || (voice.phase == .listening && voice.partial.isEmpty))
+                .accessibilityHint("点按打断回答，或立即提交已说完的问题")
+            Button { voice.stop() } label: {
+                NevenActionIcon.stop.image(16).foregroundStyle(.white).frame(width: 36, height: 36)
+                    .background(Color.red, in: Circle()).frame(width: 44, height: 44)
+            }.accessibilityLabel("结束语音，保留本次对话").accessibilityIdentifier("recallStop")
+        }.buttonStyle(.plain).padding(.leading, 16).padding(6)
+            .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 24)).padding(14)
+    }
+
+    private func begin(_ config: CaptureModelConfig?) {
+        consent = config
+        ready = true
+        if launch.voice { startVoice() } else { focused = true }
+    }
+
+    private func startVoice() {
+        focused = false
+        let session = chat
+        let provider = consent
+        let selection = scope
+        let data = corpus
+        voice.onInterrupt = { [weak session] in session?.cancel() }
+        voice.onQuestion = { [weak session, weak voice] text in
+            session?.ask(text, service: provider, scope: selection, corpus: data) { [weak voice] answer in
+                if let answer { voice?.answer(answer) } else { voice?.stop() }
+            }
+        }
+        voice.start()
+    }
+
+    private func ask(_ question: String) {
+        focused = false
+        stale = false
+        chat.ask(question, service: consent, scope: scope, corpus: corpus) { _ in }
+    }
+
+    private func switchScope(_ kind: RecallSource.Kind?) {
+        guard scope != kind else { return }
+        let resume = onAir
+        finish()
+        scope = kind
+        stale = false
+        chat.clear()
+        if resume { startVoice() }
+    }
+
+    private func finish() {
+        voice.stop()
+        voice.onQuestion = nil
+        voice.onInterrupt = nil
+        chat.cancel()
+    }
+}
+
+private struct RecallSoundBars: View {
+    let phase: RecallVoice.Phase
+    @Environment(\.accessibilityReduceMotion) private var reduced
+
+    var body: some View {
+        let glyph = NevenActionIcon.waveform.image(22).foregroundStyle(Color.accentColor).accessibilityHidden(true)
+        if reduced { glyph }
+        else {
+            glyph.phaseAnimator([false, true]) { image, active in
+                image.scaleEffect(y: active ? (phase == .speaking ? 1.18 : 0.78) : 1)
+                    .opacity(active && phase == .waiting ? 0.45 : 1)
+            } animation: { _ in .easeInOut(duration: phase == .speaking ? 0.24 : 0.62) }
+        }
+    }
+}

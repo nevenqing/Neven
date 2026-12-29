@@ -28,6 +28,6 @@ CODE_SIGN_ENTITLEMENTS = Phone.entitlements
 // All builds sharing this application identity share the same local change tokens.
 // Development schema tests use the separate cloud-trial bundle and store.
 DOT_CLOUD_ENVIRONMENT = Production
-INFOPLIST_KEY_NSMicrophoneUsageDescription = 点按麦克风或长按加号可录音。转写成功并存入笔记后，自动清理录音。
+INFOPLIST_KEY_NSMicrophoneUsageDescription = 长按加号录入语音，或开启连续语音对话。对话音频仅在本机转写，不保存录音。
 
 INFOPLIST_KEY_NSCalendarsFullAccessUsageDescription = 在日记时间轴中显示当天的日历安排，仅在此设备展示。

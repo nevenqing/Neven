@@ -185,6 +185,7 @@ struct ContextConversationView: View {
     let close: () -> Void
     let expand: () -> Void
     var expanded = false
+    var askAll: (() -> Void)? = nil
     @FocusState private var focused: Bool
 
     private var accent: Color {
@@ -214,10 +215,16 @@ struct ContextConversationView: View {
             HStack(spacing: 10) {
                 AIEyes(size: 24, thinking: chat.pending != nil, completion: chat.turns.last?.id.uuidString)
                 VStack(alignment: .leading, spacing: 2) {
-                    Text("括号清单 AI").font(.headline)
+                    Text("括号清单 AI").font(.headline).accessibilityIdentifier("contextChat")
                     Text(verbatim: page.category.map { $0.label + " › " + page.title } ?? page.title).font(.subheadline).lineLimit(1).foregroundStyle(.secondary)
                 }
                 Spacer(minLength: 0)
+                if let askAll {
+                    Button("问全部", action: askAll)
+                        .font(.callout.weight(.medium)).buttonStyle(.borderless)
+                        .frame(minHeight: NevenActionIcon.target).fixedSize()
+                        .accessibilityIdentifier("askAll")
+                }
                 if !chat.turns.isEmpty && !content.isEmpty {
                     Button(page.previewLabel) { preview(resolve()) }
                         .buttonStyle(.borderless).disabled(chat.pending != nil)
@@ -272,7 +279,6 @@ struct ContextConversationView: View {
             }
             if !content.isEmpty || chat.pending != nil { composer }
         }
-        .accessibilityIdentifier("contextChat")
         #if os(iOS)
         .onChange(of: focused) { _, active in if active { expand() } }
         #else

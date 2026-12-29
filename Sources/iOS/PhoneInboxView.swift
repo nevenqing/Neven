@@ -507,6 +507,8 @@ struct PhoneInboxView: View {
     @State private var sidebarAddition: PhoneSidebarAddition?
     @State private var newSectionID: String?
     @State private var insight: ContextInsightRequest?
+    @State private var recall: RecallLaunch?
+    @State private var recallDestination: RecallSource?
     @State private var conversations = ContextConversations()
     @State private var chatScope: PhoneBrowseScope?
     @State private var chatTerms: [String] = []
@@ -769,8 +771,15 @@ struct PhoneInboxView: View {
             }
         }
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
-        .sheet(item: $insight, onDismiss: { chatPreview = nil; chatHeight = .medium }) { request in
-            conversationSheet(request)
+        .sheet(item: $insight, onDismiss: endChat) { request in
+            if let start = recall {
+                RecallPanel(launch: start, corpus: { recallCorpus(request) },
+                            open: { source in recallDestination = source; insight = nil },
+                            close: { insight = nil }, pageTools: { recall = nil })
+                .tint(PhonePalette.accent)
+            } else {
+                conversationSheet(request)
+            }
         }
         .sheet(item: $rowAction) { action in
             if let record = store.records.first(where: { $0.id == action.id }) {
@@ -981,7 +990,13 @@ struct PhoneInboxView: View {
     @ViewBuilder private func navigation(width: CGFloat) -> some View {
         if page == .journal && !searching {
             PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, linkedMatch: $linkedJournalMatch, now: now,
-                       showInsight: { chatScope = nil; chatTerms = []; insight = $0 }, viewRecord: { id in
+                       showInsight: { request, voice in
+                           guard insight == nil else { return }
+                           chatScope = nil
+                           chatTerms = []
+                           recall = voice ? RecallLaunch(voice: true) : nil
+                           insight = request
+                       }, viewRecord: { id in
                 viewSavedRecord(id)
                 feedback = nil
                 path = [id]
@@ -1218,7 +1233,16 @@ struct PhoneInboxView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: NevenActionIcon.spacing) {
                         if !searching && page.category != nil {
-                            PhoneInsightButton { openConversation(heading, terms: terms) }
+                            PhoneInsightButton(talk: {
+                                recall = RecallLaunch(voice: true)
+                                openConversation(heading, terms: terms)
+                            }) {
+                                guard insight == nil else { return }
+                                if heading.item?.smart?.isUnsorted != true && !store.records.isEmpty {
+                                    recall = RecallLaunch(voice: false)
+                                }
+                                openConversation(heading, terms: terms)
+                            }
                             viewControls(scope, mode: mode).tint(PhonePalette.ink)
                         }
                         Button(action: toggleSearch) {
@@ -1508,6 +1532,30 @@ struct PhoneInboxView: View {
         groupVisibility = memory.visibility[scope.key] ?? [:]
     }
 
+    private func recallCorpus(_ page: ContextInsightRequest) -> RecallCorpus {
+        let context = chatScope?.insightRequest(records: store.records, terms: chatTerms) ?? page
+        let ids = Set(context.records.map(\.id) + context.days.values.flatMap { $0.map(\.id) })
+        return RecallCorpus(records: store.records, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
+                            focus: .init(title: context.title, ids: ids))
+    }
+
+    private func endChat() {
+        chatPreview = nil
+        chatHeight = .medium
+        recall = nil
+        guard let source = recallDestination else { return }
+        recallDestination = nil
+        clearSearch()
+        if source.kind == .diary {
+            linkedJournalMatch = source.id
+            linkedJournalDay = source.day
+            selectPage(.journal)
+        } else {
+            viewSavedRecord(source.id)
+            openRecord(source.id, memoryKey: scope.key)
+        }
+    }
+
     private func openConversation(_ scope: PhoneBrowseScope, terms: [String]) {
         searchFocused = false
         chatScope = scope
@@ -1523,7 +1571,8 @@ struct PhoneInboxView: View {
         return ContextConversationView(page: request, chat: conversations.session(key), resolve: {
             selection?.insightRequest(records: store.records, terms: terms) ?? request
         }, catalog: { folderSync.insightCatalog }, preview: { chatPreview = $0 },
-           close: { insight = nil }, expand: { chatHeight = .large })
+           close: { insight = nil }, expand: { chatHeight = .large },
+           askAll: { recall = RecallLaunch(voice: false) })
             .padding(.top, 8)
             .tint(PhonePalette.accent)
             .presentationDragIndicator(.visible)
@@ -4663,16 +4712,24 @@ private struct PhoneNewEntry: View {
 }
 
 private struct PhoneInsightButton: View {
+    let talk: (() -> Void)?
     let action: () -> Void
+    @State private var holdTime = Date.distantPast
 
     var body: some View {
-        Button(action: action) {
+        Button {
+            if Date().timeIntervalSince(holdTime) > 0.65 { action() }
+        } label: {
             AIEyeGlyph(size: 22)
                 .frame(width: NevenActionIcon.target, height: NevenActionIcon.target)
                 .contentShape(Rectangle())
         }
             .tint(PhonePalette.accent)
             .accessibilityLabel("打开 括号清单 AI 对话")
+            .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+                if let talk { holdTime = Date(); talk() }
+            })
+            .accessibilityHint("长按开始连续语音对话")
             .accessibilityIdentifier("phoneContextInsight")
     }
 }
@@ -4951,7 +5008,7 @@ private struct PhoneDiary: View {
     @Binding var linkedMatch: UUID?
     @State private var focusedMatch: UUID?
     let now: Date
-    let showInsight: (ContextInsightRequest) -> Void
+    let showInsight: (ContextInsightRequest, Bool) -> Void
     let viewRecord: (UUID) -> Void
     @State private var taskDraft: JournalTaskDraft?
     @State private var addedTask: PhoneSaveFeedback?
@@ -5028,10 +5085,10 @@ private struct PhoneDiary: View {
         adding = day
     }
 
-    private func review(_ keys: [String], _ days: [String: [DiaryBrowser.Line]], title: String) {
+    private func review(_ keys: [String], _ days: [String: [DiaryBrowser.Line]], title: String, voice: Bool = false) {
         var included: [String: [DiaryBrowser.Line]] = [:]
         for day in keys { included[day] = days[day] }
-        showInsight(.init(title: ([title] + filters).joined(separator: " · "), days: included))
+        showInsight(.init(title: ([title] + filters).joined(separator: " · "), days: included), voice)
     }
 
     var body: some View {
@@ -5251,7 +5308,9 @@ private struct PhoneDiary: View {
                     } label: { NevenModule.task.label("已添加的任务") }
                     .accessibilityIdentifier("phoneJournalTaskMenu")
                 } else {
-                    PhoneInsightButton {
+                    PhoneInsightButton(talk: {
+                        review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue, voice: true)
+                    }) {
                         review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue)
                     }.disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
                 }

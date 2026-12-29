@@ -35,6 +35,7 @@ struct WorkspaceAIPanel: View {
     let applyCleanup: () -> Void
     let undoCleanup: () -> Void
     let openReference: (WorkspaceAIItem) -> Void
+    var askAll: (() -> Void)? = nil
     @FocusState private var composerFocused: Bool
 
     private var showSuggestions: Bool {
@@ -122,6 +123,10 @@ struct WorkspaceAIPanel: View {
             ChatEyes(chat: chat, size: 18)
             Text("括号清单 AI").font(.system(size: 15, weight: .semibold)).accessibilityAddTraits(.isHeader)
             Spacer()
+            if let askAll {
+                Button("问全部", action: askAll).buttonStyle(.borderless)
+                    .help("跨笔记、任务、收藏和日记提问").accessibilityIdentifier("askAll")
+            }
             if chat.canPreviewCleanup && !empty {
                 Button("整理当前分区", action: previewCleanup)
                     .buttonStyle(.borderless)

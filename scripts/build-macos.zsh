@@ -41,6 +41,7 @@ fi
 app="$output_dir/$bundle_name.app"
 mkdir -p "$app/Contents/MacOS" "$app/Contents/Resources" "$output_dir/ModuleCache"
 cp "$info_plist" "$app/Contents/Info.plist"
+cp "$project_dir/ThirdParty/Omi/Omi-LICENSE.txt" "$app/Contents/Resources/"
 if [[ "$profile" == --standalone ]]; then
     plutil -replace CFBundleIdentifier -string "com.neven.suishouinbox.standalone" "$app/Contents/Info.plist"
     plutil -replace CFBundleDisplayName -string "括号清单 Standalone" "$app/Contents/Info.plist"

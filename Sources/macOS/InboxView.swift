@@ -323,6 +323,7 @@ struct InboxView: View {
     @State private var planAnchor: String?
     @State private var taskListSelection: UUID?
     @State private var showingAI = false
+    @State private var recall: RecallLaunch?
     @State private var expandedAI = false
     @State private var aiScope: WorkspaceAIScope = .all
     @State private var followsDefaultAIScope = true
@@ -813,6 +814,7 @@ struct InboxView: View {
         }
         .onChange(of: [contentService, modelApproval]) { _, _ in
             aiChats.values.forEach { $0.cancel() }
+            recall = nil
             showingAI = false
         }
         .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset)
@@ -834,6 +836,15 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
             }
+        }
+        .background {
+            Button("连续语音对话") { openRecall(true) }
+                .keyboardShortcut("j", modifiers: [.command, .shift])
+                .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
+        }
+        .sheet(item: $recall) { start in
+            RecallPanel(launch: start, corpus: recallCorpus, open: openRecallSource, close: { recall = nil },
+                        pageTools: showingJournal ? nil : { recall = nil; toggleAI() })
         }
         .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
             if let folderSync {
@@ -973,7 +984,7 @@ struct InboxView: View {
                    categoryFilter: $journalCategoryFilter,
                    presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
                    draftDirectory: store.localDirectory, initialMatch: journalMatch,
-                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch)
+                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch, askRecords: openRecall)
                     .onDisappear { journalMatch = nil; journalSearchQuery = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if let category = selectedCategory, category == .idea || showingBoard {
@@ -2292,6 +2303,46 @@ struct InboxView: View {
         chooseFirst()
     }
 
+    private func recallCorpus() -> RecallCorpus {
+        let catalog = folderSync?.insightCatalog ?? classifications.browseCatalog
+        let focus: RecallFocus
+        if showingJournal {
+            let lines = catalog.diary?[journalDay] ?? []
+            focus = .init(title: "日记 " + journalDay, ids: Set(lines.map(\.id)))
+        } else if showingTrash {
+            focus = .init()
+        } else {
+            focus = .init(title: listHeading, ids: Set(filtered.map(\.id)))
+        }
+        return RecallCorpus(records: store.records, catalog: catalog, pending: [], focus: focus)
+    }
+
+    private func primaryAI() {
+        // Preserve direct access to empty-state examples, filing and private tools.
+        if showingTrash || filtered.isEmpty || insightFilter?.isUnsorted == true || aiNoteSelection != nil {
+            toggleAI()
+        } else {
+            openRecall(false)
+        }
+    }
+
+    private func openRecall(_ voice: Bool) {
+        guard recall == nil, recordDrag == nil else { return }
+        detailSession.leave {
+            showingAI = false
+            recall = RecallLaunch(voice: voice)
+        }
+    }
+
+    private func openRecallSource(_ source: RecallSource) {
+        recall = nil
+        if source.kind == .diary {
+            NotificationCenter.default.post(name: .openJournalDay, object: source.day, userInfo: ["match": source.id])
+        } else {
+            handleNavigation(.init(target: .record(source.id)))
+        }
+    }
+
     private func toggleAI() {
         guard canOpenChat else { return }
         if !showingAI {
@@ -2363,7 +2414,7 @@ struct InboxView: View {
                     detailSession.leave { chat.applyCleanup(store: store, classifications: classifications) }
                 }, undoCleanup: {
                     detailSession.leave { chat.undoCleanup(store: store, classifications: classifications) }
-                }, openReference: openAIReference)
+                }, openReference: openAIReference, askAll: { openRecall(false) })
                 .frame(width: min(expandedAI ? 680 : 424, max(280, size.width - Self.railWidth - 28)))
                 .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.18), value: expandedAI)
                 .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
@@ -2387,9 +2438,9 @@ struct InboxView: View {
                     .transition(.opacity.combined(with: .move(edge: .bottom)))
             }
             MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 括号清单 AI 对话",
-                               action: toggleAI, drop: offer, targeted: recordDrag?.target == .codex,
+                               action: primaryAI, drop: offer, targeted: recordDrag?.target == .codex,
                                chat: showChat ? nil : aiChats[defaultAIScope],
-                               followsPointer: !showChat && recordDrag == nil)
+                               followsPointer: !showChat && recordDrag == nil, talk: { openRecall(true) })
                 .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
                 .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
                 .allowsHitTesting(!showChat)

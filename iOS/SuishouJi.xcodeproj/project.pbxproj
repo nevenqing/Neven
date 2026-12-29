@@ -53,6 +53,10 @@
 		A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A03 /* FilingCategoryBoard.swift */; };
 		A100000000000000000000D3 /* ContextInsightView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D3 /* ContextInsightView.swift */; };
 		C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908121 /* ContextConversation.swift */; };
+		C1149CEFF9EB8717CB908120 /* RecallSearch.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2149CEFF9EB8717CB908120 /* RecallSearch.swift */; };
+		C1149CEFF9EB8717CB908121 /* RecallVoice.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2149CEFF9EB8717CB908121 /* RecallVoice.swift */; };
+		C1149CEFF9EB8717CB908123 /* OmiSpeechPolicy.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2149CEFF9EB8717CB908123 /* OmiSpeechPolicy.swift */; };
+		C1149CEFF9EB8717CB908122 /* RecallConversation.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2149CEFF9EB8717CB908122 /* RecallConversation.swift */; };
 		C19B60000000000000FA1710 /* FirstCaptureGuide.swift in Sources */ = {isa = PBXBuildFile; fileRef = C29B60000000000000FA1710 /* FirstCaptureGuide.swift */; };
 		C19B60000000000000FA1711 /* SettingStatus.swift in Sources */ = {isa = PBXBuildFile; fileRef = C29B60000000000000FA1711 /* SettingStatus.swift */; };
 		C1049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift in Sources */ = {isa = PBXBuildFile; fileRef = C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */; };
@@ -127,6 +131,7 @@
 		F100000000000000000000FD /* BackTapPreview.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000FD; };
 		BEAC00000000000000000031 /* BracketModular.watchface in Resources */ = {isa = PBXBuildFile; fileRef = BEAC00000000000000000032; };
 		F100000000000000000000DA /* GestureShortcuts.plist in Resources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000DA; };
+		F100000000000000000000DB /* Omi-LICENSE.txt in Resources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000DB; };
 		F100000000000000000000B7 /* PhoneProfile.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000B7 /* PhoneProfile.swift */; };
 		F100000000000000000000C9 /* PhoneDiaryVisits.swift in Sources */ = {isa = PBXBuildFile; fileRef = F200000000000000000000C9 /* PhoneDiaryVisits.swift */; };
 		F10000000000000000000003 /* TodayAttributes.swift in Sources */ = {isa = PBXBuildFile; fileRef = F20000000000000000000003 /* TodayAttributes.swift */; };
@@ -168,6 +173,10 @@
 		A200000000000000000B7A03 /* FilingCategoryBoard.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingCategoryBoard.swift; sourceTree = "<group>"; };
 		A200000000000000000000D3 /* ContextInsightView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsightView.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908121 /* ContextConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextConversation.swift; sourceTree = "<group>"; };
+		C2149CEFF9EB8717CB908120 /* RecallSearch.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecallSearch.swift; sourceTree = "<group>"; };
+		C2149CEFF9EB8717CB908121 /* RecallVoice.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecallVoice.swift; sourceTree = "<group>"; };
+		C2149CEFF9EB8717CB908123 /* OmiSpeechPolicy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = OmiSpeechPolicy.swift; sourceTree = "<group>"; };
+		C2149CEFF9EB8717CB908122 /* RecallConversation.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = RecallConversation.swift; sourceTree = "<group>"; };
 		C29B60000000000000FA1710 /* FirstCaptureGuide.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FirstCaptureGuide.swift; sourceTree = "<group>"; };
 		C29B60000000000000FA1711 /* SettingStatus.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = SettingStatus.swift; sourceTree = "<group>"; };
 		C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = AIResponseMarkdown.swift; sourceTree = "<group>"; };
@@ -240,6 +249,7 @@
 		F200000000000000000000FD /* BackTapPreview.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = BackTapPreview.swift; sourceTree = "<group>"; };
 		BEAC00000000000000000032 /* BracketModular.watchface */ = {isa = PBXFileReference; lastKnownFileType = file; path = BracketModular.watchface; sourceTree = SOURCE_ROOT; };
 		F200000000000000000000DA /* GestureShortcuts.plist */ = {isa = PBXFileReference; lastKnownFileType = text.plist.xml; path = GestureShortcuts.plist; sourceTree = SOURCE_ROOT; };
+		F200000000000000000000DB /* Omi-LICENSE.txt */ = {isa = PBXFileReference; lastKnownFileType = text; path = "../ThirdParty/Omi/Omi-LICENSE.txt"; sourceTree = SOURCE_ROOT; };
 		F200000000000000000000B7 /* PhoneProfile.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneProfile.swift; sourceTree = "<group>"; };
 		F200000000000000000000C9 /* PhoneDiaryVisits.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PhoneDiaryVisits.swift; sourceTree = "<group>"; };
 		F20000000000000000000003 /* TodayAttributes.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TodayAttributes.swift; sourceTree = "<group>"; };
@@ -387,6 +397,7 @@
 				F200000000000000000000FD /* BackTapPreview.swift */,
 				BEAC00000000000000000032 /* BracketModular.watchface */,
 				F200000000000000000000DA /* GestureShortcuts.plist */,
+				F200000000000000000000DB /* Omi-LICENSE.txt */,
 				F200000000000000000000B7 /* PhoneProfile.swift */,
 				F200000000000000000000C9 /* PhoneDiaryVisits.swift */,
 				A20000000000000000000003 /* PhoneRecordEditor.swift */,
@@ -431,6 +442,10 @@
 				A200000000000000000B7A03 /* FilingCategoryBoard.swift */,
 				A200000000000000000000D3 /* ContextInsightView.swift */,
 				C2049CEFF9EB8717CB908121 /* ContextConversation.swift */,
+				C2149CEFF9EB8717CB908120 /* RecallSearch.swift */,
+				C2149CEFF9EB8717CB908121 /* RecallVoice.swift */,
+				C2149CEFF9EB8717CB908123 /* OmiSpeechPolicy.swift */,
+				C2149CEFF9EB8717CB908122 /* RecallConversation.swift */,
 				C29B60000000000000FA1710 /* FirstCaptureGuide.swift */,
 				C29B60000000000000FA1711 /* SettingStatus.swift */,
 				C2049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift */,
@@ -668,6 +683,7 @@
 				A10000000000000000000044 /* markdown-it.min.js in Resources */,
 				BEAC00000000000000000031 /* BracketModular.watchface in Resources */,
 				F100000000000000000000DA /* GestureShortcuts.plist in Resources */,
+				F100000000000000000000DB /* Omi-LICENSE.txt in Resources */,
 				A10000000000000000000043 /* MarkdownDocument.js in Resources */,
 			);
 			runOnlyForDeploymentPostprocessing = 0;
@@ -746,6 +762,10 @@
 				A100000000000000000B7A03 /* FilingCategoryBoard.swift in Sources */,
 				A100000000000000000000D3 /* ContextInsightView.swift in Sources */,
 				C1049CEFF9EB8717CB908121 /* ContextConversation.swift in Sources */,
+				C1149CEFF9EB8717CB908120 /* RecallSearch.swift in Sources */,
+				C1149CEFF9EB8717CB908121 /* RecallVoice.swift in Sources */,
+				C1149CEFF9EB8717CB908123 /* OmiSpeechPolicy.swift in Sources */,
+				C1149CEFF9EB8717CB908122 /* RecallConversation.swift in Sources */,
 				C19B60000000000000FA1710 /* FirstCaptureGuide.swift in Sources */,
 				C19B60000000000000FA1711 /* SettingStatus.swift in Sources */,
 				C1049CEFF9EB8717CB908122 /* AIResponseMarkdown.swift in Sources */,

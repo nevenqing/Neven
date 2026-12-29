@@ -30,6 +30,8 @@ struct MacInsightLauncher: View {
     var targeted = false
     var chat: WorkspaceAIChat? = nil
     var followsPointer = true
+    var talk: (() -> Void)? = nil
+    @State private var holdTime = Date.distantPast
     @State private var gaze: CGSize = .zero
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
@@ -55,7 +57,10 @@ struct MacInsightLauncher: View {
         let blue = SuishouTheme.workspaceUpcoming
         let active = targeted && expanded
         let shape = Capsule(style: .circular)
-        Button(action: action) {
+        Button {
+            guard Date().timeIntervalSince(holdTime) > 0.65 else { return }
+            action()
+        } label: {
             ZStack(alignment: .trailing) {
                 shape.fill(expanded ? blue.opacity(0.4) : SuishouTheme.line)
                 shape.fill(SuishouTheme.panel).padding(1)
@@ -112,8 +117,11 @@ struct MacInsightLauncher: View {
         .sensoryFeedback(.alignment, trigger: active) { _, entered in entered && !reduceMotion }
         .accessibilityIdentifier("workspaceAILauncher")
         .accessibilityLabel("括号清单 AI")
-        .accessibilityHint(hint)
-        .help(hint)
+        .simultaneousGesture(LongPressGesture(minimumDuration: 0.35).onEnded { _ in
+            if !expanded, let talk { holdTime = Date(); talk() }
+        })
+        .accessibilityHint(hint + "，长按开始语音对话")
+        .help(hint + " · 长按开始语音对话")
     }
 }
 

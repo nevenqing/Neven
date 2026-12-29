@@ -231,6 +231,37 @@ import XCTest
     verify("phoneDrawerTab-idea")
     XCTAssertLessThan(node("phoneDrawerTab-idea").frame.midX, node("phoneDrawerTab-task").frame.midX)
   }
+  func testRecallEntry() {
+    start("tasks")
+    touch("phoneBrowseCategories")
+    touch("phoneCategory-task.all")
+    XCTAssertTrue(app.navigationBars["全部待办"].waitForExistence(timeout: 4))
+    // Wait until the drawer and toolbar have finished sliding back.
+    let ai = node("phoneContextInsight")
+    XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    Thread.sleep(forTimeInterval: 0.55)
+    ai.tap()
+    verify("recallMic")
+    verify("recallInput")
+    touch("还有哪些任务没完成？")
+    let receipts = row(containing: "参考原文")
+    XCTAssertTrue(receipts.waitForExistence(timeout: 10), app.debugDescription)
+    receipts.tap()
+    verify("recallSource-0")
+    verify("关闭对话")
+    touch("recallPageTools")
+    verify("contextChatPreview")
+    touch("askAll")
+    verify("recallInput")
+    touch("关闭对话")
+    XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    ai.press(forDuration: 0.65)
+    touch("recallStop")
+    verify("recallInput")
+    touch("关闭对话")
+    verify("phoneNewRecord")
+  }
+
   func testBasic() {
     start("today")
     touch("phoneBrowseCategories")
@@ -477,6 +508,7 @@ import XCTest
     touch("phoneSaveNewRecord")
     verifyRow("Launch memo 57")
     touch("phoneContextInsight")
+    touch("recallPageTools")
     XCTAssertFalse(node("contextChatExample").exists)
     let question = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Launch memo 57")).firstMatch
     XCTAssertTrue(question.waitForExistence(timeout: 4), app.debugDescription)

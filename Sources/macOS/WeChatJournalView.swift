@@ -101,6 +101,7 @@ struct WeChatJournalView: View {
     var initialMatch: UUID? = nil
     var initialSearch: String? = nil
     var searchEverywhere: (() -> Void)? = nil
+    var askRecords: ((Bool) -> Void)? = nil
     @State private var focusedMatch: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
@@ -179,7 +180,8 @@ struct WeChatJournalView: View {
         return ContextConversationView(page: .init(title: journalChatTitle, days: [:]),
             chat: journalConversations.session(key), resolve: journalChatRequest, catalog: { CaptureBrowseCatalog() },
             preview: presentInsight, close: { showsJournalChat = false },
-            expand: { expandsJournalChat.toggle() }, expanded: expandsJournalChat)
+            expand: { expandsJournalChat.toggle() }, expanded: expandsJournalChat,
+            askAll: { showsJournalChat = false; askRecords?(false) })
             .frame(maxWidth: expandsJournalChat ? 680 : 424, maxHeight: expandsJournalChat ? 800 : 535)
             .background(SuishouTheme.paper, in: RoundedRectangle(cornerRadius: 16))
             .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
@@ -394,7 +396,7 @@ struct WeChatJournalView: View {
             if showsJournalChat {
                 journalChat
             } else {
-                MacInsightLauncher(hint: "打开日记 AI 对话", action: { showsJournalChat = true })
+                MacInsightLauncher(hint: "打开日记 AI 对话", action: { showsJournalChat = true }, talk: { askRecords?(true) })
                     .padding(.trailing, 14).padding(.bottom, 16)
             }
         }

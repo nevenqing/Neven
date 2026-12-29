@@ -1827,7 +1827,53 @@ enum InboxSnapshots {
         print("PASS empty settings, six pages, disabled schedule and two-way sync verification")
     }
 
+    static func verifyRecall() async throws {
+        let date = Date()
+        let note = Capture(id: UUID(), text: "花市计划", kind: .thought, link: nil, createdAt: date,
+                           dueDate: nil, completed: false, updatedAt: date)
+        let todo = Capture(id: UUID(), text: "花市买玫瑰", kind: .task, link: nil, createdAt: date,
+                           dueDate: date, completed: false, updatedAt: date)
+        let link = Capture(id: UUID(), text: "花市攻略", kind: .article, link: URL(string: "https://example.org"),
+                           createdAt: date, dueDate: nil, completed: false, updatedAt: date)
+        let key = RecallSearch.day(date)
+        let entry = CaptureBrowseCatalog.DiaryAddition(id: UUID(), day: key, section: "生活", minute: 900, sentence: "去花市")
+        let data = RecallCorpus(records: [note, todo, link], catalog: .init(diary: [key: [entry.line]]), pending: [entry])
+        let sources = data.sources()
+        precondition(Set(sources.map(\.kind)).count == 4 && sources.count == 4)
+        precondition(sources.allSatisfy(data.stillContains))
+        let chat = RecallConversation()
+        var calls = [String]()
+        chat.ask("还有几项任务没完成", service: nil, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.cancel()
+        chat.ask("有多少条记录", service: nil, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(calls.count == 1 && calls[0].contains("4 条") && chat.turns.count == 1)
+        chat.ask("有多少条记录", service: nil, scope: .diary, corpus: { data }) { calls.append($0 ?? "error") }
+        for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
+        precondition(calls.count == 2 && calls[1].contains("1 条"))
+        for dark in [false, true] {
+            let panel = RecallPanel(launch: .init(voice: false), corpus: { data }, open: { _ in }, close: {}, pageTools: {})
+            let host = NSHostingView(rootView: panel.frame(width: 520, height: 570).environment(\.colorScheme, dark ? .dark : .light))
+            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
+                                  backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.setFrameOrigin(.init(x: -15000, y: -15000))
+            window.orderBack(nil)
+            defer { window.close() }
+            try await Task.sleep(for: .milliseconds(250))
+            try writeSnapshot(host, name: dark ? "recall-dark" : "recall-light")
+        }
+        print("PASS four sources, pending diary dedup, cancelled questions, local counts, scope and conversation snapshots")
+    }
+
     static func snapshot() async throws {
+        if ProcessInfo.processInfo.environment["RECALL_ONLY"] == "1" {
+            try await verifyRecall()
+            try await verifyConversation()
+            return
+        }
         try await convertedImageDetails()
         if ProcessInfo.processInfo.environment["ATTACHMENT_ONLY"] == "1" {
             try imageCopy()
