@@ -123,7 +123,9 @@ final class WorkspaceAIChat: ObservableObject {
         default: destinations = topics.map(\.display)
         }
         let availableIDs = Set(snapshot.keys)
-        let service = AIContentService.selected()
+        let service = scope.requiresLocalAnswer
+            ? AIContentService(config: nil, approval: "", journal: false)
+            : AIContentService.selected()
         let history = messages.filter { $0.service == service && $0.availableIDs.isSubset(of: availableIDs) }.suffix(4).flatMap { message in
             let references = message.references.prefix(30).map { $0.id.uuidString + " " + $0.title }
             return [message.question, String(message.answer.prefix(2200))] + references

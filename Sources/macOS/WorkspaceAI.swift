@@ -9,6 +9,14 @@ enum WorkspaceAIScope: Hashable, Sendable {
     case classification(CaptureCategory, String)
     case selected(CaptureCategory, UUID)
 
+    var requiresLocalAnswer: Bool {
+        #if BRACKET_PUBLIC_CN
+        self == .clipboard || self == .trash
+        #else
+        false
+        #endif
+    }
+
     var category: CaptureCategory? {
         switch self {
         case .module(let category), .section(let category, _), .classification(let category, _), .selected(let category, _):
@@ -159,7 +167,7 @@ enum WorkspaceAI {
         _ question: String, history: [String], scope: WorkspaceAIScope, scopeTitle: String, items: [WorkspaceAIItem],
         destinations: [String], update: @escaping @MainActor (String) -> Void
     ) async throws -> Result {
-        if WorkspaceIntelligence.provider?.usesLocalWorkspace == true {
+        if scope.requiresLocalAnswer || WorkspaceIntelligence.provider?.usesLocalWorkspace == true {
             return try await LocalWorkspaceAnswer.answer(question, scope: scope, items: items)
         }
         let task = try json(["request": question, "history": history.joined(separator: "\n"), "scope": scopeTitle,

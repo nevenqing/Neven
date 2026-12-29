@@ -69,7 +69,7 @@ final class ContextConversation: ObservableObject {
                         prompt: material.prompt(question, prior: prior, local: false),
                         stillAuthorized: { CaptureModelPreferences.workspaceConfig == service })
                     guard service == CaptureModelPreferences.workspaceConfig else { throw CancellationError() }
-                    source = service.provider.name + " · " + material.coverage(local: false)
+                    source = service.recipientName + " · " + material.coverage(local: false)
                 } else if let text = await InsightSynthesis.localSummary(material.prompt(question, prior: prior, local: true),
                                                                           instructions: ConversationMaterial.instructions) {
                     output = text
@@ -196,7 +196,7 @@ struct ContextConversationView: View {
     }
 
     private var serviceName: String? {
-        page.category == nil ? nil : CaptureModelPreferences.workspaceConfig?.provider.name
+        page.category == nil ? nil : CaptureModelPreferences.workspaceConfig?.recipientName
     }
 
     private func send(_ shortcut: String? = nil) {

@@ -3,13 +3,26 @@ import Security
 
 enum CaptureModelProvider: String, Codable, CaseIterable, Identifiable, Sendable {
     case deepSeek, qwen, glm, compatible
+    /// One shared policy for the picker, restored preferences and connection tests.
+    static var available: [Self] {
+        #if BRACKET_PUBLIC_CN
+        PublicEdition.externalAI ? [.compatible] : []
+        #else
+        allCases
+        #endif
+    }
+
     var id: Self { self }
     var name: String {
         switch self {
         case .deepSeek: "DeepSeek"
         case .qwen: "通义千问"
         case .glm: "智谱 GLM"
+        #if BRACKET_PUBLIC_CN
+        case .compatible: "自定义 API"
+        #else
         case .compatible: "自定义兼容接口"
+        #endif
         }
     }
     var defaultBaseURL: String {
@@ -61,10 +74,16 @@ struct CaptureModelConfig: Codable, Equatable, Sendable {
         self.model = model ?? provider.defaultModel
     }
 
-    fileprivate func normalized() throws -> Self {
+    var recipientName: String {
         #if BRACKET_PUBLIC_CN
-        guard PublicEdition.externalAI else { throw CaptureModelService.Failure.changed }
+        URL(string: baseURL)?.host ?? provider.name
+        #else
+        provider.name
         #endif
+    }
+
+    fileprivate func normalized() throws -> Self {
+        guard CaptureModelProvider.available.contains(provider) else { throw CaptureModelService.Failure.changed }
         var base = baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
         while base.hasSuffix("/") { base.removeLast() }
         if base.hasSuffix("/chat/completions") { base.removeLast("/chat/completions".count) }
@@ -169,6 +188,10 @@ enum CaptureModelService {
         guard let data = defaults.data(forKey: provider.settingsKey),
               let value = try? JSONDecoder().decode(CaptureModelConfig.self, from: data),
               value.provider == provider else { return nil }
+        #if BRACKET_PUBLIC_CN
+        // Public installations never had an implicit or legacy grant.
+        guard value.approvalID != nil else { return nil }
+        #endif
         return try? value.normalized()
     }
 
@@ -251,9 +274,13 @@ enum CaptureModelService {
             }
             var fields = [kSecValueData as String: data] as [String: Any]
             #if os(iOS)
+            #if BRACKET_PUBLIC_CN
+            fields[kSecAttrAccessible as String] = kSecAttrAccessibleWhenUnlockedThisDeviceOnly
+            #else
             // Watch voice handoff can finish while the phone is locked. Apply the
             // same policy on rotation so existing entries also gain background access.
             fields[kSecAttrAccessible as String] = kSecAttrAccessibleAfterFirstUnlockThisDeviceOnly
+            #endif
             #endif
             let status = SecItemUpdate(query as CFDictionary, fields as CFDictionary)
             if status == errSecItemNotFound {

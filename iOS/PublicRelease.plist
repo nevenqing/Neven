@@ -9,6 +9,10 @@
 	<key>Territories</key>
 	<array>
 		<string>CHN</string>
+		<string>USA</string>
+		<string>JPN</string>
+		<string>SGP</string>
+		<string>TWN</string>
 	</array>
 	<key>Price</key>
 	<string>Free</string>
@@ -17,6 +21,6 @@
 	<key>Build</key>
 	<string>1</string>
 	<key>ExternalAI</key>
-	<false/>
+	<true/>
 </dict>
 </plist>

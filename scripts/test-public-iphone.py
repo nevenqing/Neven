@@ -66,7 +66,7 @@ def add_ui_target(root):
 
 def run(root):
     config = release.settings()
-    assert not config["ExternalAI"]
+    assert config["ExternalAI"] is True
     release.stage(root)
     release.prepare_project(root, config)
     release.prepare_plists(root, config, None)
@@ -105,10 +105,10 @@ def run(root):
         print("新建空白模拟器，系统版本", runtime["version"], flush=True)
         perform([*sim, "bootstatus", uid, "-b"], 300)
         perform([*sim, "install", uid, app], 120)
-        print("已安装公开版，测试首次打开、设置、保存、重启和查找", flush=True)
+        print("已安装公开版，测试首次打开、本机与自带密钥入口、保存、重启和查找", flush=True)
         perform([*cmd, "-destination", "platform=iOS Simulator,id=" + uid + ",arch=arm64",
-                 "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "135",
-                 "ONLY_ACTIVE_ARCH=YES", "ARCHS=arm64", "test-without-building"], 320)
+                 "-test-timeouts-enabled", "YES", "-default-test-execution-time-allowance", "300",
+                 "ONLY_ACTIVE_ARCH=YES", "ARCHS=arm64", "test-without-building"], 480)
     finally:
         subprocess.run([*sim, "shutdown", uid], stderr=subprocess.DEVNULL)
         subprocess.run([*sim, "delete", uid], check=True)

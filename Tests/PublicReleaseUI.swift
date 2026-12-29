@@ -10,8 +10,10 @@ import XCTest
 
     private func touch(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
         let item = node(id)
-        if !item.waitForExistence(timeout: 4) || !item.isHittable { app.swipeUp() }
-        XCTAssertTrue(item.waitForExistence(timeout: 4), id + "\n" + app.debugDescription, file: file, line: line)
+        if !item.waitForExistence(timeout: 6) || !item.isHittable {
+            app.swipeUp()
+            XCTAssertTrue(item.waitForExistence(timeout: 6), id + "\n" + app.debugDescription, file: file, line: line)
+        }
         item.tap()
     }
 
@@ -36,9 +38,40 @@ import XCTest
         XCTAssertTrue(node("welcome-collection").exists)
         XCTAssertFalse(app.alerts.firstMatch.exists)
         touch("welcomeExplore")
+        // On a cold start the system can still be presenting the settings sheet.
+        // Wait for its own toolbar before trying to scroll to a settings row.
+        XCTAssertTrue(node("closeFirstExplore").waitForExistence(timeout: 15), app.debugDescription)
         touch("phoneCaptureModelSettings")
-        XCTAssertFalse(node("captureModelSettings").exists)
-        touch("modelLocalDemo")
+        XCTAssertTrue(node("model-local").waitForExistence(timeout: 4))
+        XCTAssertTrue(node("model-local").isSelected)
+        XCTAssertFalse(node("model-use-compatible").exists)
+        touch("captureModelSettings")
+        XCTAssertTrue(node("modelEndpoint").waitForExistence(timeout: 4))
+        XCTAssertFalse(node("modelProvider").exists)
+        XCTAssertFalse(node("verifyCaptureModel").isEnabled)
+        // The address fails local validation. Never contact a live model or enter a real key.
+        let endpoint = app.textFields["modelEndpoint"]
+        endpoint.tap()
+        endpoint.typeText("http://model.invalid/v1\n")
+        let model = app.textFields["modelID"]
+        model.typeText("sample-123\n")
+        XCTAssertEqual(model.value as? String, "sample-123")
+        app.secureTextFields["modelAPIKey"].typeText("fixture-only")
+        XCTAssertTrue(node("verifyCaptureModel").isEnabled, app.debugDescription)
+        touch("verifyCaptureModel")
+        XCTAssertTrue(node("modelTestFailure").waitForExistence(timeout: 5), app.debugDescription)
+        XCTAssertFalse(node("enableCaptureModel").exists)
+        let editor = app.navigationBars["连接 API"]
+        editor.buttons["取消"].tap()
+        XCTAssertTrue(editor.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(app.keyboards.firstMatch.waitForNonExistence(timeout: 8))
+        XCTAssertTrue(node("model-local").waitForExistence(timeout: 5))
+        XCTAssertTrue(node("model-local").isSelected)
+        XCTAssertFalse(node("model-use-compatible").exists)
+        let demo = app.buttons["modelLocalDemo"]
+        XCTAssertTrue(demo.wait(for: \.isHittable, toEqual: true, timeout: 10), app.debugDescription)
+        XCTAssertFalse(app.sheets["保存密码？"].exists)
+        demo.tap()
         XCTAssertTrue(node("modelLocalDemoAnswer").waitForExistence(timeout: 4))
         leave("智能助手")
         touch("phoneSync")
@@ -47,8 +80,10 @@ import XCTest
         XCTAssertFalse(node("syncNow").exists)
         leave("iCloud 同步")
         touch("phonePrivacySettings")
-        XCTAssertTrue(node("publicLinkPreviews").waitForExistence(timeout: 4), app.debugDescription)
+        XCTAssertTrue(app.navigationBars["隐私与数据"].waitForExistence(timeout: 6))
         let previews = app.switches["publicLinkPreviews"].firstMatch
+        if !previews.exists { app.swipeUp() }
+        XCTAssertTrue(previews.waitForExistence(timeout: 5), app.debugDescription)
         XCTAssertEqual(previews.value as? String, "0")
         leave("隐私与数据")
         touch("closeFirstExplore")

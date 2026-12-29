@@ -86,6 +86,12 @@ enum CaptureModelPreferences {
 
     static var classify: Bool { UserDefaults.standard.object(forKey: classifyKey) as? Bool ?? true }
     static var extract: Bool { UserDefaults.standard.object(forKey: extractKey) as? Bool ?? true }
+    #if BRACKET_PUBLIC_CN
+    // A manual API connection never grants background access to new captures.
+    static let title = false
+    static let speech = false
+    #else
     static var title: Bool { UserDefaults.standard.bool(forKey: titleKey) }
     static var speech: Bool { UserDefaults.standard.bool(forKey: speechKey) }
+    #endif
 }

@@ -63,7 +63,7 @@ struct CaptureModelSettingsView: View {
     @State private var switchIssue: String?
 
     private static func savedConnections() -> [CaptureModelConfig] {
-        CaptureModelProvider.allCases.compactMap { CaptureModelService.config(for: $0) }
+        CaptureModelProvider.available.compactMap { CaptureModelService.config(for: $0) }
     }
 
     private func resume(_ config: CaptureModelConfig) {
@@ -122,11 +122,7 @@ struct CaptureModelSettingsView: View {
 
     private var serviceChoices: some View {
         let current = CaptureModelPreferences.config
-        #if BRACKET_PUBLIC_CN
-        let providers = PublicEdition.externalAI ? CaptureModelProvider.allCases : []
-        #else
-        let providers = CaptureModelProvider.allCases
-        #endif
+        let providers = CaptureModelProvider.available
         let available = providers.filter { provider in !saved.contains { $0.provider == provider } }
         let legacy = current != nil && approval.isEmpty
         return Section {
@@ -143,7 +139,9 @@ struct CaptureModelSettingsView: View {
                 Button("切回本机智能") { CaptureModelPreferences.select(nil) }
                 Button("取消", role: .cancel) {}
             } message: {
-                #if os(macOS)
+                #if BRACKET_PUBLIC_CN
+                Text("停止向外部服务发送请求。密钥保留在本机，之后可直接切回。")
+                #elseif os(macOS)
                 Text("保留密钥，停止调用外部模型。切回后，自动处理新笔记需重新开启，自动日记使用外部模型需重新授权。")
                 #else
                 Text("停止调用外部模型，保留已存的密钥。再次启用时，自动生成标题和优化转写需要重新开启。")
@@ -155,8 +153,13 @@ struct CaptureModelSettingsView: View {
             if let first = available.first {
                 Button { editing = first } label: {
                     if saved.isEmpty {
+                        #if BRACKET_PUBLIC_CN
+                        option("连接自己的 API", symbol: .cloud, selected: false,
+                               detail: "可选，使用自己的密钥直连模型服务", opensEditor: true)
+                        #else
                         option("连接其他 AI 服务", symbol: .cloud, selected: false,
                                detail: "可选，用 API Key 连接 DeepSeek 等服务", opensEditor: true)
+                        #endif
                     } else {
                         NevenActionIcon.add.label("添加其他服务").foregroundStyle(Color.accentColor)
                             .frame(maxWidth: .infinity, minHeight: NevenActionIcon.target, alignment: .leading)
@@ -174,7 +177,7 @@ struct CaptureModelSettingsView: View {
                 Text("这台 \(deviceName) 使用的服务")
             }.textCase(nil)
         } footer: {
-            #if os(macOS)
+            #if os(macOS) && !BRACKET_PUBLIC_CN
             if current != nil && saved.count > 1 {
                 Text("切换服务后，自动日记需重新授权。")
             }
@@ -244,6 +247,7 @@ struct CaptureModelSettingsView: View {
             }.fixedSize(horizontal: false, vertical: true)
         }
 
+        #if !BRACKET_PUBLIC_CN
         if let current {
             Section {
                 Toggle("生成笔记标题", isOn: $title).accessibilityIdentifier("modelTitle")
@@ -255,6 +259,7 @@ struct CaptureModelSettingsView: View {
                     .fixedSize(horizontal: false, vertical: true)
             }
         }
+        #endif
 
         #if os(iOS)
         Section {
@@ -276,9 +281,11 @@ struct CaptureModelSettingsView: View {
         #else
         Section {
             LabeledContent("语音转文字", value: "Apple 语音识别")
+            #if !BRACKET_PUBLIC_CN
             if current != nil {
                 LabeledContent("自动日记", value: "在「自动日记」中单独授权")
             }
+            #endif
         } header: {
             Text("其他功能")
         } footer: {
@@ -402,7 +409,7 @@ private struct LocalAssistantExample: View {
 }
 
 private struct CaptureModelEditor: View {
-    let close: () -> Void
+    let dismissEditor: () -> Void
     @State private var original: CaptureModelConfig?
     @State private var draft: CaptureModelConfig
     @State private var key = ""
@@ -413,13 +420,29 @@ private struct CaptureModelEditor: View {
     @State private var committing = false
     @State private var confirmRemoval = false
     @State private var job: Task<Void, Never>?
-    @FocusState private var focused: Bool
+    private enum Field: Hashable { case endpoint, model, key }
+    @FocusState private var focused: Field?
 
     init(provider: CaptureModelProvider, close: @escaping () -> Void) {
         let saved = CaptureModelService.config(for: provider)
         _original = State(initialValue: saved)
         _draft = State(initialValue: saved ?? CaptureModelConfig(provider: provider))
-        self.close = close
+        self.dismissEditor = close
+    }
+
+    private func close() {
+        #if os(iOS)
+        // Clear the secure field while it is still visible. Waiting until
+        // onDisappear lets iOS offer to store even a cancelled key in Passwords.
+        if !key.isEmpty {
+            job?.cancel()
+            key = ""
+            focused = nil
+            DispatchQueue.main.async { dismissEditor() }
+            return
+        }
+        #endif
+        dismissEditor()
     }
 
     private var reuse: Bool { draft.baseURL == original?.baseURL }
@@ -476,6 +499,7 @@ private struct CaptureModelEditor: View {
             .autocorrectionDisabled()
             Divider()
             actions
+                .layoutPriority(1)
             #endif
         }
         #if os(iOS)
@@ -508,6 +532,48 @@ private struct CaptureModelEditor: View {
         key.isEmpty && draft.approvalID != nil && draft == CaptureModelPreferences.workspaceConfig
     }
 
+    @ViewBuilder private var endpointFields: some View {
+        TextField("接口地址", text: $draft.baseURL, prompt: Text(verbatim: "https://example.com/v1"))
+            #if os(iOS)
+            .keyboardType(.URL)
+            .textContentType(.URL)
+            .focused($focused, equals: .endpoint)
+            .submitLabel(.next)
+            .onSubmit { focused = .model }
+            #endif
+            .accessibilityIdentifier("modelEndpoint")
+            .onChange(of: draft.baseURL) { _, _ in key = "" }
+        modelField
+    }
+
+    #if BRACKET_PUBLIC_CN
+    private var testNotice: String {
+        let address = draft.baseURL.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard let url = URL(string: address), url.scheme == "https", let host = url.host,
+              !host.isEmpty, url.user == nil, url.password == nil else {
+            return "只用密钥验证连接，发送固定测试指令，不发送个人记录。服务商可能收费。"
+        }
+        return "使用你的密钥直连 \(host)，仅发送测试指令，不发送个人记录。服务商可能收费。"
+    }
+    #else
+    private var providerPicker: some View {
+        Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
+            ForEach(CaptureModelProvider.available) { provider in
+                Text(provider.name).tag(provider)
+            }
+        }
+        .accessibilityIdentifier("modelProvider")
+    }
+    #endif
+
+    private var activationTitle: String {
+        #if BRACKET_PUBLIC_CN
+        "同意并启用"
+        #else
+        "保存并启用 " + draft.provider.name
+        #endif
+    }
+
     #if os(iOS)
     private func step(_ number: Int, _ text: String) -> some View {
         HStack(spacing: 9) {
@@ -520,18 +586,11 @@ private struct CaptureModelEditor: View {
 
     private var phoneProvider: some View {
         Section {
-            Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
-                ForEach(CaptureModelProvider.allCases) { provider in
-                    Text(provider.name).tag(provider)
-                }
-            }
-            .accessibilityIdentifier("modelProvider")
+            #if !BRACKET_PUBLIC_CN
+            providerPicker
+            #endif
             if draft.provider == .compatible {
-                TextField("接口地址", text: $draft.baseURL, prompt: Text(verbatim: "https://example.com/v1"))
-                    .keyboardType(.URL)
-                    .accessibilityIdentifier("modelEndpoint")
-                    .onChange(of: draft.baseURL) { _, _ in key = "" }
-                modelField
+                endpointFields
             } else {
                 DisclosureGroup(isExpanded: $advanced) {
                     modelField
@@ -544,7 +603,11 @@ private struct CaptureModelEditor: View {
                 }
             }
         } header: {
+            #if BRACKET_PUBLIC_CN
+            step(1, "填写接口地址和模型名称")
+            #else
             step(1, "选择服务商")
+            #endif
         } footer: {
             switch draft.provider {
             case .compatible:
@@ -560,7 +623,11 @@ private struct CaptureModelEditor: View {
     private var phoneKey: some View {
         Section {
             SecureField("API Key", text: $key, prompt: Text(reuse ? "已保存，留空沿用原密钥" : "粘贴你的 API Key"))
-                .privacySensitive().focused($focused).accessibilityIdentifier("modelAPIKey")
+                .privacySensitive().focused($focused, equals: .key)
+                .keyboardType(.asciiCapable)
+                .submitLabel(.done)
+                .onSubmit { focused = nil }
+                .accessibilityIdentifier("modelAPIKey")
             DisclosureGroup("如何获取 API Key？", isExpanded: $showGuide) {
                 Text("登录服务商控制台，开通 API 并确认额度。在密钥管理中新建密钥，复制后粘贴到上方。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -590,8 +657,13 @@ private struct CaptureModelEditor: View {
                         .foregroundStyle(.secondary)
                 }.fixedSize(horizontal: false, vertical: true).id("result")
             } else {
+                #if BRACKET_PUBLIC_CN
+                NevenActionIcon.lock.label(testNotice)
+                    .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
+                #else
                 NevenActionIcon.lock.label("只发送测试指令，不发送个人记录。服务商可能收取少量费用。")
                     .foregroundStyle(.secondary)
+                #endif
             }
         } header: {
             step(3, unchanged ? "检查连接" : "测试并启用")
@@ -612,7 +684,7 @@ private struct CaptureModelEditor: View {
                 if working {
                     Text(committing ? "正在保存…" : "正在测试…")
                 } else if verified != nil {
-                    Text(unchanged ? "完成" : "保存并启用 " + draft.provider.name)
+                    Text(unchanged ? "完成" : activationTitle)
                 } else {
                     Text(failure == nil ? "测试连接" : "重新测试")
                 }
@@ -628,7 +700,7 @@ private struct CaptureModelEditor: View {
 
     private func chooseProvider(_ provider: CaptureModelProvider) {
         guard provider != draft.provider else { return }
-        focused = false
+        focused = nil
         key = ""
         showGuide = false
         advanced = false
@@ -639,28 +711,28 @@ private struct CaptureModelEditor: View {
 
     #if os(macOS)
     private var providerChoices: some View {
-        Section("1   选择服务商") {
-            Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
-                ForEach(CaptureModelProvider.allCases) { provider in
-                    Text(provider.name).tag(provider)
-                }
-            }
-            .accessibilityIdentifier("modelProvider")
+        #if BRACKET_PUBLIC_CN
+        Section("1   填写接口地址和模型名称") {
+            endpointFields
         }
+        #else
+        Section("1   选择服务商") {
+            providerPicker
+        }
+        #endif
     }
 
     private var credentials: some View {
         Section {
+            #if !BRACKET_PUBLIC_CN
             if draft.provider == .compatible {
-                TextField("接口地址", text: $draft.baseURL, prompt: Text(verbatim: "https://example.com/v1"))
-                    .accessibilityIdentifier("modelEndpoint")
-                    .onChange(of: draft.baseURL) { _, _ in key = "" }
-                modelField
+                endpointFields
             }
+            #endif
             SecureField("API Key", text: $key, prompt: Text(reuse ? "留空沿用已保存的密钥" : "粘贴你的 API Key"))
                 .labelsHidden()
                 .privacySensitive()
-                .focused($focused)
+                .focused($focused, equals: .key)
                 .accessibilityIdentifier("modelAPIKey")
             if draft.provider != .compatible {
                 DisclosureGroup(isExpanded: $advanced) {
@@ -712,6 +784,12 @@ private struct CaptureModelEditor: View {
 
     private var modelField: some View {
         TextField("模型名称", text: $draft.model, prompt: Text("模型 ID"))
+            #if os(iOS)
+            .keyboardType(.asciiCapable)
+            .focused($focused, equals: .model)
+            .submitLabel(.next)
+            .onSubmit { focused = .key }
+            #endif
             .accessibilityIdentifier("modelID")
     }
 
@@ -728,13 +806,18 @@ private struct CaptureModelEditor: View {
                 Text(unchanged ? "当前服务可正常响应，无需重新授权。" : activationNotice)
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
             } else {
+                #if BRACKET_PUBLIC_CN
+                Text(testNotice + " 启用后，密钥仅保存在本机钥匙串。")
+                    .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                #else
                 Text("测试只发送固定指令，不发送个人记录。服务商可能收费。启用后，密钥仅保存在本机钥匙串。")
                     .font(.caption).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                #endif
             }
             Button { if verified != nil && unchanged { close() } else { perform() } } label: {
                 HStack {
                     if working { ProgressView().controlSize(.small) }
-                    Text(working ? (committing ? "正在保存…" : "正在测试…") : (verified == nil ? "测试连接" : (unchanged ? "完成" : "保存并启用 \(draft.provider.name)")))
+                    Text(working ? (committing ? "正在保存…" : "正在测试…") : (verified == nil ? "测试连接" : (unchanged ? "完成" : activationTitle)))
                 }
                 .frame(maxWidth: .infinity)
             }
@@ -749,7 +832,9 @@ private struct CaptureModelEditor: View {
     #endif
 
     private var activationNotice: String {
-        #if os(macOS)
+        #if BRACKET_PUBLIC_CN
+        return "你主动提问、整理或回顾时，会按需向此服务发送问题、对话和记录片段，可能包含分类名、链接及附件名。不发送录音或附件文件。可随时切回本机智能。"
+        #elseif os(macOS)
         return "工作区问答和整理会发送相关记录、分类与对话文字。知识梳理、今日优先级与阶段回顾会发送摘要片段。日记需在 Mac 单独授权。"
         #else
         return "启用后，问答、整理和回顾会按需发送问题、对话片段、相关记录及分类名。"
@@ -763,7 +848,7 @@ private struct CaptureModelEditor: View {
 
     private func perform(removing: Bool = false) {
         guard !working else { return }
-        focused = false
+        focused = nil
         committing = removing || verified != nil
         failure = nil
         job = Task {

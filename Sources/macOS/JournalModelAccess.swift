@@ -19,12 +19,16 @@ enum JournalModelAccess {
     }
 
     static func active(in defaults: UserDefaults = .standard) -> Grant? {
+        #if BRACKET_PUBLIC_CN
+        return nil
+        #else
         guard let data = defaults.data(forKey: key),
               let value = try? JSONDecoder().decode(Grant.self, from: data),
               value.matches(CaptureModelPreferences.activeConfig(in: defaults),
                             selection: defaults.string(forKey: sourcesKey))
         else { return nil }
         return value
+        #endif
     }
 
     // Empty means this run is local. A new grant cannot redirect a running

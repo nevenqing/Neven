@@ -36,10 +36,10 @@ class PublicReleaseTests(unittest.TestCase):
                 raise AssertionError("staging touched the original project")
 
     def test_channel(self):
-        self.assertEqual(self.config["Territories"], ["CHN"])
+        self.assertEqual(self.config["Territories"], ["CHN", "USA", "JPN", "SGP", "TWN"])
         self.assertEqual(self.config["Price"], "Free")
         self.assertEqual(self.config["DeveloperType"], "Individual")
-        self.assertFalse(self.config["ExternalAI"])
+        self.assertIs(self.config["ExternalAI"], True)
         self.assertNotEqual(pub.PHONE, testflight.APP)
         self.assertEqual({suffix for suffix, _ in pub.TARGETS.values()}, testflight.SUFFIXES)
         self.assertFalse(any((self.ios / name).exists() for name in pub.EXCLUDED))
@@ -48,7 +48,27 @@ class PublicReleaseTests(unittest.TestCase):
         info = pub.read(self.root / "macOS/Info.plist")
         self.assertEqual(info["CFBundleIdentifier"], pub.MAC)
         self.assertNotIn("SuishouFeishuPresetChatID", info)
-        self.assertFalse(info["BracketExternalAI"])
+
+    def test_public_config_rejects_credentials_and_unplanned_storefronts(self):
+        for change in ({"apiKey": "unused"}, {"Territories": ["CHN"]}, {"ExternalAI": "true"}):
+            with self.subTest(change=change), patch.object(pub, "read", return_value={**self.config, **change}), \
+                 self.assertRaises(SystemExit):
+                pub.settings()
+
+    def test_byok_only_in_public_phone_and_mac(self):
+        for label, path in [("Phone", "iOS/Phone-Info.plist"), ("Mac", "macOS/Info.plist")]:
+            with self.subTest(label=label):
+                self.assertNotIn("BracketExternalAI", pub.read(pub.ROOT / path))
+                info = pub.read(self.root / path)
+                self.assertIs(info["BracketExternalAI"], True)
+                with self.assertRaises(SystemExit):
+                    pub.validate_ai_scope({**info, "BracketExternalAI": False}, label, self.config)
+        for label in ("Watch", "WatchWidget", "Today", "Share"):
+            with self.subTest(label=label):
+                info = pub.read(self.ios / (label + "-Info.plist"))
+                self.assertNotIn("BracketExternalAI", info)
+                with self.assertRaises(SystemExit):
+                    pub.validate_ai_scope({**info, "BracketExternalAI": True}, label, self.config)
 
     def test_personal_entitlements_are_refused(self):
         private = pub.read(pub.ROOT / "iOS/Phone.entitlements")
@@ -76,7 +96,7 @@ class PublicReleaseTests(unittest.TestCase):
         info = pub.read(self.root / "macOS/Info.plist")
         pub.validate_info(info, "Mac", self.config, None)
         for change in [{"CFBundleShortVersionString": "0.3.0"}, {"CFBundleURLTypes": [{"CFBundleURLSchemes": ["nowdot"]}]},
-                       {"NSMicrophoneUsageDescription": ""}, {"BracketExternalAI": True}]:
+                       {"NSMicrophoneUsageDescription": ""}, {"BracketExternalAI": False}]:
             with self.subTest(change=change), self.assertRaises(SystemExit):
                 pub.validate_info({**info, **change}, "Mac", self.config, None)
 
@@ -123,7 +143,8 @@ class PublicReleaseTests(unittest.TestCase):
 
     def metadata(self):
         return dict(operator="测试主体", teamID="T" * 10, filing="测ICP备00000000号-1A",
-                    privacyURL="https://policy.demo.cn/policy", supportURL="https://support.demo.cn/help")
+                    privacyURL="https://policy.demo.cn/policy", supportURL="https://support.demo.cn/help",
+                    externalAIReviewed=True)
 
     def test_privacy_link_and_external_ai_gates(self):
         contact = self.metadata()
@@ -132,10 +153,11 @@ class PublicReleaseTests(unittest.TestCase):
                     "https://127.0.0.1/", "https://example.com./help", "https://demo.cn/?access=private"):
             with self.subTest(url=url), self.assertRaises(SystemExit):
                 pub.validate_contact({**contact, "privacyURL": url}, self.config)
-        cloud = {**self.config, "ExternalAI": True}
-        with self.assertRaises(SystemExit):
-            pub.validate_contact(contact, cloud)
-        pub.validate_contact({**contact, "externalAIReviewed": True}, cloud)
+        del contact["externalAIReviewed"]
+        for change in ({}, {"externalAIReviewed": False}, {"externalAIReviewed": "true"}):
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                pub.validate_contact({**contact, **change}, self.config)
+        pub.validate_contact(contact, {**self.config, "ExternalAI": False})
 
     def test_filing_decision_and_disclosure(self):
         contact = self.metadata()

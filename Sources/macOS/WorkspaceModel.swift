@@ -7,7 +7,7 @@ struct AIContentService: Equatable, Sendable {
     let approval: String
     let journal: Bool
 
-    var rawValue: String { config?.provider.name ?? "本机智能" }
+    var rawValue: String { config?.recipientName ?? "本机智能" }
 
     static func selected(journal: Bool = false, in defaults: UserDefaults = .standard) -> Self {
         let current = CaptureModelPreferences.activeConfig(in: defaults)

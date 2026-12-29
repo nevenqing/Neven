@@ -230,7 +230,7 @@ struct ContextInsightView: View {
         guard analysis == nil else { return }
         // A journal recap may span days outside the automation grant.
         // Never use the workspace authorization for journal material.
-        let connection = CaptureModelPreferences.config
+        let connection = request.category == nil ? nil : CaptureModelPreferences.config
         let service = request.category == nil || connection?.approvalID == nil ? nil : connection
         let catalog = sync.insightCatalog
         let examples = request.mode == .organize ? store.records : []
@@ -278,7 +278,7 @@ struct ContextInsightView: View {
                     guard !Task.isCancelled else { return }
                     if service == CaptureModelPreferences.workspaceConfig {
                         summary = text
-                        summaryService = service.provider.name
+                        summaryService = service.recipientName
                     }
                 } catch {
                     guard !Task.isCancelled else { return }
@@ -304,7 +304,7 @@ struct ContextInsightView: View {
         let classify = CaptureModelPreferences.classify
         let extract = CaptureModelPreferences.extract
         guard (classify && !local.input.topics.isEmpty) || (extract && request.category != .task) else { return local }
-        let name = config.provider.name
+        let name = config.recipientName
         organizationStatus = "\(name) 正在整理…"
         let job = Task {
             try await ModelOrganization.preview(local, classify: classify, extract: extract) { system, prompt in

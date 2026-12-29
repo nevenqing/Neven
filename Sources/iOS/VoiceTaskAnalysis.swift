@@ -16,7 +16,11 @@ enum VoiceTaskModel {
     static let topicsKey = "neven.voiceTask.approvedLists"
     static let modeKey = "neven.voiceTask.ai"
     static var available: CaptureModelConfig? {
+        #if BRACKET_PUBLIC_CN
+        nil
+        #else
         CaptureModelPreferences.extract ? CaptureModelPreferences.workspaceConfig : nil
+        #endif
     }
     static func allowed(_ config: CaptureModelConfig, topics: Bool) -> Bool {
         guard let id = config.approvalID else { return false }

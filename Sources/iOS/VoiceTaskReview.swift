@@ -233,6 +233,9 @@ struct VoiceTaskReview: View {
                 } label: { NevenActionIcon.more.control() }
                 .foregroundStyle(PhonePalette.secondaryText).accessibilityLabel("录音选项")
                 if plan.ai {
+                    #if BRACKET_PUBLIC_CN
+                    Text("本机整理").font(.subheadline).foregroundStyle(.secondary)
+                    #else
                     Menu {
                         Button {
                             permission = ""
@@ -261,6 +264,7 @@ struct VoiceTaskReview: View {
                         }
                         .font(.subheadline).frame(minHeight: 44)
                     }.accessibilityIdentifier("voiceTaskService")
+                    #endif
                 }
                 Spacer(minLength: 0)
                 if busy {

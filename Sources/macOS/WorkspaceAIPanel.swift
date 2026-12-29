@@ -191,7 +191,7 @@ struct WorkspaceAIPanel: View {
         }
     }
 
-    private var local: Bool { WorkspaceIntelligence.provider?.usesLocalWorkspace == true }
+    private var local: Bool { scope.requiresLocalAnswer || WorkspaceIntelligence.provider?.usesLocalWorkspace == true }
 
     private func questions(_ records: [Capture]) -> [String] {
         if scope == .clipboard { return ["回顾最近的剪贴板记录", "有多少条剪贴板记录？"] }

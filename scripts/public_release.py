@@ -1,4 +1,4 @@
-"""Isolated mainland distribution. plan/check never log in, upload or touch installed apps."""
+"""Isolated public distribution. plan/check never log in, upload or touch installed apps."""
 import argparse
 from datetime import datetime, timezone
 import hashlib
@@ -38,6 +38,8 @@ EXCLUDED = {"BracketModular.watchface", "GestureShortcuts.plist"}
 PRIVATE_ASSETS = {"FlowLark.imageset", "FlowWeChat.imageset", "Lark.icns", "WeChat.icns"}
 PROJECT = Path("iOS/SuishouJi.xcodeproj")
 CONFIG = Path("iOS/PublicRelease.plist")
+# Local launch plan only. The build never updates storefront availability.
+STOREFRONTS = {"CHN": "中国大陆", "USA": "美国", "JPN": "日本", "SGP": "新加坡", "TWN": "台湾地区"}
 PUBLIC_SOURCES = ["PublicEdition.swift", "PublicPrivacy.swift"]
 # During a dry run, include only these new paths in addition to tracked files.
 EXTRA = {CONFIG, Path("macOS/PrivacyInfo.xcprivacy"), Path("macOS/Public.entitlements"),
@@ -55,9 +57,11 @@ def write(path, value):
 
 def settings():
     config = read(ROOT / CONFIG)
-    require(config["DeveloperType"] == "Individual" and config["Territories"] == ["CHN"]
+    require(set(config) == {"Channel", "DeveloperType", "Territories", "Price", "MarketingVersion", "Build", "ExternalAI"},
+            "请核对公开版配置字段，不要在发行配置中添加用户的接口或密钥。")
+    require(config["DeveloperType"] == "Individual" and config["Territories"] == list(STOREFRONTS)
             and config["Price"] == "Free" and config["Channel"] == "AppStore",
-            "个人开发者、中国大陆或免费首发方案已变，请重新核对。")
+            "开发者类型、首发地区或免费发行方案已变，请重新核对。")
     require(re.fullmatch(r"[1-9]\d*(?:\.\d+){1,2}", config["MarketingVersion"]) and
             re.fullmatch(r"[1-9]\d*", config["Build"]), "请检查公开版版本号和构建号")
     require(type(config["ExternalAI"]) is bool, "需要明确外部模型使用范围")
@@ -210,14 +214,21 @@ def validate_privacy(path, label):
             f"{label} 必要理由 API 声明缺失或与审核清单不一致")
 
 
+def validate_ai_scope(info, label, config):
+    if label in ("Phone", "Mac"):
+        require(info.get("BracketPublicDistribution") is True and info.get("BracketExternalAI") is config["ExternalAI"],
+                f"{label} 发行配置不符")
+    else:
+        require("BracketExternalAI" not in info, f"{label} 不应包含外部模型配置")
+
+
 def validate_info(info, label, config, contact):
     version = (info["CFBundleShortVersionString"], info["CFBundleVersion"])
     require(version == (config["MarketingVersion"], config["Build"]), f"{label} 版本错误")
     require("com.neven.dotlist" not in str(info) and "com.neven.suishouinbox" not in str(info),
             f"{label} 仍引用个人版")
+    validate_ai_scope(info, label, config)
     if label in ("Phone", "Mac"):
-        require(info.get("BracketPublicDistribution") is True and info.get("BracketExternalAI") is config["ExternalAI"],
-                f"{label} 发行配置不符")
         if contact:
             for key, field in [("BracketPrivacyURL", "privacyURL"), ("BracketSupportURL", "supportURL"),
                                ("BracketOperator", "operator"), ("BracketFiling", "filing")]:
@@ -295,7 +306,9 @@ def validate_project(root):
         validate_entitlements(ent, label, PHONE + suffix, "$(AppIdentifierPrefix)")
     validate_entitlements(read(root / "macOS/Public.entitlements"), "Mac", MAC, "")
     for _, label in TARGETS.values():
+        validate_ai_scope(read(ios / (label + "-Info.plist")), label, config)
         validate_privacy(ios / "Privacy" / label / "PrivacyInfo.xcprivacy", label)
+    validate_ai_scope(read(root / "macOS/Info.plist"), "Mac", config)
     validate_privacy(root / "macOS/PrivacyInfo.xcprivacy", "Mac")
     require(not any((ios / f).exists() for f in EXCLUDED), "个人版模板不能复制到公开版")
     require(not any((ios / "Assets.xcassets" / name).exists() for name in PRIVATE_ASSETS),
@@ -494,9 +507,10 @@ def deliver(package, upload):
 
 
 def describe(config, contact):
-    print(f"括号清单 {config['MarketingVersion']} ({config['Build']}) · 个人开发者 · 中国大陆 · 免费")
+    print(f"括号清单 {config['MarketingVersion']} ({config['Build']}) · 个人开发者 · 免费")
+    print("拟首发地区", "、".join(STOREFRONTS[code] for code in config["Territories"]))
     print("公开版", PHONE, MAC, CLOUD, sep="\n  ")
-    print("智能助手", "外部 API 可选" if config["ExternalAI"] else "仅本机")
+    print("智能助手", "默认本机，可选自带 API Key 直连" if config["ExternalAI"] else "仅本机")
     print("地区、价格、团队及备案资料须在 App Store Connect 对照确认。")
     if not contact:
         print("尚未提供发行资料。离线检查可继续，不能签名导出或上传。")
