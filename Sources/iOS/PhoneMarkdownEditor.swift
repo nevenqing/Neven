@@ -112,8 +112,8 @@ private final class PhoneEditorWebView: WKWebView, WKNavigationDelegate {
     }
 }
 
-/// The same Markdown and editable DOM as the Mac. The memo owns its scrolling;
-/// record details expand inside the existing SwiftUI scroll view.
+/// The same Markdown and editable DOM as the Mac. Record details and notes
+/// expand inside the SwiftUI scroll view that also holds their attachments.
 @MainActor
 struct PhoneMarkdownEditor: UIViewRepresentable {
     @Binding var text: String
@@ -122,13 +122,14 @@ struct PhoneMarkdownEditor: UIViewRepresentable {
     let autoFocus: Bool
     let placeholder: String
     var compact = false
+    var externalScroll = false
     var deadlineToken: String?
     var onDeadlineTap: (() -> Void)?
     var onBeginEditing: () -> Void = {}
     var onJournalLink: ((String) -> Void)?
     var entryTransfer: PhoneEntryTransfer?
     @Environment(\.dynamicTypeSize) private var dynamicTypeSize
-    private var scrolls: Bool { isMemo || compact }
+    private var scrolls: Bool { (isMemo && !externalScroll) || compact }
 
     func makeCoordinator() -> Coordinator { Coordinator(self) }
 

@@ -40,6 +40,7 @@ struct TaskMarkdownEditor: NSViewRepresentable {
     var onDroppedAttachments: (([RecordAttachmentPicker.Input]) -> Void)?
     var onAttachmentFailure: () -> Void = {}
     var onFocusChanged: (Bool) -> Void = { _ in }
+    var onMemoHeight: ((CGFloat?) -> Void)?
 
     func makeCoordinator() -> Coordinator {
         Coordinator(markdown: $markdown, session: session, recordID: recordID, automaticallyFocus: automaticallyFocus, isMemo: isMemo)
@@ -60,6 +61,7 @@ struct TaskMarkdownEditor: NSViewRepresentable {
         context.coordinator.onDroppedAttachments = onDroppedAttachments
         context.coordinator.onAttachmentFailure = onAttachmentFailure
         context.coordinator.onFocusChanged = onFocusChanged
+        context.coordinator.onMemoHeight = onMemoHeight
         view.navigationDelegate = context.coordinator
         context.coordinator.webView = view
         view.onWindowAttached = { [weak coordinator = context.coordinator] in coordinator?.focusIfReady() }
@@ -81,9 +83,11 @@ struct TaskMarkdownEditor: NSViewRepresentable {
         context.coordinator.onDroppedAttachments = onDroppedAttachments
         context.coordinator.onAttachmentFailure = onAttachmentFailure
         context.coordinator.onFocusChanged = onFocusChanged
+        context.coordinator.onMemoHeight = onMemoHeight
         (view as? AttachmentEditorWebView)?.onAttachments = onAttachments
         (view as? AttachmentEditorWebView)?.onDroppedAttachments = onDroppedAttachments
         context.coordinator.showCurrentMarkdown()
+        context.coordinator.updateMemoMeasurement()
     }
 
     static func dismantleNSView(_ view: WKWebView, coordinator: Coordinator) {
@@ -108,6 +112,8 @@ struct TaskMarkdownEditor: NSViewRepresentable {
         var onDroppedAttachments: (([RecordAttachmentPicker.Input]) -> Void)?
         var onAttachmentFailure: () -> Void = {}
         var onFocusChanged: (Bool) -> Void = { _ in }
+        var onMemoHeight: ((CGFloat?) -> Void)?
+        private var measuringMemo = false
         var saveChanges: () -> Void = {}
         var closeEditor: () -> Void = {}
         private let positionKey: String
@@ -134,7 +140,30 @@ struct TaskMarkdownEditor: NSViewRepresentable {
         fileprivate func editorDidLoad() {
             loaded = true
             showCurrentMarkdown(restoreMemoScroll: isMemo)
+            updateMemoMeasurement()
             focusIfReady()
+        }
+
+        // Measure the rendered note, not the viewport. Only attached memos
+        // need this. Keep the same web view, selection and native undo stack
+        // when adding/removing files or switching to Markdown source.
+        fileprivate func updateMemoMeasurement() {
+            let enabled = onMemoHeight != nil
+            guard isMemo, loaded, let webView, measuringMemo != enabled else { return }
+            measuringMemo = enabled
+            webView.callAsyncJavaScript("""
+                window.memoObserver?.disconnect();
+                noteInput.style.minHeight = enabled ? "0" : "";
+                if (!enabled) return;
+                let previous;
+                window.memoObserver = new ResizeObserver(() => {
+                    const height = noteInput.hidden ? 0 : Math.ceil(noteInput.getBoundingClientRect().height);
+                    if (height === previous || !innerWidth) return;
+                    previous = height;
+                    window.webkit.messageHandlers.taskMarkdown.postMessage({action: "memoHeight", height});
+                });
+                window.memoObserver.observe(noteInput);
+                """, arguments: ["enabled": enabled], in: nil, in: .page, completionHandler: nil)
         }
 
         fileprivate var readyForFormatting: Bool { loaded && webView?.window != nil }
@@ -181,6 +210,10 @@ struct TaskMarkdownEditor: NSViewRepresentable {
             }
             guard let request = message.body as? [String: Any], let action = request["action"] as? String else { return }
             switch action {
+            case "memoHeight":
+                if measuringMemo, let height = request["height"] as? Double, height.isFinite, height >= 0 {
+                    onMemoHeight?(height > 0 ? CGFloat(height) : nil)
+                }
             case "position":
                 if let path = request["path"] as? [Int], let offset = request["offset"] as? Int,
                    let absolute = request["absolute"] as? Int, let scroll = request["scroll"] as? Double {

@@ -276,6 +276,96 @@ enum InboxSnapshots {
         print("PASS transparent in-app mark in both appearances")
     }
 
+    static func convertedImageDetails() async throws {
+        func editor(in view: NSView) -> WKWebView? {
+            if let web = view as? WKWebView { return web }
+            for child in view.subviews {
+                if let found = editor(in: child) { return found }
+            }
+            return nil
+        }
+        let file = temp.appendingPathComponent("detail/captures.json")
+        let store = CaptureStore(fileURL: file)
+        // A portrait screenshot with distinctive bands at both ends.
+        let image = NSImage(size: NSSize(width: 300, height: 636), flipped: false) { rect in
+            NSColor(srgbRed: 0, green: 0.72, blue: 0.78, alpha: 1).setFill()
+            rect.fill()
+            NSColor.white.setFill()
+            rect.insetBy(dx: 0, dy: 48).fill()
+            NSColor.systemGray.setFill()
+            for index in 0..<13 {
+                NSRect(x: 20, y: 78 + index * 39, width: index % 3 == 2 ? 132 : 250, height: 9).fill()
+            }
+            return true
+        }
+        let png = NSBitmapImageRep(data: image.tiffRepresentation!)!.representation(using: .png, properties: [:])!
+        let path = temp.appendingPathComponent("portrait.png")
+        try png.write(to: path)
+        let title = "截图 · 2026年12月25日 10:11"
+        let frame = NSRect(x: -15000, y: -15000, width: 346, height: 564)
+        let attachments: [CaptureAttachment] = [.files([path]), .image(png), .files([path, path])]
+        for (index, attachment) in attachments.enumerated() {
+            let capture = store.add(title, kindOverride: .article, attachment: attachment, origin: .phoneScreenshot)!
+            for category: CaptureCategory in [.idea, .task, .collection, .task, .idea, .collection] {
+                precondition(store.setCategory(category, for: capture.id))
+                let saved = CaptureStore(fileURL: file).records.first { $0.id == capture.id }!
+                precondition(saved.category == category && saved.attachment == attachment && saved.dueDate == nil)
+                precondition(saved.text == title)
+            }
+            for category: CaptureCategory in [.idea, .task, .collection] where index == 0 || category == .idea {
+                precondition(store.setCategory(category, for: capture.id))
+                let record = store.records.first { $0.id == capture.id }!
+                let session = InboxDetailSession()
+                let detail = Group {
+                    if category == .idea {
+                        MacMemoEditor(id: record.id, initialDate: record.createdAt, store: store,
+                                      convert: { _ in }, close: {})
+                    } else {
+                        InboxDetailPane(record: record, store: store, toggleCompletion: { _ in }, close: {})
+                    }
+                }.environmentObject(session)
+                let window = NSWindow(contentRect: frame, styleMask: .borderless, backing: .buffered, defer: false)
+                window.isReleasedWhenClosed = false
+                defer { window.close() }
+                window.appearance = NSAppearance(named: index == 1 ? .darkAqua : .aqua)
+                let host = NSHostingView(rootView: detail)
+                window.contentView = host
+                window.setContentSize(frame.size)
+                window.orderBack(nil)
+                let limit = ContinuousClock.now + .seconds(8)
+                var loaded = false
+                while !loaded, ContinuousClock.now < limit {
+                    if let web = editor(in: host), !web.isLoading,
+                       let text = try? await web.evaluateJavaScript("currentMarkdown()") as? String {
+                        loaded = text == (category == .idea ? title : "")
+                    }
+                    try await Task.sleep(for: .milliseconds(40))
+                }
+                precondition(loaded, "Converted detail content missing")
+                let name = "attachment-\(index)-\(category.rawValue)"
+                let output = URL(fileURLWithPath: CommandLine.arguments[1]).appendingPathComponent(name + ".png")
+                var visible = false
+                repeat {
+                    try await Task.sleep(for: .milliseconds(150))
+                    try writeSnapshot(host, name: name)
+                    let bitmap = NSBitmapImageRep(data: try Data(contentsOf: output))!
+                    // Both edges of the column should show the top band close
+                    // to the title, including two references to the same file.
+                    visible = [0.20, 0.80].allSatisfy { fraction in
+                        let x = Int(CGFloat(bitmap.pixelsWide) * fraction)
+                        return (bitmap.pixelsHigh / 6 ... bitmap.pixelsHigh / 3).contains { y in
+                            guard let pixel = bitmap.colorAt(x: x, y: y)?.usingColorSpace(.sRGB) else { return false }
+                            // The display profile can shift the absolute channel values.
+                            return min(pixel.greenComponent, pixel.blueComponent) - pixel.redComponent > 0.28
+                        }
+                    }
+                } while !visible && ContinuousClock.now < limit
+                precondition(visible, "Preview too small, clipped, missing or pinned to bottom: \(name)")
+            }
+        }
+        print("PASS screenshot and gallery retained across every note, task and bookmark conversion and reopen")
+    }
+
     static func imageCopy() throws {
         let board = NSPasteboard.withUniqueName()
         defer { board.releaseGlobally() }
@@ -1738,6 +1828,11 @@ enum InboxSnapshots {
     }
 
     static func snapshot() async throws {
+        try await convertedImageDetails()
+        if ProcessInfo.processInfo.environment["ATTACHMENT_ONLY"] == "1" {
+            try imageCopy()
+            return
+        }
         try await selectionDrafts()
         if ProcessInfo.processInfo.environment["SELECTION_ONLY"] == "1" { return }
         try await inspectSettings()

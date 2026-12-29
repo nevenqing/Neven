@@ -305,6 +305,7 @@ struct PhonePreviewImage: View {
     let source: Source
     let height: CGFloat
     var compact = false
+    var imagePixelLimit = 2560
     @State private var thumbnail: UIImage?
     @State private var expanded = false
     @State private var loading = true
@@ -315,8 +316,8 @@ struct PhonePreviewImage: View {
             if let thumbnail {
                 Button { expanded = true } label: {
                     Image(uiImage: thumbnail).resizable()
-                        .aspectRatio(contentMode: compact ? .fill : .fit)
-                        .frame(maxWidth: .infinity, maxHeight: height)
+                        .scaledToFit()
+                        .frame(maxWidth: .infinity, maxHeight: compact ? height : nil)
                         .clipped()
                         .contentShape(Rectangle())
                 }
@@ -357,7 +358,7 @@ struct PhonePreviewImage: View {
 
     private func loadThumbnail() async {
         loading = true
-        let maxPixels = compact ? 360 : 1536
+        let maxPixels = compact ? 360 : imagePixelLimit
         let image = await Task.detached(priority: .userInitiated) { source.thumbnail(maxPixels: maxPixels) }.value
         guard !Task.isCancelled else { return }
         thumbnail = image
@@ -388,6 +389,17 @@ private struct PhoneOriginalImage: View {
             guard !Task.isCancelled else { return }
             image = result
             failed = result == nil
+        }
+        .toolbar {
+            if let image {
+                ToolbarItem(placement: .primaryAction) {
+                    Button {
+                        UIPasteboard.general.image = image
+                        PhoneFeedback.confirm()
+                    } label: { NevenActionIcon.copy.label("复制图片") }
+                    .accessibilityIdentifier("phoneCopyImage")
+                }
+            }
         }
     }
 }
@@ -457,6 +469,7 @@ struct PhonePreviewFile: View {
     let localDirectory: URL
     @ObservedObject var sync: CaptureFolderSync
     var compact = false
+    var imagePixelLimit = 2560
     @State private var resolvedURL: URL?
     @State private var loading = true
     @State private var message = ""
@@ -467,7 +480,8 @@ struct PhonePreviewFile: View {
         Group {
             if let url = resolvedURL {
                 switch AttachmentFileKind(url) {
-                case .image: PhonePreviewImage(source: .file(url), height: height, compact: compact)
+                case .image:
+                    PhonePreviewImage(source: .file(url), height: height, compact: compact, imagePixelLimit: imagePixelLimit)
                 case .video:
                     if compact { PhoneVideoAttachmentThumbnail(url: url, height: height) }
                     else { PhonePreviewVideo(url: url, height: height) }

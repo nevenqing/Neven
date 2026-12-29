@@ -106,6 +106,11 @@ struct AttachmentPreview: View {
 
     private static let standardBounds = CGSize(width: 352, height: 238)
 
+    private struct MediaID: Hashable {
+        let index: Int
+        let url: URL
+    }
+
     @ViewBuilder
     private func detailFiles(_ files: [URL], bounds: CGSize) -> some View {
         let indices = displayOrder(files)
@@ -121,13 +126,13 @@ struct AttachmentPreview: View {
             mediaTile(files[first], index: first, bounds: bounds, fillsWidth: true)
         } else if media.count > 1 {
             ScrollView(.horizontal) {
-                LazyHStack(alignment: .center, spacing: 10) {
+                LazyHStack(alignment: .top, spacing: 10) {
                     ForEach(media, id: \.self) { index in
                         let tileBounds = CGSize(width: bounds.width * 0.84, height: bounds.height)
                         mediaTile(files[index], index: index, bounds: tileBounds, fillsWidth: false)
                     }
                 }
-                .frame(height: bounds.height)
+                .frame(height: bounds.height, alignment: .top)
             }
             .accessibilityLabel("媒体附件")
         }
@@ -184,7 +189,8 @@ struct AttachmentPreview: View {
                 AttachmentMediaTile(source: .file(url), bounds: bounds, fillsWidth: fillsWidth) {
                     previewGallery(startingAt: index)
                 }
-                .id(url)
+                // Synced duplicates may share the same on-disk asset.
+                .id(MediaID(index: index, url: url))
                 .contextMenu { fileActions(url, index: index, canPlayInline: isVideo) }
             }
         } else {
