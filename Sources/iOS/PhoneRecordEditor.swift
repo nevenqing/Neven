@@ -1092,15 +1092,7 @@ private struct PhoneRecordOptions: View {
 
     private func scheduleOverride(for task: Capture) -> TaskSchedule? {
         if let conversionSchedule { return conversionSchedule }
-        let title = task.text.trimmingCharacters(in: .whitespacesAndNewlines)
-        // A screenshot timestamp or an attachment's filename is not a deadline.
-        if (task.origin == .phoneScreenshot && title.hasPrefix("截图 · ")) || title == task.attachment?.title {
-            return TaskSchedule(date: nil)
-        }
-        if case .files(let files) = task.attachment, files.contains(where: { $0.lastPathComponent == title }) {
-            return TaskSchedule(date: nil)
-        }
-        return nil
+        return task.hasGeneratedAttachmentTitle ? TaskSchedule(date: nil) : nil
     }
 
     private var displayedSchedule: TaskSchedule {

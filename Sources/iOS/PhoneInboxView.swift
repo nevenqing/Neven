@@ -2953,6 +2953,7 @@ struct PhoneScheduleSheet: View {
     @State private var failed = false
     @State private var confirmClear = false
     @State private var invalidEnd = false
+    @State private var pickingBirthday = false
     @Environment(\.dismiss) private var dismiss
     @Environment(\.calendar) private var calendar
     @Environment(\.dynamicTypeSize) private var typeSize
@@ -2993,7 +2994,7 @@ struct PhoneScheduleSheet: View {
             TaskReminderRow(precision: precision, minutes: $reminder)
             Divider()
             Menu {
-                if let rule = initial.recurrence, rule != TaskRecurrence(frequency: rule.frequency) {
+                if let rule = initial.recurrence, rule.lunar == nil, rule != TaskRecurrence(frequency: rule.frequency) {
                     Button("保留原规则 · " + rule.label) { recurrence = rule }
                     Divider()
                 }
@@ -3002,6 +3003,13 @@ struct PhoneScheduleSheet: View {
                     let rule = TaskRecurrence(frequency: frequency)
                     Button(rule.label) { recurrence = rule }
                 }
+                let lunar = recurrence?.lunar ?? LunarAnniversary.from(day, calendar: calendar)
+                Button(TaskRecurrence(lunar: lunar).label) {
+                    if recurrence?.lunar == nil && day < calendar.startOfDay(for: Date()),
+                       let next = lunar.next(onOrAfter: Date(), calendar: calendar) { day = next }
+                    recurrence = TaskRecurrence(lunar: lunar, endDate: recurrence?.endDate)
+                }
+                Button("选择农历生日…") { pickingBirthday = true }
             } label: {
                 HStack {
                     NevenActionIcon.recurrence.label("重复", size: 20).foregroundStyle(.primary)
@@ -3030,10 +3038,25 @@ struct PhoneScheduleSheet: View {
                             }.accessibilityIdentifier("phoneConvertUndated")
                         }
                     }
-                    DatePicker("日期", selection: $day, displayedComponents: .date)
-                        .datePickerStyle(.graphical)
-                        .padding(.horizontal, 6)
-                        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 18))
+                    VStack(spacing: 0) {
+                        DatePicker("日期", selection: Binding(get: { day }, set: { value in
+                            if let rule = recurrence, rule.lunar != nil, !calendar.isDate(value, inSameDayAs: day) {
+                                recurrence = TaskRecurrence(lunar: .from(value, calendar: calendar), endDate: rule.endDate)
+                            }
+                            day = value
+                        }), displayedComponents: .date)
+                            .datePickerStyle(.graphical).padding(.horizontal, 6)
+                        Button { pickingBirthday = true } label: {
+                            HStack {
+                                Text("农历 " + LunarAnniversary.from(day, calendar: calendar).name)
+                                    .foregroundStyle(PhonePalette.secondaryText)
+                                Spacer()
+                                Text("农历生日")
+                                NevenActionIcon.forward.image(15)
+                            }.font(.callout).padding(.horizontal, 16).frame(minHeight: 44).contentShape(Rectangle())
+                        }.accessibilityIdentifier("phoneLunarBirthday")
+                    }
+                    .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 18))
                     options
                     if initial.date != nil || useAutomatic != nil {
                         layout {
@@ -3063,6 +3086,13 @@ struct PhoneScheduleSheet: View {
             }
             .background(PhonePalette.canvas)
             .navigationTitle(converting ? "转为任务" : "任务日期").navigationBarTitleDisplayMode(.inline)
+            .navigationDestination(isPresented: $pickingBirthday) {
+                PhoneLunarBirthday(initial: recurrence?.lunar ?? LunarAnniversary.from(day, calendar: calendar)) { lunar, date in
+                    day = date
+                    recurrence = TaskRecurrence(lunar: lunar, endDate: recurrence?.endDate)
+                    pickingBirthday = false
+                }
+            }
             .toolbar {
                 ToolbarItem(placement: .cancellationAction) { Button("取消") { dismiss() } }
                 ToolbarItem(placement: .confirmationAction) { Button("确定") { apply(day) } }
@@ -3108,6 +3138,45 @@ struct PhoneScheduleSheet: View {
         let selected = date.map { precision.date(on: $0, clock: clock, calendar: calendar) }
         let next = TaskSchedule(date: selected, precision: precision, recurrence: recurrence, reminderMinutes: reminder)
         if save(next, initial) { dismiss() } else { failed = true }
+    }
+}
+
+private struct PhoneLunarBirthday: View {
+    @State private var birthday: LunarAnniversary
+    @Environment(\.calendar) private var calendar
+    let choose: (LunarAnniversary, Date) -> Void
+
+    init(initial: LunarAnniversary, choose: @escaping (LunarAnniversary, Date) -> Void) {
+        _birthday = State(initialValue: initial)
+        self.choose = choose
+    }
+
+    var body: some View {
+        Form {
+            Section {
+                HStack(spacing: 0) {
+                    Picker("农历月", selection: $birthday.month) {
+                        ForEach(LunarAnniversary.months.indices, id: \.self) { i in
+                            Text(LunarAnniversary.months[i]).tag(i + 1)
+                        }
+                    }
+                    Picker("农历日", selection: $birthday.day) {
+                        ForEach(LunarAnniversary.days.indices, id: \.self) { i in
+                            Text(LunarAnniversary.days[i]).tag(i + 1)
+                        }
+                    }
+                }.pickerStyle(.wheel)
+                Toggle("闰月", isOn: $birthday.isLeapMonth)
+            } footer: {
+                if !birthday.fallbackHint.isEmpty { Text(birthday.fallbackHint) }
+            }
+            if let next = birthday.next(onOrAfter: Date(), calendar: calendar) {
+                LabeledContent("下次", value: Capture.exactDeadlineLabel(for: next, calendar: calendar))
+                Button("每年" + birthday.name + "重复") { choose(birthday, next) }
+                    .frame(maxWidth: .infinity).accessibilityIdentifier("phoneLunarApply")
+            }
+        }
+        .navigationTitle("农历生日").navigationBarTitleDisplayMode(.inline)
     }
 }
 

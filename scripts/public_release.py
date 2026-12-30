@@ -39,7 +39,7 @@ PRIVATE_ASSETS = {"FlowLark.imageset", "FlowWeChat.imageset", "Lark.icns", "WeCh
 PROJECT = Path("iOS/SuishouJi.xcodeproj")
 CONFIG = Path("iOS/PublicRelease.plist")
 # Local launch plan only. The build never updates storefront availability.
-STOREFRONTS = {"CHN": "中国大陆"}
+STOREFRONTS = {"USA": "美国"}
 PUBLIC_SOURCES = ["PublicEdition.swift", "PublicPrivacy.swift"]
 # During a dry run, include only these new paths in addition to tracked files.
 EXTRA = {CONFIG, Path("macOS/PrivacyInfo.xcprivacy"), Path("macOS/Public.entitlements"),
@@ -53,6 +53,11 @@ def read(path):
 
 def write(path, value):
     path.write_bytes(plistlib.dumps(value, sort_keys=False))
+
+
+def require_line(expected):
+    branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip()
+    require(branch == expected, f"请在 {expected} 对应的独立目录进行发行操作")
 
 
 def settings():
@@ -440,13 +445,13 @@ def validate_contact(contact, config):
                 not any(c in value for c in ("\r", "\n", "$(", "${", chr(0))), f"缺少有效的 {key}")
     require(isinstance(contact.get("teamID"), str) and re.fullmatch(r"[A-Z0-9]{10}", contact["teamID"]),
             "需要明确指定本次发行的团队")
-    # Do not infer an exemption, or print a made-up number in the app.
-    if "filing" in contact:
-        value = contact["filing"]
-        require(isinstance(value, str) and re.fullmatch(r"[^\s$\x00]+(?:ICP|icp)备\d+号-\d+[Aa]", value)
-                and not contact.get("filingNotApplicableConfirmed"), "请核对 APP 备案号和对应应用")
-    else:
-        require(contact.get("filingNotApplicableConfirmed") is True, "请核实中国大陆 APP 备案适用情况")
+    # A US-only build makes no declaration about eligibility in mainland China.
+    require(config["Territories"] == ["USA"], "本次正式包仅适用于美国商店")
+    require("filing" not in contact and "filingNotApplicableConfirmed" not in contact,
+            "美区包不接受大陆备案号或豁免声明")
+    require(contact["privacyURL"] != contact["supportURL"] and
+            all("beta-" not in contact[key].lower() for key in ("privacyURL", "supportURL")),
+            "请使用独立的正式隐私政策与支持页面")
     validate_urls(contact)
     if config["ExternalAI"]:
         require(contact.get("externalAIReviewed") is True, "启用外部 AI 前请复核模型范围、隐私和地区要求")
@@ -552,7 +557,7 @@ def describe(config, contact):
     print("拟首发地区", "、".join(STOREFRONTS[code] for code in config["Territories"]))
     print("公开版", PHONE, MAC, CLOUD, sep="\n  ")
     print("智能助手", "默认本机，可选自带 API Key 直连" if config["ExternalAI"] else "仅本机")
-    print("地区、价格、团队及备案资料须在 App Store Connect 对照确认。")
+    print("请在 App Store Connect 核对仅美国、免费及团队信息。")
     if not contact:
         print("尚未提供发行资料。离线检查可继续，不能签名导出或上传。")
 
@@ -577,6 +582,7 @@ def main():
     team = None
     if signed:
         require(contact and args.package, "需明确指定 --metadata、--package。不会自动创建账号、标识或描述文件。")
+        require_line("release/1.0")
         folder = args.package.expanduser().resolve()
         require(not folder.is_relative_to(ROOT), "分发包请放在仓库外")
         from cloud_project import paid_team
@@ -607,6 +613,7 @@ def main():
                 shutil.copyfile(root / "ExportOptions.plist", exported / "PublicExport.plist")
                 verify_export(exported, root, config, contact, team)
                 shutil.copytree(exported, folder)
+                shutil.copytree(root / "Release.xcarchive", folder / "Release.xcarchive", symlinks=True)
                 print("本地导出成功，尚未上传")
                 return
         if args.target != "phone":

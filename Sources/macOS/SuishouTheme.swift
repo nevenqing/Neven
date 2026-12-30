@@ -36,6 +36,7 @@ enum SuishouTheme {
     static let muted = adaptive(0x737571, 0xaaa9a6)
     static let line = adaptive(0xe5e4df, 0x343436)
     static let accent = adaptive(0x4263eb, 0x8ba6ff)
+    static let onAccent = adaptive(0xffffff, 0x1c1c1d)
     static let accentWash = adaptive(0xeaecef, 0x323438)
     static let task = accent
     static let quote = adaptive(0x6b6b6b, 0xadadb2)

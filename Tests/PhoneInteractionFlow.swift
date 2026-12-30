@@ -2026,6 +2026,22 @@ import XCTest
     app.alerts.buttons["彻底删除"].tap()
     verify("最近没有删除的记录")
   }
+  func testLunarBirthday() {
+    start("today")
+    touch("phoneListTaskDate")
+    touch("phoneLunarBirthday")
+    let wheels = app.pickerWheels
+    XCTAssertTrue(wheels.element(boundBy: 1).waitForExistence(timeout: 5))
+    wheels.element(boundBy: 0).adjust(toPickerWheelValue: "冬月")
+    wheels.element(boundBy: 1).adjust(toPickerWheelValue: "初二")
+    touch("phoneLunarApply")
+    let repeatRow = node("phoneDueRepeat")
+    XCTAssertTrue(repeatRow.waitForExistence(timeout: 5))
+    XCTAssertTrue(repeatRow.label.contains("冬月初二") || node("农历每年（冬月初二）").exists, app.debugDescription)
+    touch("确定")
+    XCTAssertTrue(repeatRow.waitForNonExistence(timeout: 4))
+  }
+
   func testTime() {
     start("today")
     touch("phoneListTaskDate")
@@ -2544,7 +2560,7 @@ import XCTest
   }
   func testMemoClear() {
     start("notes")
-    touch("phoneNewRecord")
+    _ = openEntryFromCenter()
     typeInEntry("847")
     let entry = app.buttons.matching(NSPredicate(format: "label CONTAINS '847'")).firstMatch
     touch("phoneSaveNewRecord")
@@ -2562,6 +2578,48 @@ import XCTest
     touch("phoneMemoBrowse")
     app.alerts.buttons["保留原文并返回"].tap()
     XCTAssertTrue(entry.waitForExistence(timeout: 4))
+  }
+
+  func testInlineScreenshots() {
+    for scene in ["imageMemo", "imageTask", "imageBookmark"] {
+      start(scene)
+      let image = node("phoneExpandImage")
+      XCTAssertTrue(image.waitForExistence(timeout: 8), app.debugDescription)
+      XCTAssertLessThan(image.frame.minY, app.frame.height * 0.45, scene)
+      XCTAssertGreaterThan(image.frame.width, app.frame.width * 0.75, scene)
+      XCTAssertEqual(image.frame.height / image.frame.width, 2.25, accuracy: 0.04, scene)
+      let shot = XCTAttachment(screenshot: app.screenshot())
+      shot.name = scene
+      shot.lifetime = .keepAlways
+      add(shot)
+      image.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.1)).tap()
+      verify("phoneCopyImage")
+      touch("phoneCloseImage")
+      if scene == "imageMemo" {
+        node("phoneMemoInput").coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.02)).tap()
+        verify("phoneRemoveAttachment-0")
+        XCTAssertLessThanOrEqual(image.frame.height, 65)
+        touch("隐藏键盘")
+        XCTAssertTrue(node("phoneRemoveAttachment-0").waitForNonExistence(timeout: 4))
+        XCTAssertGreaterThan(image.frame.width, app.frame.width * 0.75)
+      }
+    }
+  }
+
+  func testRepeatedImage() {
+    start("duplicateImages")
+    let images = app.buttons.matching(identifier: "phoneExpandImage")
+    let first = images.element(boundBy: 0)
+    let second = images.element(boundBy: 1)
+    XCTAssertTrue(second.waitForExistence(timeout: 8), app.debugDescription)
+    XCTAssertLessThan(first.frame.maxY, second.frame.minY)
+    touch("phoneDetailMore")
+    touch("管理附件")
+    touch("phoneRemoveAttachment-1")
+    touch("phoneSaveInlineEdit")
+    XCTAssertTrue(node("phoneSaveInlineEdit").waitForNonExistence(timeout: 3))
+    XCTAssertTrue(first.waitForExistence(timeout: 4))
+    XCTAssertEqual(images.count, 1)
   }
 
   func testMedia() {

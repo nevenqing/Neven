@@ -18,6 +18,7 @@ import public_release as pub
 class PublicTestFlightTests(unittest.TestCase):
     def setUp(self):
         self.stack = ExitStack()
+        self.guard = self.stack.enter_context(patch.object(pub, "require_line"))
         self.addCleanup(self.stack.close)
         self.root = Path(self.stack.enter_context(tempfile.TemporaryDirectory())).resolve()
         self.folder = self.root / "beta"
@@ -50,6 +51,15 @@ class PublicTestFlightTests(unittest.TestCase):
             self.folder = path
             with self.assertRaises(SystemExit):
                 self.run_step("archive")
+        self.build.assert_not_called()
+        self.remote.assert_not_called()
+
+    def test_cross_branch_protection(self):
+        self.guard.side_effect = SystemExit("wrong branch")
+        for action in ("archive", "export", "upload"):
+            with self.subTest(action=action), self.assertRaises(SystemExit):
+                self.run_step(action)
+            self.guard.assert_called_with("beta/testflight")
         self.build.assert_not_called()
         self.remote.assert_not_called()
 

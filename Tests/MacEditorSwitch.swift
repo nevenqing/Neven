@@ -11,8 +11,9 @@ extension Notification.Name {
 }
 struct AttachmentPreview: View {
     let attachment: CaptureAttachment
+    var mediaBounds: CGSize?
     let onRemove: (Int) -> Void
-    var body: some View { EmptyView() }
+    var body: some View { Color.gray.frame(width: mediaBounds?.width, height: mediaBounds?.height) }
 }
 
 @MainActor
@@ -276,6 +277,47 @@ enum MacEditorSwitchTest {
         }
         try verifyDisk()
         print("PASS Warm editor publishes to autosave before leaving")
+
+        // Mirror an attachment arriving from another device while the memo
+        // stays open. Resizing must not recreate the editor or lose a draft.
+        func expectHeight(_ range: ClosedRange<CGFloat>) async throws {
+            let limit = ContinuousClock.now + .seconds(4)
+            while !range.contains(warmed.bounds.height) && ContinuousClock.now < limit {
+                try await Task.sleep(for: .milliseconds(20))
+            }
+            check(webView(content) === warmed && range.contains(warmed.bounds.height),
+                  "Unexpected memo editor height \(warmed.bounds.height), expected \(range)")
+        }
+        var attached = store.records.first { $0.id == b }!
+        let photo = CaptureAttachment.image(Data([1]))
+        attached.attachment = photo
+        check(store.update(attached), "Add attachment to open memo")
+        try await expectHeight(40...68)
+        let withBody = try await warmed.evaluateJavaScript("""
+            restoreCursor({});
+            document.execCommand('insertParagraph');
+            document.execCommand('insertText', false, '补充说明');
+            currentMarkdown()
+            """) as! String
+        check(withBody.hasSuffix("补充说明"), "Edit above image")
+        try await expectHeight(69...125)
+        _ = try await warmed.evaluateJavaScript("toggleSource()")
+        try await expectHeight(350...460)
+        _ = try await warmed.evaluateJavaScript("toggleSource()")
+        try await expectHeight(69...125)
+        let saved = await withCheckedContinuation { result in
+            nav.session.flushRecord(b) { result.resume(returning: $0) }
+        }
+        attached = store.records.first { $0.id == b }!
+        check(saved && attached.attachment == photo && attached.unifiedNoteText == withBody, "Save attached memo")
+        attached.attachment = nil
+        check(store.update(attached, recordAttachmentRemoval: true), "Remove attachment")
+        try await expectHeight(350...460)
+        check(store.undoAttachmentRemoval(in: b), "Restore attachment")
+        try await expectHeight(69...125)
+        expected[b] = withBody
+        try verifyDisk()
+        print("PASS Attached memo follows text height, source view, removal and undo without replacing WebKit")
 
         // A web bookmark can receive a toolbar action before its remark view
         // exists. The same non-memo bridge handles ordinary task descriptions.

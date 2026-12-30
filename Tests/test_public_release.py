@@ -36,8 +36,17 @@ class PublicReleaseTests(unittest.TestCase):
             if path.read_bytes() != data:
                 raise AssertionError("staging touched the original project")
 
+    def test_refuse_other_release_lines(self):
+        for branch in ("main", "beta/testflight", ""):
+            with patch.object(pub.subprocess, "check_output", return_value=branch), self.assertRaises(SystemExit):
+                pub.require_line("release/1.0")
+        with patch.object(pub.subprocess, "check_output", return_value="release/1.0"):
+            pub.require_line("release/1.0")
+            with self.assertRaises(SystemExit):
+                pub.require_line("beta/testflight")
+
     def test_channel(self):
-        self.assertEqual(self.config["Territories"], ["CHN"])
+        self.assertEqual(self.config["Territories"], ["USA"])
         self.assertEqual(self.config["Price"], "Free")
         self.assertEqual(self.config["DeveloperType"], "Individual")
         self.assertIs(self.config["ExternalAI"], True)
@@ -76,7 +85,7 @@ class PublicReleaseTests(unittest.TestCase):
             pub.validate_info(info, "Mac", self.config, None)
 
     def test_public_config_rejects_credentials_and_unplanned_storefronts(self):
-        for change in ({"apiKey": "unused"}, {"Territories": []}, {"Territories": ["USA"]},
+        for change in ({"apiKey": "unused"}, {"Territories": []}, {"Territories": ["CHN"]},
                        {"Territories": ["CHN", "USA"]}, {"ExternalAI": "true"}):
             with self.subTest(change=change), patch.object(pub, "read", return_value={**self.config, **change}), \
                  self.assertRaises(SystemExit):
@@ -169,7 +178,7 @@ class PublicReleaseTests(unittest.TestCase):
                 run.assert_not_called()
 
     def metadata(self):
-        return dict(operator="测试主体", teamID="T" * 10, filing="测ICP备00000000号-1A",
+        return dict(operator="测试主体", teamID="T" * 10,
                     privacyURL="https://policy.demo.cn/policy", supportURL="https://support.demo.cn/help",
                     externalAIReviewed=True)
 
@@ -194,14 +203,15 @@ class PublicReleaseTests(unittest.TestCase):
                 pub.validate_contact({**contact, **change}, self.config)
         info = {}
         pub.public_info(info, self.config, contact)
-        self.assertEqual(info["BracketFiling"], contact.pop("filing"))
-        self.assertNotIn(contact["teamID"], str(info))
-        with self.assertRaises(SystemExit):
-            pub.validate_contact(contact, self.config)
-        contact["filingNotApplicableConfirmed"] = True
-        info = {}
-        pub.public_info(info, self.config, pub.validate_contact(contact, self.config))
         self.assertNotIn("BracketFiling", info)
+        self.assertNotIn("BracketBeta", info)
+        self.assertNotIn(contact["teamID"], str(info))
+        for change in [{"filing": "测ICP备00000000号-1A"}, {"supportURL": contact["privacyURL"]},
+                       {"privacyURL": "https://service.org/beta-privacy.md"}]:
+            with self.subTest(change=change), self.assertRaises(SystemExit):
+                pub.validate_contact({**contact, **change}, self.config)
+        with self.assertRaises(SystemExit):
+            pub.validate_contact(contact, {**self.config, "Territories": ["CHN"]})
 
     def test_valid_distribution_profile_required(self):
         team = "TEST"

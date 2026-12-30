@@ -66,6 +66,8 @@ def main():
     args = parser.parse_args()
     team = None if args.action == "check" else args.team
     if args.action != "check":
+        require(subprocess.check_output(["git", "branch", "--show-current"], text=True).strip() == "main",
+                "个人版内测仅可在开发目录执行")
         require(re.fullmatch("[A-Z0-9]{10}", team or "") and team != "W8Y334TX5G", "Specify paid DOT_TEAM_ID")
         require(not subprocess.check_output(["git", "status", "--porcelain"]), "Commit or isolate pending changes first")
     with tempfile.TemporaryDirectory(prefix="dot-beta-") as directory:

@@ -200,7 +200,8 @@ struct InboxDetailPane: View {
     }
 
     private var inferredDeadline: CaptureClassifier.DeadlineMatch? {
-        CaptureClassifier.detectedDeadline(in: draft.text, capturedAt: draft.createdAt, defaultDay: calendarAnchor)
+        guard !draft.hasGeneratedAttachmentTitle else { return nil }
+        return CaptureClassifier.detectedDeadline(in: draft.text, capturedAt: draft.createdAt, defaultDay: calendarAnchor)
     }
 
     private var markdown: Binding<String> {
@@ -413,8 +414,8 @@ struct InboxDetailPane: View {
         let availableHeight = max(0, viewport.height - RecordEditorLayout.top - 20 - measuredHeadingHeight - spacing)
         let previewHeight = previewURL == nil ? 0 : max(160, floor(availableHeight - editorMinimum - 12))
         let remainingHeight = availableHeight - (previewURL == nil ? 0 : previewHeight + 12)
-        let mediaBounds = CGSize(width: floor(readingWidth),
-                                 height: max(90, floor(remainingHeight - editorMinimum)))
+        let mediaBounds = RecordEditorLayout.mediaBounds(for: draft.attachment, width: readingWidth,
+                                                         viewport: availableHeight)
         let attachmentHeight = showsAttachmentArea ? measuredAttachmentHeight : 0
         return VStack(alignment: .leading, spacing: RecordEditorLayout.paragraphGap) {
             VStack(alignment: .leading, spacing: RecordEditorLayout.paragraphGap) {

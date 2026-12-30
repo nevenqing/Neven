@@ -8,7 +8,7 @@ import tempfile
 
 REMOTE = "https://github.com/nevenqing/Neven.git"
 ROOT_FILES = {".gitignore", "README.md", "docs/release.md", "docs/wechat-diary.md", "docs/public-release.md",
-              "docs/beta-privacy.md", "docs/beta-support.md"}
+              "docs/privacy.md", "docs/support.md", "docs/beta-privacy.md", "docs/beta-support.md"}
 SUFFIXES = {
     "Sources": ".swift .h .c .m .mm .modulemap .js .strings .xcstrings",
     "Tests": ".swift .py .js .zsh .sh .h .c",
@@ -32,9 +32,17 @@ def git(*args, index=None):
     return subprocess.check_output(["git", *args], env=env, text=True).rstrip("\n")
 
 
+def branch():
+    name = git("branch", "--show-current")
+    if name not in {"main", "beta/testflight", "release/1.0"}:
+        raise RuntimeError("请在已配置的开发、内测或正式分支发布")
+    return name
+
+
 def check_repo():
-    if git("rev-parse", "--show-toplevel") != str(Path.cwd()) or git("branch", "--show-current") != "main":
-        raise RuntimeError("请在项目根目录的 main 分支发布")
+    branch()
+    if git("rev-parse", "--show-toplevel") != str(Path.cwd()):
+        raise RuntimeError("请在项目根目录发布")
     for opts in [[], ["--push"]]:
         if git("remote", "get-url", *opts, "--all", "origin") != REMOTE:
             raise RuntimeError("origin 地址与指定仓库不一致，已停止发布")
@@ -116,7 +124,7 @@ def commit(tree, message):
 
 
 def remote_head():
-    return git(*transport(), "ls-remote", "--exit-code", "origin", "refs/heads/main").split()[0]
+    return git(*transport(), "ls-remote", "--exit-code", "origin", f"refs/heads/{branch()}").split()[0]
 
 
 def transport():
@@ -133,11 +141,11 @@ def push(base, head):
     revision = remote_head()
     if revision != head:
         if revision != base:
-            raise RuntimeError("GitHub main 已变化，保留本地提交，未覆盖远端")
-        git(*transport(), "push", "--no-follow-tags", "origin", f"{head}:refs/heads/main")
+            raise RuntimeError(f"GitHub {branch()} 已变化，保留本地提交，未覆盖远端")
+        git(*transport(), "push", "--no-follow-tags", "origin", f"{head}:refs/heads/{branch()}")
         if remote_head() != head:
             raise RuntimeError("远端提交校验失败，保留本地构建")
-    if git("rev-parse", "origin/main") == base and base != head:
+    if git("rev-parse", f"origin/{branch()}") == base and base != head:
         # A previous push may have succeeded just before the connection dropped.
-        git("update-ref", "refs/remotes/origin/main", head, base)
-    print(f"已核对 GitHub main · {head[:12]}")
+        git("update-ref", f"refs/remotes/origin/{branch()}", head, base)
+    print(f"已核对 GitHub {branch()} · {head[:12]}")

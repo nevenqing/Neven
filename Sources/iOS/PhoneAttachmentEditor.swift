@@ -110,38 +110,62 @@ struct PhoneEditorAttachments: View {
 
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    // Two positions can refer to the same synced file. A replacement at the
+    // same position must also reset the preview's resolved URL.
+    private struct FileIdentity: Hashable {
+        let index: Int
+        let url: URL
+    }
+
     private var thumbnail: CGSize {
         compact ? CGSize(width: editing ? 90 : 62, height: 44) : CGSize(width: 90, height: 64)
     }
 
+    private var showsInlineImages: Bool {
+        guard !editing, !compact else { return false }
+        switch attachment {
+        case .image: return true
+        case .files(let files): return files.contains { AttachmentFileKind($0) == .image }
+        }
+    }
+
     var body: some View {
-        ScrollView(.horizontal) {
-            HStack(spacing: 8) {
-                switch attachment {
-                case .image(let data):
-                    tile(name: "图片", index: 0, visual: true) {
-                        PhonePreviewImage(source: .data(data), height: thumbnail.height, compact: true)
-                            .frame(width: thumbnail.width, height: thumbnail.height)
-                    }
-                case .files(let files):
-                    ForEach(Array(files.enumerated()), id: \.offset) { index, url in
-                        let kind = AttachmentFileKind(url)
-                        let visual = kind == .image || kind == .video
-                        tile(name: url.lastPathComponent, index: index, visual: visual) {
-                            PhonePreviewFile(url: url, height: thumbnail.height, localDirectory: directory, sync: sync, compact: true)
-                                .frame(width: visual ? thumbnail.width : 136)
-                                .frame(minHeight: visual ? thumbnail.height : 44)
-                                .padding(.leading, visual ? 0 : 6)
-                                .padding(.trailing, visual || editing ? 0 : 6)
-                        }
-                        .id(url)
-                        .transition(reduceMotion ? .identity : .scale(scale: 0.9).combined(with: .opacity))
-                    }
+        if showsInlineImages {
+            LazyVStack(alignment: .leading, spacing: 8) { items(inline: true) }
+        } else {
+            ScrollView(.horizontal) {
+                HStack(spacing: 8) { items(inline: false) }
+            }
+            .scrollIndicators(.hidden)
+            .accessibilityIdentifier("phoneAttachmentStrip")
+        }
+    }
+
+    @ViewBuilder
+    private func items(inline: Bool) -> some View {
+        switch attachment {
+        case .image(let data):
+            tile(name: "图片", index: 0, visual: true) {
+                PhonePreviewImage(source: .data(data), height: thumbnail.height, compact: !inline)
+                    .frame(width: inline ? nil : thumbnail.width, height: inline ? nil : thumbnail.height)
+            }
+        case .files(let files):
+            ForEach(Array(files.enumerated()), id: \.offset) { index, url in
+                let kind = AttachmentFileKind(url)
+                let visual = kind == .image || kind == .video
+                let full = inline && kind == .image
+                tile(name: url.lastPathComponent, index: index, visual: visual) {
+                    PhonePreviewFile(url: url, height: thumbnail.height, localDirectory: directory, sync: sync,
+                                     compact: !full, imagePixelLimit: files.count == 1 ? 2560 : 1280)
+                        .frame(width: full ? nil : (visual ? thumbnail.width : 136))
+                        .frame(minHeight: visual ? thumbnail.height : 44)
+                        .padding(.leading, visual ? 0 : 6)
+                        .padding(.trailing, visual || editing ? 0 : 6)
                 }
+                .id(FileIdentity(index: index, url: url))
+                .transition(reduceMotion ? .identity : .scale(scale: 0.9).combined(with: .opacity))
             }
         }
-        .scrollIndicators(.hidden)
-        .accessibilityIdentifier("phoneAttachmentStrip")
     }
 
     private func removeItem(_ index: Int) {

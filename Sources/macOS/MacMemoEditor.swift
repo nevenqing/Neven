@@ -14,6 +14,7 @@ struct MacMemoEditor: View {
     @StateObject private var markdownSession = TaskMarkdownEditingSession()
     @State private var source: String
     @State private var savedSource: String
+    @State private var memoHeight: CGFloat? = 44
     @State private var autosave: Task<Void, Never>?
     @State private var saving = false
     @State private var flushCallbacks: [(Bool) -> Void] = []
@@ -47,26 +48,37 @@ struct MacMemoEditor: View {
             }
 
             GeometryReader { area in
-                VStack(spacing: RecordEditorLayout.paragraphGap) {
-                    TaskMarkdownEditor(markdown: $source, session: markdownSession, recordID: id,
-                                       automaticallyFocus: focusOnOpen || record == nil, isMemo: true,
-                                       saveChanges: { flush { _ in } }, closeEditor: close,
-                                       onAttachments: { importItems($0, origin: .macClipboard) },
-                                       onDroppedAttachments: { importItems($0, origin: .macDrop) },
-                                       onAttachmentFailure: { failure = "无法读取附件，请重新选择。" })
-                        .frame(maxWidth: .infinity, maxHeight: .infinity)
-                        .accessibilityIdentifier("macMemoEditor")
-                    if let attachment = record?.attachment {
-                        ScrollView {
-                            AttachmentPreview(attachment: attachment, onRemove: { removeAttachment($0, expected: attachment) })
-                                .frame(maxWidth: .infinity, alignment: .leading)
+                let width = RecordEditorLayout.textWidth(in: area.size.width)
+                let available = max(44, area.size.height - RecordEditorLayout.top - 8)
+                let attachment = record?.attachment
+                // Leave a visible strip of the attachment even in a long,
+                // internally scrolling document. Source mode uses the full editor.
+                let textLimit = max(44, available - min(120, floor(available * 0.3)))
+                let editorHeight = attachment == nil ? available : memoHeight.map { min(textLimit, max(44, $0)) } ?? available
+                ScrollView {
+                    // WebKit already includes the paragraph's bottom inset.
+                    VStack(alignment: .leading, spacing: 0) {
+                        TaskMarkdownEditor(markdown: $source, session: markdownSession, recordID: id,
+                                           automaticallyFocus: focusOnOpen || record == nil, isMemo: true,
+                                           saveChanges: { flush { _ in } }, closeEditor: close,
+                                           onAttachments: { importItems($0, origin: .macClipboard) },
+                                           onDroppedAttachments: { importItems($0, origin: .macDrop) },
+                                           onAttachmentFailure: { failure = "无法读取附件，请重新选择。" },
+                                           onMemoHeight: attachment == nil ? nil : { memoHeight = $0 })
+                            .frame(width: width, height: editorHeight)
+                            .accessibilityIdentifier("macMemoEditor")
+                        if let attachment {
+                            AttachmentPreview(attachment: attachment,
+                                              mediaBounds: RecordEditorLayout.mediaBounds(for: attachment, width: width,
+                                                                                        viewport: available),
+                                              onRemove: { removeAttachment($0, expected: attachment) })
                         }
-                        .frame(maxHeight: min(134, area.size.height * 0.4))
                     }
+                    .frame(width: width, alignment: .leading)
+                    .padding(.top, RecordEditorLayout.top).padding(.bottom, 8)
+                    .frame(maxWidth: .infinity, alignment: .top)
                 }
-                .frame(width: RecordEditorLayout.textWidth(in: area.size.width))
-                .padding(.top, RecordEditorLayout.top).padding(.bottom, 8)
-                .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .top)
+                .scrollBounceBehavior(.basedOnSize)
             }
             if store.attachmentRemovalUndo?.recordID == id {
                 Button("撤销移除附件") { store.undoAttachmentRemoval(in: id) }

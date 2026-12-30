@@ -84,6 +84,8 @@ def finish():
     job = json.loads(file.read_text())
     if not all(key in APPS for key in job["platforms"]):
         raise RuntimeError("待处理平台不正确")
+    if job.get("branch", "main") != pub.branch():
+        raise RuntimeError("待发布记录属于另一条版本线")
     pub.push(job["base"], job["head"])
     for platform in job["platforms"]:
         promote(platform, job["head"])
@@ -100,6 +102,9 @@ def finish():
 
 
 def release(args):
+    line = pub.branch()
+    if line != "main" and args.command not in {"publish", "check", "retry"}:
+        raise RuntimeError("内测与商店目录禁止更新个人版。请在开发目录操作。")
     if args.command == "prepare-mac":
         prepare_mac(args.output)
         return
@@ -112,7 +117,7 @@ def release(args):
         print("先完成上次推送，不重复安装")
         finish()
     base = pub.git("rev-parse", "HEAD")
-    if base != pub.git("rev-parse", "origin/main"):
+    if base != pub.git("rev-parse", f"origin/{line}"):
         raise RuntimeError("本地已有其他提交或远端跟踪分支发生变化，请先核对")
     check_icons.check()
     tree = pub.snapshot()
@@ -189,7 +194,7 @@ def release(args):
         for key, data in verified.items():
             seal(new / key, data, head)
         beta = not args.build_only and not failures and bool({"iphone", "watch"} & set(platforms))
-        (new / JOB).write_text(json.dumps({"base": base, "head": head, "platforms": platforms,
+        (new / JOB).write_text(json.dumps({"base": base, "head": head, "branch": line, "platforms": platforms,
                                            "internal_beta": beta}))
         new.rename(PENDING)
     finish()

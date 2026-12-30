@@ -240,31 +240,43 @@ struct PhoneMemoView: View {
         })
     }
 
+    private var memoText: some View {
+        PhoneMarkdownEditor(
+            text: Binding(
+                get: { memo.text },
+                set: { [id = memo.id] value in
+                    guard !closed, memo.id == id, memo.text != value else { return }
+                    memo.text = value
+                    memo.updatedAt = Date()
+                    _ = persist()
+                }
+            ),
+            session: input, isMemo: true, autoFocus: autoFocus, placeholder: "写点什么…", externalScroll: true
+        )
+        .id(memo.id)
+    }
+
     private var editor: some View {
         VStack(spacing: 0) {
-            PhoneMarkdownEditor(
-                text: Binding(
-                    get: { memo.text },
-                    set: { [id = memo.id] value in
-                        guard !closed, memo.id == id, memo.text != value else { return }
-                        memo.text = value
-                        memo.updatedAt = Date()
-                        _ = persist()
+            GeometryReader { geometry in
+                ScrollView {
+                    VStack(alignment: .leading, spacing: 8) {
+                        // Reserve just the written text. Keep the same WebKit surface
+                        // behind the whitespace so tapping below a note still edits it.
+                        Color.clear.frame(height: input.height).allowsHitTesting(false)
+                        if let attachment = attachments.attachment {
+                            PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
+                                                   editing: input.focused, busy: saving || attachments.isImporting,
+                                                   compact: input.focused) { attachments.remove(at: $0) }
+                        }
                     }
-                ),
-                session: input, isMemo: true, autoFocus: autoFocus, placeholder: "写点什么…"
-            )
-            .id(memo.id)
-            .padding(.horizontal, PhoneEditorLayout.inset)
-            .padding(.top, PhoneEditorLayout.top)
-
-            if let attachment = attachments.attachment {
-                PhoneEditorAttachments(attachment: attachment, directory: store.localDirectory, sync: sync,
-                                       editing: true, busy: saving || attachments.isImporting, compact: input.focused) {
-                    attachments.remove(at: $0)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .frame(minHeight: max(0, geometry.size.height - PhoneEditorLayout.top), alignment: .topLeading)
+                    .background { memoText }
+                    .padding(.horizontal, PhoneEditorLayout.inset)
+                    .padding(.top, PhoneEditorLayout.top)
                 }
-                .padding(.horizontal, PhoneEditorLayout.inset)
-                .padding(.vertical, 4)
+                .scrollDismissesKeyboard(.interactively)
             }
             if let failure = failure ?? attachments.failure {
                 Text(failure).font(.footnote).foregroundStyle(PhonePalette.overdue)

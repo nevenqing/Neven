@@ -81,6 +81,53 @@ struct CaptureEntryFlow {
         precondition(store.setCategory(.task, for: bookmarkOnly.id))
         precondition(find(bookmarkOnly.id).dueDate == nil && find(bookmarkOnly.id).taskDisplayTitle == files.title)
         print("PASS filenames never set task dates, including file-only entry, calendar fallback and conversion")
+
+        let phoneTitle = "截图 · 2026年12月25日 10:11"
+        let macTitle = "截图 " + clock.formatted(date: .numeric, time: .standard)
+        guard case .files(let urls) = files else { fatalError("Expected shared file") }
+        let multiple = CaptureAttachment.files(urls + [root.appendingPathComponent("说明.pdf")])
+        let examples: [(String, CaptureAttachment, CaptureOrigin?)] = [
+            (phoneTitle, files, .phoneScreenshot), ("截图 · 2026-12-17 21:12", files, .phoneScreenshot),
+            (macTitle, .image(png), nil), (filename, multiple, .macClipboard)
+        ]
+        for (title, media, origin) in examples {
+            let direct = store.add(title, kindOverride: .task, attachment: media, origin: origin)!
+            precondition(direct.dueDate == nil && direct.taskDisplayTitle == title)
+            // With no explicit heading a multi-file capture displays all filenames.
+            let heading = media.count > 1 ? (title, "") : nil
+            let item = store.add(title, kindOverride: .article, attachment: media, formattedBody: heading, origin: origin)!
+            // Via the sidebar and the editor, including a round trip through a note.
+            precondition(store.setCategory(.idea, for: item.id))
+            precondition(store.setCategory(.task, for: item.id))
+            let converted = find(item.id)
+            precondition(converted.dueDate == nil && converted.taskDisplayTitle == title)
+            precondition(converted.attachment == media && FilingDate(converted) == nil)
+            var draft = store.add(title, kindOverride: .article, attachment: media, formattedBody: heading, origin: origin)!
+            draft.changeCategory(to: .task)
+            draft.dueDate = CaptureClassifier.dueDate(in: draft.text, capturedAt: draft.createdAt)
+            precondition(store.update(draft, preserveDueDate: false))
+            let result = find(draft.id)
+            precondition(result.dueDate == nil && result.taskDisplayTitle == title && result.attachment == media)
+            precondition(store.rescheduleTask(result.id, to: clock, precision: .time))
+            precondition(find(result.id).dueDate == clock && find(result.id).taskDisplayTitle == title)
+        }
+        let unnamed = store.add(filename, kindOverride: .article, attachment: multiple)!
+        precondition(store.setCategory(.task, for: unnamed.id))
+        precondition(find(unnamed.id).dueDate == nil && find(unnamed.id).taskDisplayTitle == multiple.title)
+        var legacy = store.add(phoneTitle, kindOverride: .task, attachment: files, origin: .phoneScreenshot)!
+        legacy.dueDateIsManual = nil
+        precondition(FilingDate(legacy) == nil)
+        legacy.taskMarkdown = note
+        precondition(FilingDate(legacy)?.date == CaptureClassifier.dueDate(in: note, capturedAt: legacy.createdAt))
+        legacy.dueDate = CaptureClassifier.dueDate(in: phoneTitle, capturedAt: legacy.createdAt)
+        precondition(legacy.dueDate != nil && legacy.taskDisplayTitle == phoneTitle)
+        let renamed = store.add("截图 · 明天核对报价", capturedAt: created, kindOverride: .article,
+                                attachment: files, origin: .phoneScreenshot)!
+        precondition(store.setCategory(.task, for: renamed.id))
+        precondition(find(renamed.id).dueDate == calendar.date(byAdding: .day, value: 1, to: created))
+        let textOnly = store.add(phoneTitle, kindOverride: .task)!
+        precondition(textOnly.dueDate != nil)
+        print("PASS screenshot titles and multi-file conversions keep attachments, user dates and edited titles")
     }
 
     @MainActor static func checkShareIntents(in root: URL) async throws {

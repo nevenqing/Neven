@@ -193,6 +193,8 @@ def main(argv=None):
     parser.add_argument("--package", type=Path, help="首次归档指定新目录，导出和上传沿用该目录")
     args = parser.parse_args(argv)
     require((args.package is None) == (args.action == "check"), "仅 check 不使用 --package")
+    if args.action != "check":
+        pub.require_line("beta/testflight")
     config, contact = pub.settings(), pub.beta_metadata(args.metadata)
     folder = None
     if args.package is not None:

@@ -33,6 +33,23 @@ enum CaptureAttachment: Codable, Hashable, Sendable {
         case .files(let urls): urls.count
         }
     }
+
+    /// File names and capture timestamps describe the source, not a task deadline.
+    fileprivate func isGeneratedTitle(_ text: String, origin: CaptureOrigin?) -> Bool {
+        let value = text.trimmingCharacters(in: .whitespacesAndNewlines)
+        if value == title { return true }
+        if case .files(let files) = self, files.contains(where: { $0.lastPathComponent == value }) { return true }
+        guard value.hasPrefix("截图 "), origin == .phoneScreenshot || origin == nil else { return false }
+        let phone = value.hasPrefix("截图 · ")
+        let stamp = String(value.dropFirst(phone ? "截图 · ".count : "截图 ".count))
+        // Match the complete generated timestamp. A renamed screenshot such as
+        // “截图 · 明天核对报价” must still participate in date detection.
+        let style = Date.FormatStyle(date: phone ? .abbreviated : .numeric, time: phone ? .shortened : .standard)
+        if let date = try? style.parseStrategy.parse(stamp), style.format(date) == stamp { return true }
+        // Synced Chinese and legacy numeric titles may use another device's locale.
+        return stamp.range(of: #"^\d{4}(?:年\d{1,2}月\d{1,2}日|[-/.]\d{1,2}[-/.]\d{1,2})\s+(?:上午|下午)?\d{1,2}:\d{2}(?::\d{2})?$"#,
+                           options: .regularExpression) != nil
+    }
 }
 
 struct FeishuMediaReceipt: Codable, Hashable, Sendable {
@@ -156,6 +173,8 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
     var category: CaptureCategory {
         quickMemoText == nil ? CaptureCategory(kind: kind, hasAttachment: attachment != nil) : .idea
     }
+
+    var hasGeneratedAttachmentTitle: Bool { attachment?.isGeneratedTitle(text, origin: origin) == true }
 
     var unifiedNoteText: String {
         if let quickMemoText { return quickMemoText }
@@ -311,7 +330,7 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
 
     var taskDisplayTitle: String {
         let original = text.trimmingCharacters(in: .whitespacesAndNewlines)
-        guard kind == .task, let dueDate, dueDateIsManual != true,
+        guard kind == .task, let dueDate, dueDateIsManual != true, !hasGeneratedAttachmentTitle,
               let match = CaptureClassifier.detectedDeadline(in: text, capturedAt: createdAt, defaultDay: dueDate),
               match.date == dueDate || Calendar.current.startOfDay(for: match.date) == dueDate else {
             return original
@@ -500,7 +519,8 @@ final class CaptureStore: ObservableObject {
         guard !document.deletions.contains(where: { $0.id == id }) else { return nil }
         // A file-only capture can use the filename as its display title. Its
         // timestamp is metadata, not a task deadline. Keep any selected day.
-        let inferDate = inferDueDate && (attachment == nil || (!trimmed.isEmpty && trimmed != attachment?.title))
+        let attachmentTitle = attachment.map { trimmed.isEmpty || $0.isGeneratedTitle(trimmed, origin: origin) } ?? false
+        let inferDate = inferDueDate && !attachmentTitle
         // Explicit capture already knows the destination. Only smart capture
         // needs language normalization, intent detection and classification.
         let kind: CaptureKind
@@ -723,7 +743,7 @@ final class CaptureStore: ObservableObject {
         capture.taskRecurrence = nil
         capture.taskRecurrenceAnchor = nil
         capture.inheritedTaskTopicID = nil
-        let fileTitle = kind == .task && capture.text == capture.attachment?.title
+        let fileTitle = kind == .task && capture.hasGeneratedAttachmentTitle
         capture.dueDateIsManual = fileTitle ? true : nil
         capture.manualPrecision = nil
         capture.reminderMinutes = nil
@@ -893,7 +913,7 @@ final class CaptureStore: ObservableObject {
                 return (previous.dueDate, true)
             }
         }
-        if revised.text == revised.attachment?.title { return (nil, true) }
+        if revised.hasGeneratedAttachmentTitle { return (nil, true) }
         let inferred = CaptureClassifier.dueDate(in: revised.text, capturedAt: revised.createdAt, defaultDay: previous.dueDate)
         return (inferred, nil)
     }
@@ -1589,7 +1609,8 @@ struct FilingDate: Equatable, Sendable {
     init?(_ record: Capture) {
         guard record.category == .task, !record.completed, record.archivedTaskStatus == nil,
               record.dueDate == nil, record.dueDateIsManual != true, record.taskRecurrence == nil else { return nil }
-        let text = [record.text, String((record.taskMarkdown ?? "").prefix(800))].joined(separator: "\n")
+        let title = record.hasGeneratedAttachmentTitle ? "" : record.text
+        let text = [title, String((record.taskMarkdown ?? "").prefix(800))].joined(separator: "\n")
         guard let match = CaptureClassifier.detectedDeadline(in: text, capturedAt: record.createdAt),
               match.recurrence(in: text) == nil else { return nil }
         date = match.date

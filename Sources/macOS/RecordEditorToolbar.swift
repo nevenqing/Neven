@@ -13,6 +13,19 @@ enum RecordEditorLayout {
     static func textWidth(in width: CGFloat) -> CGFloat {
         min(maxWidth, max(1, width - 2 * inset(for: width)))
     }
+
+    // Let a portrait screenshot use the reading column, even when it needs
+    // a little vertical scrolling. Keep galleries and videos within one page.
+    static func mediaBounds(for attachment: CaptureAttachment?, width: CGFloat, viewport: CGFloat) -> CGSize {
+        let singleImage: Bool
+        switch attachment {
+        case .image: singleImage = true
+        case .files(let files): singleImage = files.count == 1 && AttachmentFileKind(files[0]) == .image
+        case nil: singleImage = false
+        }
+        let height = singleImage ? min(width * 2.4, viewport * 1.5) : min(width, viewport * 0.75)
+        return CGSize(width: floor(width), height: max(90, floor(height)))
+    }
 }
 
 struct RecordEditorTimestamp: View {

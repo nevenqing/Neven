@@ -446,7 +446,26 @@ struct PhoneInboxSnapshots: App {
             }
         }
         if ["detail", "overlap", "parallel"].contains(scene) { prefs.set(long.id.uuidString, forKey: "phone.workspace.detail") }
-        if ["media", "video", "web", "webError"].contains(scene) {
+        if ["imageMemo", "imageTask", "imageBookmark"].contains(scene) {
+            let bounds = CGRect(x: 0, y: 0, width: 240, height: 540)
+            let png = UIGraphicsImageRenderer(bounds: bounds).pngData { ctx in
+                UIColor.systemBlue.setFill()
+                ctx.fill(bounds)
+                UIColor.systemOrange.setFill()
+                ctx.fill(CGRect(x: 0, y: 0, width: 240, height: 12))
+                ctx.fill(CGRect(x: 0, y: 528, width: 240, height: 12))
+            }
+            let file = Self.documents.appendingPathComponent("capture.png")
+            try! png.write(to: file)
+            let record = store.add("截图 · 2026年12月25日 10:11", kindOverride: .article,
+                                   attachment: scene == "imageTask" ? .image(png) : .files([file]),
+                                   origin: .phoneScreenshot)!
+            let target: CaptureCategory = scene == "imageMemo" ? .idea : scene == "imageTask" ? .task : .collection
+            if target != .collection { precondition(store.setCategory(target, for: record.id)) }
+            prefs.set(target.rawValue, forKey: "phone.workspace.page")
+            prefs.set(record.id.uuidString, forKey: "phone.workspace.detail")
+        }
+        if ["media", "duplicateImages", "video", "web", "webError"].contains(scene) {
             let url = Self.documents.appendingPathComponent("Attachments", isDirectory: true)
             try! FileManager.default.createDirectory(at: url, withIntermediateDirectories: true)
             let record: Capture
@@ -473,7 +492,8 @@ struct PhoneInboxSnapshots: App {
                     ("出行计划" as NSString).draw(at: CGPoint(x: 20, y: 30), withAttributes: nil)
                 }
                 try! pdf.write(to: document)
-                record = store.add("周末安排", kindOverride: .article, attachment: .files([image, document]))!
+                let files = scene == "duplicateImages" ? [image, image] : [image, document]
+                record = store.add("周末安排", kindOverride: .article, attachment: .files(files))!
             }
             prefs.set("collection", forKey: "phone.workspace.page")
             prefs.set(record.id.uuidString, forKey: "phone.workspace.detail")

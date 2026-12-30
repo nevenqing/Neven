@@ -73,7 +73,11 @@ private struct WatchVoiceView: View {
             Button("同意并开启") { recorder.beginDay() }
             Button("取消", role: .cancel) {}
         } message: {
+            #if BRACKET_PUBLIC_CN
+            Text("会在后台持续录音，较耗电。请先征得在场人同意。录音分段交给配对的 iPhone 在本机转写。")
+            #else
             Text("录音较耗电，请先征得在场人同意。按设置由 iPhone 或其他大模型转写，成功后删除录音。")
+            #endif
         }
         .onOpenURL { url in
             guard let action = WatchFaceBridge.resolve(url) else { return }

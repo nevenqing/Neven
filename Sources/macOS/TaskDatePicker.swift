@@ -7,7 +7,7 @@ struct TaskDatePicker: View {
     let allowsRecurrence: Bool
     let onApply: (TaskSchedule) -> Void
 
-    private enum Page { case calendar, repeatOptions, customRepeat, repeatEnd }
+    private enum Page { case calendar, lunar, repeatOptions, customRepeat, repeatEnd }
 
     @Environment(\.dismiss) private var dismiss
     @Environment(\.colorScheme) private var colorScheme
@@ -19,7 +19,7 @@ struct TaskDatePicker: View {
     @State private var reminder: Int?
     @State private var page: Page = .calendar
 
-    private let cellSize: CGFloat = 30
+    private let cellSize: CGFloat = 32
     private let weekdays = ["一", "二", "三", "四", "五", "六", "日"]
 
     init(schedule: TaskSchedule, recurrenceAnchor: Date? = nil, allowsRecurrence: Bool = true,
@@ -76,6 +76,13 @@ struct TaskDatePicker: View {
             switch page {
             case .calendar:
                 calendarPage
+            case .lunar:
+                LunarBirthdayPicker(initial: selectedRecurrence?.lunar ?? LunarAnniversary.from(startDay),
+                                    back: { page = .calendar },
+                                    choose: { lunar, next in
+                                        select(next)
+                                        chooseRecurrence(TaskRecurrence(lunar: lunar))
+                                    })
             case .repeatOptions:
                 TaskRecurrenceOptions(
                     selected: selectedRecurrence, startDay: startDay, anchor: activeAnchor, choose: chooseRecurrence,
@@ -98,7 +105,7 @@ struct TaskDatePicker: View {
         .onExitCommand {
             switch page {
             case .calendar: dismiss()
-            case .repeatOptions, .repeatEnd: page = .calendar
+            case .repeatOptions, .repeatEnd, .lunar: page = .calendar
             case .customRepeat: page = .repeatOptions
             }
         }
@@ -106,7 +113,7 @@ struct TaskDatePicker: View {
     }
 
     private var calendarPage: some View {
-        VStack(alignment: .leading, spacing: 13) {
+        VStack(alignment: .leading, spacing: 10) {
             HStack(spacing: 7) {
                 NevenActionIcon.calendar.image(17)
                     .foregroundStyle(SuishouTheme.accent)
@@ -114,6 +121,22 @@ struct TaskDatePicker: View {
                 Text("设置日期")
                     .font(.system(size: 15, weight: .semibold))
                     .accessibilityAddTraits(.isHeader)
+                if allowsRecurrence {
+                    Spacer(minLength: 0)
+                    let value = selectedDate.map { LunarAnniversary.from($0).name }
+                    Button { page = .lunar } label: {
+                        HStack(spacing: 3) {
+                            Text(value.map { "农历 " + $0 } ?? "农历生日")
+                            NevenActionIcon.forward.image(12)
+                        }
+                        .font(.system(size: 12, weight: .medium))
+                        .foregroundStyle(SuishouTheme.accent)
+                        .frame(minHeight: 24).contentShape(Rectangle())
+                    }
+                    .buttonStyle(.plain)
+                    .help("按农历月、日设置每年重复的生日")
+                    .accessibilityIdentifier("taskLunarBirthday")
+                }
             }
             shortcuts
             calendarPanel
@@ -299,14 +322,21 @@ struct TaskDatePicker: View {
         let today = calendar.isDateInToday(day)
         let inMonth = calendar.isDate(day, equalTo: visibleMonth, toGranularity: .month)
         let dayNumber = calendar.component(.day, from: day)
+        let lunar = LunarAnniversary.from(day, calendar: calendar)
         let spokenDate = day.formatted(.dateTime.year().month(.wide).day().weekday(.wide).locale(Locale(identifier: "zh_Hans_CN")))
         let upcomingFill = SuishouTheme.accent.opacity(colorScheme == .dark ? 0.38 : 0.17)
         let fill = selected ? SuishouTheme.accent : upcoming ? upcomingFill : .clear
         return Button { select(day) } label: {
-            Text(verbatim: String(dayNumber))
-                .font(.system(size: 12, weight: selected || today || upcoming ? .semibold : .regular))
-                .monospacedDigit()
-                .foregroundStyle(selected ? Color.white : (inMonth || upcoming) ? SuishouTheme.ink : SuishouTheme.muted)
+            VStack(spacing: 0) {
+                Text(verbatim: String(dayNumber))
+                    .font(.system(size: 12, weight: selected || today || upcoming ? .semibold : .regular))
+                    .monospacedDigit()
+                    .foregroundStyle(selected ? SuishouTheme.onAccent : (inMonth || upcoming) ? SuishouTheme.ink : SuishouTheme.muted)
+                Text(lunar.caption)
+                    .font(.system(size: 9, weight: lunar.day == 1 ? .semibold : .regular))
+                    .lineLimit(1).minimumScaleFactor(0.85)
+                    .foregroundStyle(selected ? SuishouTheme.onAccent : lunar.day == 1 ? SuishouTheme.accent : SuishouTheme.muted)
+            }
                 .frame(width: cellSize, height: cellSize)
                 .background(fill, in: Circle())
                 .overlay {
@@ -317,7 +347,8 @@ struct TaskDatePicker: View {
                 .contentShape(Rectangle())
         }
         .buttonStyle(.plain)
-        .accessibilityLabel(today ? spokenDate + "，今天" : spokenDate)
+        .help(spokenDate + " · 农历" + lunar.name)
+        .accessibilityLabel(spokenDate + "，农历" + lunar.name + (today ? "，今天" : ""))
         .accessibilityValue(upcoming ? (selectedRecurrence?.basis == .completionDate ? "预计下次" : "重复日程") : "")
         .accessibilityAddTraits(selected ? .isSelected : [])
         .accessibilityIdentifier("taskDateDay-\(calendar.component(.year, from: day))-\(calendar.component(.month, from: day))-\(dayNumber)")
@@ -353,7 +384,7 @@ struct TaskDatePicker: View {
             } label: {
                 Text("应用")
                     .font(.system(size: 12, weight: .semibold))
-                    .foregroundStyle(selectedDate == nil || endBeforeStart ? SuishouTheme.muted : Color.white)
+                    .foregroundStyle(selectedDate == nil || endBeforeStart ? SuishouTheme.muted : SuishouTheme.onAccent)
                     .frame(maxWidth: .infinity)
                     .frame(height: 32)
                     .background(selectedDate == nil || endBeforeStart ? SuishouTheme.field : SuishouTheme.accent, in: Capsule())
@@ -368,7 +399,10 @@ struct TaskDatePicker: View {
     }
 
     private func chooseRecurrence(_ recurrence: TaskRecurrence?) {
-        if recurrence != nil && selectedDate == nil { select(startDay) }
+        if let lunar = recurrence?.lunar, selectedRecurrence?.lunar == nil,
+           startDay < calendar.startOfDay(for: Date()), let next = lunar.next(onOrAfter: Date()) {
+            select(next)
+        } else if recurrence != nil && selectedDate == nil { select(startDay) }
         var rule = recurrence
         rule?.endDate = selectedRecurrence?.endDate
         selectedRecurrence = rule
@@ -381,6 +415,9 @@ struct TaskDatePicker: View {
     }
 
     private func select(_ day: Date) {
+        if let rule = selectedRecurrence, rule.lunar != nil, !calendar.isDate(day, inSameDayAs: startDay) {
+            selectedRecurrence = TaskRecurrence(lunar: .from(day, calendar: calendar), endDate: rule.endDate)
+        }
         selectedDate = calendar.startOfDay(for: day)
         showMonth(containing: day)
     }

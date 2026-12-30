@@ -4,7 +4,11 @@
 
 ## 本次发行范围
 
-首发采用个人开发者账号，仅在中国大陆免费提供 iPhone App 和配套 Apple Watch App。公开版从 1.0（1）开始。Mac 同步维护独立的本地验证版本。本地检查要求发行地区仅为 CHN，不会更改 Apple 后台。送审前需另行核对商店的供应范围。
+开发使用 main，公开内测使用 beta/testflight，美区 1.0 使用 release/1.0。每条线使用单独的工作目录，提交和推送前先核对所在分支。个人设备更新只从 main 执行。发布线仅按修复项引入经过验证的改动，禁止整批合并开发中的功能。
+
+iPhone 和手表共享版本号。已上传的公开内测为 1.0（1），美区首个候选为 1.0（2），下次内测预留 1.0（3）。内测和商店共用 Apple 应用记录与公开版云库，上传前须核对两条线已使用的最高构建号。先处理 2，再上传 3，构建号不可重复。个人版的标识与云库独立。
+
+本分支使用个人开发者账号，计划仅在美国免费提供 iPhone 与配套 Apple Watch 应用。USA 是本地检查项，实际销售地区由 Apple 后台决定。BRACKET_PUBLIC_CN 是沿用的公开版隔离编译标记，不控制销售地区。
 
 | 能力 | 首发公开版 | 已安装的个人版 |
 | --- | --- | --- |
@@ -83,27 +87,22 @@ iPhone 通过「设置 → 偏好 → 隐私与数据」，Mac 通过「设置 �
 [手机、手表及扩展的清单](../iOS/Privacy/) 和 [Mac 清单](../macOS/PrivacyInfo.xcprivacy) 按组件单独打包。清单记录不跟踪及受管 API 的使用理由，包括偏好设置、文件元数据、时间间隔与手表剩余空间检查。新增能力或依赖后，应对照[苹果允许的 API 使用理由](https://developer.apple.com/documentation/bundleresources/app-privacy-configuration/nsprivacyaccessedapitypes/nsprivacyaccessedapitypereasons?language=objc)复核。App Store 的[隐私问卷](https://developer.apple.com/cn/app-store/app-privacy-details/)需另按最终数据流填写。逐项确认开发者和第三方是否能够访问所传数据。
 
 
-## Apple 后台与大陆首发
+## Apple 后台与美国首发
 
 1. 账户持有人审阅 [App Store Connect](https://appstoreconnect.apple.com/apps) 的待确认条款，核对付费个人团队。个人开发者的法定姓名会作为供应商显示。[Apple 会员说明](https://developer.apple.com/cn/help/account/membership/program-enrollment)
 2. 核对「括号清单」名称可用性。注册独立标识和组，关联配套手表、推送和公开版专用 iCloud 容器。同步数据仅进入私有库。先在新容器的开发环境验证模拟资料，再核对并[部署记录结构](https://developer.apple.com/documentation/cloudkit/deploying-an-icloud-container-s-schema)。不要修改现有个人容器或导入个人资料。
-3. 确认中国大陆 APP 备案适用性、主体、名称、包标识和网络服务信息。若适用，应完成备案并使商店简体中文资料与备案一致。[工信部通知](https://www.miit.gov.cn/zwgk/zcwj/wjfb/tz/art/2023/art_920db564162e4312916a01bed6540ad8.html)和 [Apple 中国大陆信息](https://developer.apple.com/cn/help/app-store-connect/reference/app-information/app-and-compliance-information)可用于核对。具体情况按主管部门和平台的实际要求确认。
-4. 发布可直接访问的中文隐私政策与技术支持页，核对联系方式、数据撤回和删除方式。对外部生成式 AI 另行核实服务范围、登记或备案、披露和标识义务。开启前仍需用户明确同意和撤回入口。[审核指南](https://developer.apple.com/cn/app-store/review/guidelines/)、[网信办公告](https://www.cac.gov.cn/2026-09/14/c_1791136833136332.htm)和[生成合成内容标识办法](https://www.cac.gov.cn/2025-03/14/c_1743654684782215.htm)
-5. 核对公开版的独立应用记录。使用简体中文，[销售范围](https://developer.apple.com/cn/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)仅选中国大陆，关闭自动加入未来新地区，[价格](https://developer.apple.com/cn/help/app-store-connect/manage-app-pricing/set-a-price)为免费，选择手动发布。准备用于 iPhone 和 Apple Watch 的真实界面截图，填写分级、隐私、出口合规与审核说明。
+3. 核对 App Store Connect 中的公开版记录、当前版本和已上传构建。仅为美国准备，不填写中国大陆备案或豁免声明。
+4. 从未登录的浏览器核对[隐私政策](privacy.md)和[技术支持](support.md)。逐项核对用户主动选择服务、授权范围、撤销、隐私问卷、年龄分级和出口合规。
+5. [销售范围](https://developer.apple.com/help/app-store-connect/manage-your-apps-availability/manage-availability-for-your-app-on-the-app-store/)只选美国，关闭自动加入新地区。免费，手动发布。商店资料明确界面为简体中文。
 6. 在本机配置与该团队匹配的分发签名材料和所有目标的描述文件。Mac 单独准备 Developer ID、强化运行时、iCloud 授权与公证，另行验证全新 Mac 安装。[Mac 分发说明](https://developer.apple.com/macos/distribution/)
 
 ## 审核说明要点
 
-向审核人员说明选填入口、支持的协议、密钥归属、可能收到资料的服务方、数据范围和关闭方式。可用「用本机示例试一试」查看离线体验。外部服务测试使用专用测试资料，不能提供个人密钥。在[中国大陆合规声明](https://developer.apple.com/cn/help/app-store-connect/manage-compliance-information/view-china-mainland-compliance-information/)中按实际提供的功能填写，保留使用自带密钥的说明，不将自带密钥视为已获豁免。各地区可用性以后台实际配置和审核结果为准。
+向审核人员说明选填入口、支持的协议、密钥归属、可能收到资料的服务方、数据范围和关闭方式。可用「用本机示例试一试」查看离线体验。外部服务测试使用专用测试资料，不能提供个人密钥。不要将个人服务密钥填入审核备注。
 
 ## 独立内测流程
 
-对外仅提供[隐私政策](beta-privacy.md)和[支持说明](beta-support.md)等已审核材料。不要上传测试设备标识、审核联系信息、签名文件或本机内测资料。内测信息不代表正式版的备案或模型服务审核结论。原有 `scripts/testflight.py` 绑定个人版，不用于此流程。
-
-- 在仓库外准备内测 JSON，含 `teamID`、`operator`、`supportEmail`。测试阶段可暂不带网址，交付前同时填写 `privacyURL` 和 `supportURL`，核实两个 HTTPS 页面无需登录。用 `python3 -B -m unittest discover -s Tests -p 'test_public*.py'` 检查两种渠道。先完成公开版的独立同步实测和结构核查，再启用正式库。
-- 仅在未安装同标识公开版的测试设备上使用 `python3 -B scripts/cloud-trial.py "$RUN" --public --team "$TEAM"`。核对签名、开发库和随机试验区后分别启动两端 Pilot，等待两端回执。Mac 端同一测试程序可用 `--audit` 复核。只在手机验证结束、两端通过和试验区内容符合预期后用 `--cleanup` 清理本次模拟数据。不得混用普通 App 和测试探针。开发环境验证不能替代最终测试包的正式库验收。
-- iPhone 及配套手表用 `python3 -B scripts/public_testflight.py archive --metadata "$META" --package "$BETA"`。归档目录必须是新目录。用同一参数将 `archive` 换成 `export`，核对五个组件和正式签名。仅当明确需要上传时再调用 `upload`。上传后在 TestFlight 查看处理结果、出口合规和 Beta 审核，独立管理测试组和邀请。
-- Mac 用 `python3 -B scripts/public_mac_beta.py check --metadata "$META"` 检查。提交并校验源码后，使用 `package --metadata "$META" --profile "$PROFILE" --identity "$IDENTITY" --package "$DMG_DIR"`，提供开发者 ID 应用证书指纹和专用描述文件。随后执行 `notarize --metadata "$META" --package "$DMG_DIR" --keychain-profile "$NOTARY_PROFILE"` 和 `verify --metadata "$META" --package "$DMG_DIR"`。只提供通过公证和系统检查的最终安装盘。按实际构建架构说明兼容性。
+内测归档、内测上传和 Mac 公证由 beta/testflight 目录负责。本目录仅准备商店包，不复用内测服务页。
 
 ## 签名与上传分开执行
 
@@ -114,7 +113,6 @@ iPhone 通过「设置 → 偏好 → 隐私与数据」，Mac 通过「设置 �
 | `teamID` | 与现有受信的开发团队一致。仅用于签名检查。 |
 | `operator` | 公开主体名称，会出现在隐私设置页。 |
 | `privacyURL`、`supportURL` | 正式 HTTPS 链接。用一台没有登录过的设备确认能打开，不能带密钥或临时授权参数。 |
-| `filing` | 如需备案，填写已核实的应用备案号。只有经核实不适用时，省略此项并记录 `filingNotApplicableConfirmed` 为布尔值 true。程序不会代办或判断法律适用性。 |
 | `externalAIReviewed` | 导出包含可选 API 的正式包时，复核地区、数据范围及授权情况后如实填写。此项只记录发行方的复核状态。 |
 
 在工程已提交、签名材料就绪后，将下列变量指向真实的仓库外路径。导出目录必须是新目录。命令按阶段单独执行。
