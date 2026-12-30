@@ -309,6 +309,11 @@ extension RecallVoice {
         let describe = ask("仔细说说第二条", previous: [turn(result), turn(listing)], records: tasks)
         precondition(!describe.history.contains(article.title))
         let undated = ask("其中有几项没有日期？", previous: [turn(pending)], records: tasks)
+        for question in ["其中有几项没有日期，占比多少", "其中没有日期的占多少，帮我算成百分比", "其中没有日期的有几项，占百分之多少"] {
+            let ratio = ask(question, previous: [turn(pending)], records: tasks)
+            precondition(ratio.question == question && ratio.exact == undated.exact && ratio.evidence == [noDate])
+        }
+        precondition(ask("「百分比」有几项没有日期？", previous: [turn(pending)], records: tasks).total == 0)
         let scheduled = ask("剩下的呢", previous: [turn(undated)], records: tasks)
         precondition(scheduled.evidence == [todo] && scheduled.exact?.contains("1 条") == true)
         precondition(undated.evidence == [noDate] && undated.exact?.contains("1 条") == true)

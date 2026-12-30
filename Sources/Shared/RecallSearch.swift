@@ -241,6 +241,13 @@ struct RecallSearch: Sendable {
         let wantsDeadline = !wantsCount && (asksWhenFinished || ["到期","截止","什么时候做","有日期吗","有日期没","哪天做","的日期呢","有没有日期","有没有设置日期"].contains(where: compact.contains))
         var syntax = filters.replacingOccurrences(of: #"(?<=[\u4e00-\u9fff0-9])\s+(?=[\u4e00-\u9fff0-9])"#, with: "", options: .regularExpression)
         if let period { syntax = syntax.replacingOccurrences(of: period.0, with: " ") }
+        // Keep requests for a percentage out of the search terms. The
+        // original question still goes to the model, including quoted topics.
+        if wantsCount && (state != nil || previous.last?.context?.count == true) {
+            syntax = syntax.replacingOccurrences(
+                of: #"(?:帮我|给我)?(?:换算成|算成|按|用)百分比(?:表示|回答)?|占(?:了)?百分之多少|占比(?:是)?多少"#,
+                with: " ", options: .regularExpression)
+        }
         let grammar = [
             #"(?:没有|未|没|已|有|无)(?:设置|安排|设定|设)?(?:截止|完成|到期)?(?:日期|时间)|设置了(?:日期|时间)"#,
             #"(?:多少|几)(?:条|篇|项|个|件|份)?|未完成|没(?:有)?完成|已完成|已逾期|逾期|过期|完成了|还没做|没(?:有)?做完|未办"#,
