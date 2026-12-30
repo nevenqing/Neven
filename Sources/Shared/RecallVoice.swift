@@ -271,13 +271,19 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             let session = AVAudioSession.sharedInstance()
             savedRoute = (session.category, session.mode, session.categoryOptions)
             speaker.usesApplicationAudioSession = true
-            #endif
             do { try openInput(processed: true) }
             catch {
                 closeInput()
                 do { try openInput(processed: false) }
                 catch { stop("麦克风暂不可用，请检查输入设备后重试。"); return }
             }
+            #else
+            // On Mac, the synthesizer renders independently of our input
+            // engine. Avoid routing the mic through the VoiceProcessingIO
+            // aggregate, which can produce energy but no intelligible words.
+            do { try openInput(processed: false) }
+            catch { stop("麦克风暂不可用，请检查输入设备后重试。"); return }
+            #endif
             phase = .listening
             listen()
             resetIdle()
@@ -320,7 +326,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         liveFormat = node.outputFormat(forBus: 0)
         #endif
         check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
-        Self.log.notice("input started processed=\(processed, privacy: .public)")
+        Self.log.notice("input started processed=\(processed, privacy: .public) channels=\(format.channelCount, privacy: .public) hz=\(format.sampleRate, privacy: .public)")
     }
 
     private func closeInput() {
