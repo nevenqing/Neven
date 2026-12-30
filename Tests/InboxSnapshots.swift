@@ -1913,7 +1913,67 @@ enum InboxSnapshots {
         print("PASS four sources, pending diary dedup, cancelled questions, local counts, scope and conversation snapshots")
     }
 
+    static func lunarSnapshots() async throws {
+        let date = Calendar.current.date(from: DateComponents(year: 2026, month: 12, day: 10, hour: 17, minute: 30))!
+        let birthday = LunarAnniversary.from(date)
+        let rule = TaskRecurrence(lunar: birthday)
+        precondition(rule.displayLabel(anchor: date) == "农历每年（冬月初二）")
+        let schedule = TaskSchedule(date: date, precision: .time, recurrence: rule, reminderMinutes: 0)
+        var applied: TaskSchedule?
+        func show<V: View>(_ view: V, name: String, dark: Bool) async throws {
+            let host = NSHostingView(rootView: view.fixedSize())
+            let size = host.fittingSize
+            let window = NSWindow(contentRect: NSRect(origin: NSPoint(x: -15000, y: -15000), size: size),
+                                  styleMask: .borderless, backing: .buffered, defer: false)
+            window.isReleasedWhenClosed = false
+            defer { window.close() }
+            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
+            window.contentView = host
+            window.orderBack(nil)
+            try await Task.sleep(for: .milliseconds(220))
+            try writeSnapshot(host, name: name + (dark ? "-dark" : "-light"))
+            precondition(size.width == 280 && size.height < 650)
+            if name == "birthday" && !dark {
+                func click(_ x: CGFloat, _ y: CGFloat) async throws {
+                    for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
+                        window.sendEvent(NSEvent.mouseEvent(with: kind, location: NSPoint(x: x, y: host.bounds.height - y),
+                            modifierFlags: [], timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
+                            context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!)
+                        try await Task.sleep(for: .milliseconds(80))
+                    }
+                    window.setContentSize(host.fittingSize)
+                    try await Task.sleep(for: .milliseconds(150))
+                }
+                try await click(220, 27)
+                try await click(231, 162) // 腊月
+                try await click(139, 236) // 初三
+                try writeSnapshot(host, name: "birthday-selection")
+                try await click(141, host.bounds.height - 30)
+                try writeSnapshot(host, name: "birthday-preview")
+                precondition(applied == nil)
+                try await click(203, host.bounds.height - 30)
+                let chosen = LunarAnniversary(month: 12, day: 3)
+                precondition(applied?.recurrence?.lunar == chosen && applied?.reminderMinutes == 0)
+                precondition(applied?.date.map { Calendar.current.component(.hour, from: $0) } == 17)
+                precondition(applied?.date.map { Calendar.current.startOfDay(for: $0) } == chosen.next(onOrAfter: Date()))
+            }
+        }
+        for dark in [false, true] {
+            try await show(TaskDatePicker(schedule: schedule) { applied = $0 }, name: "birthday", dark: dark)
+            try await show(LunarBirthdayPicker(initial: birthday, back: {}, choose: { _, _ in })
+                .padding(15).frame(width: 280).background(SuishouTheme.paper), name: "lunar", dark: dark)
+            try await show(TaskRecurrenceOptions(selected: rule, startDay: date, anchor: date,
+                choose: { _ in }, onCustom: {}, onBack: {}).padding(15).frame(width: 280)
+                .background(SuishouTheme.paper), name: "repeat", dark: dark)
+        }
+        print("PASS lunar picker and annual rule in light and dark mode")
+    }
+
     static func snapshot() async throws {
+        if ProcessInfo.processInfo.environment["LUNAR_ONLY"] == "1" {
+            try await lunarSnapshots()
+            return
+        }
         if ProcessInfo.processInfo.environment["RECALL_ONLY"] == "1" {
             try await verifyRecall()
             try await verifyConversation()

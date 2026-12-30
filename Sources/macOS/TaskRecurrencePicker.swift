@@ -10,6 +10,7 @@ extension TaskRecurrence {
     }
 
     func displayLabel(anchor: Date, calendar: Calendar = .current) -> String {
+        if lunar != nil { return label }
         if basis == .completionDate { return label + " · 按完成日" }
         switch frequency {
         case .daily:
@@ -40,7 +41,7 @@ private extension TaskRecurrence.Frequency {
         case .daily: "天"
         case .weekly: "周"
         case .monthly: "月"
-        case .yearly: "年"
+        case .yearly: "公历年"
         }
     }
 }
@@ -62,6 +63,9 @@ struct TaskRecurrenceOptions: View {
                 preset(.weekly, id: "taskRecurrenceWeekly")
                 preset(.monthly, id: "taskRecurrenceMonthly")
                 preset(.yearly, id: "taskRecurrenceYearly")
+                let lunar = selected?.lunar ?? LunarAnniversary.from(startDay)
+                let birthday = TaskRecurrence(lunar: lunar)
+                row(birthday.label, id: "taskRecurrenceLunar", chosen: selected?.lunar != nil) { choose(birthday) }
                 preset(.weekly, weekdays: TaskRecurrence.workweek, id: "taskRecurrenceWeekdays")
                 Rectangle().fill(SuishouTheme.line).frame(height: 1).padding(.vertical, 3)
                 row("自定义", id: "taskRecurrenceCustom", chosen: isCustom, disclosure: true, action: onCustom)
@@ -274,7 +278,7 @@ struct TaskRecurrenceForm: View {
             .accessibilityIdentifier("taskRecurrenceCustomCancel")
             Button(action: apply) {
                 Text("确定").fontWeight(.semibold)
-                    .foregroundStyle(interval == nil ? SuishouTheme.muted : Color.white)
+                    .foregroundStyle(interval == nil ? SuishouTheme.muted : SuishouTheme.onAccent)
                     .frame(maxWidth: .infinity, minHeight: 31)
                     .background(interval == nil ? SuishouTheme.field : SuishouTheme.accent,
                                 in: RoundedRectangle(cornerRadius: 7))
@@ -317,7 +321,7 @@ struct TaskRecurrenceForm: View {
                 } label: {
                     Text(name)
                         .font(.system(size: 12, weight: .medium))
-                        .foregroundStyle(selected ? Color.white : SuishouTheme.ink)
+                        .foregroundStyle(selected ? SuishouTheme.onAccent : SuishouTheme.ink)
                         .frame(width: 26, height: 26)
                         .background(selected ? SuishouTheme.accent : .clear, in: Circle())
                         .frame(maxWidth: .infinity)
@@ -381,7 +385,7 @@ struct TaskRecurrenceEndForm: View {
     }
 }
 
-private struct RecurrencePageHeading: View {
+struct RecurrencePageHeading: View {
     let title: String
     let backLabel: String
     let action: () -> Void
@@ -401,5 +405,72 @@ private struct RecurrencePageHeading: View {
             Text(title).font(.system(size: 15, weight: .semibold))
                 .accessibilityAddTraits(.isHeader)
         }
+    }
+}
+
+struct LunarBirthdayPicker: View {
+    @State private var birthday: LunarAnniversary
+    let back: () -> Void
+    let choose: (LunarAnniversary, Date) -> Void
+
+    init(initial: LunarAnniversary, back: @escaping () -> Void,
+         choose: @escaping (LunarAnniversary, Date) -> Void) {
+        _birthday = State(initialValue: initial)
+        self.back = back
+        self.choose = choose
+    }
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 12) {
+            RecurrencePageHeading(title: "农历生日", backLabel: "返回设置日期", action: back)
+            HStack {
+                Text("月份")
+                Spacer()
+                Toggle("闰月", isOn: $birthday.isLeapMonth).toggleStyle(.switch).controlSize(.small)
+                    .accessibilityIdentifier("lunarLeapMonth")
+            }
+            grid(LunarAnniversary.months, columns: 4, selection: $birthday.month, prefix: "lunarMonth")
+            Text("日期")
+            grid(LunarAnniversary.days, columns: 5, selection: $birthday.day, prefix: "lunarDay")
+            if !birthday.fallbackHint.isEmpty {
+                Text(birthday.fallbackHint).foregroundStyle(SuishouTheme.muted)
+            }
+            let next = birthday.next(onOrAfter: Date())
+            if let next {
+                Text("下次 · " + Capture.exactDeadlineLabel(for: next))
+                    .foregroundStyle(SuishouTheme.muted)
+            }
+            Button {
+                if let next { choose(birthday, next) }
+            } label: {
+                Text("每年" + birthday.name + "重复").fontWeight(.semibold)
+                    .frame(maxWidth: .infinity, minHeight: 32)
+                    .foregroundStyle(SuishouTheme.onAccent).background(SuishouTheme.accent, in: Capsule())
+                    .contentShape(Capsule())
+            }
+            .buttonStyle(.plain).keyboardShortcut(.defaultAction).disabled(next == nil)
+            .accessibilityIdentifier("lunarApply")
+        }
+        .font(.system(size: 12, weight: .medium))
+    }
+
+    private func grid(_ names: [String], columns: Int, selection: Binding<Int>, prefix: String) -> some View {
+        LazyVGrid(columns: Array(repeating: GridItem(.flexible(), spacing: 2), count: columns), spacing: 2) {
+            ForEach(names.indices, id: \.self) { index in
+                let selected = selection.wrappedValue == index + 1
+                Button { selection.wrappedValue = index + 1 } label: {
+                    Text(names[index])
+                        .frame(maxWidth: .infinity, minHeight: 28)
+                        .foregroundStyle(selected ? SuishouTheme.onAccent : SuishouTheme.ink)
+                        .background(selected ? SuishouTheme.accent : .clear, in: RoundedRectangle(cornerRadius: 7))
+                        .contentShape(Rectangle())
+                }
+                .buttonStyle(.plain)
+                .accessibilityAddTraits(selected ? .isSelected : [])
+                .accessibilityIdentifier(prefix + "-\(index + 1)")
+            }
+        }
+        .padding(4)
+        .background(SuishouTheme.field, in: RoundedRectangle(cornerRadius: 10))
     }
 }

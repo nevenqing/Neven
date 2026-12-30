@@ -2104,6 +2104,22 @@ import XCTest
     app.alerts.buttons["彻底删除"].tap()
     verify("最近没有删除的记录")
   }
+  func testLunarBirthday() {
+    start("today")
+    touch("phoneListTaskDate")
+    touch("phoneLunarBirthday")
+    let wheels = app.pickerWheels
+    XCTAssertTrue(wheels.element(boundBy: 1).waitForExistence(timeout: 5))
+    wheels.element(boundBy: 0).adjust(toPickerWheelValue: "冬月")
+    wheels.element(boundBy: 1).adjust(toPickerWheelValue: "初二")
+    touch("phoneLunarApply")
+    let repeatRow = node("phoneDueRepeat")
+    XCTAssertTrue(repeatRow.waitForExistence(timeout: 5))
+    XCTAssertTrue(repeatRow.label.contains("冬月初二") || node("农历每年（冬月初二）").exists, app.debugDescription)
+    touch("确定")
+    XCTAssertTrue(repeatRow.waitForNonExistence(timeout: 4))
+  }
+
   func testTime() {
     start("today")
     touch("phoneListTaskDate")

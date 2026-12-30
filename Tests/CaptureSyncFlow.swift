@@ -343,6 +343,7 @@ struct CaptureSyncFlow {
         try edits(root.appendingPathComponent("edits"))
         try receiptIndex(root.appendingPathComponent("receipts"))
         try markdown(root.appendingPathComponent("markdown"))
+        try lunarBirthday(root.appendingPathComponent("birthday"))
         try postpone(root.appendingPathComponent("postpone"))
         try purgeLifetime(root.appendingPathComponent("purge"))
         try attachments(root.appendingPathComponent("files"))
@@ -913,6 +914,57 @@ struct CaptureSyncFlow {
         precondition(merged.taskMarkdown == edited.taskMarkdown && TaskSchedule(merged) == nextSchedule)
         print("PASS concurrent edits keep body and reject a stale schedule")
         print("PASS inferred clock, legacy time, midnight, day part, recurrence, undo and two-store exchange")
+    }
+
+    static func lunarBirthday(_ root: URL) throws {
+        let mac = Device(root, "mac"), phone = Device(root, "phone")
+        let calendar = Calendar.current
+        func date(_ year: Int, _ month: Int, _ day: Int, _ hour: Int = 0, _ minute: Int = 0) -> Date {
+            calendar.date(from: DateComponents(year: year, month: month, day: day, hour: hour, minute: minute))!
+        }
+        let start = date(2026, 12, 10, 17, 30)
+        let lunar = LunarAnniversary.from(start)
+        let rule = TaskRecurrence(lunar: lunar)
+        precondition(rule.label == "农历每年（冬月初二）")
+        precondition(lunar.next(onOrAfter: start) == date(2026, 12, 10))
+        let annual = TaskRecurrence(frequency: .yearly)
+        precondition(!rule.hasSameCadence(as: annual))
+        let legacy = try JSONDecoder().decode(TaskRecurrence.self, from: Data(#"{"frequency":"yearly","interval":1,"weekdays":[]}"#.utf8))
+        precondition(legacy == annual && legacy.nextDate(scheduled: start, completed: start, anchor: start) == date(2027, 12, 10))
+        let next = date(2027, 11, 29)
+        precondition(rule.previewDates(after: start, in: date(2027, 11, 1)...date(2027, 12, 31), anchor: start) == [next])
+        precondition(rule.nextDate(scheduled: start, completed: date(2028, 1, 1), anchor: start) == date(2028, 12, 17))
+        var limited = rule
+        limited.endDate = next
+        precondition(limited.nextDate(scheduled: start, completed: start, anchor: start) == next)
+        precondition(limited.nextDate(scheduled: next, completed: next, anchor: start) == nil)
+        let leap = LunarAnniversary(month: 6, day: 1, isLeapMonth: true)
+        precondition(leap.next(onOrAfter: date(2025, 6, 1)) == date(2025, 7, 25))
+        precondition(leap.next(onOrAfter: date(2025, 7, 26)) == date(2026, 7, 14))
+        let regular = LunarAnniversary(month: 6, day: 1)
+        precondition(regular.next(onOrAfter: date(2025, 6, 26)) == date(2026, 7, 14))
+        let last = LunarAnniversary(month: 12, day: 30)
+        precondition(last.next(onOrAfter: date(2026, 1, 1)) == date(2026, 2, 16))
+        precondition(last.next(onOrAfter: date(2030, 1, 1)) == date(2030, 2, 2))
+        let birthday = mac.store.add("家人生日", kindOverride: .task)!
+        let schedule = TaskSchedule(date: start, precision: .time, recurrence: rule, reminderMinutes: 30)
+        precondition(mac.store.applySchedule(schedule, for: birthday.id, replacing: TaskSchedule(birthday)))
+        try mac.sync()
+        try phone.sync()
+        precondition(TaskSchedule(phone.store.records.first!) == schedule)
+        phone.store.toggleCompleted(birthday.id, now: start, offerUndo: true)
+        let undo = phone.store.undoCompletion!
+        let successor = phone.store.records.first { $0.id == undo.successorID }!
+        precondition(successor.dueDate == date(2027, 11, 29, 17, 30) && successor.taskRecurrence == rule)
+        precondition(TaskAlertPlan.make(successor, timedByDefault: false, now: start)?.fire == date(2027, 11, 29, 17))
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.contains { $0.id == successor.id && TaskSchedule($0) == TaskSchedule(successor) })
+        precondition(phone.store.undoTaskCompletion(undo))
+        try phone.sync()
+        try mac.sync()
+        precondition(mac.store.records.count == 1 && TaskSchedule(mac.store.records[0]) == schedule && !mac.store.records[0].completed)
+        print("PASS lunar birthday, leap, short month, annual compatibility, preview, reminders, sync and undo")
     }
 
     static func postpone(_ root: URL) throws {

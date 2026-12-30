@@ -206,6 +206,11 @@ struct CloudReplicaTests {
         precondition(desktop.records.isEmpty && phone.records.isEmpty)
         let note = desktop.add("照片笔记", kindOverride: .thought, attachment: .image(Data([1,2,3])))!
         let task = desktop.add("看展", kindOverride: .task, topicID: x.id)!
+        let birthday = TaskSchedule(
+            date: Calendar.current.date(from: DateComponents(year: 2027, month: 11, day: 29))!,
+            recurrence: TaskRecurrence(lunar: LunarAnniversary(month: 11, day: 2))
+        )
+        precondition(desktop.applySchedule(birthday, for: task.id, replacing: TaskSchedule(task)))
         let file = left.appendingPathComponent("说明.txt")
         let bytes = Data(repeating: 7, count: 900_000)
         try bytes.write(to: file)
@@ -239,7 +244,9 @@ struct CloudReplicaTests {
         try await cycle(mobile)
         try await cycle(mac)
         precondition(desktop.records.first { $0.id == task.id }?.taskMarkdown == "甲\n乙")
-        print("PASS offline, relaunch, reconnect, concurrent edits")
+        precondition(TaskSchedule(desktop.records.first { $0.id == task.id }!) == birthday)
+        precondition(TaskSchedule(phone.records.first { $0.id == task.id }!) == birthday)
+        print("PASS lunar anniversary across offline, relaunch, reconnect, concurrent edits")
         precondition(phone.delete(note.id))
         try await cycle(mobile)
         try await cycle(mac)
