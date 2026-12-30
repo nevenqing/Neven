@@ -15,7 +15,7 @@
 	<key>MarketingVersion</key>
 	<string>1.0</string>
 	<key>Build</key>
-	<string>1</string>
+	<string>3</string>
 	<key>ExternalAI</key>
 	<true/>
 </dict>

@@ -209,6 +209,8 @@ def main():
     parser.add_argument("--package", type=Path, help="仓库外的独立目录")
     parser.add_argument("--keychain-profile", help="本机已配置的公证凭据名称")
     args = parser.parse_args()
+    if args.action in ("package", "notarize"):
+        pub.require_line("beta/testflight")
     config = pub.settings()
     contact = pub.beta_metadata(args.metadata) if args.metadata else None
     if args.action == "check":

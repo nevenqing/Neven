@@ -36,6 +36,15 @@ class PublicReleaseTests(unittest.TestCase):
             if path.read_bytes() != data:
                 raise AssertionError("staging touched the original project")
 
+    def test_refuse_other_release_lines(self):
+        for branch in ("main", "beta/testflight", ""):
+            with patch.object(pub.subprocess, "check_output", return_value=branch), self.assertRaises(SystemExit):
+                pub.require_line("release/1.0")
+        with patch.object(pub.subprocess, "check_output", return_value="release/1.0"):
+            pub.require_line("release/1.0")
+            with self.assertRaises(SystemExit):
+                pub.require_line("beta/testflight")
+
     def test_channel(self):
         self.assertEqual(self.config["Territories"], ["CHN"])
         self.assertEqual(self.config["Price"], "Free")

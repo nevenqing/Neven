@@ -55,6 +55,11 @@ def write(path, value):
     path.write_bytes(plistlib.dumps(value, sort_keys=False))
 
 
+def require_line(expected):
+    branch = subprocess.check_output(["git", "branch", "--show-current"], cwd=ROOT, text=True).strip()
+    require(branch == expected, f"请在 {expected} 对应的独立目录进行发行操作")
+
+
 def settings():
     config = read(ROOT / CONFIG)
     require(set(config) == {"Channel", "DeveloperType", "Territories", "Price", "MarketingVersion", "Build", "ExternalAI"},
@@ -577,6 +582,7 @@ def main():
     team = None
     if signed:
         require(contact and args.package, "需明确指定 --metadata、--package。不会自动创建账号、标识或描述文件。")
+        require_line("release/1.0")
         folder = args.package.expanduser().resolve()
         require(not folder.is_relative_to(ROOT), "分发包请放在仓库外")
         from cloud_project import paid_team
