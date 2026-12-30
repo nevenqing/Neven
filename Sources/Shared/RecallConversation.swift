@@ -79,6 +79,32 @@ struct RecallCorpus: Sendable {
     }
 }
 
+/// Consent is scoped to this panel. A desktop login is never an API grant.
+enum RecallResponder {
+    case device
+    case api(CaptureModelConfig)
+    #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+    case chatGPT
+    #endif
+
+    var label: String {
+        switch self {
+        case .device: "本机处理"
+        case .api(let config): config.recipientName
+        #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+        case .chatGPT: "ChatGPT · Codex"
+        #endif
+        }
+    }
+
+    var progressText: String {
+        #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+        if case .chatGPT = self { return "正在用 ChatGPT 回答…" }
+        #endif
+        return "正在查阅…"
+    }
+}
+
 @MainActor
 final class RecallConversation: ObservableObject {
     @Published var draft = ""
@@ -104,7 +130,7 @@ final class RecallConversation: ObservableObject {
         interrupted = unfinished
     }
 
-    func ask(_ question: String, service: CaptureModelConfig?, scope: RecallSource.Kind?,
+    func ask(_ question: String, service: RecallResponder, scope: RecallSource.Kind?,
              corpus: @escaping @MainActor () -> RecallCorpus, reply: @escaping @MainActor (String?) -> Void) {
         let q = String(question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
         guard !q.isEmpty, pending == nil else { return }
@@ -146,11 +172,30 @@ final class RecallConversation: ObservableObject {
                 }
                 let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
                 try Task.checkCancellation()
+                var dependencies = result.dependencies
                 var origin = "本机查阅"
                 let output: String
-                if let exact = result.exact {
+                switch (service, result.exact) {
+                #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+                case (.chatGPT, _):
+                    // Give GPT the actual question even when local lookup produced
+                    // a canned answer. Keep scope and record revision checks local.
+                    let current = corpus()
+                    let recent = past.suffix(4).filter { $0.dependencies.allSatisfy(current.stillContains) }
+                    var seen = Set(dependencies.map(\.id))
+                    dependencies += recent.flatMap(\.dependencies).filter { seen.insert($0.id).inserted }
+                    let checked = dependencies
+                    let prompt = RecallChatGPT.prompt(for: result, prior: recent)
+                    output = try await RecallChatGPT.answer(prompt) { [weak self] in
+                        guard self?.sequence == token, !Task.isCancelled else { return false }
+                        let live = corpus()
+                        return checked.allSatisfy(live.stillContains)
+                    }
+                    origin = service.label
+                #endif
+                case (_, let exact?):
                     output = exact
-                } else if let service {
+                case (.api(let service), nil):
                     guard CaptureModelPreferences.workspaceConfig == service else { throw CaptureModelService.Failure.changed }
                     let current = corpus()
                     guard result.dependencies.allSatisfy(current.stillContains) else {
@@ -162,29 +207,36 @@ final class RecallConversation: ObservableObject {
                         prompt: result.prompt(local: false), stillAuthorized: { CaptureModelPreferences.workspaceConfig == service })
                     guard CaptureModelPreferences.workspaceConfig == service else { throw CaptureModelService.Failure.changed }
                     origin = service.recipientName
-                } else if let text = await InsightSynthesis.localSummary(result.prompt(local: true), instructions: RecallSearch.instructions) {
-                    output = text
-                    origin = "本机智能"
-                } else {
-                    output = result.fallback
-                    origin = "本机检索"
+                case (.device, nil):
+                    if let text = await InsightSynthesis.localSummary(result.prompt(local: true), instructions: RecallSearch.instructions) {
+                        output = text
+                        origin = "本机智能"
+                    } else {
+                        output = result.fallback
+                        origin = "本机检索"
+                    }
                 }
                 try Task.checkCancellation()
                 guard token == sequence else { return }
                 let live = corpus()
-                guard result.dependencies.allSatisfy(live.stillContains) else {
+                guard dependencies.allSatisfy(live.stillContains) else {
                     error = "相关记录有更新，请重新提问。"
                     reply(nil)
                     return
                 }
                 let cited = RecallCitation(output, candidates: result.evidence)
                 turns.append(.init(question: q, answer: cited.answer, evidence: cited.ordered,
-                                   dependencies: result.dependencies, provider: origin, context: result.context, scope: scope))
+                                   dependencies: dependencies, provider: origin, context: result.context, scope: scope))
                 if turns.count > 16 { turns.removeFirst() }
                 reply(cited.answer)
             } catch {
                 guard !Task.isCancelled, token == sequence else { return }
                 self.error = "回答未完成。请检查 AI 服务，或重新进入对话选择本机处理。"
+                #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+                if case .chatGPT = service {
+                    self.error = ((error as? RecallChatGPT.Failure) ?? .response).errorDescription
+                }
+                #endif
                 if draft.isEmpty { draft = q }
                 reply(nil)
             }
@@ -203,7 +255,8 @@ struct RecallPanel: View {
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focused: Bool
     @State private var scope: RecallSource.Kind?
-    @State private var consent: CaptureModelConfig?
+    @State private var consent: RecallResponder = .device
+    @State private var hasChatGPT = false
     @State private var started = false
     @State private var ready = false
     @State private var stale = false
@@ -238,8 +291,8 @@ struct RecallPanel: View {
                 }.accessibilityLabel("关闭对话").keyboardShortcut(.cancelAction)
             }.buttonStyle(.plain).padding(.horizontal, 18).padding(.vertical, 8)
             Divider()
-            if !ready, let service = CaptureModelPreferences.workspaceConfig {
-                choice(service)
+            if !ready {
+                choice(CaptureModelPreferences.workspaceConfig)
             } else {
                 conversation
                 if stale { Text("这条原文已变更，请重新提问。").font(.caption).foregroundStyle(.secondary) }
@@ -247,7 +300,7 @@ struct RecallPanel: View {
                     Text(issue).font(.callout).foregroundStyle(.secondary).padding(.horizontal, 16)
                 }
                 if onAir { voiceBar } else { composer }
-                Text((consent?.recipientName ?? "本机处理") + (onAir ? " · 不保存录音" : " · 关闭后清空对话"))
+                Text(consent.label + (onAir ? " · 不保存录音" : " · 关闭后清空对话"))
                     .font(.caption).foregroundStyle(.secondary).padding(.bottom, 12)
             }
         }
@@ -262,7 +315,10 @@ struct RecallPanel: View {
         .onAppear {
             guard !started else { return }
             started = true
-            if CaptureModelPreferences.workspaceConfig == nil { begin(nil) }
+            #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+            hasChatGPT = RecallChatGPT.available
+            #endif
+            if !hasChatGPT && CaptureModelPreferences.workspaceConfig == nil { begin(.device) }
         }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background || (phase == .inactive && voice.phase != .preparing) { finish() }
@@ -275,16 +331,28 @@ struct RecallPanel: View {
         #endif
     }
 
-    private func choice(_ service: CaptureModelConfig) -> some View {
+    private func choice(_ service: CaptureModelConfig?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("这次对话用什么回答？").font(.title3.bold())
-                Text("先在本机查找笔记、任务、收藏和日记。使用\(service.recipientName)时会发送提问、相关对话和匹配的原文摘录，可能包含日记。").foregroundStyle(.secondary)
+                Text("先在本机查找笔记、任务、收藏和日记。选用在线服务时，会向该服务发送提问、相关对话和查到的内容，可能包含日记摘录。").foregroundStyle(.secondary)
                 Text("语音在本机转文字，不保存录音。此选择仅用于本次对话。").font(.callout).foregroundStyle(.secondary)
-                Button { begin(service) } label: {
-                    Text("本次允许使用 " + service.recipientName).frame(maxWidth: .infinity, minHeight: 36)
-                }.buttonStyle(.borderedProminent)
-                Button { begin(nil) } label: { Text("仅在本机处理").frame(maxWidth: .infinity, minHeight: 36) }
+                #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
+                if hasChatGPT {
+                    Button { begin(.chatGPT) } label: {
+                        VStack(spacing: 3) {
+                            Text("本次使用 ChatGPT").font(.headline)
+                            Text("通过本机登录连接 OpenAI · 使用 Codex 额度").font(.caption)
+                        }.frame(maxWidth: .infinity, minHeight: 48)
+                    }.buttonStyle(.bordered).accessibilityIdentifier("recallChatGPT")
+                }
+                #endif
+                if let service {
+                    Button { begin(.api(service)) } label: {
+                        Text("本次允许使用 " + service.recipientName).frame(maxWidth: .infinity, minHeight: 36)
+                    }.buttonStyle(.borderedProminent)
+                }
+                Button { begin(.device) } label: { Text("仅在本机处理").frame(maxWidth: .infinity, minHeight: 36) }
                     .buttonStyle(.bordered)
             }.frame(maxWidth: 460).padding(24)
         }
@@ -346,7 +414,7 @@ struct RecallPanel: View {
                     if let last = chat.turns.last, last.scope != scope { scopeLabel(scope) }
                     if let question = chat.pending {
                         bubble(question)
-                        ProgressView("正在查阅…").controlSize(.small)
+                        ProgressView(consent.progressText).controlSize(.small)
                     }
                     Color.clear.frame(height: 1).id("last")
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
@@ -421,7 +489,7 @@ struct RecallPanel: View {
             .background(Color.accentColor.opacity(0.09), in: RoundedRectangle(cornerRadius: 24)).padding(14)
     }
 
-    private func begin(_ config: CaptureModelConfig?) {
+    private func begin(_ config: RecallResponder) {
         consent = config
         ready = true
         if launch.voice { startVoice() } else { focused = true }

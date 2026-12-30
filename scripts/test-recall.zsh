@@ -5,6 +5,10 @@ work=$(mktemp -d "${TMPDIR:-/tmp}/bracket-recall-tests.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
 cat Sources/Shared/RecallVoice.swift Tests/RecallFlow.swift > "$work/RecallVoice.swift"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+    Sources/Shared/RecallSearch.swift Sources/macOS/{WorkspaceConfiguration,AIConnections,CodexCLI,RecallChatGPT}.swift \
+    Tests/RecallChatGPTTests.swift -o "$work/chatgpt-test"
+"$work/chatgpt-test"
+xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
     Sources/Shared/{OmiSpeechPolicy,RecallSearch}.swift Sources/iOS/PhoneLiveSpeech.swift "$work/RecallVoice.swift" -o "$work/test"
 if [[ "${1:-}" == --mandarin ]]; then
     # Explicit opt-in. Use only synthetic audio and an already installed
