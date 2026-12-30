@@ -165,6 +165,76 @@ enum RecallSpeechRule {
 
     private static let commands = ["先停一下", "停一下", "听一下", "别说了", "等一下", "等等", "停下", "暂停", "打住", "先停", "停"]
 
+    #if os(macOS)
+    // The Mac transcriber returns the entire segment again, sometimes
+    // well after TTS finished. Compare against what was read, including
+    // numbers spoken as words and separators read as 年/月/日. Never
+    // use this normalized form for a user's actual question.
+    private static func echoKey(_ text: String) -> [Character] {
+        var key: [Character] = []
+        for c in text.lowercased() where c.isNumber || c.isLetter {
+            if c.isNumber || "两〇".contains(c) {
+                if key.last != "#" { key.append("#") }
+            } else if "年月日号点分秒".contains(c) && (key.last == "#" || key.isEmpty) {
+                continue
+            } else { key.append(c) }
+        }
+        return key
+    }
+
+    // Minimum edits to match any contiguous span in the bounded TTS prefix.
+    // A leading or trailing ASR substitution must not become a new question.
+    private static func resemblesPlayback(_ heard: [Character], _ spoken: [Character]) -> Bool {
+        guard !heard.isEmpty, !spoken.isEmpty else { return false }
+        if String(spoken).contains(String(heard)) { return true }
+        guard heard.count >= 3 else { return false }
+        let limit = max(1, heard.count / 5)
+        guard heard.count <= spoken.count + limit else { return false }
+        var costs = Array(repeating: 0, count: spoken.count + 1)
+        for (i, letter) in heard.enumerated() {
+            var previous = costs[0]
+            costs[0] = i + 1
+            for j in spoken.indices {
+                let old = costs[j + 1]
+                costs[j + 1] = min(previous + (letter == spoken[j] ? 0 : 1), min(costs[j], old) + 1)
+                previous = old
+            }
+            if !costs.contains(where: { $0 <= limit }) { return false }
+        }
+        return costs.contains(where: { $0 <= limit })
+    }
+
+    /// nil means wait for the decoder to finish an ambiguous prefix. An
+    /// empty string is a confirmed echo we can strip on the next callback.
+    static func directMicText(_ raw: String, during playback: String, echo: String?, speaking: Bool) -> String? {
+        let text = raw.trimmingCharacters(in: .whitespacesAndNewlines)
+        guard !playback.isEmpty else { return text }
+        let spoken = echoKey(playback)
+        let heard = echoKey(text)
+        if heard.isEmpty || String(spoken).contains(String(heard)) { return "" }
+        if stopsPlayback(text) { return text }
+        // A short command appended to a long echo is easy for a fuzzy
+        // matcher to swallow. Check the command before testing similarity.
+        for command in commands where command.count > 1 && !playback.contains(command) {
+            if let range = text.range(of: command),
+               resemblesPlayback(echoKey(String(text[..<range.lowerBound])), spoken) {
+                return String(text[range.lowerBound...])
+            }
+        }
+        if let echo, text.hasPrefix(echo), echoKey(echo).count >= 3 {
+            let rest = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: echo))
+            let extra = echoKey(rest)
+            if stopsPlayback(rest) { return rest }
+            if extra.isEmpty || String(spoken).contains(String(extra)) { return "" }
+            if extra.count < 3 && speaking { return nil }
+            if !resemblesPlayback(extra, spoken) { return rest }
+        }
+        if resemblesPlayback(heard, spoken) { return heard.count < 5 ? nil : "" }
+        if speaking && heard.count < 3 { return nil }
+        return userText(text, during: playback, priorEcho: echo)
+    }
+    #endif
+
     static func stopsPlayback(_ text: String) -> Bool {
         commands.contains(text.filter { $0.isLetter || $0.isNumber })
     }
@@ -496,7 +566,12 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             lastEcho = nil
         }
         let fresh = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
+        #if os(macOS)
+        guard let value = RecallSpeechRule.directMicText(fresh, during: playback, echo: lastEcho,
+                                                        speaking: phase == .speaking) else { return }
+        #else
         let value = RecallSpeechRule.userText(fresh, during: playback, priorEcho: lastEcho)
+        #endif
         if value.isEmpty {
             if !playback.isEmpty && !fresh.isEmpty { lastEcho = fresh }
             return
@@ -630,7 +705,11 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let id = ObjectIdentifier(utterance)
         let words = utterance.speechString as NSString
         let end = min(words.length, NSMaxRange(range) + 8)
+        #if os(macOS)
+        let start = 0  // The native dictation stream includes already finalized phrases.
+        #else
         let start = max(0, end - 80)
+        #endif
         let fragment = words.substring(with: words.rangeOfComposedCharacterSequences(for: NSRange(location: start, length: end - start)))
         Task { @MainActor [weak self] in
             guard let self, let active = self.spoken, ObjectIdentifier(active) == id else { return }
@@ -646,7 +725,13 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             self.spoken = nil
             // Do not throw away the microphone window at the playback boundary.
             // Dictation may not yet have delivered the first user syllable.
+            #if os(macOS)
+            // Only filter matching speech during this interval. A distinct
+            // follow-up can still be received on the first callback.
+            self.tailUntil = ProcessInfo.processInfo.systemUptime + 2.2
+            #else
             self.tailUntil = ProcessInfo.processInfo.systemUptime + 0.55
+            #endif
             self.phase = .listening
             self.check = RecallMicCheck(since: self.tailUntil)
             Self.log.notice("playback finished")

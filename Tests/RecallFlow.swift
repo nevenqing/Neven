@@ -4,6 +4,37 @@ import Foundation
 // Synthetic buffers and transcript callbacks only. Never start a microphone or call a model.
 extension RecallVoice {
     #if os(macOS)
+    @MainActor static func verifySpeakerLeakage() {
+        let session = RecallVoice()
+        defer { session.stop() }
+        var interruptions = 0
+        session.onInterrupt = { interruptions += 1 }
+        session.phase = .speaking
+        session.playback = "2026-12-19 用手表记录了天气。"
+        for fragment in ["二零二六", "年12月10", "2026年12月19日", "2026年12月19日用手表记录了天气"] {
+            session.receive(fragment)
+            precondition(session.phase == .speaking && session.partial.isEmpty)
+        }
+        let reply = "在这个范围内没找到相关记录，试试换个关键词或时间。"
+        session.playback = reply
+        session.lastEcho = nil
+        for end in 1...reply.count { session.receive(String(reply.prefix(end))) }
+        precondition(session.phase == .speaking && interruptions == 0)
+        session.phase = .listening
+        session.tailUntil = ProcessInfo.processInfo.systemUptime + 0.6
+        let late = "在这个范围内没找到相关记录，试试换个关键词"
+        session.receive(late)
+        precondition(session.partial.isEmpty)
+        session.receive(late + "。明天呢？")
+        precondition(session.partial == "明天呢？")
+        session.stop()
+        session.phase = .speaking
+        session.playback = reply
+        session.receive(late + "，停一下，明天有几项任务")
+        precondition(interruptions == 1 && session.partial == "明天有几项任务")
+        print("PASS speaker date fragments, delayed echo, immediate follow-up and command during echo")
+    }
+
     /// Feed 1024-sample buffers at actual capture cadence. A meter alone
     /// doesn't prove that the active recognizer can deliver partial words.
     @MainActor static func verifyMandarin(_ files: [String]) async throws {
@@ -311,6 +342,7 @@ extension RecallVoice {
         RecallVoice.verifyMic()
         try await RecallVoice.verifyInterruptions()
         #if os(macOS)
+        RecallVoice.verifySpeakerLeakage()
         if CommandLine.arguments.count == 4 {
             try await RecallVoice.verifyMandarin(Array(CommandLine.arguments.dropFirst()))
         }
