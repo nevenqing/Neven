@@ -1,8 +1,49 @@
 import Foundation
 
 // Compiled together with RecallVoice.swift, never in the shipping targets.
-// Inject transcript callbacks only. Never start a microphone or call a model.
+// Synthetic buffers and transcript callbacks only. Never start a microphone or call a model.
 extension RecallVoice {
+    @MainActor static func verifyMic() {
+        let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
+        let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
+        buffer.frameLength = 1024
+        let input = RecallInput()
+        func feed(_ amplitude: Float) -> RecallMicSample {
+            buffer.floatChannelData![0].update(repeating: amplitude, count: 1024)
+            input.append(buffer)
+            return input.snapshot
+        }
+        let zero = feed(0)
+        let quiet = feed(0.0001)
+        let soft = feed(0.006)
+        let speech = feed(0.12)
+        precondition(zero.signal == 0 && zero.meter(at: zero.frame) == 0)
+        precondition(quiet.signal > 0 && quiet.activity == 0 && soft.activity == 0)
+        precondition(speech.activity > 0 && speech.meter(at: speech.frame) > soft.meter(at: soft.frame))
+        precondition(speech.meter(at: speech.frame + 0.25) == 0)
+
+        var check = RecallMicCheck(since: 10)
+        precondition(check.status(.init(), at: 11) == .waiting)
+        precondition(check.status(.init(), at: 11.5) == .stalled)
+        precondition(check.status(.init(frame: 12.6), at: 12.6) == .silent)
+        precondition(check.status(.init(frame: 16, signal: 16), at: 16) == .quiet)
+        precondition(check.status(.init(frame: 17, signal: 17, activity: 17), at: 17) == .audible)
+        precondition(check.status(.init(frame: 20, signal: 20, activity: 17), at: 20) == .unclear)
+        precondition(check.status(.init(frame: 22, signal: 22, activity: 18), at: 22) == .noText)
+        let test = RecallVoice()
+        test.phase = .listening
+        test.recovered = true
+        test.partial = "明天"
+        test.inspectInput()
+        precondition(test.partial == "明天" && test.phase == .listening)
+        test.partial = ""
+        test.recoverInput(.silent)
+        precondition(test.phase == .off && test.issue?.contains("没有收到声音") == true)
+        test.stop()
+        precondition(test.inputLevel == 0 && test.inputHint == nil)
+        print("PASS mic levels / silence / stalled input / speech timeout / keep partial / bounded retry")
+    }
+
     @MainActor static func verifyInterruptions() async throws {
         let session = RecallVoice()
         var sent = [String]()
@@ -225,6 +266,7 @@ extension RecallVoice {
         }
         print("PASS multi-turn constraints, no dates, zero results, page selection, deadlines and >10 results")
         print("PASS four sources / long body / date / unfinished counts / page / ordered citations / deletion")
+        RecallVoice.verifyMic()
         try await RecallVoice.verifyInterruptions()
     }
 }

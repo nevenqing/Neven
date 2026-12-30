@@ -1,12 +1,45 @@
 import Accelerate
 import AVFoundation
+import OSLog
 import Speech
 import SwiftUI
+
+// All times are monotonic. A quiet room, a stream of zero samples and a
+// missing audio callback are different conditions. A transcript always takes
+// priority over a timeout.
+private struct RecallMicSample {
+    var frame: TimeInterval = 0
+    var signal: TimeInterval = 0
+    var activity: TimeInterval = 0
+    var level: Float = 0
+
+    func meter(at now: TimeInterval) -> CGFloat {
+        guard now - frame < 0.20, level > 0 else { return 0 }
+        return CGFloat(max(0, min(1, (20 * log10(level) + 60) / 44)))
+    }
+}
+
+private struct RecallMicCheck {
+    enum Status { case waiting, quiet, audible, unclear, stalled, silent, noText }
+    var since: TimeInterval
+    var firstActivity: TimeInterval?
+
+    mutating func status(_ sample: RecallMicSample, at now: TimeInterval) -> Status {
+        if now - max(since, sample.frame) >= 1.4 { return .stalled }
+        if now - max(since, sample.signal) >= 2.5 { return .silent }
+        if sample.activity > since, firstActivity == nil { firstActivity = sample.activity }
+        guard let firstActivity else { return now - since >= 5 ? .quiet : .waiting }
+        if now - firstActivity >= 4.5, sample.activity - firstActivity >= 0.35 { return .noText }
+        if now - firstActivity >= 3 { return .unclear }
+        return .audible
+    }
+}
 
 /// Keep real-time callbacks off the UI actor. Only one recognizer consumes a buffer.
 private final class RecallInput: @unchecked Sendable {
     private let lock = NSLock()
-    private var lastActivity: TimeInterval = 0
+    private var sample = RecallMicSample()
+    var snapshot: RecallMicSample { lock.withLock { sample } }
     private var noise: Float = 0.002
     private var strongSince: TimeInterval?
     private var strongUntil: TimeInterval = 0
@@ -23,7 +56,7 @@ private final class RecallInput: @unchecked Sendable {
     var heardRecently: Bool {
         lock.lock()
         defer { lock.unlock() }
-        return ProcessInfo.processInfo.systemUptime - lastActivity < 0.32
+        return ProcessInfo.processInfo.systemUptime - sample.activity < 0.32
     }
 
     func stillTalking(after pause: TimeInterval) -> Bool {
@@ -31,7 +64,7 @@ private final class RecallInput: @unchecked Sendable {
         defer { lock.unlock() }
         // Reject the loudspeaker tail. Give dictation time to resolve a word
         // that sounds like part of the answer, even if the user just stopped.
-        return lastActivity - pause >= 0.16 && ProcessInfo.processInfo.systemUptime - lastActivity < 0.55
+        return sample.activity - pause >= 0.16 && ProcessInfo.processInfo.systemUptime - sample.activity < 0.55
     }
 
     private var active: SFSpeechAudioBufferRecognitionRequest?
@@ -45,12 +78,15 @@ private final class RecallInput: @unchecked Sendable {
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
-        lock.lock()
-        defer { lock.unlock() }
-        if let ch = buffer.floatChannelData?[0], buffer.frameLength > 0 {
-            var rms: Float = 0
-            vDSP_rmsqv(ch, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
-            let now = ProcessInfo.processInfo.systemUptime
+        guard buffer.frameLength > 0, let ch = buffer.floatChannelData?[0] else { return }
+        var rms: Float = 0
+        vDSP_rmsqv(ch, vDSP_Stride(buffer.stride), &rms, vDSP_Length(buffer.frameLength))
+        guard rms.isFinite else { return }
+        let now = ProcessInfo.processInfo.systemUptime
+        lock.withLock {
+            sample.frame = now
+            if rms > 0.000001 { sample.signal = now }
+            sample.level = max(rms, sample.level * 0.80)
             if rms > max(0.028, noise * 6) {
                 if strongSince == nil || now - strongUntil > 0.08 { strongSince = now }
                 strongUntil = now
@@ -58,12 +94,12 @@ private final class RecallInput: @unchecked Sendable {
                 strongSince = nil
             }
             if rms > max(0.008, noise * 3.5) {
-                lastActivity = now
+                sample.activity = now
             } else {
                 noise = 0.95 * noise + 0.05 * rms
             }
+            active?.append(buffer)
         }
-        active?.append(buffer)
     }
 }
 
@@ -153,7 +189,13 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     var onQuestion: ((String) -> Void)?
     var onInterrupt: (() -> Void)?
     private var engine: AVAudioEngine?
-    private let input = RecallInput()
+    private static let log = Logger(subsystem: "com.neven.suishouinbox", category: "RecallVoice")
+    private var input = RecallInput()
+    private var monitor: Task<Void, Never>?
+    private var check = RecallMicCheck(since: 0)
+    private var recovered = false
+    @Published private(set) var inputHint: String?
+    var inputLevel: CGFloat { input.snapshot.meter(at: ProcessInfo.processInfo.systemUptime) }
     private let speaker = AVSpeechSynthesizer()
     private var spoken: AVSpeechUtterance?
     private var playback = ""
@@ -180,6 +222,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         phase = .preparing
         issue = nil
         failures = 0
+        recovered = false
+        inputHint = nil
         #if PHONE_INBOX_SNAPSHOTS
         // The UI fixture exercises the real launcher without capturing audio.
         phase = .listening
@@ -198,58 +242,127 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
                 stop("本机中文语音识别暂不可用，可以继续打字。"); return
             }
             recognizer = service
-            do {
-                #if os(iOS)
-                let session = AVAudioSession.sharedInstance()
-                savedRoute = (session.category, session.mode, session.categoryOptions)
-                try session.setCategory(.playAndRecord, mode: .voiceChat, options: [.defaultToSpeaker, .allowBluetoothHFP])
-                try session.setActive(true)
-                #endif
-                let audio = AVAudioEngine()
-                let node = audio.inputNode
-                // Enable acoustic echo cancellation before installing the input tap.
-                if !node.isVoiceProcessingEnabled {
-                    // Some USB audio interfaces cannot run VoiceProcessingIO.
-                    // Keep transcript echo filtering on those routes as well.
-                    try? node.setVoiceProcessingEnabled(true)
+            speaker.delegate = self
+            #if os(iOS)
+            let session = AVAudioSession.sharedInstance()
+            savedRoute = (session.category, session.mode, session.categoryOptions)
+            speaker.usesApplicationAudioSession = true
+            #endif
+            do { try openInput(processed: true) }
+            catch {
+                closeInput()
+                do { try openInput(processed: false) }
+                catch { stop("麦克风暂不可用，请检查输入设备后重试。"); return }
+            }
+            phase = .listening
+            listen()
+            resetIdle()
+            monitor = Task { [weak self] in
+                while !Task.isCancelled {
+                    do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
+                    guard let self, phase != .off else { return }
+                    inspectInput()
                 }
-                let format = node.outputFormat(forBus: 0)
-                guard format.sampleRate > 0, format.channelCount > 0 else { stop("没有可用的麦克风。"); return }
-                engine = audio
-                Self.tap(node, input)
-                speaker.delegate = self
-                #if os(iOS)
-                speaker.usesApplicationAudioSession = true
-                #endif
-                audio.prepare()
-                try audio.start()
-                observeAudio(audio)
-                phase = .listening
-                listen()
-                resetIdle()
-            } catch { stop("麦克风或扬声器暂不可用，请检查音频设备后重试。") }
+            }
         }
         #endif
+    }
+
+    private enum MicError: Error { case invalidFormat }
+
+    private func openInput(processed: Bool) throws {
+        #if os(iOS)
+        let session = AVAudioSession.sharedInstance()
+        try session.setCategory(.playAndRecord, mode: processed ? .voiceChat : .default,
+                                options: [.defaultToSpeaker, .allowBluetoothHFP])
+        try session.setActive(true)
+        #endif
+        let audio = AVAudioEngine()
+        let node = audio.inputNode
+        if node.isVoiceProcessingEnabled != processed { try node.setVoiceProcessingEnabled(processed) }
+        // VoiceProcessingIO needs output render cycles even though TTS has
+        // its own player. Never connect the microphone to the speaker.
+        if processed { _ = audio.mainMixerNode }
+        let format = node.outputFormat(forBus: 0)
+        guard format.sampleRate > 0, format.channelCount > 0, format.commonFormat == .pcmFormatFloat32
+            else { throw MicError.invalidFormat }
+        engine = audio
+        Self.tap(node, input)
+        audio.prepare()
+        try audio.start()
+        #if os(iOS)
+        observeAudio(audio)
+        #endif
+        check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
+        Self.log.notice("input started processed=\(processed, privacy: .public)")
+    }
+
+    private func closeInput() {
+        observers.forEach(NotificationCenter.default.removeObserver)
+        observers.removeAll()
+        retire()
+        engine?.inputNode.removeTap(onBus: 0)
+        engine?.stop()
+        engine = nil
+        // A late callback from the old graph must never feed the new request.
+        input = RecallInput()
+    }
+
+    private func inspectInput() {
+        guard phase == .listening, partial.isEmpty else { return }
+        let first = check.firstActivity == nil
+        let status = check.status(input.snapshot, at: ProcessInfo.processInfo.systemUptime)
+        if first && check.firstActivity != nil { Self.log.notice("input activity") }
+        let hint: String?
+        switch status {
+        case .stalled, .silent:
+            recoverInput(status)
+            return
+        case .noText where !recovered:
+            recoverInput(status)
+            return
+        case .noText, .unclear: hint = "听到了声音，没听清，请再说一次"
+        case .quiet: hint = "还没听到说话声，请靠近麦克风"
+        case .waiting: return
+        case .audible: hint = nil
+        }
+        if inputHint != hint { inputHint = hint }
+    }
+
+    private func recoverInput(_ reason: RecallMicCheck.Status) {
+        guard phase == .listening, partial.isEmpty else { return }
+        Self.log.notice("input problem \(String(describing: reason), privacy: .public)")
+        guard !recovered else {
+            stop(reason == .noText ? "语音识别暂不可用，请点麦克风重试。" : "没有收到声音，请检查输入设备后重试。")
+            return
+        }
+        recovered = true
+        failures = 0
+        silence?.cancel()
+        closeInput()
+        do {
+            try openInput(processed: false)
+            inputHint = "已重新连接麦克风，请再说一次"
+            listen()
+        } catch { stop("未能连接麦克风，请检查输入设备后重试。") }
     }
 
     nonisolated private static func tap(_ node: AVAudioInputNode, _ input: RecallInput) {
         node.installTap(onBus: 0, bufferSize: 1024, format: nil) { buffer, _ in input.append(buffer) }
     }
 
+    #if os(iOS)
     private func observeAudio(_ audio: AVAudioEngine) {
         let center = NotificationCenter.default
-        observers.append(center.addObserver(forName: .AVAudioEngineConfigurationChange, object: audio, queue: .main) { [weak self] _ in
+        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self, weak audio] event in
+            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
             Task { @MainActor in
-                if self?.engine?.isRunning == false { self?.stop("音频设备已切换，请重新开启语音。") }
+                guard let self, let audio, self.engine === audio else { return }
+                self.stop("语音已中断，可点麦克风继续。")
             }
         })
-        #if os(iOS)
-        observers.append(center.addObserver(forName: AVAudioSession.interruptionNotification, object: nil, queue: .main) { [weak self] event in
-            guard event.userInfo?[AVAudioSessionInterruptionTypeKey] as? UInt == AVAudioSession.InterruptionType.began.rawValue else { return }
-            Task { @MainActor in self?.stop("语音已中断，可点麦克风继续。") }
-        })
-        #endif
     }
+    #endif
 
     private func resetIdle() {
         idle?.cancel()
@@ -294,7 +407,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private func recognitionEnded(failed: Bool) {
         guard !partial.isEmpty else {
             failures = failed ? failures + 1 : 0
-            if failures >= 3 { stop("暂时无法听清，请检查麦克风后重试。") }
+            if failures >= 3 && phase == .listening { recoverInput(.noText) }
+            else if failures >= 3 { stop("语音识别中断，请点麦克风重试。") }
             else { listen() }
             return
         }
@@ -333,6 +447,9 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         }
         playback = ""
         lastEcho = nil
+        if partial.isEmpty { Self.log.notice("recognized speech") }
+        inputHint = nil
+        recovered = false
         let next = interrupting ? RecallSpeechRule.afterInterruption(value) : value
         let question = carriedPhrase.isEmpty || next.hasPrefix(carriedPhrase) ? next : carriedPhrase + next
         if question.isEmpty {
@@ -369,6 +486,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         idle?.cancel()
         partial = ""
         phase = .waiting
+        Self.log.notice("question submitted")
         listen()
         onQuestion?(text)
     }
@@ -380,6 +498,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         playback = ""
         speaker.stopSpeaking(at: .immediate)
         phase = .listening
+        check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
+        Self.log.notice("interrupted manual=\(reset, privacy: .public)")
         onInterrupt?()
         if reset { listen() }
         resetIdle()
@@ -420,6 +540,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         let words = RecallSpeechRule.spoken(text)
         guard !words.isEmpty, let voice = AVSpeechSynthesisVoice(language: "zh-CN") else {
             phase = .listening
+            check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
             resetIdle()
             issue = "暂时无法朗读，请查看文字回答。"
             return
@@ -431,6 +552,7 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         spoken = utterance
         playback = String(words.prefix(32))
         phase = .speaking
+        Self.log.notice("playback requested")
         resetIdle()
         speaker.speak(utterance)
         watchForSpeech()
@@ -459,6 +581,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             // Dictation may not yet have delivered the first user syllable.
             self.tailUntil = ProcessInfo.processInfo.systemUptime + 0.55
             self.phase = .listening
+            self.check = RecallMicCheck(since: self.tailUntil)
+            Self.log.notice("playback finished")
             self.resetIdle()
         }
     }
@@ -469,8 +593,9 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         quickPause?.cancel()
         silence?.cancel()
         idle?.cancel()
-        observers.forEach(NotificationCenter.default.removeObserver)
-        observers.removeAll()
+        monitor?.cancel()
+        monitor = nil
+        inputHint = nil
         phase = .off
         partial = ""
         issue = message
@@ -478,11 +603,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         playback = ""
         speaker.stopSpeaking(at: .immediate)
         speaker.delegate = nil
-        retire()
+        closeInput()
         recognizer = nil
-        engine?.inputNode.removeTap(onBus: 0)
-        engine?.stop()
-        engine = nil
         #if os(iOS)
         if let (category, mode, options) = savedRoute {
             let session = AVAudioSession.sharedInstance()

@@ -397,7 +397,7 @@ struct RecallPanel: View {
         case .preparing: "正在准备麦克风…"
         case .waiting: "正在思考 · 说话可打断"
         case .speaking: "正在回答 · 说话可打断"
-        case .listening: voice.partial.isEmpty ? "正在听 · 停顿后提问" : voice.partial
+        case .listening: voice.partial.isEmpty ? (voice.inputHint ?? "正在听 · 停顿后提问") : voice.partial
         }
     }
 
@@ -407,7 +407,7 @@ struct RecallPanel: View {
                 if voice.phase == .listening { voice.submit() } else { voice.interrupt() }
             } label: {
                 HStack(spacing: 10) {
-                    RecallSoundBars(phase: voice.phase)
+                    RecallSoundBars(voice: voice)
                     Text(verbatim: voiceLabel).multilineTextAlignment(.leading).lineLimit(4).truncationMode(.head)
                     Spacer(minLength: 0)
                 }.frame(minHeight: 46).contentShape(Rectangle())
@@ -471,17 +471,16 @@ struct RecallPanel: View {
 }
 
 private struct RecallSoundBars: View {
-    let phase: RecallVoice.Phase
+    let voice: RecallVoice
     @Environment(\.accessibilityReduceMotion) private var reduced
 
     var body: some View {
-        let glyph = NevenActionIcon.waveform.image(22).foregroundStyle(Color.accentColor).accessibilityHidden(true)
-        if reduced { glyph }
-        else {
-            glyph.phaseAnimator([false, true]) { image, active in
-                image.scaleEffect(y: active ? (phase == .speaking ? 1.18 : 0.78) : 1)
-                    .opacity(active && phase == .waiting ? 0.45 : 1)
-            } animation: { _ in .easeInOut(duration: phase == .speaking ? 0.24 : 0.62) }
-        }
+        // Refresh just this glyph, never the conversation transcript.
+        TimelineView(.periodic(from: .now, by: reduced ? 0.25 : 1.0 / 15)) { _ in
+            let level = voice.inputLevel
+            NevenActionIcon.waveform.image(22).foregroundStyle(Color.accentColor)
+                .scaleEffect(y: reduced ? 1 : 0.26 + 0.9 * level)
+                .opacity(0.44 + 0.56 * Double(level))
+        }.frame(width: 24, height: 26).accessibilityHidden(true)
     }
 }
