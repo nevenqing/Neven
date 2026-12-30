@@ -68,13 +68,27 @@ private final class RecallInput: @unchecked Sendable {
     }
 
     private var active: SFSpeechAudioBufferRecognitionRequest?
+    #if os(macOS)
+    private var streaming: PhoneLiveSpeech?
+
+    func startStream(_ stream: PhoneLiveSpeech) {
+        lock.withLock { streaming = stream }
+    }
+    #endif
 
     func replace(_ request: SFSpeechAudioBufferRecognitionRequest?) {
         lock.lock()
         let old = active
+        #if os(macOS)
+        let previousStream = streaming
+        streaming = nil
+        #endif
         active = request
         lock.unlock()
         old?.endAudio()
+        #if os(macOS)
+        previousStream?.cancel()
+        #endif
     }
 
     func append(_ buffer: AVAudioPCMBuffer) {
@@ -99,6 +113,9 @@ private final class RecallInput: @unchecked Sendable {
                 noise = 0.95 * noise + 0.05 * rms
             }
             active?.append(buffer)
+            #if os(macOS)
+            streaming?.append(buffer)
+            #endif
         }
     }
 }
@@ -194,6 +211,10 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private var monitor: Task<Void, Never>?
     private var check = RecallMicCheck(since: 0)
     private var recovered = false
+    #if os(macOS)
+    private var liveFormat: AVAudioFormat?
+    private var useLegacy = false
+    #endif
     @Published private(set) var inputHint: String?
     var inputLevel: CGFloat { input.snapshot.meter(at: ProcessInfo.processInfo.systemUptime) }
     private let speaker = AVSpeechSynthesizer()
@@ -224,6 +245,9 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         failures = 0
         recovered = false
         inputHint = nil
+        #if os(macOS)
+        useLegacy = false
+        #endif
         #if PHONE_INBOX_SNAPSHOTS
         // The UI fixture exercises the real launcher without capturing audio.
         phase = .listening
@@ -292,6 +316,8 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         try audio.start()
         #if os(iOS)
         observeAudio(audio)
+        #elseif os(macOS)
+        liveFormat = node.outputFormat(forBus: 0)
         #endif
         check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
         Self.log.notice("input started processed=\(processed, privacy: .public)")
@@ -304,6 +330,9 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
         engine?.inputNode.removeTap(onBus: 0)
         engine?.stop()
         engine = nil
+        #if os(macOS)
+        liveFormat = nil
+        #endif
         // A late callback from the old graph must never feed the new request.
         input = RecallInput()
     }
@@ -332,6 +361,18 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
     private func recoverInput(_ reason: RecallMicCheck.Status) {
         guard phase == .listening, partial.isEmpty else { return }
         Self.log.notice("input problem \(String(describing: reason), privacy: .public)")
+        #if os(macOS)
+        // Keep a working microphone open. Changing VoiceProcessingIO on
+        // a live Mac route can stop frames while the device reconfigures.
+        if reason == .noText, !recovered {
+            recovered = true
+            failures = 0
+            check = RecallMicCheck(since: ProcessInfo.processInfo.systemUptime)
+            inputHint = "已重新启动识别，请再说一次"
+            listen()
+            return
+        }
+        #endif
         guard !recovered else {
             stop(reason == .noText ? "语音识别暂不可用，请点麦克风重试。" : "没有收到声音，请检查输入设备后重试。")
             return
@@ -385,6 +426,26 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
 
     private func listen() {
         retire()
+        #if os(macOS)
+        // Use the same incremental Mandarin transcriber and off-thread
+        // resampler as quick capture. No asset installation or network.
+        if #available(macOS 26, *), let format = liveFormat, !useLegacy, phase != .off {
+            let current = generation
+            let stream = PhoneLiveSpeech(format: format) { [weak self] text in
+                guard let self, self.generation == current, self.phase != .off else { return }
+                self.receive(text)
+            } onFailure: { [weak self] in
+                guard let self, self.generation == current, self.phase != .off else { return }
+                self.useLegacy = true
+                let prefix = self.partial
+                Self.log.notice("stream unavailable, using local recognizer")
+                self.listen()
+                self.carriedPhrase = prefix
+            }
+            input.startStream(stream)
+            return
+        }
+        #endif
         guard let recognizer, phase != .off else { return }
         let current = generation
         let request = SFSpeechAudioBufferRecognitionRequest()

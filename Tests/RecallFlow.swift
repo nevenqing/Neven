@@ -3,6 +3,48 @@ import Foundation
 // Compiled together with RecallVoice.swift, never in the shipping targets.
 // Synthetic buffers and transcript callbacks only. Never start a microphone or call a model.
 extension RecallVoice {
+    #if os(macOS)
+    /// Feed 1024-sample buffers at actual capture cadence. A meter alone
+    /// doesn't prove that the active recognizer can deliver partial words.
+    @MainActor static func verifyMandarin(_ files: [String]) async throws {
+        let session = RecallVoice()
+        defer { session.stop() }
+        var questions: [String] = []
+        var interruptions = 0
+        session.onQuestion = { questions.append($0) }
+        session.onInterrupt = { interruptions += 1 }
+        session.phase = .listening
+        session.liveFormat = try AVAudioFile(forReading: URL(fileURLWithPath: files[0])).processingFormat
+        session.listen()
+        for (index, path) in files.enumerated() {
+            let file = try AVAudioFile(forReading: URL(fileURLWithPath: path))
+            session.phase = index == 2 ? .speaking : .listening
+            session.playback = index == 2 ? "未设置日期的任务共二十八条，第一项是" : ""
+            let start = ProcessInfo.processInfo.systemUptime
+            session.check = RecallMicCheck(since: start)
+            var sawPartial = false
+            while questions.count == index && ProcessInfo.processInfo.systemUptime - start < 8 {
+                let buffer = AVAudioPCMBuffer(pcmFormat: file.processingFormat, frameCapacity: 1024)!
+                if file.framePosition < file.length {
+                    try file.read(into: buffer, frameCount: 1024)
+                } else {
+                    buffer.frameLength = 1024
+                    buffer.floatChannelData![0].update(repeating: 0, count: 1024)
+                }
+                session.input.append(buffer)
+                try await Task.sleep(for: .seconds(Double(buffer.frameLength) / file.processingFormat.sampleRate))
+                session.inspectInput()
+                precondition(!session.useLegacy, "This test requires an installed Mandarin speech model")
+                if !session.partial.isEmpty { sawPartial = true }
+            }
+            precondition(sawPartial && questions.count == index + 1 && !session.recovered)
+        }
+        precondition(interruptions == 1 && questions[0].contains("任务") &&
+                     questions[1].contains("日期") && questions[2].hasPrefix("明天"))
+        print("PASS on-device Mandarin speech → partial → submit → follow-up → interruption")
+    }
+    #endif
+
     @MainActor static func verifyMic() {
         let format = AVAudioFormat(standardFormatWithSampleRate: 44_100, channels: 1)!
         let buffer = AVAudioPCMBuffer(pcmFormat: format, frameCapacity: 1024)!
@@ -268,5 +310,10 @@ extension RecallVoice {
         print("PASS four sources / long body / date / unfinished counts / page / ordered citations / deletion")
         RecallVoice.verifyMic()
         try await RecallVoice.verifyInterruptions()
+        #if os(macOS)
+        if CommandLine.arguments.count == 4 {
+            try await RecallVoice.verifyMandarin(Array(CommandLine.arguments.dropFirst()))
+        }
+        #endif
     }
 }

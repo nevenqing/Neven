@@ -92,6 +92,7 @@ xcrun --sdk macosx swiftc \
     -sdk "$sdk_path" \
     -module-cache-path "$output_dir/ModuleCache" \
     "$project_dir"/Sources/Shared/*.swift \
+    "$project_dir"/Sources/iOS/PhoneLiveSpeech.swift \
     "${cloud_sources[@]}" \
     "$project_dir"/Sources/ContextFlow/*.swift \
     "$project_dir"/Sources/macOS/*.swift \

@@ -51,7 +51,7 @@ import Foundation
 SWIFT
 xcrun --sdk macosx swiftc "${flags[@]}" -swift-version 5 -parse-as-library -j 3 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \
-    Sources/Shared/*.swift Sources/ContextFlow/*.swift "${sources[@]}" "$work"/*.swift -o "$work/check"
+    Sources/Shared/*.swift Sources/iOS/PhoneLiveSpeech.swift Sources/ContextFlow/*.swift "${sources[@]}" "$work"/*.swift -o "$work/check"
 if [[ "${1:-}" = --synthetic-root ]]; then
     "$work/check" --synthetic-root "${2:?Provide the temporary synthetic export directory}"
 else
