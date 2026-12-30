@@ -204,6 +204,38 @@ enum RecallSpeechRule {
         return costs.contains(where: { $0 <= limit })
     }
 
+    /// Chinese dictation revises punctuation on the previous phrase as soon
+    /// as the next words arrive. Keep the boundary in the original text so
+    /// user words, dates and punctuation remain intact.
+    static func splitEcho(_ text: String, prefix: String) -> (rest: String, revised: Bool)? {
+        var i = text.startIndex
+        var count = 0
+        let expected = prefix.filter { $0.isLetter || $0.isNumber }
+        guard !expected.isEmpty else { return nil }
+        for letter in expected {
+            while i != text.endIndex, !(text[i].isLetter || text[i].isNumber) { i = text.index(after: i) }
+            guard i != text.endIndex, text[i] == letter else { break }
+            count += 1
+            i = text.index(after: i)
+        }
+        let revised = count < expected.count
+        if revised && !(count >= 5 && expected.count - count <= 2) { return nil }
+        return (String(text[i...].drop(while: { $0.isPunctuation || $0.isWhitespace })), revised)
+    }
+
+    static func afterEcho(_ text: String, revised: Bool) -> String {
+        // During overlap, the end of the old phrase and the start of a
+        // stop request can be revised together. Only trim an uncertain
+        // command when a long confirmed playback prefix was rewritten.
+        if revised, text.dropFirst(2).hasPrefix("一下") {
+            return String(text.dropFirst(4).drop(while: { $0.isPunctuation || $0.isWhitespace }))
+        }
+        for command in ["停一下一下", "听一下一下", "请一下"] where text.hasPrefix(command) {
+            return String(text.dropFirst(command.count).drop(while: { $0.isPunctuation || $0.isWhitespace }))
+        }
+        return text
+    }
+
     /// nil means wait for the decoder to finish an ambiguous prefix. An
     /// empty string is a confirmed echo we can strip on the next callback.
     static func directMicText(_ raw: String, during playback: String, echo: String?, speaking: Bool) -> String? {
@@ -221,12 +253,20 @@ enum RecallSpeechRule {
                 return String(text[range.lowerBound...])
             }
         }
-        if let echo, text.hasPrefix(echo), echoKey(echo).count >= 3 {
-            let rest = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: echo))
+        if let echo, echoKey(echo).count >= 3, let split = splitEcho(text, prefix: echo) {
+            let rest = split.rest
             let extra = echoKey(rest)
             if stopsPlayback(rest) { return rest }
             if extra.isEmpty || String(spoken).contains(String(extra)) { return "" }
             if extra.count < 3 && speaking { return nil }
+            // A one-character revision of the last syllable, followed by a
+            // phrase break, still belongs to the answer (e.g. "28天，明天…").
+            if rest.count > 2, rest.dropFirst().first?.isPunctuation == true,
+               resemblesPlayback(echoKey(String(text.dropLast(rest.count - 1))), spoken) {
+                let following = String(rest.dropFirst().drop(while: { $0.isWhitespace || $0.isPunctuation }))
+                if !following.isEmpty && !resemblesPlayback(echoKey(following), spoken) { return following }
+            }
+            if split.revised && resemblesPlayback(heard, spoken) { return nil }
             if !resemblesPlayback(extra, spoken) { return rest }
         }
         if resemblesPlayback(heard, spoken) { return heard.count < 5 ? nil : "" }
@@ -565,11 +605,13 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             if let echo = lastEcho, VoicePlaybackEchoPolicy.words(echo).count >= 4 { interruptedPrefix = echo }
             lastEcho = nil
         }
-        let fresh = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
         #if os(macOS)
+        let suffix = interruptedPrefix.flatMap { RecallSpeechRule.splitEcho(text, prefix: $0) }
+        let fresh = suffix?.rest ?? text
         guard let value = RecallSpeechRule.directMicText(fresh, during: playback, echo: lastEcho,
                                                         speaking: phase == .speaking) else { return }
         #else
+        let fresh = String(VoiceBargeInPolicy.newSpeech(in: text, alreadyHeard: interruptedPrefix))
         let value = RecallSpeechRule.userText(fresh, during: playback, priorEcho: lastEcho)
         #endif
         if value.isEmpty {
@@ -585,14 +627,25 @@ final class RecallVoice: NSObject, ObservableObject, AVSpeechSynthesizerDelegate
             interrupting = true
         }
         if value != text, text.hasSuffix(value) {
+            #if os(macOS)
+            // Keep the original boundary through punctuation revisions.
+            if suffix == nil { interruptedPrefix = String(text.dropLast(value.count)) }
+            #else
             interruptedPrefix = String(text.dropLast(value.count))
+            #endif
         }
         playback = ""
         lastEcho = nil
         if partial.isEmpty { Self.log.notice("recognized speech") }
         inputHint = nil
         recovered = false
-        let next = interrupting ? RecallSpeechRule.afterInterruption(value) : value
+        #if os(macOS)
+        let utterance = interrupting && interruptedPrefix != nil ?
+            RecallSpeechRule.afterEcho(value, revised: suffix?.revised == true) : value
+        #else
+        let utterance = value
+        #endif
+        let next = interrupting ? RecallSpeechRule.afterInterruption(utterance) : utterance
         let question = carriedPhrase.isEmpty || next.hasPrefix(carriedPhrase) ? next : carriedPhrase + next
         if question.isEmpty {
             partial = ""

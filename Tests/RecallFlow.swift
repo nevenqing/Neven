@@ -32,6 +32,29 @@ extension RecallVoice {
         session.playback = reply
         session.receive(late + "，停一下，明天有几项任务")
         precondition(interruptions == 1 && session.partial == "明天有几项任务")
+        let answer = "未设置日期的任务共 28 条。"
+        func overlap(_ inputs: [String], expecting query: String) {
+            session.stop()
+            session.phase = .speaking
+            session.playback = answer
+            let before = interruptions
+            for fragment in inputs { session.receive(fragment) }
+            precondition(interruptions == before + 1 && session.partial == query)
+        }
+        // Partial updates from a synthetic mix. The recognizer can rewrite
+        // both the punctuation and the previous word after the stop request.
+        let prefix = "未设置日期的任务共28条"
+        overlap([prefix, prefix + "停一下", prefix + "，请一下明天", prefix + "停一下，明天有几项任务"],
+                expecting: "明天有几项任务")
+        overlap(["未设置日期的任务共28", "未设置日期的任务共28天", "未设置日期的任务共28天，明天",
+                 "未设置日期的任务共28天，明天有几项任务"], expecting: "明天有几项任务")
+        overlap(["未设置日期的任务共", "未设置日期的任务共同", "未设置日期的任务共同一下",
+                 "未设置日期的任务供应一下"], expecting: "")
+        session.receive("未设置日期的任务供应一下明天")
+        precondition(session.partial == "明天")
+        session.receive("未设置日期的任务供应一下明天有几项任务")
+        precondition(session.partial == "明天有几项任务")
+        overlap([prefix, prefix + "，列一下"], expecting: "列一下")
         print("PASS speaker date fragments, delayed echo, immediate follow-up and command during echo")
     }
 
