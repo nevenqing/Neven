@@ -55,8 +55,11 @@ enum CaptureMarkdown {
 
     // List rows need one readable line, never a whole Markdown document.
     // Keep the source intact for the editor, export, search and sync.
-    static func listPreview(in source: String, excluding title: String) -> String? {
+    static func listPreview(in source: String, excluding title: String, link: URL? = nil,
+                            attachmentName: String? = nil) -> String? {
         let truncated = title.hasSuffix("…") ? String(title.dropLast()) : nil
+        let url = link?.absoluteString
+        let host = link?.host
         func distinct(_ text: String) -> String? {
             guard !text.isEmpty, text != title else { return nil }
             var plain = text
@@ -65,7 +68,8 @@ enum CaptureMarkdown {
                 plain = String(rendered.characters)
             }
             if let truncated, !truncated.isEmpty, plain.hasPrefix(truncated) { return nil }
-            return plain.isEmpty || plain == title ? nil : plain
+            guard !plain.isEmpty, plain != title, plain != url, plain != host, plain != attachmentName else { return nil }
+            return plain
         }
 
         var firstHeading: String?

@@ -204,7 +204,7 @@ private final class InboxListIndex {
 
     func list(in category: CaptureCategory?, selection: String?, order: String,
               model: InboxClassificationStore, terms: [String], linkRevision: UInt64, time: InboxSmartFilter?,
-              matches: (Capture, [String]) -> Bool) -> InboxListResults {
+              matches: (Capture, [String]) -> Bool, title: (Capture) -> String) -> InboxListResults {
         let bucket = scope(in: category, selection: selection, order: order, model: model)
         let source = bucket.records
         let query = (terms, terms.isEmpty ? 0 : linkRevision, time)
@@ -215,7 +215,8 @@ private final class InboxListIndex {
         } ?? source
         let filtered = terms.isEmpty ? timed : timed.filter { matches($0, terms) }
         let history = RecordTimeGroup.showsCompletionHistory(category, selection: selection, time: time)
-        let rows = history ? filtered.sorted(by: RecordTimeGroup.newestCompletionFirst) : model.orderedRecords(filtered, in: order)
+        let ordered = history ? filtered.sorted(by: RecordTimeGroup.newestCompletionFirst) : model.orderedRecords(filtered, in: order)
+        let rows = InboxSearchMatch.ranked(ordered, terms: terms, title: title)
         let next = InboxListResults(records: rows, day: day, calendar: calendar, completionHistory: history)
         bucket.search = query
         bucket.results = next
@@ -430,7 +431,7 @@ struct InboxView: View {
     private var selectedRecord: Capture? { selectedID.flatMap { listIndex.record($0) } }
     private var visibleNoteIDs: [UUID] {
         guard selectedCategory == .idea, !searchAll else { return [] }
-        return listResults.memoIDs
+        return searching ? listResults.ids : listResults.memoIDs
     }
 
     private var activeNoteSelection: Set<UUID> {
@@ -534,7 +535,7 @@ struct InboxView: View {
     private var resultIDs: [UUID] {
         if showingTrash { return deletedResults.map(\.id) + deletedClassificationResults.map(\.id) }
         if selectedCategory == .task && !searching && !searchAll { return listResults.taskIDs }
-        if selectedCategory == .idea || (selectedCategory == .collection && !searching) { return listResults.memoIDs }
+        if !searching && (selectedCategory == .idea || selectedCategory == .collection) { return listResults.memoIDs }
         return listResults.ids
     }
     private var allTitle: String {
@@ -553,7 +554,8 @@ struct InboxView: View {
     private var listResults: InboxListResults { results(from: listIndex) }
     private func results(from index: InboxListIndex) -> InboxListResults {
         index.list(in: searchAll ? nil : selectedCategory, selection: selection, order: recordOrderScope,
-                   model: classifications, terms: searchTerms, linkRevision: linkRevision, time: activeTime, matches: matchesSearch)
+                   model: classifications, terms: searchTerms, linkRevision: linkRevision, time: activeTime,
+                   matches: matchesSearch, title: previewText)
     }
     private var filtered: [Capture] { listResults.records }
     private func matchesSearch(_ record: Capture, terms: [String]) -> Bool {
@@ -837,12 +839,12 @@ struct InboxView: View {
             }
         }
         .background {
-            Button("连续语音对话") { openRecall(true) }
+            Button("连续语音对话") { openRecall(true, global: true) }
                 .keyboardShortcut("j", modifiers: [.command, .shift])
                 .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
         }
         .sheet(item: $recall) { start in
-            RecallPanel(launch: start, corpus: recallCorpus, open: openRecallSource, close: { recall = nil },
+            RecallPanel(launch: start, corpus: { recallCorpus(start) }, open: openRecallSource, close: { recall = nil },
                         pageTools: showingJournal ? nil : { recall = nil; toggleAI() })
         }
         .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
@@ -983,7 +985,8 @@ struct InboxView: View {
                    categoryFilter: $journalCategoryFilter,
                    presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
                    draftDirectory: store.localDirectory, initialMatch: journalMatch,
-                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch, askRecords: openRecall)
+                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch,
+                   askRecords: { voice in openRecall(voice, global: !voice) })
                     .onDisappear { journalMatch = nil; journalSearchQuery = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if let category = selectedCategory, category == .idea || showingBoard {
@@ -1280,7 +1283,7 @@ struct InboxView: View {
     private func tile(_ record: Capture, selected: Bool) -> some View {
         let memo = record.category == .idea
         let preview = listIndex.preview(record.id, memo: memo) {
-            if memo { return (record.noteTitle ?? record.displayTitle(), memoSummary(record)) }
+            if memo { return memoPreview(record) }
             let title = previewText(record)
             return (title, rowSummary(record, title: title, audio: IdeaAudio(record: record)))
         }
@@ -1303,26 +1306,16 @@ struct InboxView: View {
     }
 
     private var memoList: some View {
-        let groups = memoGroups
-        let selectedNotes = activeNoteSelection
-        let selectionID = searching ? selectedResult ?? selectedID : selectedID
-        let showsFolder = searchAll || selection == InboxSmartFilter.ideaAll.rawValue ||
-            selection == InboxClassificationStore.allRecordsID
+        let results = listResults
         return ScrollViewReader { reader in
             ScrollView {
                 LazyVStack(alignment: .leading, spacing: 0) {
-                    ForEach(groups) { group in
-                        periodHeader(group.period.title, count: group.records.count)
-                        if !periodFolded(group.period.title) || searching {
-                            let rows = group.records
-                            let selectedIndex = selectionID.flatMap { id in rows.firstIndex { $0.id == id } }
-                            let precedingID = selectedIndex.flatMap { $0 > 0 ? rows[$0 - 1].id : nil }
-                            ForEach(rows) { record in
-                                let selected = selectedNotes.isEmpty ? selectionID == record.id : selectedNotes.contains(record.id)
-                                let separator = record.id != rows.last?.id && record.id != precedingID && record.id != selectionID
-                                memoListButton(record, selected: selected, showsFolder: showsFolder, separator: separator)
-                                    .id(record.id)
-                            }
+                    if searching {
+                        memoRows(results.records)
+                    } else {
+                        ForEach(results.memoGroups) { group in
+                            periodHeader(group.period.title, count: group.records.count)
+                            if !periodFolded(group.period.title) { memoRows(group.records) }
                         }
                     }
                 }
@@ -1330,7 +1323,7 @@ struct InboxView: View {
                 .padding(.bottom, 20)
                 .background(InboxScrollAnchor(memory: scrollMemory, section: scrollSection))
             }
-            .overlay { if groups.isEmpty { emptyState } }
+            .overlay { if results.records.isEmpty { emptyState } }
             .onChange(of: revealRecordID, initial: true) { _, id in
                 if let id { reader.scrollTo(id); revealRecordID = nil }
             }
@@ -1343,9 +1336,24 @@ struct InboxView: View {
         }
     }
 
+    private func memoRows(_ rows: [Capture]) -> some View {
+        let selectedNotes = activeNoteSelection
+        let selectionID = searching ? selectedResult ?? selectedID : selectedID
+        let showsFolder = searchAll || selection == InboxSmartFilter.ideaAll.rawValue ||
+            selection == InboxClassificationStore.allRecordsID
+        let selectedIndex = selectionID.flatMap { id in rows.firstIndex { $0.id == id } }
+        let precedingID = selectedIndex.flatMap { $0 > 0 ? rows[$0 - 1].id : nil }
+        return ForEach(rows) { record in
+            let selected = selectedNotes.isEmpty ? selectionID == record.id : selectedNotes.contains(record.id)
+            let separator = record.id != rows.last?.id && record.id != precedingID && record.id != selectionID
+            memoListButton(record, selected: selected, showsFolder: showsFolder, separator: separator)
+                .id(record.id)
+        }
+    }
+
     private func memoListButton(_ record: Capture, selected: Bool, showsFolder: Bool, separator: Bool) -> some View {
         let preview = listIndex.preview(record.id, memo: true) {
-            (record.noteTitle ?? record.displayTitle(), memoSummary(record))
+            memoPreview(record)
         }
         let folder: String?
         if !showsFolder { folder = nil }
@@ -1480,11 +1488,9 @@ struct InboxView: View {
         .contentShape(Rectangle())
     }
 
-    private func memoSummary(_ record: Capture) -> String? {
-        guard let source = record.quickMemoText else {
-            return rowSummary(record, title: record.noteTitle ?? record.displayTitle(), audio: nil)
-        }
-        return CaptureMarkdown.listPreview(in: source, excluding: record.noteTitle ?? record.displayTitle()) ?? record.attachment?.title
+    private func memoPreview(_ record: Capture) -> (String, String?) {
+        let title = record.listHeading(record.noteTitle ?? record.displayTitle())
+        return (title, record.listSummary(title: title))
     }
 
     private func memoRowDateFormat(_ date: Date) -> Date.FormatStyle {
@@ -2298,17 +2304,24 @@ struct InboxView: View {
         chooseFirst()
     }
 
-    private func recallCorpus() -> RecallCorpus {
+    private var recallPageKey: String {
+        showingJournal ? "journal/" + journalDay : scrollSection + "/" + search
+    }
+
+    private func recallCorpus(_ start: RecallLaunch) -> RecallCorpus {
         let catalog = folderSync?.insightCatalog ?? classifications.browseCatalog
         let focus: RecallFocus
-        if showingJournal {
-            let lines = catalog.diary?[journalDay] ?? []
-            focus = .init(title: "日记 " + journalDay, ids: Set(lines.map(\.id)))
-        } else if showingTrash {
+        if showingTrash || start.pageKey != recallPageKey {
+            // A changed or deleted classification must not silently widen a question.
             focus = .init()
+        } else if showingJournal {
+            let lines = catalog.diary?[journalDay] ?? []
+            focus = .init(title: "日记 " + journalDay, ids: Set(lines.map(\.id)), kind: .diary)
         } else {
-            let ids = Set(filtered.map(\.id))
-            focus = .init(title: listHeading, ids: ids, selectedID: selectedID.flatMap { ids.contains($0) ? $0 : nil })
+            let pendingOnly = !searchAll && insightFilter == .taskAll
+            let ids = Set(filtered.lazy.filter { !pendingOnly || !$0.completed }.map(\.id))
+            focus = .init(title: listHeading, ids: ids, selectedID: start.selectedID.flatMap { ids.contains($0) ? $0 : nil },
+                          kind: start.kind)
         }
         return RecallCorpus(records: store.records, catalog: catalog, pending: [], focus: focus)
     }
@@ -2322,11 +2335,21 @@ struct InboxView: View {
         }
     }
 
-    private func openRecall(_ voice: Bool) {
+    private func openRecall(_ voice: Bool, global: Bool = false) {
         guard recall == nil, recordDrag == nil else { return }
         detailSession.leave {
             showingAI = false
-            recall = RecallLaunch(voice: voice, selectedID: showingJournal || showingTrash ? nil : selectedRecord?.id)
+            // A wide list automatically selects its first row. That alone
+            // should never limit a category question to one record.
+            let id = showingJournal || showingTrash ? nil : selectedRecord?.id
+            let detail = id != nil && (compact || showingBoard || showingCalendar)
+            let page = showingJournal ? "日记 " + journalDay : listHeading
+            let kind: RecallSource.Kind? = showingJournal ? .diary : searchAll ? nil : selectedCategory.map(RecallSource.Kind.init)
+            let hasPage = !showingTrash && (showingJournal || searching || (!searchAll && selectedCategory != nil))
+            let initial: RecallScope = global || !hasPage
+                ? .all : detail ? .selection : .page
+            recall = RecallLaunch(voice: voice, selectedID: id, pageTitle: hasPage ? page : nil,
+                                  pageKey: recallPageKey, kind: kind, initialScope: initial)
         }
     }
 
@@ -2410,7 +2433,7 @@ struct InboxView: View {
                     detailSession.leave { chat.applyCleanup(store: store, classifications: classifications) }
                 }, undoCleanup: {
                     detailSession.leave { chat.undoCleanup(store: store, classifications: classifications) }
-                }, openReference: openAIReference, askAll: { openRecall(false) })
+                }, openReference: openAIReference, askAll: { openRecall(false, global: true) })
                 .frame(width: min(expandedAI ? 680 : 424, max(280, size.width - Self.railWidth - 28)))
                 .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.18), value: expandedAI)
                 .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
@@ -2854,11 +2877,8 @@ struct InboxView: View {
     }
 
     private func searchExcerpt(_ record: Capture, primary: String) -> String? {
-        let content = record.kind == .task ? [record.taskMarkdown ?? "", record.text] : record.noteContentForSearch
-        let fields = content + [record.attachment?.title, record.link?.absoluteString].compactMap { $0 }
-            + (record.link.flatMap { cachedLinkText[$0] } ?? [])
-        let excerpt = InboxSearchMatch.excerpt(in: fields.filter { $0 != primary } + [primary], terms: searchTerms)
-        return excerpt == primary ? nil : excerpt
+        record.searchExcerpt(primary: primary, terms: searchTerms,
+                             extraFields: record.link.flatMap { cachedLinkText[$0] } ?? [])
     }
 
     @ViewBuilder
@@ -3373,11 +3393,7 @@ struct InboxView: View {
     }
 
     private func rowSummary(_ record: Capture, title: String, audio: IdeaAudio?) -> String? {
-        let body = record.category == .task ? record.taskMarkdown ?? "" : record.noteBody
-        if record.category == .collection, let host = record.link?.host, !host.isEmpty, host != title { return host }
-        if let preview = CaptureMarkdown.listPreview(in: body, excluding: title) { return preview }
-        let fallback = record.category == .task ? record.attachment?.title : audio?.recordedAt ?? record.link?.host ?? record.attachment?.title
-        return fallback == title ? nil : fallback
+        record.listSummary(title: title, audioDate: audio?.recordedAt)
     }
 
     private func handOffSelectedTask() -> Bool {
@@ -3475,7 +3491,7 @@ struct InboxView: View {
     }
 
     private func previewText(_ record: Capture) -> String {
-        record.displayTitle(webpageTitle: record.link.flatMap { cachedLinkTitles[$0] })
+        record.listHeading(record.displayTitle(webpageTitle: record.link.flatMap { cachedLinkTitles[$0] }))
     }
 }
 

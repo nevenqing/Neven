@@ -314,18 +314,40 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
         if kind == .task, let taskTags {
             for tag in taskTags { fields.append("#" + tag) }
         }
-        // A manually dated task's displayed title is already in its original text.
         var parsedTitle: String?
         return terms.allSatisfy { term in
-            if fields.contains(where: { $0.localizedStandardContains(term) }) ||
+            if fields.contains(where: { !$0.isEmpty && $0.localizedStandardContains(term) }) ||
                 link?.absoluteString.localizedStandardContains(term) == true ||
                 extraFields.contains(where: { $0.localizedStandardContains(term) }) ||
-                searchSource.localizedStandardContains(term) ||
+                (!searchSource.isEmpty && searchSource.localizedStandardContains(term)) ||
                 attachment?.title.localizedStandardContains(term) == true { return true }
-            guard kind == .task, dueDate != nil, dueDateIsManual != true else { return false }
+            // Stripping an inferred date can join two parts of a task title.
+            // Only reparse on a possible cross-boundary hit. Both ends must
+            // already be in the original title, even if the middle was removed.
+            guard kind == .task, dueDate != nil, dueDateIsManual != true,
+                  let first = term.first, let last = term.last, term.utf8.count > first.utf8.count,
+                  text.localizedStandardContains(String(first)), text.localizedStandardContains(String(last))
+            else { return false }
             if parsedTitle == nil { parsedTitle = taskDisplayTitle }
             return parsedTitle?.localizedStandardContains(term) == true
         }
+    }
+
+    func searchExcerpt(primary: String, terms: [String], extraFields: [String] = []) -> String? {
+        guard !terms.isEmpty else { return nil }
+        let missing = terms.filter { !primary.localizedStandardContains($0) }
+        if missing.isEmpty {
+            // Show the end of a truncated title when it contains the match.
+            guard let hit = InboxSearchMatch.excerpt(in: [primary], terms: terms),
+                  hit.hasPrefix("…"), hit != primary else { return nil }
+            return hit
+        }
+        let content = kind == .task ? [taskMarkdown ?? "", text] : noteContentForSearch
+        let fields = content + [attachment?.title, link?.absoluteString].compactMap { $0 } + extraFields
+        guard let hit = InboxSearchMatch.excerpt(in: fields.filter { $0 != primary }, terms: missing) else { return nil }
+        if let plain = CaptureMarkdown.listPreview(in: hit, excluding: primary),
+           missing.contains(where: { plain.localizedStandardContains($0) }) { return plain }
+        return hit
     }
 
     var taskDisplayTitle: String {
@@ -351,6 +373,51 @@ struct Capture: Codable, Identifiable, Hashable, Sendable {
             && after.range(of: #"^[a-z0-9]"#, options: .regularExpression) != nil
         let title = (prefix + (needsSpace ? " " : "") + after).trimmingCharacters(in: .whitespacesAndNewlines)
         return title.isEmpty ? original : title
+    }
+}
+
+enum InboxSearchMatch {
+    // Linear, stable buckets keep the existing list order for ties. Never
+    // evaluate a display title repeatedly inside a sort comparator.
+    static func ranked(_ records: [Capture], terms: [String], title: (Capture) -> String) -> [Capture] {
+        guard !terms.isEmpty, records.count > 1 else { return records }
+        let phrase = terms.joined(separator: " ")
+        // Bucket indices, not whole records. A broad match may include the
+        // entire library and need no rearrangement at all.
+        var exact: [Int] = [], headings: [Int] = [], others: [Int] = []
+        var alreadyOrdered = true
+        for index in records.indices {
+            let heading = title(records[index])
+            let hit = heading.localizedStandardRange(of: phrase)
+            if let hit, hit.lowerBound == heading.startIndex, hit.upperBound == heading.endIndex {
+                if !headings.isEmpty || !others.isEmpty { alreadyOrdered = false }
+                exact.append(index)
+            } else if hit != nil || (terms.count > 1 && terms.allSatisfy({ heading.localizedStandardContains($0) })) {
+                if !others.isEmpty { alreadyOrdered = false }
+                headings.append(index)
+            } else {
+                others.append(index)
+            }
+        }
+        guard !alreadyOrdered else { return records }
+        return (exact + headings + others).map { records[$0] }
+    }
+
+    static func excerpt(in fields: [String], terms: [String]) -> String? {
+        for field in fields where !field.isEmpty {
+            let hits = terms.compactMap { field.localizedStandardRange(of: $0) }
+            guard let hit = hits.min(by: { $0.lowerBound < $1.lowerBound }) else { continue }
+            // Bound contextual work to the visible neighborhood. Splitting
+            // an entire long Markdown note for every displayed hit is costly.
+            let before = field[..<hit.lowerBound].suffix(9)
+            let after = field[hit.upperBound...].prefix(48)
+            let start = before.lastIndex(where: \.isNewline).map { field.index(after: $0) } ?? before.startIndex
+            let end = after.firstIndex(where: \.isNewline) ?? after.endIndex
+            let left = start == field.startIndex || field[field.index(before: start)].isNewline ? "" : "…"
+            let right = end == field.endIndex || field[end].isNewline ? "" : "…"
+            return left + field[start..<end] + right
+        }
+        return nil
     }
 }
 
@@ -436,6 +503,64 @@ struct CaptureDocument: Codable, Equatable, Sendable {
     }
 }
 
+// A small edit must still atomically replace the entire file before we publish
+// the change. Reuse only the JSON for unchanged runs of records in that file.
+// The cache belongs to the last successful write and never goes to disk.
+private struct CaptureFilePages {
+    private static let pageSize = 128
+    private static let limit = 8 * 1024 * 1024
+    private var pages: [Int: Data] = [:]
+
+    mutating func write(_ next: CaptureDocument, replacing old: CaptureDocument, to url: URL) throws {
+        let encoder = JSONEncoder()
+        encoder.outputFormatting = .withoutEscapingSlashes
+        let staged = try encodePages(next, replacing: old, using: encoder)
+        let bytes = try staged?.bytes ?? encoder.encode(next)
+        try bytes.write(to: url, options: .atomic)
+        pages = staged?.pages ?? [:]
+    }
+
+    private func encodePages(_ next: CaptureDocument, replacing old: CaptureDocument,
+                             using encoder: JSONEncoder) throws -> (bytes: Data, pages: [Int: Data])? {
+        guard next.records.count >= 4 * Self.pageSize else { return nil }
+        // Let Codable write every other field (including the local trash).
+        // Splice in the array only if its empty placeholder is unambiguous.
+        var shell = next
+        shell.records = []
+        let envelope = try encoder.encode(shell)
+        let placeholder = Data(#""records":[]"#.utf8)
+        guard let slot = envelope.range(of: placeholder),
+              slot == envelope.range(of: placeholder, options: .backwards) else { return nil }
+        var bytes = Data()
+        bytes.reserveCapacity(envelope.count + pages.values.reduce(0) { $0 + $1.count })
+        bytes.append(envelope.prefix(slot.upperBound - 1))
+        var staged = [Int: Data]()
+        var remaining = Self.limit
+        for start in stride(from: 0, to: next.records.count, by: Self.pageSize) {
+            let end = min(start + Self.pageSize, next.records.count)
+            let range = start..<end
+            let page: Data
+            // Filing can change with no updatedAt change. Compare the entire
+            // value, and never reuse an old page with a different length.
+            if let cached = pages[start], end == min(start + Self.pageSize, old.records.count),
+               next.records[range].elementsEqual(old.records[range]) {
+                page = cached
+            } else {
+                page = try encoder.encode(Array(next.records[range]))
+                guard page.first == UInt8(ascii: "["), page.last == UInt8(ascii: "]") else { return nil }
+            }
+            if start > 0 { bytes.append(UInt8(ascii: ",")) }
+            bytes.append(page.dropFirst().dropLast())
+            if page.count <= remaining {
+                staged[start] = page
+                remaining -= page.count
+            }
+        }
+        bytes.append(envelope[(slot.upperBound - 1)...])
+        return (bytes, staged)
+    }
+}
+
 @MainActor
 final class CaptureStore: ObservableObject {
     @Published private(set) var records: [Capture] = [] {
@@ -479,6 +604,7 @@ final class CaptureStore: ObservableObject {
         }
     }
     private let fileURL: URL
+    private var filePages = CaptureFilePages()
     private var canWrite = false
     var readableRecords: [Capture]? { canWrite ? records : nil }
 
@@ -1458,9 +1584,7 @@ final class CaptureStore: ObservableObject {
                 withIntermediateDirectories: true,
                 attributes: [.posixPermissions: 0o700]
             )
-            let encoder = JSONEncoder()
-            encoder.outputFormatting = .withoutEscapingSlashes
-            try encoder.encode(next).write(to: fileURL, options: .atomic)
+            try filePages.write(next, replacing: document, to: fileURL)
             let trashChanged = document.recentDeletions != next.recentDeletions
             document = next
             records = sortedRecords(next.records)

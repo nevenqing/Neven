@@ -496,7 +496,11 @@ enum InboxSnapshots {
         guard let editor = input(host), editor.string == passage.draftText else {
             throw CocoaError(.validationMissingMandatoryProperty)
         }
-        editor.setSelectedRange(NSRange(location: 0, length: 0))
+        window.makeFirstResponder(nil)
+        let focusStart = ContinuousClock.now
+        precondition(quick.focusEditor(in: window, caret: 0))
+        precondition(window.firstResponder === editor && editor.selectedRange().location == 0)
+        print("PASS quick capture synchronous focus on mounted panel", focusStart.duration(to: .now))
         editor.insertText("核对后：", replacementRange: editor.selectedRange())
         try await Task.sleep(for: .milliseconds(100))
         precondition(quick.draft == "核对后：" + passage.draftText && store.records.isEmpty && changes == 0)
@@ -1169,10 +1173,21 @@ enum InboxSnapshots {
         try await mouse(.leftMouseDown, star)
         try await mouse(.leftMouseUp, star)
         try await snapshot("chat")
+        // The list launcher now opens RecallPanel as a sheet. Exercise its
+        // actual close control, not the old floating workspace panel.
+        guard let sheet = window.attachedSheet, let content = sheet.contentView else {
+            preconditionFailure("Missing scoped conversation")
+        }
+        precondition(dragClient.request == nil)
+        try writeSnapshot(content, name: "task-list-conversation")
+        let click = dragEvents(in: sheet)
+        let close = CGPoint(x: content.bounds.width - 40, y: content.bounds.height - 30)
+        try await click(.leftMouseDown, close)
+        try await click(.leftMouseUp, close)
+        for _ in 0..<30 where window.attachedSheet != nil {
+            try await Task.sleep(for: .milliseconds(50))
+        }
         precondition(window.attachedSheet == nil && dragClient.request == nil)
-        let close = CGPoint(x: 1009, y: 12 + 370 - 22)
-        try await mouse(.leftMouseDown, close)
-        try await mouse(.leftMouseUp, close)
         try await Task.sleep(for: .milliseconds(280))
         try await mouse(.leftMouseDown, task)
         try await mouse(.leftMouseDragged, outside)
@@ -1843,12 +1858,12 @@ enum InboxSnapshots {
         precondition(sources.allSatisfy(data.stillContains))
         let chat = RecallConversation()
         var calls = [String]()
-        chat.ask("还有几项任务没完成", service: .device, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("还有几项任务没完成", service: .device, scope: .all, corpus: { data }) { calls.append($0 ?? "error") }
         chat.cancel()
-        chat.ask("有多少条记录", service: .device, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("有多少条记录", service: .device, scope: .all, corpus: { data }) { calls.append($0 ?? "error") }
         for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(calls.count == 1 && calls[0].contains("4 条") && chat.turns.count == 1)
-        chat.ask("有多少条记录", service: .device, scope: .diary, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("有多少条记录", service: .device, scope: .kind(.diary), corpus: { data }) { calls.append($0 ?? "error") }
         for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(calls.count == 2 && calls[1].contains("1 条"))
         let earlier = Calendar.current.date(byAdding: .day, value: -2, to: date)!
@@ -1875,7 +1890,7 @@ enum InboxSnapshots {
             precondition(Set(found.evidence.map(\.id)) == expected && found.total == expected.count, query)
         }
         let dialogue = RecallConversation()
-        func ask(_ question: String, _ count: Int, scope: RecallSource.Kind? = nil) async throws {
+        func ask(_ question: String, _ count: Int, scope: RecallScope = .all) async throws {
             let before = dialogue.turns.count
             dialogue.ask(question, service: .device, scope: scope, corpus: { sample }) { _ in }
             for _ in 0..<200 where dialogue.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
@@ -1887,14 +1902,20 @@ enum InboxSnapshots {
         try await ask("明天呢？", 1)
         try await ask("那后天呢？", 0)
         try await ask("那今天呢？", 2)
-        try await ask("今天有几条日记？", 1, scope: .diary)
+        try await ask("今天有几条日记？", 1, scope: .kind(.diary))
         try await ask("那明天呢？", 1)
         try await ask("「花市」相关的笔记和收藏有几条？", 2)
-        try await ask("其中有几条？", 1, scope: .bookmark)
-        dialogue.ask("明天有几项任务？", service: .device, scope: nil, corpus: { sample }) { _ in preconditionFailure("已打断") }
+        try await ask("其中有几条？", 1, scope: .kind(.bookmark))
+        dialogue.ask("明天有几项任务？", service: .device, scope: .all, corpus: { sample }) { _ in preconditionFailure("已打断") }
         dialogue.interrupt()
         try await ask("不对，我问的是今天", 2)
         precondition(dialogue.turns.count == 11)
+        precondition(sample.sources(scope: .page).count == tasks.count)
+        precondition(sample.sources(scope: .selection).map(\.id) == [todo.id])
+        try await ask("这里有多少条记录？", tasks.count, scope: .page)
+        try await ask("有多少条记录？", 1, scope: .selection)
+        try await ask("全部记录有多少条？", tasks.count + 3)
+        print("PASS current list, selected record, return to all without leaking prior answers")
         print("PASS seven list filters, continuous follow-ups, scope switching, corrections while thinking")
         for dark in [false, true] {
             let panel = RecallPanel(launch: .init(voice: false), corpus: { data }, open: { _ in }, close: {}, pageTools: {})
@@ -1988,6 +2009,7 @@ enum InboxSnapshots {
         if ProcessInfo.processInfo.environment["SELECTION_ONLY"] == "1" { return }
         try await inspectSettings()
         if ProcessInfo.processInfo.environment["SETTINGS_ONLY"] == "1" { return }
+        try await verifyRecall()
         try await verifyConversation()
         try await aiConnectionPreview()
         checkSettingsIcons()

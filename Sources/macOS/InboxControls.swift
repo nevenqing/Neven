@@ -233,34 +233,3 @@ struct InboxAttachmentThumbnail: View {
         UTType(filenameExtension: url.pathExtension)?.conforms(to: .image) == true
     }
 }
-
-enum InboxSearchMatch {
-    static func excerpt(in fields: [String], terms: [String]) -> String? {
-        guard !terms.isEmpty else { return nil }
-        for field in fields {
-            for line in field.split(whereSeparator: \.isNewline).map(String.init) {
-                let hits = terms.compactMap { line.localizedStandardRange(of: $0)?.lowerBound }
-                guard let first = hits.min() else { continue }
-                let start = line.index(first, offsetBy: -18, limitedBy: line.startIndex) ?? line.startIndex
-                let end = line.index(first, offsetBy: max(60, terms.map(\.count).max() ?? 0), limitedBy: line.endIndex) ?? line.endIndex
-                return (start == line.startIndex ? "" : "…") + line[start..<end] + (end == line.endIndex ? "" : "…")
-            }
-        }
-        return nil
-    }
-
-    static func highlight(_ string: String, terms: [String]) -> AttributedString {
-        var result = AttributedString(string)
-        for term in terms where !term.isEmpty {
-            var remainder = string[...]
-            while let range = remainder.localizedStandardRange(of: term), !range.isEmpty {
-                if let start = AttributedString.Index(range.lowerBound, within: result),
-                   let end = AttributedString.Index(range.upperBound, within: result) {
-                    result[start..<end].backgroundColor = Color.yellow.opacity(0.38)
-                }
-                remainder = string[range.upperBound...]
-            }
-        }
-        return result
-    }
-}

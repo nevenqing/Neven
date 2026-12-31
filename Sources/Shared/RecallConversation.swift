@@ -4,6 +4,20 @@ struct RecallLaunch: Identifiable {
     let id = UUID()
     let voice: Bool
     var selectedID: UUID?
+    var pageTitle: String?
+    var pageKey: String?
+    var kind: RecallSource.Kind?
+    var initialScope: RecallScope = .all
+}
+
+extension RecallSource.Kind {
+    init(_ category: CaptureCategory) {
+        switch category {
+        case .idea, .memo: self = .note
+        case .task: self = .task
+        case .collection: self = .bookmark
+        }
+    }
 }
 
 struct RecallCorpus: Sendable {
@@ -12,7 +26,7 @@ struct RecallCorpus: Sendable {
     let pending: [CaptureBrowseCatalog.DiaryAddition]
     var focus: RecallFocus = .init()
 
-    func sources(now: Date = Date(), calendar: Calendar = .current) -> [RecallSource] {
+    func sources(now: Date = Date(), calendar: Calendar = .current, scope: RecallScope = .all) -> [RecallSource] {
         let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         func day(_ date: Date) -> String { RecallSearch.day(date, calendar: calendar) }
         let names = Dictionary(catalog.sections.values.flatMap { $0 }.flatMap { section in
@@ -21,18 +35,17 @@ struct RecallCorpus: Sendable {
         var result = [RecallSource]()
         for record in records where record.archivedTaskStatus == nil {
             if Task.isCancelled { return [] }
-            let kind: RecallSource.Kind
+            let kind = RecallSource.Kind(record.category)
+            // Reject unrelated records before parsing Markdown or formatting dates.
+            guard scope.includes(record.id, kind: kind, in: focus) else { continue }
             let text: String
             switch record.category {
             case .idea, .memo:
-                kind = .note
                 text = record.unifiedNoteText
             case .collection:
-                kind = .bookmark
                 text = [record.noteTitle ?? record.text, record.collectionNote, record.noteMarkdown, record.link?.host]
                     .compactMap { $0 }.joined(separator: "\n")
             case .task:
-                kind = .task
                 text = [record.taskDisplayTitle, record.taskMarkdown ?? ""].joined(separator: "\n")
             }
             let parts = text.split(maxSplits: 1, whereSeparator: \.isNewline)
@@ -55,12 +68,15 @@ struct RecallCorpus: Sendable {
                                 dueDay: due, dueTime: time, createdDay: created, completedDay: completed,
                                 overdue: isTask && InboxSmartFilter.taskOverdue.matches(record, hasTopic: false, dates: dates)))
         }
+        if case .kind(let kind) = scope, kind != .diary { return result }
+        if (scope == .page || scope == .selection) && focus.kind != .diary { return result }
         var days = catalog.diary ?? [:]
         for item in pending where days[item.day]?.contains(where: { $0.id == item.id }) != true {
             days[item.day, default: []].append(item.line)
         }
         for (day, lines) in days {
             for line in lines where !line.sentence.isEmpty {
+                guard scope.includes(line.id, kind: .diary, in: focus) else { continue }
                 let info = ([line.section, line.time ?? ""] + line.sources).filter { !$0.isEmpty }.joined(separator: " · ")
                 result.append(.init(id: line.id, kind: .diary, day: day, title: String(line.sentence.prefix(100)),
                                     detail: String(line.sentence.dropFirst(100)), topic: info, status: "", revision: nil, done: false))
@@ -69,13 +85,18 @@ struct RecallCorpus: Sendable {
         return result
     }
 
+    func stillIncludes(_ source: RecallSource, in scope: RecallScope) -> Bool {
+        scope.includes(source.id, kind: source.kind, in: focus) && stillContains(source)
+    }
+
     func stillContains(_ source: RecallSource) -> Bool {
         if source.kind == .diary {
             let current = catalog.diary?[source.day]?.first { $0.id == source.id }
                 ?? pending.first { $0.day == source.day && $0.id == source.id }?.line
             return current?.sentence == source.title + source.detail
         }
-        return records.contains { $0.id == source.id && $0.updatedAt == source.revision && $0.archivedTaskStatus == nil }
+        return records.contains { $0.id == source.id && $0.updatedAt == source.revision &&
+            $0.archivedTaskStatus == nil && RecallSource.Kind($0.category) == source.kind }
     }
 }
 
@@ -130,7 +151,7 @@ final class RecallConversation: ObservableObject {
         interrupted = unfinished
     }
 
-    func ask(_ question: String, service: RecallResponder, scope: RecallSource.Kind?,
+    func ask(_ question: String, service: RecallResponder, scope: RecallScope,
              corpus: @escaping @MainActor () -> RecallCorpus, reply: @escaping @MainActor (String?) -> Void) {
         let q = String(question.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
         guard !q.isEmpty, pending == nil else { return }
@@ -142,33 +163,36 @@ final class RecallConversation: ObservableObject {
         // Switching the visible scope keeps the timeline. Only consult turns made
         // in this scope; a narrower request must never export a broader history.
         let past = turns.filter { $0.scope == scope }
-        let carry = turns.last?.context
+        let carry: RecallConstraints?
+        switch turns.last?.scope {
+        case .all, .kind: carry = turns.last?.context
+        default: carry = nil
+        }
         pending = q
         job = Task {
             defer { if token == sequence { job = nil; pending = nil } }
             do {
                 let search = Task.detached(priority: .userInitiated) {
                     let now = Date()
-                    let all = snapshot.sources(now: now)
-                    let sources = scope.map { kind in all.filter { $0.kind == kind } } ?? all
+                    let sources = snapshot.sources(now: now, scope: scope)
                     var context = past
                     // A spoken correction can arrive while the very first answer
                     // is pending. Carry filters only, never invent an answer or
                     // pass cancelled prompts / cross-scope excerpts to a model.
                     var filters: RecallConstraints?
                     if let correction {
-                        filters = RecallSearch(correction, sources: sources, previous: past, focus: snapshot.focus,
+                        filters = RecallSearch(correction, sources: sources, previous: past, focus: snapshot.focus, scope: scope,
                                                now: now, semantic: false).context
-                    } else if past.isEmpty, let scope, var carried = carry, carried.selectedID == nil {
-                        carried.kinds = [scope]
-                        if scope != .task { carried.state = nil }
+                    } else if past.isEmpty, case .kind(let kind) = scope, var carried = carry, carried.selectedID == nil {
+                        carried.kinds = [kind]
+                        if kind != .task { carried.state = nil }
                         filters = carried
                     }
                     if let filters, filters.valid {
                         context = [.init(question: "", answer: "", evidence: [], dependencies: [],
                                          provider: "", context: filters, scope: scope)]
                     }
-                    return RecallSearch(q, sources: sources, previous: context, focus: snapshot.focus, now: now)
+                    return RecallSearch(q, sources: sources, previous: context, focus: snapshot.focus, scope: scope, now: now)
                 }
                 let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
                 try Task.checkCancellation()
@@ -181,7 +205,7 @@ final class RecallConversation: ObservableObject {
                     // Give GPT the actual question even when local lookup produced
                     // a canned answer. Keep scope and record revision checks local.
                     let current = corpus()
-                    let recent = past.suffix(4).filter { $0.dependencies.allSatisfy(current.stillContains) }
+                    let recent = past.suffix(4).filter { turn in turn.dependencies.allSatisfy { current.stillIncludes($0, in: scope) } }
                     var seen = Set(dependencies.map(\.id))
                     dependencies += recent.flatMap(\.dependencies).filter { seen.insert($0.id).inserted }
                     let checked = dependencies
@@ -189,7 +213,7 @@ final class RecallConversation: ObservableObject {
                     output = try await RecallChatGPT.answer(prompt) { [weak self] in
                         guard self?.sequence == token, !Task.isCancelled else { return false }
                         let live = corpus()
-                        return checked.allSatisfy(live.stillContains)
+                        return checked.allSatisfy { live.stillIncludes($0, in: scope) }
                     }
                     origin = service.label
                 #endif
@@ -198,7 +222,7 @@ final class RecallConversation: ObservableObject {
                 case (.api(let service), nil):
                     guard CaptureModelPreferences.workspaceConfig == service else { throw CaptureModelService.Failure.changed }
                     let current = corpus()
-                    guard result.dependencies.allSatisfy(current.stillContains) else {
+                    guard result.dependencies.allSatisfy({ current.stillIncludes($0, in: scope) }) else {
                         error = "记录刚刚发生了变化，请重新提问。"
                         reply(nil)
                         return
@@ -219,7 +243,7 @@ final class RecallConversation: ObservableObject {
                 try Task.checkCancellation()
                 guard token == sequence else { return }
                 let live = corpus()
-                guard dependencies.allSatisfy(live.stillContains) else {
+                guard dependencies.allSatisfy({ live.stillIncludes($0, in: scope) }) else {
                     error = "相关记录有更新，请重新提问。"
                     reply(nil)
                     return
@@ -254,7 +278,8 @@ struct RecallPanel: View {
     @StateObject private var voice = RecallVoice()
     @Environment(\.scenePhase) private var scenePhase
     @FocusState private var focused: Bool
-    @State private var scope: RecallSource.Kind?
+    @State private var chosenScope: RecallScope?
+    @State private var reference: RecallSource?
     @State private var consent: RecallResponder = .device
     @State private var hasChatGPT = false
     @State private var started = false
@@ -262,29 +287,68 @@ struct RecallPanel: View {
     @State private var stale = false
 
     private var onAir: Bool { voice.phase != .off }
+    private var scope: RecallScope { chosenScope ?? launch.initialScope }
+    private var pageName: String { launch.pageTitle ?? "当前列表" }
+    private var scopeTitle: String { scope.label(page: pageName) }
+
+    private var scopeDetail: String {
+        switch scope {
+        case .all: "笔记、任务、收藏和日记 · 只读"
+        case .page: "仅查找当前列表的" + (launch.kind?.rawValue ?? "记录")
+        case .selection: "仅查找当前这条" + (launch.kind?.rawValue ?? "记录")
+        case .kind(let kind): "仅查找" + kind.rawValue
+        }
+    }
+
+    private var examples: [String] {
+        switch scope {
+        case .all:
+            ["最近有哪些值得回顾的记录？", "还有哪些任务没完成？", "昨天的日记里提到了什么？"]
+        case .selection:
+            ["帮我总结一下这条记录"]
+        case .page:
+            switch launch.kind {
+            case .task:
+                ["还有哪些任务没完成？", "这里有多少条记录？"]
+            case .note:
+                ["总结一下本页的要点", "有多少条笔记？"]
+            case .bookmark:
+                ["总结一下本页的要点", "有多少条收藏？"]
+            default:
+                ["总结一下本页的要点", "这里有多少条记录？"]
+            }
+        case .kind: []
+        }
+    }
 
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
                 AIEyes(size: 24, thinking: chat.pending != nil, completion: chat.turns.last?.id.uuidString)
-                if ready {
-                    Menu {
-                        Button("全部记录") { switchScope(nil) }
-                        ForEach(RecallSource.Kind.allCases, id: \.self) { kind in
-                            Button(kind.rawValue) { switchScope(kind) }
-                        }
-                    } label: {
-                        HStack(spacing: 5) {
-                            Text(scope?.rawValue ?? "全部记录").font(.headline)
-                            NevenActionIcon.down.image(12)
-                        }
-                    }.menuStyle(.borderlessButton).menuIndicator(.hidden).fixedSize()
-                        .accessibilityIdentifier("recallScope")
-                } else { Text("问全部记录").font(.headline) }
-                Spacer()
+                Menu {
+                    if launch.selectedID != nil {
+                        Button("当前记录") { switchScope(.selection) }
+                    }
+                    if let title = launch.pageTitle {
+                        Button(title) { switchScope(.page) }
+                    }
+                    Button("全部记录") { switchScope(.all) }
+                    Divider()
+                    ForEach(RecallSource.Kind.allCases, id: \.self) { kind in
+                        Button(kind.rawValue) { switchScope(.kind(kind)) }
+                    }
+                } label: {
+                    HStack(spacing: 5) {
+                        Text(verbatim: scopeTitle).font(.headline).lineLimit(1).truncationMode(.middle)
+                        NevenActionIcon.down.image(12)
+                    }.frame(minHeight: 44)
+                }.menuStyle(.borderlessButton).menuIndicator(.hidden)
+                    .accessibilityLabel(scopeTitle)
+                    .accessibilityIdentifier("recallScope")
+                Spacer(minLength: 0)
                 if let pageTools, !onAir {
                     Button("本页工具") { finish(); pageTools() }.font(.callout.weight(.medium))
-                        .foregroundStyle(Color.accentColor).frame(minHeight: 44).accessibilityIdentifier("recallPageTools")
+                        .foregroundStyle(Color.accentColor).frame(minHeight: 44).layoutPriority(1).accessibilityIdentifier("recallPageTools")
                 }
                 Button { finish(); close() } label: {
                     NevenActionIcon.close.image(16).padding(9).background(.quaternary, in: Circle()).frame(width: 44, height: 44)
@@ -320,6 +384,9 @@ struct RecallPanel: View {
             #endif
             if !hasChatGPT && CaptureModelPreferences.workspaceConfig == nil { begin(.device) }
         }
+        .sheet(item: $reference) { item in
+            referencePreview(item)
+        }
         .onChange(of: scenePhase) { _, phase in
             if phase == .background || (phase == .inactive && voice.phase != .preparing) { finish() }
         }
@@ -331,11 +398,49 @@ struct RecallPanel: View {
         #endif
     }
 
+    // Keep this panel and its draft in memory while checking a citation.
+    // Only opening the full editor or dismissing the conversation leaves it.
+    private func referencePreview(_ item: RecallSource) -> some View {
+        VStack(spacing: 0) {
+            HStack {
+                Button { reference = nil } label: { Text("返回对话").frame(minHeight: 44).contentShape(Rectangle()) }
+                    .keyboardShortcut(.cancelAction).accessibilityIdentifier("recallPreviewBack")
+                Spacer()
+                Button {
+                    guard corpus().stillContains(item) else { reference = nil; stale = true; return }
+                    reference = nil
+                    finish()
+                    open(item)
+                } label: { Text("打开原文").frame(minHeight: 44).contentShape(Rectangle()) }
+                    .accessibilityIdentifier("recallPreviewOpen")
+            }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                .padding(.horizontal, 18).frame(minHeight: 52)
+            Divider()
+            ScrollView {
+                VStack(alignment: .leading, spacing: 12) {
+                    Text(verbatim: item.caption).font(.callout).foregroundStyle(.secondary)
+                    let text = item.title + item.detail
+                    if text.utf8.count < 32_768 {
+                        AIResponseMarkdown(text).equatable()
+                    } else {
+                        Text(verbatim: text).textSelection(.enabled)
+                    }
+                }.frame(maxWidth: .infinity, alignment: .leading).padding(18)
+            }
+        }
+        #if os(macOS)
+        .frame(minWidth: 400, idealWidth: 490, minHeight: 340, idealHeight: 460)
+        .background(SuishouTheme.paper)
+        #else
+        .presentationBackground(PhonePalette.surface)
+        #endif
+    }
+
     private func choice(_ service: CaptureModelConfig?) -> some View {
         ScrollView {
             VStack(alignment: .leading, spacing: 16) {
                 Text("这次对话用什么回答？").font(.title3.bold())
-                Text("先在本机查找笔记、任务、收藏和日记。选用在线服务时，会向该服务发送提问、相关对话和查到的内容，可能包含日记摘录。").foregroundStyle(.secondary)
+                Text(scopeDetail + "。选用在线服务时，会向该服务发送提问、相关对话和所选范围内查到的内容。范围包含日记时，可能发送日记摘录。").foregroundStyle(.secondary)
                 Text("语音在本机转文字，不保存录音。此选择仅用于本次对话。").font(.callout).foregroundStyle(.secondary)
                 #if os(macOS) && !NEVEN_STANDALONE && !BRACKET_PUBLIC_CN
                 if hasChatGPT {
@@ -365,11 +470,10 @@ struct RecallPanel: View {
                     if chat.turns.isEmpty && chat.pending == nil {
                         Text(onAir ? "可以直接说，也可以在回答时打断我。" : "问问过去记下的事，或接着追问。")
                             .font(.headline).padding(.top, 8)
-                        Text(scope == nil ? "笔记、任务、收藏和日记 · 只读" : "仅查找" + (scope?.rawValue ?? ""))
+                        Text(scopeDetail)
                             .font(.callout).foregroundStyle(.secondary)
-                        if !onAir && scope == nil {
-                            ForEach([launch.selectedID == nil ? "最近有哪些值得回顾的记录？" : "帮我总结一下这条记录",
-                                     "还有哪些任务没完成？", "昨天的日记里提到了什么？"], id: \.self) { example in
+                        if !onAir {
+                            ForEach(examples, id: \.self) { example in
                                 Button { ask(example) } label: {
                                     HStack {
                                         NevenActionIcon.message.image(16)
@@ -395,8 +499,15 @@ struct RecallPanel: View {
                                 ForEach(Array(turn.evidence.enumerated()), id: \.offset) { index, item in
                                     Button {
                                         guard corpus().stillContains(item) else { stale = true; return }
-                                        finish()
-                                        open(item)
+                                        focused = false
+                                        if onAir {
+                                            // Leave a submitted question running as text, without
+                                            // recording or starting playback behind the preview.
+                                            voice.onInterrupt = nil
+                                            voice.stop()
+                                        }
+                                        stale = false
+                                        reference = item
                                     } label: {
                                         HStack {
                                             VStack(alignment: .leading, spacing: 3) {
@@ -425,10 +536,11 @@ struct RecallPanel: View {
         }
     }
 
-    private func scopeLabel(_ kind: RecallSource.Kind?) -> some View {
+    private func scopeLabel(_ range: RecallScope) -> some View {
         HStack {
             Rectangle().fill(.quaternary).frame(height: 1)
-            Text(kind?.rawValue ?? "全部记录").font(.caption).foregroundStyle(.secondary).fixedSize()
+            Text(verbatim: range.label(page: pageName)).font(.caption).foregroundStyle(.secondary)
+                .lineLimit(1).truncationMode(.middle).layoutPriority(1)
             Rectangle().fill(.quaternary).frame(height: 1)
         }
     }
@@ -501,7 +613,7 @@ struct RecallPanel: View {
         voice.start()
     }
 
-    private func connectVoice(to selection: RecallSource.Kind?) {
+    private func connectVoice(to selection: RecallScope) {
         let session = chat
         let provider = consent
         let data = corpus
@@ -519,13 +631,13 @@ struct RecallPanel: View {
         chat.ask(question, service: consent, scope: scope, corpus: corpus) { _ in }
     }
 
-    private func switchScope(_ kind: RecallSource.Kind?) {
+    private func switchScope(_ kind: RecallScope) {
         guard scope != kind else { return }
         // A scope change affects the next question. Do not tear down the audio
         // session or throw away the first syllables of an in-progress question.
         if onAir { voice.interrupt() }
         chat.cancel()
-        scope = kind
+        chosenScope = kind
         stale = false
         if onAir { connectVoice(to: kind) }
     }

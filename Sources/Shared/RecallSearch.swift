@@ -47,13 +47,39 @@ struct RecallTurn: Identifiable, Sendable {
     let dependencies: [RecallSource]
     let provider: String
     var context: RecallConstraints?
-    var scope: RecallSource.Kind?
+    var scope: RecallScope = .all
 }
 
 struct RecallFocus: Sendable {
     var title: String = ""
     var ids: Set<UUID> = []
     var selectedID: UUID?
+    var kind: RecallSource.Kind?
+}
+
+/// A scope is a hard boundary. A question, an ordinal, or a voice correction
+/// may refine it, but only an explicit change in the menu can widen it.
+enum RecallScope: Equatable, Sendable {
+    case all, page, selection, kind(RecallSource.Kind)
+
+    func includes(_ id: UUID, kind: RecallSource.Kind, in focus: RecallFocus) -> Bool {
+        switch self {
+        case .all: return true
+        case .kind(let requested): return requested == kind
+        case .page, .selection:
+            guard focus.kind == nil || focus.kind == kind, focus.ids.contains(id) else { return false }
+            return self == .page || id == focus.selectedID
+        }
+    }
+
+    func label(page: String) -> String {
+        switch self {
+        case .all: "全部记录"
+        case .page: page
+        case .selection: "当前记录"
+        case .kind(let kind): kind.rawValue
+        }
+    }
 }
 
 /// A session retains the query, independently of the ten excerpts shown to the user.
@@ -222,6 +248,7 @@ struct RecallSearch: Sendable {
     }
 
     init(_ query: String, sources: [RecallSource], previous: [RecallTurn], focus page: RecallFocus = .init(),
+         scope: RecallScope = .all,
          now: Date = Date(), calendar: Calendar = .current, semantic: Bool = true) {
         let q = String(query.trimmingCharacters(in: .whitespacesAndNewlines).prefix(900))
         question = q
@@ -233,7 +260,9 @@ struct RecallSearch: Sendable {
         let explicitKinds = Set(RecallSource.Kind.allCases.filter { compact.contains($0.rawValue) })
         let askingAgenda = period != nil && (explicitKinds.isEmpty || explicitKinds == [.task]) &&
             ["要做","该做","需做","要干嘛","要干什么","有什么安排","有哪些安排","需要处理","哪些到期","几项到期"].contains(where: compact.contains)
-        let state = Self.state(compact) ?? (askingAgenda ? .open : nil)
+        let unresolved = ["没落实", "未落实", "没有落实", "还没办", "还没处理"].contains(where: compact.contains)
+        let taskScope = scope == .kind(.task) || ((scope == .page || scope == .selection) && page.kind == .task)
+        let state = Self.state(compact) ?? (askingAgenda || (unresolved && (taskScope || explicitKinds.contains(.task))) ? .open : nil)
         let wantsCount = ["多少","几条","几个","几项","几篇","几份","几件","数量"].contains(where: compact.contains)
         let isList = askingAgenda || ["哪些","列出","列一下","列举","分别是","都有谁","都有啥","是什么","哪几"].contains(where: compact.contains)
         let asksWhenFinished = ["哪天完成","什么时候完成","何时完成","什么时间完成","哪天做完","什么时候做完"].contains(where: compact.contains)
@@ -241,6 +270,9 @@ struct RecallSearch: Sendable {
         let wantsDeadline = !wantsCount && (asksWhenFinished || ["到期","截止","什么时候做","有日期吗","有日期没","哪天做","的日期呢","有没有日期","有没有设置日期"].contains(where: compact.contains))
         var syntax = filters.replacingOccurrences(of: #"(?<=[\u4e00-\u9fff0-9])\s+(?=[\u4e00-\u9fff0-9])"#, with: "", options: .regularExpression)
         if let period { syntax = syntax.replacingOccurrences(of: period.0, with: " ") }
+        if unresolved {
+            syntax = syntax.replacingOccurrences(of: #"没(?:有)?落实|未落实|还没办|还没处理"#, with: " ", options: .regularExpression)
+        }
         // Keep requests for a percentage out of the search terms. The
         // original question still goes to the model, including quoted topics.
         if wantsCount && (state != nil || previous.last?.context?.count == true) {
@@ -291,9 +323,13 @@ struct RecallSearch: Sendable {
             || (period == nil && (wantsDeadline || asksStatus) && !namedTask)
         // Scope matching happens before this point. Never reuse an excerpt that changed
         // or disappeared, even when its citation number still exists in an old answer.
-        let byID = previous.isEmpty ? [:] : Dictionary(sources.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
+        let recent = previous.suffix(8).filter { $0.scope == scope && $0.context?.valid != false }
+        let needed = Set(recent.flatMap { $0.dependencies.map(\.id) })
+        let byID = needed.isEmpty ? [:] : Dictionary(sources.lazy.filter {
+            needed.contains($0.id) && scope.includes($0.id, kind: $0.kind, in: page)
+        }.map { ($0.id, $0) }, uniquingKeysWith: { a, _ in a })
         var turns = [RecallTurn]()
-        for turn in previous.suffix(8).reversed() where turn.context?.valid != false {
+        for turn in recent.reversed() {
             guard (turn.context != nil || !turn.dependencies.isEmpty),
                   turn.dependencies.allSatisfy({ byID[$0.id] == $0 }) else { break }
             turns.insert(turn, at: 0)
@@ -378,7 +414,12 @@ struct RecallSearch: Sendable {
         context = plan
         let keywords = plan.groups.flatMap { $0 }
         terms = keywords
-        pageHint = plan.pageOnly || (target == page.selectedID && target != nil) ? String(page.title.prefix(60)) : ""
+        let mentionsPage = plan.pageOnly || (target == page.selectedID && target != nil)
+        switch scope {
+        case .page, .selection: pageHint = String(page.title.prefix(60))
+        case .all: pageHint = mentionsPage ? String(page.title.prefix(60)) : ""
+        case .kind(let kind): pageHint = mentionsPage && page.kind == kind ? String(page.title.prefix(60)) : ""
+        }
         referenceHint = ordinal.flatMap { index in
             target.map { _ in "用户指的是上次回答中的第\(index + 1)条出处，本轮重编号为 [1]。" }
         } ?? (plan.selectedID == nil ? "" : "用户指的是本轮选中的原文 [1]。")
@@ -391,10 +432,24 @@ struct RecallSearch: Sendable {
             total = 0
             return
         }
-        var ranked: [(item: RecallSource, score: Int, context: Int)] = []
-        var hasMatch = false
+        // Count the whole matching corpus, but only retain the ten displayed
+        // citations (or the forty candidates the optional semantic pass reads).
+        typealias Row = (item: RecallSource, score: Int, context: Int)
+        func precedes(_ a: Row, _ b: Row) -> Bool {
+            if a.score != b.score { return a.score > b.score }
+            if a.context != b.context { return a.context > b.context }
+            if a.item.day != b.item.day { return a.item.day > b.item.day }
+            if a.item.revision != b.item.revision { return (a.item.revision ?? .distantPast) > (b.item.revision ?? .distantPast) }
+            return a.item.id.uuidString < b.item.id.uuidString
+        }
+        let broad = keywords.isEmpty || plan.pageOnly || referenced || scope == .selection
+        let useSemantic = semantic && !broad && !plan.count && !plan.quoted
+        let capacity = useSemantic ? 40 : 10
+        var ranked: [Row] = []
+        var candidateCount = 0, literalCount = 0
         for item in sources {
             if Task.isCancelled { break }
+            guard scope.includes(item.id, kind: item.kind, in: page) else { continue }
             let onPage = page.ids.contains(item.id)
             guard plan.accepts(item, onPage: onPage) else { continue }
             var score = 0
@@ -414,24 +469,24 @@ struct RecallSearch: Sendable {
                     if plan.quoted || plan.count || plan.groups.count > 1 || referenced { continue }
                     score = 0
                 }
-                if score > 0 { hasMatch = true }
+                if score > 0 { literalCount += 1 }
             }
+            candidateCount += 1
             let relevance = referenced ? last.firstIndex(where: { $0.id == item.id }).map { 12 - $0 } ?? 0 : 0
-            ranked.append((item, score, relevance + (onPage ? 1 : 0)))
-        }
-        ranked.sort { a, b in
-            if a.score != b.score { return a.score > b.score }
-            if a.context != b.context { return a.context > b.context }
-            if a.item.day != b.item.day { return a.item.day > b.item.day }
-            if a.item.revision != b.item.revision { return (a.item.revision ?? .distantPast) > (b.item.revision ?? .distantPast) }
-            return a.item.id.uuidString < b.item.id.uuidString
+            let row: Row = (item, score, relevance + (onPage ? 1 : 0))
+            if ranked.count == capacity, let tail = ranked.last {
+                guard precedes(row, tail) else { continue }
+                ranked.removeLast()
+            }
+            let position = ranked.firstIndex { precedes(row, $0) } ?? ranked.endIndex
+            ranked.insert(row, at: position)
         }
 
         // Fuse literal hits and a bounded on-device semantic pass. Dates,
         // counts, ordinal follow-ups and quoted searches stay deterministic.
-        let broad = keywords.isEmpty || plan.pageOnly || referenced
+        let hasMatch = literalCount > 0
         var semanticIDs: [UUID] = []
-        if semantic && !broad && !plan.count && !plan.quoted && !Task.isCancelled,
+        if useSemantic && !Task.isCancelled,
            let embedding = NLEmbedding.sentenceEmbedding(for: .simplifiedChinese) {
             var neighbors: [(UUID, Double)] = []
             for row in ranked.prefix(hasMatch ? 16 : 40) {
@@ -444,6 +499,9 @@ struct RecallSearch: Sendable {
         }
         if hasMatch || !semanticIDs.isEmpty {
             ranked.removeAll { $0.score == 0 && !semanticIDs.contains($0.item.id) }
+            total = literalCount + ranked.filter { $0.score == 0 }.count
+        } else {
+            total = broad ? candidateCount : 0
         }
         var matches = ranked.map(\.item)
         if !semanticIDs.isEmpty {
@@ -454,7 +512,6 @@ struct RecallSearch: Sendable {
             matches.sort { weights[$0.id, default: 0] > weights[$1.id, default: 0] }
         }
         if !broad && !hasMatch && semanticIDs.isEmpty { matches.removeAll() }
-        total = matches.count
         if plan.count {
             let topic: String
             switch plan.state {
@@ -465,7 +522,7 @@ struct RecallSearch: Sendable {
             case .scheduled: topic = "已设置日期的任务"
             case nil: topic = plan.kinds.count == 1 ? (plan.kinds.first?.rawValue ?? "记录") : "符合条件的记录"
             }
-            exact = "\(topic)共 \(matches.count) 条。"
+            exact = "\(topic)共 \(total) 条。"
         } else if matches.isEmpty {
             exact = "在这个范围内没找到相关记录，试试换个关键词或时间。"
         } else if (wantsDeadline || asksStatus) && matches.count == 1, let task = matches.first, task.kind == .task {
@@ -478,9 +535,9 @@ struct RecallSearch: Sendable {
                 exact = "「\(task.title)」没有设置截止日期。 [1]"
             }
         } else if isList && !single && !wantsDeadline && !compact.contains("总结") &&
-                  (plan.kinds == [.task] || ["列一下","列出","有哪些","都有哪些","分别是"].contains(compact)) {
+                  (plan.kinds == [.task] || ["列一下","列出","列出来","把这些列出来","有哪些","都有哪些","分别是"].contains(compact)) {
             let top = matches.prefix(10)
-            let summary = matches.count > top.count ? "共 \(matches.count) 条，先列出前 \(top.count) 条。\n" : ""
+            let summary = total > top.count ? "共 \(total) 条，先列出前 \(top.count) 条。\n" : ""
             exact = summary + top.enumerated().map { index, source in
                 "\(index + 1). \(source.title) [\(index + 1)]"
             }.joined(separator: "\n")

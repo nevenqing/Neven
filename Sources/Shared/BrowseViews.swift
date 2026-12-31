@@ -2,6 +2,23 @@ import SwiftUI
 import ImageIO
 import AVFoundation
 
+extension InboxSearchMatch {
+    static func highlight(_ string: String, terms: [String]) -> AttributedString {
+        var result = AttributedString(string)
+        for term in terms where !term.isEmpty {
+            var remainder = string[...]
+            while let range = remainder.localizedStandardRange(of: term), !range.isEmpty {
+                if let start = AttributedString.Index(range.lowerBound, within: result),
+                   let end = AttributedString.Index(range.upperBound, within: result) {
+                    result[start..<end].backgroundColor = Color.yellow.opacity(0.38)
+                }
+                remainder = string[range.upperBound...]
+            }
+        }
+        return result
+    }
+}
+
 extension Capture {
     func deadlineColor(now: Date = .now, calendar: Calendar = .current) -> Color {
         guard kind == .task, !completed, archivedTaskStatus == nil else { return RecordTimeColor.metadata }

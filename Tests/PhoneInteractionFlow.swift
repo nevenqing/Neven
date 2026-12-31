@@ -243,6 +243,7 @@ import XCTest
       XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
       ai.tap()
       XCTAssertTrue(node("recallInput").waitForExistence(timeout: 8), app.debugDescription)
+      XCTAssertEqual(node("recallScope").label, "当前记录")
       XCTAssertFalse(node("recallStop").exists)
       touch("帮我总结一下这条记录")
       let receipt = row(containing: "参考原文")
@@ -272,6 +273,11 @@ import XCTest
     let receipts = row(containing: "参考原文")
     XCTAssertTrue(receipts.waitForExistence(timeout: 10), app.debugDescription)
     receipts.tap()
+    verify("recallSource-0")
+    touch("recallSource-0")
+    verify("recallPreviewOpen")
+    touch("recallPreviewBack")
+    verify("recallInput")
     verify("recallSource-0")
     verify("关闭对话")
     touch("recallPageTools")
@@ -952,12 +958,27 @@ import XCTest
     XCTAssertTrue(node("phoneTime-task.completed").isSelected && node("phoneProject-work").isSelected)
   }
 
+  func testMatchExcerpt() {
+    start("contextSearch")
+    let title = verifyRow("微信 试用")
+    let excerpt = verifyRow("微信试用的招募名单已经确认")
+    XCTAssertLessThan(title.frame.minY, excerpt.frame.minY)
+    XCTAssertTrue(excerpt.label.contains("收集反馈"))
+    excerpt.tap()
+    verify("phoneDetailMore")
+    app.navigationBars.buttons.element(boundBy: 0).tap()
+    verify("phoneSearchInput")
+    XCTAssertEqual(node("phoneSearchInput").value as? String, "微信 试用")
+    verifyRow("微信试用的招募名单已经确认")
+  }
+
   func testDualFilters() {
     start("categoryDual")
     // The canned counting questions run against the real scope without sending data to a provider.
     func verifyScope(_ title: String, _ question: String, _ count: Int, file: StaticString = #filePath, line: UInt = #line) {
       XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
       touch("phoneContextInsight")
+      XCTAssertTrue(node("recallScope").wait(for: \.label, toEqual: title, timeout: 5), file: file, line: line)
       touch("recallPageTools")
       verify("contextChatPreview")
       let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch

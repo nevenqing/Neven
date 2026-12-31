@@ -42,6 +42,7 @@ import UniformTypeIdentifiers
     }
     static func main() async throws {
         browsing()
+        if CommandLine.arguments.contains("--large-library") { return }
         try exchange()
         try await notifications()
     }
@@ -49,11 +50,12 @@ import UniformTypeIdentifiers
         var calendar = Calendar(identifier: .gregorian)
         calendar.timeZone = TimeZone(identifier: "Asia/Shanghai")!
         let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 16, hour: 12))!
-        let tasks = (0..<6000).map { index in
+        let tasks = (0..<10_000).map { index in
             let date = now.addingTimeInterval(-Double(index) * 3600)
             let due = now.addingTimeInterval(Double(index % 31 - 14) * 86400)
-            return Capture(id: UUID(), text: "条目", kind: .task, createdAt: date,
-                           dueDate: due, completed: false, updatedAt: date)
+            return Capture(id: UUID(), text: "条目 \(index)", kind: .task, createdAt: date,
+                           dueDate: due, completed: false, updatedAt: date,
+                           taskMarkdown: "核对第 \(index) 份产品讨论记录、时间和后续工作。")
         }
         let notes = tasks.map { item in
             var copy = item
@@ -79,7 +81,42 @@ import UniformTypeIdentifiers
             QuickMemoPeriod.groups(notes, now: now, calendar: calendar, separatesToday: true, separatesYesterday: true)
         }
         precondition(groups.flatMap(\.records).map(\.id) == notes.map(\.id))
-        print("6000 rows per category; totals", taskCount, noteCount, groups.count)
+        print("\(tasks.count) rows per category; totals", taskCount, noteCount, groups.count)
+
+        let topics = (0..<20).map { InboxClassificationItem(id: "topic-\($0)", name: "分类 \($0)") }
+        let assignments = Dictionary(uniqueKeysWithValues: tasks.enumerated().map { index, item in
+            (item.id.uuidString, topics[index % topics.count].id)
+        })
+        let key = CaptureCategory.task.rawValue
+        let catalog = CaptureBrowseCatalog(sections: [key: [.ungrouped(in: .task, items: topics)]],
+                                           memberships: [key: assignments])
+        let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
+        var position = 0
+        measure("10k change topic + time filter + sort", runs: topics.count) {
+            let selection = topics[position].id
+            position += 1
+            let result = tasks.filter {
+                InboxSmartFilter.taskNextSeven.matches($0, hasTopic: true, dates: dates) &&
+                    catalog.topicID(for: $0) == selection
+            }.sorted { ($0.dueDate ?? now) < ($1.dueDate ?? now) }
+            precondition(!result.isEmpty && result.count < tasks.count / topics.count)
+        }
+
+        let file = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
+        defer { try? FileManager.default.removeItem(at: file) }
+        let store = CaptureStore(fileURL: file)
+        precondition(store.importRecords(tasks) == tasks.count)
+        let reopened = CaptureStore(fileURL: file)
+        measure("10k first edit after reopen", runs: 1) { reopened.toggleCompleted(tasks.last!.id) }
+        measure("10k toggle and atomic write", runs: 11) {
+            reopened.toggleCompleted(tasks[7013].id)
+            precondition(reopened.errorMessage == nil)
+        }
+        measure("10k save Markdown and atomic write", runs: 11) {
+            precondition(reopened.setTaskMarkdown("编辑 \(UUID())", for: tasks[420].id))
+        }
+        let verification = CaptureStore(fileURL: file)
+        precondition(verification.records.count == tasks.count && verification.records == reopened.records)
     }
 
     static func exchange() throws {

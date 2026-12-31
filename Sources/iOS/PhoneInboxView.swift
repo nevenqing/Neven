@@ -93,7 +93,7 @@ private struct PhoneFilterTitle: View {
 
 private struct PhoneBrowseScope: Equatable {
     let page: PhonePage
-    let catalog: CaptureBrowseCatalog?
+    var catalog: CaptureBrowseCatalog?
     let selection: String?
     var time: InboxSmartFilter?
     var plannedDay: Date?
@@ -268,6 +268,7 @@ private final class PhoneListCache {
 }
 
 private final class PhoneListContent {
+    let searchTerms: [String]
     let memos: [QuickMemoPeriod.Group]
     private let catalog: CaptureBrowseCatalog?
     private let topicNames: [String: [String: InboxClassificationItem]]
@@ -294,6 +295,7 @@ private final class PhoneListContent {
 
     init(_ records: [Capture], scope: PhoneBrowseScope, terms: [String]) {
         let selected = scope.item
+        searchTerms = terms
         includesCompleted = scope.completionHistory
         catalog = scope.catalog
         currentTopic = selected?.smart == nil ? selected?.id : nil
@@ -308,7 +310,13 @@ private final class PhoneListContent {
             let topic = scope.catalog?.topicID(for: record).flatMap { names[record.category.rawValue]?[$0]?.name }
             return record.matchesSearch(terms, extraFields: topic.map { [$0] } ?? [])
         }
-        if scope.page == .idea || scope.page == .collection {
+        if scope.page == .all, !terms.isEmpty {
+            // Search uses one list even with a module filter. Rank only the
+            // matching records and leave normal day and due-date groups alone.
+            let rows = InboxSearchMatch.ranked(Array(matches), terms: terms) { $0.phoneListHeading.title }
+            memos = []
+            groups = rows.isEmpty ? [:] : [.recent: rows]
+        } else if scope.page == .idea || scope.page == .collection {
             memos = QuickMemoPeriod.groups(Array(matches), now: scope.now, calendar: scope.calendar,
                                            separatesToday: true, separatesYesterday: true)
             groups = [:]
@@ -622,7 +630,7 @@ struct PhoneInboxView: View {
                 voiceConfirmation(receipt)
                     .padding(.bottom, showingPlan ? 82 : 90)
                     .padding(.horizontal, 14).padding(.trailing, showingPlan ? 0 : 68)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
+                    .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
             } else if showsModuleBar && canRouteToday && heldVoice == nil && (page == .task || searching) {
                 // Share the reserved space next to the plus. Don't shift the list on completion.
                 completionToast
@@ -635,7 +643,9 @@ struct PhoneInboxView: View {
                               initialTopic: page == .idea && scope.item?.smart == nil ? scope.item?.id : nil, close: { toMemoList in
                     if toMemoList { selectPage(.idea) }
                     closeMemo()
-                }, remember: { editorID = $0.uuidString }, onSaved: { showSaved($0, message: $1) },
+                }, remember: { editorID = $0.uuidString }, onSaved: { saved, message in
+                    showSaved(saved, message: message, locate: saved.id != id)
+                },
                               askAbout: openRecordAI)
                     .transition(reduceMotion ? .identity : .move(edge: .trailing))
                     .zIndex(1)
@@ -748,7 +758,7 @@ struct PhoneInboxView: View {
                 PhoneNewEntry(target: request.scope, store: store, sync: folderSync, voice: request.voice, close: {
                     if creation?.id == request.id { creation = nil }
                 }) { record in
-                    showSaved(record, message: "已保存" + record.category.label, another: request.scope)
+                    showSaved(record, message: savedMessage(record), another: request.scope)
                 }
                 .id(request.id)
                 .zIndex(1)
@@ -816,7 +826,7 @@ struct PhoneInboxView: View {
         .sheet(item: $voiceRequest) { request in
             PhoneVoiceCapture(store: store, target: request.target, sync: folderSync,
                               recorder: request.recorder) { record, count in
-                showSaved(record, message: count > 1 ? "已保存 \(count) 项任务" : "已存入" + record.category.label)
+                showSaved(record, message: count > 1 ? "已存入 \(count) 项任务" : savedMessage(record))
             }
         }
         .sheet(item: $sidebarAddition) { addition in
@@ -995,7 +1005,7 @@ struct PhoneInboxView: View {
                            guard insight == nil else { return }
                            chatScope = nil
                            chatTerms = []
-                           recall = voice ? RecallLaunch(voice: true) : nil
+                           recall = voice ? RecallLaunch(voice: true, pageTitle: request.title, kind: .diary, initialScope: .page) : nil
                            insight = request
                        }, viewRecord: { id in
                 viewSavedRecord(id)
@@ -1237,12 +1247,14 @@ struct PhoneInboxView: View {
                         if !searching && page.category != nil {
                             PhoneInsightButton(talk: {
                                 guard insight == nil else { return }
-                                recall = RecallLaunch(voice: true)
+                                recall = RecallLaunch(voice: true, pageTitle: heading.title,
+                                                      kind: heading.page.category.map(RecallSource.Kind.init), initialScope: .page)
                                 openConversation(heading, terms: terms)
                             }) {
                                 guard insight == nil else { return }
                                 if heading.item?.smart?.isUnsorted != true && !store.records.isEmpty {
-                                    recall = RecallLaunch(voice: false)
+                                    recall = RecallLaunch(voice: false, pageTitle: heading.title,
+                                                          kind: heading.page.category.map(RecallSource.Kind.init), initialScope: .page)
                                 }
                                 openConversation(heading, terms: terms)
                             }
@@ -1261,7 +1273,9 @@ struct PhoneInboxView: View {
             }
             .navigationDestination(for: UUID.self) { id in
                 PhoneRecordView(id: id, now: now, store: store, folderSync: folderSync, completionMotion: completionMotion,
-                                askAbout: openRecordAI, onSaved: recordEdited, onJournalLink: { day in
+                                askAbout: openRecordAI, onSaved: { saved, dateChanged in
+                    recordEdited(saved, dateChanged, locate: dateChanged || saved.id != id)
+                }, onJournalLink: { day in
                     path.removeAll()
                     lastDetail = ""
                     feedback = nil
@@ -1340,8 +1354,16 @@ struct PhoneInboxView: View {
 
     private var searchTerms: [String] { search.split(whereSeparator: \.isWhitespace).map(String.init) }
 
-    private func recordEdited(_ record: Capture, _ dateChanged: Bool) {
-        showSaved(record, message: dateChanged ? PhoneSaveFeedback.dateMessage(record) : "修改已保存")
+    private func savedMessage(_ record: Capture) -> String {
+        let catalog = folderSync.browseCatalog
+        let name = catalog?.topicID(for: record).flatMap { id in
+            catalog?.sections[record.category.rawValue]?.lazy.compactMap { $0.items.first { $0.id == id }?.name }.first
+        }
+        return record.savedMessage(topic: name)
+    }
+
+    private func recordEdited(_ record: Capture, _ dateChanged: Bool, locate: Bool = true) {
+        showSaved(record, message: dateChanged ? PhoneSaveFeedback.dateMessage(record) : "修改已保存", locate: locate)
     }
 
     private func postponeTasks(_ selection: [UUID: Date], offset: Int) {
@@ -1355,16 +1377,17 @@ struct PhoneInboxView: View {
         groupVisibility[offset == 0 ? .today : .tomorrow] = true
     }
 
-    private func showSaved(_ record: Capture, message: String, another: PhoneBrowseScope? = nil) {
+    private func showSaved(_ record: Capture, message: String, another: PhoneBrowseScope? = nil, locate: Bool = true) {
         postponed = nil
         PhoneFeedback.confirm()
-        let scope = scope
-        let visible = scope.matches(record, in: scope.item, dates: scope.dates) && scope.matchesSearch(record, terms: searchTerms)
+        let current = searching ? searchScope : scope
+        let visible = current.matches(record, in: current.item, dates: current.dates) && current.matchesSearch(record, terms: searchTerms)
         var notice = PhoneSaveFeedback(recordID: record.id, message: message, offersView: !visible)
         notice.repeatScope = another
         feedback = notice
         reveal = nil
-        if visible { revealRecord(record) }
+        // Returning from a plain edit should not recenter the row or unfold a group.
+        if visible && locate { revealRecord(record) }
     }
 
     private func revealRecord(_ record: Capture) {
@@ -1540,15 +1563,21 @@ struct PhoneInboxView: View {
         guard insight == nil, let current = store.records.first(where: { $0.id == id && $0.archivedTaskStatus == nil }) else { return }
         chatScope = nil
         chatTerms = []
-        recall = RecallLaunch(voice: voice, selectedID: id)
+        recall = RecallLaunch(voice: voice, selectedID: id, kind: .init(current.category), initialScope: .selection)
         insight = ContextInsightRequest(title: current.category.label, category: current.category, filter: nil, records: [current])
     }
 
     private func recallCorpus(_ page: ContextInsightRequest, selectedID: UUID?) -> RecallCorpus {
-        let context = chatScope?.insightRequest(records: store.records, terms: chatTerms) ?? page
+        var liveScope = chatScope
+        liveScope?.catalog = folderSync.browseCatalog
+        let context = liveScope?.insightRequest(records: store.records, terms: chatTerms) ?? page
         let ids = Set(context.records.map(\.id) + context.days.values.flatMap { $0.map(\.id) })
+        // If a topic vanished during sync, the normal list falls back to the
+        // module. Never let that fallback expand an already-open conversation.
+        let samePage = liveScope?.item?.id == chatScope?.item?.id
         return RecallCorpus(records: store.records, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
-                            focus: .init(title: context.title, ids: ids, selectedID: selectedID))
+                            focus: .init(title: page.title, ids: samePage ? ids : [], selectedID: selectedID,
+                                         kind: page.category.map(RecallSource.Kind.init) ?? .diary))
     }
 
     private func endChat() {
@@ -1590,7 +1619,8 @@ struct PhoneInboxView: View {
             selection?.insightRequest(records: store.records, terms: terms) ?? request
         }, catalog: { folderSync.insightCatalog }, preview: { chatPreview = $0 },
            close: { insight = nil }, expand: { chatHeight = .large },
-           askAll: { recall = RecallLaunch(voice: false) })
+           askAll: { recall = RecallLaunch(voice: false, pageTitle: request.title,
+                                           kind: request.category.map(RecallSource.Kind.init) ?? .diary) })
             .padding(.top, 8)
             .tint(PhonePalette.accent)
             .presentationDragIndicator(.visible)
@@ -1765,10 +1795,11 @@ struct PhoneInboxView: View {
                 PhoneFeedback.confirm()
                 feedback = nil
                 let title: String
-                if records.count > 1 { title = "已添加 \(records.count) 项任务" }
-                else if let label = first.deadlineLabel { title = "已添加任务 · " + label + first.deadlineSuffix }
-                else { title = "已存入" + first.category.label }
-                voiceReceipt = VoiceReceipt(title: title, records: records)
+                if records.count > 1 { title = "已存入 \(records.count) 项任务" }
+                else { title = savedMessage(first) }
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) {
+                    voiceReceipt = VoiceReceipt(title: title, records: records)
+                }
                 if page.category?.unified == first.category, scope.matches(first, in: scope.item, dates: scope.dates) {
                     revealRecord(first)
                 }
@@ -2166,8 +2197,8 @@ private struct PhoneCaptureButton: View {
         }
         .accessibilityElement(children: .ignore)
         .accessibilityAddTraits(.isButton)
-        .accessibilityLabel("新建" + category.label)
-        .accessibilityHint("轻点新建，按住录音")
+        .accessibilityLabel(finishing ? "正在转写" : holdingVoice ? "正在录音" : "新建" + category.label)
+        .accessibilityHint(finishing || holdingVoice ? "" : voiceOver ? "可通过操作菜单选择语音录入" : "轻点新建，按住录音")
         .accessibilityIdentifier("phoneNewRecord")
         .accessibilityAction { if enabled { create() } }
         .accessibilityAction(named: Text("语音录入")) { if enabled { beginVoice() } }
@@ -2598,7 +2629,7 @@ private struct PhoneRecordList: View {
                 let count = content.count(group)
                 if count > 0 {
                     let expanded = searching || (visibility[group] ?? defaultExpanded(group))
-                    card(name: group.title, identifier: group.rawValue, count: count,
+                    card(name: searching ? "搜索结果" : group.title, identifier: group.rawValue, count: count,
                          expanded: expanded, overdue: group == .overdue,
                          toggle: { visibility[group] = !expanded }) {
                         content.ordered(group)
@@ -2619,7 +2650,7 @@ private struct PhoneRecordList: View {
             let record = placement.displayed(grouped)
             let last = record.id == ordered.last?.id
             PhoneRecordRow(record: record, justCompleted: placement.holds(record), plainNotes: page == .idea && !searching,
-                           topic: content.topic(for: record), now: now, calendar: calendar,
+                           searchTerms: content.searchTerms, topic: content.topic(for: record), now: now, calendar: calendar,
                            open: { open(record.id) }, complete: { complete(record.id) },
                            schedule: { edit(.schedule(record.id)) })
                 .background(
@@ -2789,6 +2820,7 @@ private struct PhoneRecordRow: View {
     let record: Capture
     let justCompleted: Bool
     var plainNotes = false
+    var searchTerms: [String] = []
     @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
     let topic: InboxClassificationItem?
     let now: Date
@@ -2800,12 +2832,16 @@ private struct PhoneRecordRow: View {
     @ScaledMetric(relativeTo: .body) private var titleSize: CGFloat = 16.5
     @ScaledMetric(relativeTo: .body) private var firstLine: CGFloat = 21
 
+    private func matchingText(_ text: String) -> Text {
+        searchTerms.isEmpty ? Text(text) : Text(InboxSearchMatch.highlight(text, terms: searchTerms))
+    }
+
     private func topicLabel(_ value: InboxClassificationItem) -> some View {
         HStack(spacing: 4) {
             if let look = value.appearance, !look.isDefault {
                 value.phoneCategoryIcon.glyph(15, selected: false).foregroundStyle(look.tint ?? RecordTimeColor.metadata)
             }
-            Text(value.name)
+            matchingText(value.name)
         }
     }
 
@@ -2821,6 +2857,7 @@ private struct PhoneRecordRow: View {
         let omitIcon = plainNotes && record.category == .idea && record.attachment == nil && record.phoneListSymbol == nil
         let host = record.category == .collection ? (record.link ?? record.phonePreviewURL)?.host : nil
         let source = host == text.title ? nil : host
+        let excerpt = record.searchExcerpt(primary: text.title, terms: searchTerms)
         HStack(alignment: .top, spacing: 0) {
             if canComplete {
                 Button(action: complete) {
@@ -2841,7 +2878,7 @@ private struct PhoneRecordRow: View {
                                 .accessibilityHidden(true)
                         }
                         VStack(alignment: .leading, spacing: 5) {
-                            Text(text.title)
+                            matchingText(text.title)
                                 .font(.system(size: titleSize)).lineSpacing(2)
                                 .foregroundStyle(muted ? RecordTimeColor.metadata : PhonePalette.ink)
                                 .strikethrough(record.kind == .task && record.completed)
@@ -2855,13 +2892,14 @@ private struct PhoneRecordRow: View {
                                             .foregroundStyle(record.taskPriority == 3 ? PhonePalette.overdue : PhonePalette.accent)
                                     }
                                     if let tags = record.taskTags {
-                                        Text(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(RecordTimeColor.metadata)
+                                        matchingText(tags.map { "#" + $0 }.joined(separator: "  ")).foregroundStyle(RecordTimeColor.metadata)
                                     }
                                 }.font(.caption).lineLimit(1)
                             }
-                            if let summary = text.summary, summary != source, summary != record.link?.absoluteString {
-                                Text(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
-                                    .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
+                            if let summary = excerpt ?? text.summary, summary != source,
+                               excerpt != nil || summary != record.link?.absoluteString {
+                                matchingText(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                                    .lineLimit(typeSize.isAccessibilitySize || excerpt != nil ? 2 : 1)
                             }
                             if record.category == .idea || record.category == .collection {
                                 let layout = typeSize.isAccessibilitySize
@@ -2869,7 +2907,7 @@ private struct PhoneRecordRow: View {
                                     : AnyLayout(HStackLayout(spacing: 8))
                                 layout {
                                     if let source {
-                                        Text(source).lineLimit(1).truncationMode(.middle).layoutPriority(1)
+                                        matchingText(source).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                                     }
                                     Text(record.createdAt, format: creationFormat).monospacedDigit().layoutPriority(2)
                                     if let topic {
@@ -3892,7 +3930,7 @@ private extension Capture {
     // The compact board only needs the title, never parse a whole Markdown
     // body to fill a one-line row.
     var phoneListHeading: (title: String, path: String?) {
-        let raw = phoneTitle
+        let raw = listHeading(phoneTitle)
         if !raw.contains(where: \.isWhitespace), let url = URL(string: raw), let host = url.host,
            ["https", "http"].contains(url.scheme?.lowercased() ?? "") {
             return (host, url.path.count > 1 ? url.path : nil)
@@ -3902,13 +3940,7 @@ private extension Capture {
 
     var phoneListText: (title: String, summary: String?) {
         let (title, path) = phoneListHeading
-        if let summary = archivedTaskStatus?.label ?? path { return (title, summary) }
-
-        if let summary = CaptureMarkdown.listPreview(in: phoneBody, excluding: title) { return (title, summary) }
-        let host = link?.host ?? (category == .collection ? phonePreviewURL?.host : nil)
-        if let host, host != title { return (title, host) }
-        let attachmentTitle = attachment?.title
-        return (title, attachmentTitle == title ? nil : attachmentTitle)
+        return (title, archivedTaskStatus?.label ?? listSummary(title: title, path: path))
     }
 }
 
@@ -5286,7 +5318,7 @@ private struct PhoneDiary: View {
             let target = PhoneBrowseScope(page: .task, catalog: sync.browseCatalog, selection: InboxSmartFilter.taskAll.rawValue,
                                           now: now, calendar: .current)
             PhoneNewEntry(target: target, store: store, sync: sync, journal: draft) { task in
-                addedTask = PhoneSaveFeedback(recordID: task.id, message: "已添加任务", offersView: true)
+                addedTask = PhoneSaveFeedback(recordID: task.id, message: task.savedMessage(), offersView: true)
             }
         }
         .sheet(isPresented: $needsSync) {

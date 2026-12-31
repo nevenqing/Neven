@@ -324,6 +324,35 @@ extension RecallVoice {
         let back = ask("那今天呢？", previous: [turn(empty)], records: tasks)
         precondition(back.evidence == [todo] && back.exact?.contains("1 条") == true)
         let selected = RecallFocus(title: "全部待办", ids: Set(tasks.map(\.id)), selectedID: todo.id)
+        let work = RecallFocus(title: "今天 · 设计", ids: [todo.id, before.id], selectedID: todo.id, kind: .task)
+        func scoped(_ query: String, _ scope: RecallScope, _ page: RecallFocus, previous: [RecallTurn] = []) -> RecallSearch {
+            RecallSearch(query, sources: rows, previous: previous, focus: page, scope: scope, now: now, semantic: false)
+        }
+        let localRows = scoped("这里面还有哪些事情没有落实？", .page, work)
+        precondition(localRows.evidence == [todo] && localRows.context.state == .open)
+        precondition(localRows.pageHint == work.title && !localRows.prompt(local: false).contains(unrelated.title))
+        precondition(scoped("有几条笔记？", .page, work).total == 0)
+        precondition(scoped("有几条记录？", .selection, .init()).total == 0)
+        precondition(scoped("有几条记录？", .selection, work).evidence == [todo])
+        precondition(scoped("有几条记录？", .all, work).total == rows.count)
+        let notePage = RecallFocus(title: "昨天 · 资料", ids: [before.id], kind: .note)
+        let points = scoped("这里面还有哪些事情没有落实？", .page, notePage)
+        precondition(points.evidence == [before] && points.context.state == nil)
+        precondition(scoped("有多少条笔记？", .page, notePage).total == 1)
+        precondition(scoped("总结一下本页的要点", .page, notePage).evidence == [before])
+        precondition(scoped("第二条呢？", .page, notePage, previous: [prior]).evidence.isEmpty)
+        var scopedTurn = turn(localRows)
+        scopedTurn.scope = .page
+        let global = RecallTurn(question: "范围外的问题", answer: unrelated.title, evidence: [unrelated],
+                                dependencies: [unrelated], provider: "fixture")
+        let resumed = scoped("第一条呢？", .page, work, previous: [scopedTurn, global])
+        precondition(resumed.evidence == [todo] && !resumed.prompt(local: false).contains(unrelated.title))
+        precondition(!resumed.prompt(local: false).contains(global.question))
+        precondition(scoped("这里有多少条记录？", .kind(.diary), work).pageHint.isEmpty)
+        let changed = RecallFocus(title: work.title, ids: [], kind: .task)
+        let revoked = scoped("第一条呢？", .page, changed, previous: [scopedTurn])
+        precondition(revoked.evidence.isEmpty && revoked.history.isEmpty)
+        print("PASS scope boundaries, explicit widening, unresolved work and citation isolation")
         let deadline = ask("这条任务什么时候到期？", records: tasks, page: selected)
         precondition(deadline.evidence == [todo] && deadline.exact?.contains(today) == true)
         precondition(ask("这条任务完成了吗？", records: tasks, page: selected).exact?.contains("还没完成") == true)
@@ -357,6 +386,19 @@ extension RecallVoice {
         }
         let many = ask("所有笔记有多少篇", records: mixed)
         precondition(many.total == 11)
+        let corpus = (0..<10_000).map { item(.note, "读书笔记 \($0)", $0.isMultiple(of: 2) ? today : yesterday) }
+        let expected = corpus.sorted { a, b in
+            a.day == b.day ? a.id.uuidString < b.id.uuidString : a.day > b.day
+        }.prefix(10)
+        let clock = ContinuousClock()
+        let began = clock.now
+        let bulk = ask("有多少条笔记？", records: corpus)
+        let elapsed = began.duration(to: clock.now)
+        precondition(bulk.total == corpus.count && bulk.evidence == Array(expected))
+        let listed = ask("列出来", previous: [turn(bulk)], records: corpus)
+        precondition(listed.total == corpus.count && listed.evidence == bulk.evidence)
+        precondition(listed.exact?.contains("10000 条") == true)
+        print("PASS 10000 prepared records, full local count and deterministic top ten", elapsed)
         precondition(ask("它们有多少篇？", previous: [turn(many)], records: mixed).total == 11)
         let priorDay = RecallSearch.day(Calendar.current.date(byAdding: .day, value: -2, to: now)!)
         let lines = [item(.diary, "日记一", yesterday), item(.diary,"日记二",priorDay), item(.task, "三",priorDay)]

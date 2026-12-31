@@ -310,6 +310,7 @@ struct CaptureSyncFlow {
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
+        try largeLibrary(root.appendingPathComponent("large-library"))
         try concurrentEdits(root.appendingPathComponent("parallel"))
         try diarySync(root.appendingPathComponent("diary"))
         try await liveDiarySync(root.appendingPathComponent("diary-delivery"))
@@ -350,6 +351,55 @@ struct CaptureSyncFlow {
         try images(root.appendingPathComponent("images"))
         try await background(root.appendingPathComponent("background"))
         print("CaptureSyncFlow passed")
+    }
+
+    static func largeLibrary(_ root: URL) throws {
+        let file = root.appendingPathComponent("captures.json")
+        let store = CaptureStore(fileURL: file)
+        let now = Date()
+        let records = (0..<513).map { index in
+            Capture(id: UUID(), text: "第 \(index) 条", kind: .task, createdAt: now.addingTimeInterval(-Double(index)),
+                    completed: false, updatedAt: now, taskMarkdown: "换行\n🌱 \"records\":[] / \\")
+        }.sorted { $0.id < $1.id }
+        func verify() throws {
+            let decoded = try JSONDecoder().decode(CaptureDocument.self, from: Data(contentsOf: file))
+            precondition(decoded.records == store.folderSyncDocument!.records)
+            precondition(decoded.deletions == store.collectionDeletions)
+            precondition((decoded.recentDeletions ?? []).sorted { $0.deletedAt > $1.deletedAt } == store.recentlyDeleted)
+        }
+        precondition(store.importRecords(records) == records.count)
+        try verify()
+        // A move arriving from another device need not bump the text clock.
+        let base = store.folderSyncDocument!
+        var moved = base
+        moved.records[128].topicAssignment = .init(category: .task, topicID: "工作", changedAt: now)
+        moved.records[511].attachment = .image(Data([8, 13, 23]))
+        let accepted = try store.applyFolderSync(moved, since: base)
+        precondition(accepted && store.folderSyncDocument == moved)
+        try verify()
+        let tail = records.last!.id
+        precondition(store.delete(tail))
+        try verify()
+        precondition(store.restoreDeleted(tail))
+        try verify()
+        // Failed writes must leave both the live values and the page cache intact.
+        let original = root.appendingPathComponent("before.json")
+        let manager = FileManager.default
+        try manager.moveItem(at: file, to: original)
+        try manager.createDirectory(at: file, withIntermediateDirectories: false)
+        try Data([1]).write(to: file.appendingPathComponent("block-replace"))
+        precondition(!store.setTaskMarkdown("不应落盘", for: records[127].id))
+        try manager.removeItem(at: file)
+        try manager.moveItem(at: original, to: file)
+        try verify()
+        precondition(store.setTaskMarkdown("另一页", for: records[410].id))
+        try verify()
+        precondition(store.deleteRecords([records[10].id, records[42].id]))
+        try verify()
+        precondition(store.purgeDeleted(Set(store.collectionDeletions.map(\.identity))))
+        precondition(store.add("重回大库", kindOverride: .thought) != nil)
+        try verify()
+        print("PASS large library atomic save, same-clock sync, boundary, delete, restore, failure and retry")
     }
 
     static func receiptIndex(_ root: URL) throws {

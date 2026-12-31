@@ -420,6 +420,55 @@ enum AttachmentFileKind {
 }
 
 
+// Presentation only. Keep the original attachment name in the editor, search and export.
+extension Capture {
+    private static let opaqueFilename = try! NSRegularExpression(
+        pattern: #"(?i)^(?:[0-9a-f]{24,}|[0-9a-f]{8}-(?:[0-9a-f]{4}-){3}[0-9a-f]{12})$"#)
+
+    private var attachmentCaption: String? {
+        guard case .files(let files) = attachment, let first = files.first else { return nil }
+        if files.count > 1 { return "\(files.count) 个附件" }
+        let stem = first.deletingPathExtension().lastPathComponent
+        guard stem.utf8.count >= 24,
+              Self.opaqueFilename.firstMatch(in: stem, range: NSRange(stem.startIndex..., in: stem)) != nil else { return nil }
+        switch AttachmentFileKind(first) {
+        case .image: return "图片"
+        case .audio: return "音频"
+        case .video: return "视频"
+        case .document: return first.pathExtension.isEmpty ? "附件" : first.pathExtension.uppercased() + " 文件"
+        }
+    }
+
+    func listHeading(_ raw: String) -> String {
+        guard let attachment, raw == attachment.title else { return raw }
+        return attachmentCaption ?? raw
+    }
+
+    func listSummary(title: String, audioDate: String? = nil, path: String? = nil) -> String? {
+        let body = category == .task ? taskMarkdown ?? "" : quickMemoText ?? noteBody
+        let file = attachment?.title
+        if let preview = CaptureMarkdown.listPreview(in: body, excluding: title, link: link, attachmentName: file) {
+            return preview
+        }
+        if let audioDate, audioDate != title { return audioDate }
+        if let host = link?.host, host != title { return host }
+        if let path, path != title { return path }
+        guard let file, !file.isEmpty, file != title else { return nil }
+        // The thumbnail already conveys a single unnamed image.
+        if case .image = attachment { return nil }
+        let caption = attachmentCaption
+        if caption == "图片" || caption == title { return nil }
+        return caption ?? file
+    }
+
+    func savedMessage(topic: String? = nil) -> String {
+        let prefix = "已存入" + category.label
+        if category == .task, let deadlineLabel { return prefix + " · " + deadlineLabel + deadlineSuffix }
+        guard let topic, !topic.isEmpty else { return prefix }
+        return prefix + " · " + topic
+    }
+}
+
 enum QuickMemoPeriod: Hashable {
     case today, yesterday, week, recentMonth, month(Date), year(Int)
 

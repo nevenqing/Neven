@@ -382,6 +382,10 @@ struct PhoneInboxSnapshots: App {
                         "先看天气预报，再把路线和集合时间发到群里，提醒大家带好雨具。")
         _ = task("给阳台的迷迭香浇水", -11, .weekly)
         _ = task("准备生日礼物", -3, .yearly)
+        if scene == "contextSearch" {
+            _ = task("微信 试用", nil)
+            _ = task("收集反馈", nil, nil, "work", "先核对周报\n整理会议纪要\n微信试用的招募名单已经确认")
+        }
         _ = task("整理产品评审记录", 1, nil, "work", "补充试用反馈和改版建议")
         _ = task("和设计师确认第一版细节", 4, .monthly, "work")
         _ = task("预订假期的车票", 14)

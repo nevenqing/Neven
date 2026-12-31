@@ -43,7 +43,7 @@ final class QuickCaptureController: ObservableObject {
         var frame = panel.frame
         frame.origin.y = max(screen.minY, frame.maxY - height)
         frame.size.height = height
-        panel.setFrame(frame, display: true, animate: panel.isVisible)
+        panel.setFrame(frame, display: true, animate: panel.isVisible && !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion)
     }
     @Published private(set) var error: String?
     private(set) var filingWarning: String?
@@ -440,10 +440,14 @@ final class QuickCaptureController: ObservableObject {
     func save() {
         guard savedCategory == nil, let capture = saveDraft() else { return }
         savedCategory = capture.category
+        let topic = destinationID.flatMap { id in destinations.first { $0.id == id }?.name }
+        let message = filingWarning ?? capture.savedMessage(topic: topic)
         let frame = panel?.frame
         close()
         guard let frame else { return }
-        let width: CGFloat = filingWarning == nil ? 216 : 422
+        let width = min(frame.width, max(216, ceil((message as NSString).size(withAttributes: [
+            .font: NSFont.systemFont(ofSize: 13)
+        ]).width) + 142))
         let toast = NSPanel(contentRect: NSRect(x: frame.midX - width / 2, y: frame.midY - 20, width: width, height: 40),
                            styleMask: [.borderless, .nonactivatingPanel], backing: .buffered, defer: false)
         toast.isOpaque = false
@@ -453,8 +457,8 @@ final class QuickCaptureController: ObservableObject {
         toast.hidesOnDeactivate = false
         toast.collectionBehavior = [.canJoinAllSpaces, .fullScreenAuxiliary]
         toast.contentView = NSHostingView(rootView: HStack(spacing: 14) {
-            (filingWarning == nil ? NevenActionIcon.done : .warning).label(filingWarning ?? "已保存" + capture.category.label)
-            Button("继续添加") { [weak self] in self?.openPanel() }.buttonStyle(.link)
+            (filingWarning == nil ? NevenActionIcon.done : .warning).label(message).lineLimit(1)
+            Button("继续添加") { [weak self] in self?.openPanel() }.buttonStyle(.link).fixedSize()
         }.padding(.horizontal, 14).padding(.vertical, 9).background(.regularMaterial, in: Capsule()))
         confirmation = toast
         toast.orderFrontRegardless()
@@ -656,21 +660,30 @@ final class QuickCaptureController: ObservableObject {
 
     private func focusInput(caret: Int?) {
         guard let panel else { return }
-        DispatchQueue.main.async { [weak panel] in
-            guard let panel, panel.isVisible, let content = panel.contentView else { return }
-            func editor(in view: NSView) -> NSTextView? {
-                if let input = view as? NSTextView { return input }
-                return view.subviews.lazy.compactMap { editor(in: $0) }.first
-            }
-            if let input = editor(in: content) {
-                panel.makeFirstResponder(input)
-                if let caret, !input.hasMarkedText() {
-                    let range = NSRange(location: min(caret, input.string.utf16.count), length: 0)
-                    input.setSelectedRange(range)
-                    input.scrollRangeToVisible(range)
-                }
-            }
+        let requested = draftID
+        // The shortcut can be followed immediately by a keystroke. Prefer the live
+        // editor, deferring only when SwiftUI is replacing a selection draft.
+        if focusEditor(in: panel, caret: caret) { return }
+        DispatchQueue.main.async { [weak self, weak panel] in
+            guard let self, self.draftID == requested, let panel else { return }
+            _ = self.focusEditor(in: panel, caret: caret)
         }
+    }
+
+    func focusEditor(in panel: NSWindow, caret: Int?) -> Bool {
+        guard panel.isVisible, let content = panel.contentView else { return false }
+        func editor(in view: NSView) -> CaptureInputTextView? {
+            if let input = view as? CaptureInputTextView { return input }
+            return view.subviews.lazy.compactMap { editor(in: $0) }.first
+        }
+        guard let input = editor(in: content), input.string == draft,
+              !input.isHiddenOrHasHiddenAncestor, panel.makeFirstResponder(input) else { return false }
+        if let caret, !input.hasMarkedText() {
+            let range = NSRange(location: min(caret, input.string.utf16.count), length: 0)
+            input.setSelectedRange(range)
+            input.scrollRangeToVisible(range)
+        }
+        return true
     }
 
     private final class CapturePanel: NSPanel {
@@ -762,7 +775,7 @@ struct QuickCaptureView: View {
                 if let error = controller.error {
                     Text(error).font(.caption).foregroundStyle(.red).lineLimit(1)
                 } else if let category = controller.savedCategory {
-                    NevenActionIcon.done.label("已存为\(category.label)")
+                    NevenActionIcon.done.label("已存入\(category.label)")
                         .font(.caption.weight(.semibold)).foregroundStyle(.green)
                 } else if controller.isTaskDraft {
                     dateControl

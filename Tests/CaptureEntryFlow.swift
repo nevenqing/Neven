@@ -183,6 +183,27 @@ struct CaptureEntryFlow {
         precondition(CaptureMarkdown.listPreview(in: "[路线](https://example.org/map) 和 **集合点**", excluding: "计划") == "路线 和 集合点")
         precondition(CaptureMarkdown.listPreview(in: "| 数量 |\n|---|\n| |", excluding: "数量") == nil)
         precondition(CaptureMarkdown.listPreview(in: String(repeating: "a", count: 10000), excluding: "标题")?.count == 512)
+        let page = URL(string: "https://example.org/article")!
+        var bookmarkRow = Capture(id: UUID(), text: "参考文章", kind: .article, link: page, createdAt: .now,
+                                  dueDate: nil, completed: false, updatedAt: .now)
+        bookmarkRow.noteMarkdown = "## 参考文章\n\(page.absoluteString)\nexample.org\n**周五给团队看第三页**"
+        precondition(bookmarkRow.listSummary(title: "参考文章") == "周五给团队看第三页")
+        bookmarkRow.noteMarkdown = page.absoluteString
+        precondition(bookmarkRow.listSummary(title: "参考文章") == "example.org")
+        bookmarkRow.noteMarkdown = nil
+        bookmarkRow.collectionNote = "带上采购清单"
+        precondition(bookmarkRow.listSummary(title: "参考文章") == "带上采购清单")
+        precondition(bookmarkRow.savedMessage(topic: "参考") == "已存入收藏 · 参考")
+        let generated = UUID().uuidString + ".png"
+        bookmarkRow.link = nil
+        bookmarkRow.collectionNote = nil
+        bookmarkRow.attachment = .files([URL(fileURLWithPath: generated)])
+        precondition(bookmarkRow.listHeading(generated) == "图片")
+        precondition(bookmarkRow.listSummary(title: "看图") == nil)
+        precondition(bookmarkRow.listHeading("项目编号 \(generated)") == "项目编号 \(generated)")
+        precondition(bookmarkRow.attachment?.title == generated)
+        bookmarkRow.attachment = .files([URL(fileURLWithPath: "产品规划.pdf")])
+        precondition(bookmarkRow.listSummary(title: "阅读") == "产品规划.pdf")
         print("PASS bounded list previews for tables, escaped pipes, links, blank rows and checklists")
         print("PASS shared actions outrank web metadata, preserve source, user date overrides and verbatim Markdown notes")
     }
