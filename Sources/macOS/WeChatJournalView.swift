@@ -261,7 +261,10 @@ struct WeChatJournalView: View {
                 Divider()
             }
             VStack(spacing: 0) {
-                header(width: width, compact: compact)
+                let lit = allowsEmpty && !showsCalendar && !showsSearch
+                DiaryChrome(edge: reading.positions.top, active: lit) {
+                    header(width: width, compact: compact)
+                }
                 if showsSearch { searchBar }
                 if windowFilter != .all || !sourceFilter.isEmpty || !categoryFilter.isEmpty {
                     Button {
@@ -275,7 +278,7 @@ struct WeChatJournalView: View {
                     .accessibilityHint("清除筛选")
                     .frame(maxWidth: .infinity, alignment: .leading).padding(.horizontal, 16).padding(.bottom, 6)
                 }
-                Divider()
+                if !lit { Divider() }
                 if showsCalendar {
                     ScrollView {
                         DiaryMonthView(month: $month, dates: dates, selected: dayKey, now: clock, allowsEmpty: allowsEmpty) { key in
@@ -318,8 +321,11 @@ struct WeChatJournalView: View {
                     .id(allowsEmpty)
                 }
                 // Keep the submit target clear of the floating assistant when the pane shrinks.
-                entryBar.padding(.trailing, composerGap).frame(maxWidth: 680)
-                    .padding(.horizontal, inset).padding(.vertical, 9)
+                DiaryChrome(edge: reading.positions.bottom, active: lit) {
+                    entryBar.padding(.trailing, composerGap).frame(maxWidth: 680)
+                        .padding(.horizontal, inset).padding(.vertical, 9)
+                        .frame(maxWidth: .infinity)
+                }
             }.frame(maxWidth: .infinity, maxHeight: .infinity)
         }
         .onAppear {
@@ -438,6 +444,10 @@ struct WeChatJournalView: View {
             }.help(showsCalendar ? "返回日记" : "打开月历").accessibilityIdentifier("diaryCalendar")
             if dayKey != today {
                 Button("今天", action: returnToday).foregroundStyle(SuishouTheme.accent).fixedSize()
+            }
+            if !compact && allowsEmpty && !showsSearch && !showsCalendar {
+                DiaryTimeMenu(guide: reading.positions.guide, day: dayKey)
+                    .fixedSize().help("跳到当天的其他时段")
             }
             Spacer(minLength: 0)
             WorkspaceSearchButton(label: showsSearch ? "搜索日记" : "搜索全部记录", active: showsSearch) {

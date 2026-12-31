@@ -71,6 +71,7 @@ private struct DiaryFramePresentation: ViewModifier {
 struct DiaryClockStage: View {
     let context: DiaryDayContext
     let index: DiaryDayIndex
+    let compactEnd: Bool
     let jump: (UUID) -> Void
     let showChat: () -> Void
     let preview: (UUID?) -> Void
@@ -81,6 +82,8 @@ struct DiaryClockStage: View {
     @State private var start: UUID?
     @State private var wide = false
     @State private var openClock: Bool?
+    @Environment(\.diaryDimmed) private var dimmed
+    @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .largeTitle) private var clockSize: CGFloat = 52
@@ -96,16 +99,14 @@ struct DiaryClockStage: View {
                 stage(now: nil)
             } else {
                 let point = index.points.last
+                let start = index.pageLights.first ?? index.points.first.map { DiaryLight.at($0.minute) } ?? .neutral
+                let first = start.paper(dark: dimmed, contrast: contrast == .increased)
                 dayTitle(point, compact: true)
                     .onAppear { preview(nil) }
                     .frame(maxWidth: 680).padding(.horizontal, 24).padding(.vertical, 21)
                     .frame(maxWidth: .infinity)
-                    .background {
-                        if let point {
-                            DiaryDaylight(minute: point.minute).opacity(0.56)
-                                .mask(LinearGradient(colors: [.clear, .black, .clear], startPoint: .top, endPoint: .bottom))
-                        }
-                    }
+                    .background { DiaryAtmosphere(light: first) }
+                    .diaryLight(first)
             }
         }
         .onAppear { held = context.positions.cursors[context.day] }
@@ -141,6 +142,9 @@ struct DiaryClockStage: View {
         let minute = held?.minute ?? now ?? last?.minute ?? 720
         let point = held == nil ? last : index.point(at: minute, preferred: held?.point)
         let place = index.place(at: minute)
+        let light = DiaryLight.at(minute).clock(dark: dimmed, contrast: contrast == .increased)
+        let opening = DiaryLight.at(now ?? last?.minute ?? 720)
+        let gap = index.pageLights.first?.night == opening.night ? CGFloat(46) : DiaryLightPath.transition
         let split = wide && !type.isAccessibilitySize
         let layout = split ? AnyLayout(HStackLayout(alignment: .top, spacing: 46))
             : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
@@ -148,7 +152,7 @@ struct DiaryClockStage: View {
         return layout {
             VStack(alignment: .leading, spacing: 12) {
                 heading(minute: minute, point: point, place: place)
-                DiaryRuler(day: context.day, index: index, minute: minute, now: now, move: { minute, touch in
+                DiaryRuler(day: context.day, index: index, minute: minute, ink: light.accent, now: now, move: { minute, touch in
                     choose(.init(minute: minute), touch: touch)
                 }, step: { direction in step(point, minute: minute, direction: direction) })
             }
@@ -167,7 +171,7 @@ struct DiaryClockStage: View {
                                 Text("下一条 · " + DiaryDayIndex.clock(first.minute))
                                 NevenActionIcon.forward.image(13)
                             }.frame(minHeight: NevenActionIcon.target)
-                        }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+                        }.buttonStyle(.plain).foregroundStyle(.tint)
                     }
                 } else if !index.pages.isEmpty {
                     Text("这一天的记录没有标明具体时间。").font(.callout).foregroundStyle(.secondary)
@@ -180,16 +184,10 @@ struct DiaryClockStage: View {
         .padding(.top, split ? 32 : 18)
         .padding(.bottom, split ? 38 : 12)
         .frame(maxWidth: .infinity)
-        .background {
-            DiaryDaylight(minute: minute)
-                .mask(LinearGradient(stops: [.init(color: .clear, location: 0),
-                                             .init(color: .black, location: 0.22),
-                                             .init(color: .black, location: 0.84),
-                                             .init(color: .clear, location: 1)],
-                                     startPoint: .top, endPoint: .bottom))
-        }
+        .background { DiaryAtmosphere(light: light) }
+        .diaryLight(light)
+        .padding(.bottom, compactEnd || index.pages.isEmpty ? 8 : gap)
         .onGeometryChange(for: Bool.self) { proxy in proxy.size.width >= 780 } action: { wide = $0 }
-        .onChange(of: minute, initial: true) { _, value in context.positions.illuminate(context.day, value) }
         .onChange(of: index.pages.count == 1 ? point?.line?.id : nil, initial: true) { _, id in preview(id) }
     }
 
@@ -199,6 +197,7 @@ struct DiaryClockStage: View {
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
             Text(context.title).font(compact ? .headline : .subheadline.weight(.medium))
+                .lineLimit(stacked ? nil : 1).minimumScaleFactor(0.75)
                 .accessibilityAddTraits(.isHeader).accessibilityIdentifier("diarySection-" + context.day)
             if !stacked { Spacer(minLength: 0) }
             if !index.points.isEmpty { dayActions(point, compact: compact) }
@@ -335,7 +334,7 @@ struct DiaryClockStage: View {
                     Text(sourceLink(point)).font(.footnote.weight(.medium))
                     NevenActionIcon.forward.image(12)
                 }.frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
-            }.buttonStyle(.plain).foregroundStyle(Color.accentColor)
+            }.buttonStyle(.plain).foregroundStyle(.tint)
                 .accessibilityIdentifier("diaryReveal-" + context.day)
         }
     }
@@ -414,7 +413,7 @@ private struct DiaryReplay: View {
 
     private func background(_ point: Point) -> some View {
         ZStack {
-            DiaryDaylight(minute: point.minute, cinema: true)
+            DiaryDaylight(minute: point.minute)
             if let photo = point.photo, !photo.screenshot {
                 Color.clear.overlay {
                     DiaryPhotoImage(item: photo, expanded: true, timestamp: false, cover: true)
@@ -518,7 +517,7 @@ private struct DiaryReplay: View {
                         DiaryPhotoImage(item: photo, expanded: false, timestamp: false)
                     } else {
                         ZStack {
-                            DiaryDaylight(minute: point.minute, cinema: true)
+                            DiaryDaylight(minute: point.minute)
                             Color.black.opacity(0.25)
                             SidebarIcon.activity(DiaryMarker.symbol(for: point.line?.sources ?? [])).glyph(20, selected: false)
                         }
@@ -535,8 +534,8 @@ private struct DiaryReplay: View {
     }
 }
 
-/// A photo spread stays inside the entry. Screenshots are useful documents;
-/// leave them in their original aspect ratio and out of the cover.
+/// A single photo can carry the light from one passage into the next.
+/// Screenshots retain their original aspect ratio and stay out of the cover.
 struct DiaryPhotoSpread: View {
     let photos: [DiaryPhoto]
     let context: DiaryDayContext
@@ -549,7 +548,19 @@ struct DiaryPhotoSpread: View {
         let pictures = photos.filter { !$0.screenshot }
         let documents = photos.filter(\.screenshot)
         VStack(alignment: .leading, spacing: 10) {
-            if let cover = pictures.first {
+            if photos.count == 1, let picture = pictures.first, picture.illustration == nil {
+                Color.clear.aspectRatio(1.38, contentMode: .fit)
+                    .frame(maxWidth: 960)
+                    .overlay { frame(picture) }
+                    .mask {
+                        LinearGradient(stops: [.init(color: .clear, location: 0),
+                                               .init(color: .black, location: 0.16),
+                                               .init(color: .black, location: 0.76),
+                                               .init(color: .clear, location: 1)],
+                                       startPoint: .top, endPoint: .bottom)
+                    }
+                    .frame(maxWidth: .infinity)
+            } else if let cover = pictures.first {
                 HStack(spacing: 6) {
                     frame(cover)
                     if pictures.count > 1 {
@@ -563,8 +574,9 @@ struct DiaryPhotoSpread: View {
                 }
                 .frame(height: 212)
                 .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
+                .diaryPaper()
             }
-            if !documents.isEmpty { DiaryPhotoStrip(photos: documents) }
+            if !documents.isEmpty { DiaryPhotoStrip(photos: documents).diaryPaper() }
         }.modifier(DiaryFramePresentation(showing: $showing, context: context, index: index, start: start, reveal: reveal))
     }
 

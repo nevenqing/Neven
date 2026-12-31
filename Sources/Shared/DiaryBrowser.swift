@@ -416,15 +416,12 @@ struct DiaryReading {
         let minute: Int
         var point: UUID?
     }
-    final class Positions: ObservableObject {
+    final class Positions {
         var cursors: [String: Cursor] = [:]
         var clocks = Set<String>()
-        // Only the background observes this. Avoid invalidating every day
-        // or triggering calendar queries while a finger is moving.
-        @Published private(set) var light: [String: Int] = [:]
-        func illuminate(_ key: String, _ minute: Int) {
-            if light[key] != minute { light[key] = minute }
-        }
+        let top = DiaryEdgeLight()
+        let bottom = DiaryEdgeLight()
+        let guide = DiaryTimeGuide()
     }
     let positions = Positions()
     struct Jump: Identifiable {
@@ -547,6 +544,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
             #else
             let bottom = bounds.size.height - endPadding - bounds.safeAreaInsets.bottom
             #endif
+            let readingLine = immersive ? min(126, max(40, bottom * 0.23)) : 40
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -571,16 +569,18 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                                         .frame(maxWidth: .infinity).padding(.vertical, 10)
                                 }
                             }
-                            .padding(.top, immersive ? 0 : 10).padding(.bottom, immersive ? 24 : 6)
+                            .padding(.top, immersive ? 0 : 10).padding(.bottom, immersive ? 0 : 6)
                             .frame(maxWidth: immersive ? .infinity : 700, alignment: .leading)
                             .padding(.horizontal, immersive ? 0 : (bounds.size.width < 500 ? 16 : 28))
                             .frame(maxWidth: .infinity)
+                            .diaryLeaf(immersive, day: day)
+                            .padding(.bottom, immersive && day != days.last ? DiaryLightPath.transition : 0)
                             .background {
                                 GeometryReader { box in
                                     let rect = box.frame(in: .named(viewport))
                                     Color.clear.preference(key: DiaryTopDay.self,
                                         value: DiaryTopDay.candidate(day, in: days, rect: rect, bottom: bottom,
-                                            line: immersive ? min(126, max(40, bottom * 0.23)) : 40))
+                                            line: readingLine))
                                 }
                             }
                             .id(day)
@@ -597,10 +597,11 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                     scrolling(active)
                 })
                 .coordinateSpace(name: viewport)
-                .background {
-                    if immersive {
-                        DiaryPaperLight(positions: reading.positions, day: reading.selected)
-                            .ignoresSafeArea()
+                .diaryBackdrop(immersive, reading: reading, line: readingLine)
+                .onReceive(reading.positions.guide.jump) { id in
+                    guard immersive else { return }
+                    withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.26)) {
+                        proxy.scrollTo(DiaryLandmark.Target(id: id), anchor: .top)
                     }
                 }
                 .accessibilityIdentifier("journalTimeline")

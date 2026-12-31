@@ -2,6 +2,57 @@ import Foundation
 
 @main @MainActor
 struct JournalLocalTimelineTest {
+    private static func daylight() {
+        precondition(DiaryLight.at(0) == DiaryLight.at(1440))
+        precondition(DiaryLight.reading("跨日") == .midnight)
+        precondition(DiaryLight.reading("傍晚") == DiaryLight.at(1038))
+        precondition(DiaryLight.reading("傍晚", after: 1140) == DiaryLight.at(1140))
+        precondition(DiaryLight.reading("凌晨", after: 350) == DiaryLight.at(350))
+        precondition(DiaryLight.reading("晚上")?.night == true)
+        precondition(DiaryLight.reading(nil) == nil && DiaryLight.reading("25:00") == nil)
+        var switches = 0
+        for minute in 0..<1440 {
+            let a = DiaryLight.at(minute), b = DiaryLight.at(minute + 1)
+            if a.night != b.night { switches += 1 }
+            precondition(abs(a.luminance - b.luminance) < 0.04)
+            for dark in [true, false] {
+                let dial = a.clock(dark: dark, contrast: false)
+                let next = b.clock(dark: dark, contrast: false)
+                precondition(abs(dial.luminance - next.luminance) < 0.03)
+                precondition((dial.night ? 1.05 / (dial.luminance + 0.05) : (dial.luminance + 0.05) / 0.05) >= 4.5)
+                for contrast in [true, false] {
+                    let paper = a.paper(dark: dark, contrast: contrast)
+                    let ratio = paper.night ? 1.05 / (paper.luminance + 0.05) : (paper.luminance + 0.05) / 0.05
+                    precondition(paper.night == a.night && ratio >= 7)
+                }
+            }
+        }
+        precondition(switches == 2)
+        let gold = DiaryLight.at(1038), blue = DiaryLight.at(1122)
+        var path = DiaryLightPath()
+        path.append(gold, from: 0, to: 60)
+        path.append(gold, from: 92, to: 140)
+        path.append(blue, from: 140 + DiaryLightPath.transition, to: 740)
+        path.append(.midnight, from: 790, to: 855)
+        precondition(path.sample(-90) == gold && path.sample(140) == gold)
+        precondition(path.sample(260) == blue && path.sample(739) == blue)
+        precondition(path.sample(790) == .midnight && path.sample(900) == .midnight)
+        let positions = (140...260).map { path.sample(CGFloat($0)) }
+        var dawn = DiaryLightPath()
+        dawn.append(blue, from: -60, to: 0)
+        dawn.append(gold, from: DiaryLightPath.transition, to: 230)
+        for i in positions.indices.dropFirst() {
+            precondition(abs(positions[i - 1].luminance - positions[i].luminance) < 0.02)
+            let reverse = dawn.sample(DiaryLightPath.transition - CGFloat(i))
+            precondition(abs(reverse.luminance - positions[i].luminance) < 0.00001)
+        }
+        var seam = DiaryLightPath()
+        seam.append(.midnight, from: -130, to: -20)
+        seam.append(.midnight, from: 15, to: 34)
+        seam.append(gold, from: 122, to: 158)
+        precondition(seam.sample(0) == .midnight && seam.sample(34) == .midnight)
+        print("PASS 1440 minutes, day/night contrast, continuous gradients, long paragraphs and midnight seam")
+    }
     private static func calendarSync(day: String, date: Date, dir: URL) async throws {
         let choice = DiaryCalendarChoice(provider: .feishu)
         let both = choice.toggling("team@calendar")
@@ -404,10 +455,22 @@ struct JournalLocalTimelineTest {
         precondition(dial.point(at: 612, preferred: nil)?.photo?.id == "b")
         precondition(dial.place(at: 600) == "花园" && dial.place(at: 690) == nil)
         let night = DiaryDayIndex(afterMidnight, story: DiaryStory(afterMidnight), photos: [])
+        daylight()
+        precondition(night.pageLights.first == .midnight && night.pageLights.count == night.pages.count)
+        precondition(dial.pageLights[2] == DiaryLight.at(610))
         precondition(night.points.count == 2 && night.place(at: 10) == stop.line.visit?.place)
         precondition(night.position(at: 29) == nil && night.position(at: 30) == 0)
         precondition(DiaryDayIndex(mixed, story: DiaryStory(mixed), photos: []).place(at: 661) == nil)
         let morning = item("08:00", "笔记", "出发前看了一眼地图")
+        let lateNotes = DiaryJourney(lines: [morning, item("晚上", "笔记", "翻完上一本书。"), item(nil, "笔记", "未标明时间")])
+        let uncertain = DiaryDayIndex(lateNotes, story: DiaryStory(lateNotes), photos: [])
+        precondition(uncertain.points.count == 1)
+        precondition(uncertain.pageLights.map(\.night) == [false, true, true])
+        let parts = uncertain.pages.compactMap(DiaryLandmark.init)
+        precondition(parts.map(\.period) == ["清晨", "晚上"])
+        precondition(parts.last?.title == "晚上" && parts.first?.id == morning.id)
+        precondition(night.pages.first.flatMap(DiaryLandmark.init) == nil)
+        precondition(uncertain.pages.last?.time == nil)
         let source = DiaryJourney(lines: [plan, morning, vague, unknown, flight])
         let clock = DiaryDayIndex(source, story: DiaryStory(source), photos: [])
         precondition(clock.latest(until: 479) == nil && clock.latest(until: 1439)?.id == morning.id)

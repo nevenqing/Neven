@@ -2343,6 +2343,14 @@ private struct PhoneModuleBar: View {
                 Capsule().fill(PhonePalette.surface).overlay { Capsule().strokeBorder(PhonePalette.line) }
             } else {
                 Color.clear.phoneEditorChrome(Capsule())
+                    .background {
+                        // The sky under the tabs can be daylight in dark mode
+                        // or midnight in light mode. Keep the glass legible
+                        // without recolouring the tabs with every scroll.
+                        if selection == .journal && !showsTitle {
+                            Capsule().fill(PhonePalette.surface.opacity(0.68))
+                        }
+                    }
             }
         }
         .padding(.horizontal, 16)
@@ -4990,6 +4998,7 @@ private struct PhoneDiaryPreview: View {
                                                  }, context: DiaryDayContext(day: example.day, now: .now, reading: reading),
                                                  jump: { proxy.scrollTo($0, anchor: .top) },
                                                  showChat: { lens = .chat }) { exampleRows($0, embedded: $1) }
+                                    .diaryLeaf()
                             } else {
                                 exampleRows(example.lines.filter { lens.accepts($0.sources) }).padding(.horizontal)
                             }
@@ -5020,6 +5029,45 @@ private struct PhoneDiaryPreview: View {
                 }.frame(maxWidth: .infinity, alignment: .leading).padding(.top, embedded ? 3 : 0)
             }
         }
+    }
+}
+
+// Native bar items may outlive the initial light/dark trait of the bar.
+// Resolve the template ink from the edge under them, including after a fling.
+private struct PhoneDiaryControl: ViewModifier {
+    @ObservedObject var edge: DiaryEdgeLight
+    let active: Bool
+    @Environment(\.colorScheme) private var theme
+
+    func body(content: Content) -> some View {
+        content
+            .tint(active ? (edge.value.night ? Color.white : .black) : PhonePalette.ink)
+            .environment(\.colorScheme, active ? edge.value.appearance : theme)
+    }
+}
+
+private struct PhoneDiaryBars: ViewModifier {
+    @ObservedObject var top: DiaryEdgeLight
+    @ObservedObject var bottom: DiaryEdgeLight
+    let active: Bool
+
+    func body(content: Content) -> some View {
+        let page = content
+            .background((active ? bottom.value.color : PhonePalette.canvas).ignoresSafeArea())
+            .toolbarBackground(active ? top.value.color : PhonePalette.canvas, for: .navigationBar)
+            .toolbarBackground(active ? .visible : .automatic, for: .navigationBar)
+            .toolbarColorScheme(active ? top.value.appearance : nil, for: .navigationBar)
+        #if compiler(>=6.4)
+        if #available(iOS 27, *) {
+            page.toolbarColorScheme(active ? top.value.appearance : nil, for: .statusBar)
+                .toolbarBackground(active ? top.value.color : PhonePalette.canvas, for: .statusBar)
+                .toolbarBackground(active ? .visible : .automatic, for: .statusBar)
+        } else {
+            page
+        }
+        #else
+        page
+        #endif
     }
 }
 
@@ -5356,6 +5404,7 @@ private struct PhoneDiary: View {
         let selected = reading.selected.isEmpty ? (visible.first ?? DiaryBrowser.key(now)) : reading.selected
         let marked = Set(keys)
         let reviewDay = range == .all && searchText.isEmpty && filters.isEmpty
+        let lit = allowsEmpty && !calendarMode && !searching
         return VStack(spacing: 0) {
             if searching {
                 HStack(spacing: 8) {
@@ -5379,18 +5428,19 @@ private struct PhoneDiary: View {
                 }
             }
             if !queryFocused && !calendarMode && (weekVisible || !allowsEmpty) {
-                HStack(spacing: 0) {
-                    PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
-                    if allowsEmpty {
-                        Button {
-                            withAnimation(foldAnimation) { calendarMode = true }
-                        } label: {
-                            NevenActionIcon.calendar.image(20).frame(width: 44, height: 50)
-                                .contentShape(Rectangle())
-                        }.accessibilityLabel("打开月历").accessibilityIdentifier("phoneDiaryToggle")
-                    }
-                }.padding(.horizontal, 8).padding(.top, 4)
-                    .transition(.opacity)
+                DiaryChrome(edge: reading.positions.top, active: lit) {
+                    HStack(spacing: 0) {
+                        PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
+                        if allowsEmpty {
+                            Button {
+                                withAnimation(foldAnimation) { calendarMode = true }
+                            } label: {
+                                NevenActionIcon.calendar.image(20).frame(width: 44, height: 50)
+                                    .contentShape(Rectangle())
+                            }.accessibilityLabel("打开月历").accessibilityIdentifier("phoneDiaryToggle")
+                        }
+                    }.padding(.horizontal, 8).padding(.top, 4)
+                }.transition(.opacity)
             }
             let chips = [range == .all ? "" : range.rawValue] + filters
             if chips.contains(where: { !$0.isEmpty }) {
@@ -5455,13 +5505,13 @@ private struct PhoneDiary: View {
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background((allowsEmpty && !calendarMode ? PhonePalette.surface : PhonePalette.canvas).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(allowsEmpty && !calendarMode ? PhonePalette.surface : PhonePalette.canvas, for: .navigationBar)
+        .modifier(PhoneDiaryBars(top: reading.positions.top, bottom: reading.positions.bottom, active: lit))
         .toolbar {
             ToolbarItemGroup(placement: .topBarLeading) {
                 Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
-                    .tint(PhonePalette.ink).accessibilityLabel("日记分类")
+                    .modifier(PhoneDiaryControl(edge: reading.positions.top, active: lit))
+                    .accessibilityLabel("日记分类")
                 if let dayPanel { DayCapsuleButton(link: dayPanel) }
             }
             ToolbarItem(placement: .principal) {
@@ -5478,7 +5528,8 @@ private struct PhoneDiary: View {
                         review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue, voice: true)
                     }) {
                         review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue)
-                    }.disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
+                    }.modifier(PhoneDiaryControl(edge: reading.positions.top, active: lit))
+                    .disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
                 }
                 if !searching && !allowsEmpty {
                     BrowseSwitcher(modes: [.timeline, .month], current: calendarMode ? .month : .timeline) { next in
@@ -5588,6 +5639,10 @@ private struct PhoneDiary: View {
                 }
                 .tint(PhonePalette.accent).fixedSize()
                 .accessibilityIdentifier("diaryToday")
+            }
+            if immersive && !calendarMode && !weekVisible && !searching && dayPanel == nil && !typeSize.isAccessibilitySize {
+                DiaryTimeMenu(guide: reading.positions.guide, day: selected)
+                    .buttonStyle(.plain).foregroundStyle(.primary).padding(.leading, 5)
             }
         }
     }
@@ -5713,7 +5768,8 @@ private struct PhoneDiary: View {
                             if !embedded && stacked, let time = line.time {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             }
-                            Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
+                            Text(line.sentence).font(immersive && embedded ? .body : .callout)
+                                .lineSpacing(immersive && embedded ? 6 : 4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
                             let details = immersive && embedded && line.sources.count == 1 ? [] : DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel)

@@ -2118,6 +2118,15 @@ enum InboxSnapshots {
                     JournalItem(section: .work, text: sentence, evidence: [.init(source: .feishu, title: "", text: sentence, links: [])], minuteOfDay: 570),
                     JournalItem(section: .work, text: "收到试用反馈，确认两个需要调整的细节。", evidence: [.init(source: .wechat, title: "", text: "收到试用反馈。", links: [])], timePeriod: .afternoon)
                 ]
+                if n == 1 {
+                    page.items += [
+                        JournalItem(section: .life, text: "清晨沿湖走了一圈。", minuteOfDay: 462),
+                        JournalItem(section: .work, text: "试了两版，下午约了朋友聊聊。", minuteOfDay: 866),
+                        JournalItem(section: .life, text: "落日映在江面上。", minuteOfDay: 1038),
+                        JournalItem(section: .life, text: "桥上的灯亮了。", minuteOfDay: 1122),
+                        JournalItem(section: .life, text: "读完了这本书的最后一章。", minuteOfDay: 1356)
+                    ]
+                }
             }
         }
         let cases: [(String, Int, Bool, Capture?)] = [
@@ -2182,6 +2191,23 @@ enum InboxSnapshots {
                 try writeSnapshot(host, name: name)
             }
             if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
+            if name == "journal" {
+                func findTimeline(_ view: NSView) -> NSScrollView? {
+                    if let scroll = view as? NSScrollView, scroll.bounds.width > 320,
+                       (scroll.documentView?.bounds.height ?? 0) > scroll.bounds.height + 400 { return scroll }
+                    for child in view.subviews {
+                        if let timeline = findTimeline(child) { return timeline }
+                    }
+                    return nil
+                }
+                guard let timeline = findTimeline(host) else { preconditionFailure("Missing Mac diary timeline") }
+                for (label, y) in [("overnight", 510), ("dusk", 1010), ("morning", 795), ("return", 0)] {
+                    timeline.contentView.scroll(to: .init(x: 0, y: CGFloat(y)))
+                    timeline.reflectScrolledClipView(timeline.contentView)
+                    try await Task.sleep(for: .milliseconds(300))
+                    try writeSnapshot(host, name: "journal-" + label)
+                }
+            }
             if name == "journal-calendar" {
                 // Exercise the real split reader, then open the month from
                 // its date. All events stay in this off-screen test window.

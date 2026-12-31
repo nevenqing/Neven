@@ -331,6 +331,20 @@ struct PhoneInboxSnapshots: App {
                     .init(id: UUID(), time: "00:00", section: "生活", sentence: "路过一棵开花的树。", sources: [], supplemental: false)
                 ]
             }
+            if scene == "journalDaylight" {
+                let itinerary = [
+                    ("07:42", "沿湖走了一小段，雾还没散。"),
+                    ("10:20", "在街角的咖啡店写下了几段想法。"),
+                    ("14:26", "和朋友讨论了最近拍的照片。"),
+                    ("17:18", "夕阳把水面染成了金色。"),
+                    ("18:42", "沿着湖边走回来，路灯亮了。"),
+                    ("20:16", "回到家，把书桌收拾好。"),
+                    ("22:36", "合上书，窗外只剩几盏灯。")
+                ]
+                catalog.diary?[DiaryBrowser.key(.now)] = itinerary.map { time, text in
+                    .init(id: UUID(), time: time, section: "生活", sentence: text, sources: [], supplemental: false)
+                }
+            }
             if scene == "journalClock" {
                 let minute = DiaryActivity.minute(.now)
                 catalog.diary?[DiaryBrowser.key(.now)] = [
@@ -617,7 +631,9 @@ struct PhoneInboxSnapshots: App {
                     else { remote.taskMarkdown = "Desktop body" }
                     precondition(store.update(remote, preserveDueDate: true))
                 }
-                .preferredColorScheme(Self.dark ? .dark : .light)
+                // A forced presentation scheme also fixes the status-bar ink.
+                // The diary harness uses the simulator's real appearance.
+                .preferredColorScheme(Self.scene.hasPrefix("journal") ? nil : (Self.dark ? .dark : .light))
                 .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
                 .dynamicTypeSize(["large", "holdLarge", "profileLarge", "journalLarge"].contains(Self.scene) ? .accessibility1 : .large)
         }

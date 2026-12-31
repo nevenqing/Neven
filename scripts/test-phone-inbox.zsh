@@ -20,7 +20,14 @@ xcrun --sdk iphonesimulator actool --platform iphonesimulator --minimum-deployme
 [[ -s "$app/Assets.car" ]] || { print -u2 "FAIL missing compiled icon catalog"; exit 1; }
 xcrun simctl bootstatus "$device" -b
 xcrun simctl install "$device" "$app"
-trap 'xcrun simctl uninstall "$device" "$bundle"' EXIT
+original_appearance=""
+cleanup_phone_fixture() {
+    if [[ -n "$original_appearance" ]]; then
+        xcrun simctl ui "$device" appearance "$original_appearance"
+    fi
+    xcrun simctl uninstall "$device" "$bundle"
+}
+trap cleanup_phone_fixture EXIT
 reports="$(xcrun simctl get_app_container "$device" "$bundle" data)/Documents"
 
 if [[ -n "${DIARY_PREVIEW_FILE:-}" ]]; then
@@ -65,6 +72,7 @@ for style in "${styles[@]}"; do
     for scene in "${scenes[@]}"; do
         case "$scene" in
             (categoryNotes|categoryTasks|categoryCollections|backTapDemo|backTapTested) ;;
+            (journalDaylight) ;;
             (journal|journalClock|journalSingle|journalLarge|journalPhotos|journalExample|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|chat|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|contextSearch|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
@@ -75,6 +83,12 @@ for style in "${styles[@]}"; do
         size_args=()
         if [[ "$scene" == profileLarge ]]; then
             size_args=(-UIPreferredContentSizeCategoryName UICTContentSizeCategoryAccessibilityM)
+        fi
+        if [[ "$scene" == journal* ]]; then
+            if [[ -z "$original_appearance" ]]; then
+                original_appearance=$(xcrun simctl ui "$device" appearance)
+            fi
+            xcrun simctl ui "$device" appearance "$style"
         fi
         SIMCTL_CHILD_SNAPSHOT_SCENE="$scene" SIMCTL_CHILD_SNAPSHOT_STYLE="$style" \
             xcrun simctl launch --terminate-running-process "$device" "$bundle" -AppleLanguages '(zh-Hans)' -AppleLocale zh_CN "${size_args[@]}"

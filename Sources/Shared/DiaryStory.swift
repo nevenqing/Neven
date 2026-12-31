@@ -324,6 +324,9 @@ struct DiaryDayIndex {
     }
 
     let pages: [DiaryStory.Moment]
+    /// Lighting for reading follows the sorted passage, not the currently
+    /// scrubbed playhead. An untimed entry inherits its surroundings only.
+    let pageLights: [DiaryLight]
     private let pagePositions: [UUID: Int]
     let points: [Point]
     let marks: [Int]
@@ -334,6 +337,17 @@ struct DiaryDayIndex {
         stops = journey.stops
         let pages = story.moments(in: journey, photos: photos)
         self.pages = pages
+        var previous = DiaryLight.neutral
+        var lastMinute = 0
+        pageLights = pages.map { page in
+            if let minute = DiaryJourney.minute(page.time) {
+                lastMinute = minute
+                previous = DiaryLight.at(minute)
+            } else if let light = DiaryLight.reading(page.time, after: lastMinute) {
+                previous = light
+            }
+            return previous
+        }
         pagePositions = Dictionary(pages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
         var points = [Point]()
         var seen = Set<UUID>()
@@ -365,6 +379,12 @@ struct DiaryDayIndex {
     }
 
     func page(for point: Point) -> DiaryStory.Moment? { pagePositions[point.page].map { pages[$0] } }
+
+    func light(for page: DiaryStory.Moment) -> (sky: DiaryLight, boundary: Bool, seed: Int) {
+        guard let i = pagePositions[page.id] else { return (.neutral, false, 0) }
+        let light = pageLights[i]
+        return (light, i > 0 && pageLights[i - 1].night != light.night, i)
+    }
 
     func inChat(_ point: Point) -> Bool {
         pagePositions[point.page] == nil && DiaryLens.includesChat(point.line?.sources ?? [])

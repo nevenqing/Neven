@@ -1,4 +1,5 @@
 import XCTest
+import UIKit
 
 @MainActor final class WalkthroughUI: XCTestCase {
   let app = XCUIApplication()
@@ -2626,6 +2627,84 @@ import XCTest
     touch("diaryReplay-" + previous)
     touch("diaryReplayClose")
     XCTAssertTrue(node("diaryRuler-" + previous).wait(for: \.isHittable, toEqual: true, timeout: 5))
+  }
+
+  func testDiaryDaylight() throws {
+    start("journalDaylight")
+    let timeline = node("journalTimeline")
+    let today = try XCTUnwrap(node("diaryDate").value as? String)
+    let sunset = app.staticTexts["夕阳把水面染成了金色。"].firstMatch
+    let evening = app.staticTexts["沿着湖边走回来，路灯亮了。"].firstMatch
+    let end = app.staticTexts["合上书，窗外只剩几盏灯。"].firstMatch
+    func drag(_ distance: CGFloat) {
+      let anchor = timeline.coordinate(withNormalizedOffset: .init(dx: 0.39, dy: distance < 0 ? 0.73 : 0.22))
+      anchor.press(forDuration: 0.05, thenDragTo: anchor.withOffset(.init(dx: 0, dy: distance)),
+                   withVelocity: .slow, thenHoldForDuration: 0.15)
+    }
+    func capture(_ label: String) throws -> CGImage {
+      let shot = XCUIScreen.main.screenshot()
+      let attachment = XCTAttachment(screenshot: shot)
+      attachment.name = label
+      attachment.lifetime = .keepAlways
+      add(attachment)
+      return try XCTUnwrap(shot.image.cgImage)
+    }
+    // Sample the blank left margin at the same height as the words.
+    func brightness(_ cg: CGImage, _ y: CGFloat) throws -> Int {
+      let scale = CGFloat(cg.width) / app.frame.width
+      let cut = try XCTUnwrap(cg.cropping(to: CGRect(x: 5 * scale, y: y * scale, width: 8, height: 8)))
+      var pixel = [UInt8](repeating: 0, count: 4)
+      try pixel.withUnsafeMutableBytes { bytes in
+        let target = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1,
+          bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
+          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
+        target.draw(cut, in: CGRect(x: 0, y: 0, width: 1, height: 1))
+      }
+      return (Int(pixel[0]) + 2 * Int(pixel[1]) + Int(pixel[2])) / 4
+    }
+    let step = min(284, app.frame.height * 0.33)
+    for _ in 0..<5 where !sunset.exists || sunset.frame.midY > app.frame.height * 0.54 { drag(-step) }
+    XCTAssertTrue(sunset.isHittable && evening.isHittable)
+    let first = try capture("Dusk")
+    let warm = try brightness(first, sunset.frame.midY)
+    let cool = try brightness(first, evening.frame.midY)
+    XCTAssertGreaterThan(warm, 170)
+    XCTAssertLessThan(cool, 95)
+    drag(-95)
+    drag(95)
+    let back = try capture("Reverse")
+    XCTAssertEqual(try brightness(back, sunset.frame.midY), warm, accuracy: 5)
+    XCTAssertEqual(try brightness(back, evening.frame.midY), cool, accuracy: 5)
+    for _ in 0..<4 where !end.exists || end.frame.midY > app.frame.height * 0.43 { drag(-step) }
+    XCTAssertTrue(end.isHittable)
+    let across = try capture("AcrossDays")
+    XCTAssertLessThan(try brightness(across, end.frame.midY), 75)
+    for _ in 0..<3 where node("diaryDate").value as? String == today { drag(-step) }
+    XCTAssertNotEqual(node("diaryDate").value as? String, today)
+    for _ in 0..<3 where node("diaryDate").value as? String != today { drag(step) }
+    XCTAssertEqual(node("diaryDate").value as? String, today)
+  }
+
+  func testDiaryPeriod() throws {
+    start("journalDaylight")
+    let today = try XCTUnwrap(node("diaryDate").value as? String)
+    touch("diaryPeriod")
+    let evening = app.buttons.matching(NSPredicate(format: "label CONTAINS '18:42'")).firstMatch
+    XCTAssertTrue(evening.waitForExistence(timeout: 3))
+    evening.tap()
+    let lamps = app.staticTexts["沿着湖边走回来，路灯亮了。"].firstMatch
+    XCTAssertTrue(lamps.wait(for: \.isHittable, toEqual: true, timeout: 3))
+    XCTAssertLessThan(lamps.frame.midY, app.frame.height * 0.27)
+    XCTAssertEqual(node("diaryPeriod").value as? String, "入夜")
+    XCTAssertEqual(node("diaryDate").value as? String, today)
+    let proof = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+    proof.name = "Night"
+    proof.lifetime = .keepAlways
+    add(proof)
+    touch("diaryPeriod")
+    app.buttons.matching(NSPredicate(format: "label CONTAINS '07:42'")).firstMatch.tap()
+    XCTAssertTrue(app.staticTexts["沿湖走了一小段，雾还没散。"].firstMatch.wait(for: \.isHittable, toEqual: true, timeout: 3))
+    XCTAssertEqual(node("diaryPeriod").value as? String, "清晨")
   }
 
   func testDiaryRuler() throws {
