@@ -3414,8 +3414,9 @@ private struct PhoneSidebarNameSheet: View {
                             HStack {
                                 Label { Text("图标与颜色") } icon: {
                                     SidebarIcon.topic(look.icon).glyph(22, selected: false)
+                                        .foregroundStyle(look.tint ?? PhonePalette.ink)
                                 }
-                                .foregroundStyle(look.tint ?? PhonePalette.ink)
+                                .foregroundStyle(PhonePalette.ink)
                                 Spacer()
                                 NevenActionIcon.forward.image(16).foregroundStyle(.secondary)
                             }

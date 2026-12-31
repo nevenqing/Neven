@@ -833,8 +833,14 @@ import XCTest
         verify("恢复默认")
     }
     editStyle()
-    touch("靛蓝")
     touch("团队")
+    let candidate = app.buttons["礼物"].firstMatch
+    XCTAssertTrue(candidate.waitForExistence(timeout: 3))
+    let neutral = candidate.screenshot().pngRepresentation
+    touch("靛蓝")
+    XCTAssertEqual(candidate.screenshot().pngRepresentation, neutral,
+                   "Changing the preview color must leave other icons unchanged")
+    XCTAssertTrue(app.buttons["团队"].firstMatch.isSelected)
     touch("完成")
     XCTAssertTrue(node("恢复默认").waitForNonExistence(timeout: 4))
     editStyle()
