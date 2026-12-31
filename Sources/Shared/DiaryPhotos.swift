@@ -6,7 +6,7 @@ import UIKit
 import AppKit
 #endif
 
-struct DiaryPhoto: Identifiable, Sendable {
+struct DiaryPhoto: Identifiable, Sendable, Equatable {
     let id: String
     let minute: Int
     var illustration: String? = nil
@@ -76,6 +76,7 @@ struct DiaryPhotoAccess<Content: View>: View {
         .onChange(of: enabled && allowed && !day.isEmpty, initial: true) { _, active in
             changes.observe(active)
         }
+        .onAppear { changes.observe(enabled && allowed && !day.isEmpty) }
         .onDisappear { changes.observe(false) }
     }
 }
@@ -155,10 +156,13 @@ struct DiaryPhotoStrip: View {
     }
 }
 
-private struct DiaryPhotoImage: View {
+struct DiaryPhotoImage: View {
     let item: DiaryPhoto
     let expanded: Bool
+    var timestamp = true
+    var cover = false
     @State private var request: PHImageRequestID?
+    @State private var generation = UUID()
     @State private var image: Image?
     @State private var unavailable = false
 
@@ -181,19 +185,31 @@ private struct DiaryPhotoImage: View {
                     Text(item.time + " · 示意图").font(.caption2)
                 }.foregroundStyle(.white)
             } else if let image {
-                image.resizable().aspectRatio(contentMode: expanded || item.screenshot ? .fit : .fill)
+                image.resizable().aspectRatio(contentMode: item.screenshot || (expanded && !cover) ? .fit : .fill)
             } else if unavailable {
                 NevenActionIcon.cloudOffline.image()
             } else { ProgressView() }
         }
         .overlay(alignment: .bottomLeading) {
-            if !expanded && item.illustration == nil {
+            if timestamp && !expanded && item.illustration == nil {
                 Text(item.time).font(.caption2.monospacedDigit()).foregroundStyle(.white).padding(4)
                     .background(.black.opacity(0.48), in: Capsule()).padding(6)
             }
         }
-        .onAppear {
+        .clipped()
+        .privacySensitive()
+        .task(id: item.id) {
+            cancel()
+            let token = generation
+            image = nil
+            unavailable = false
             guard item.illustration == nil else { return }
+            // Coalesce fast sweeps. Avoid repeatedly opening PhotoKit assets
+            // for frames that never settle under the playhead.
+            if !timestamp {
+                do { try await Task.sleep(for: .milliseconds(85)) } catch { return }
+            }
+            guard !Task.isCancelled, generation == token else { return }
             guard let asset = PHAsset.fetchAssets(withLocalIdentifiers: [item.id], options: nil).firstObject else {
                 unavailable = true
                 return
@@ -201,12 +217,13 @@ private struct DiaryPhotoImage: View {
             let options = PHImageRequestOptions()
             options.isNetworkAccessAllowed = expanded
             options.resizeMode = .fast
-            let size: CGFloat = expanded ? 1800 : 660
+            let size: CGFloat = expanded ? 1800 : (cover ? 1152 : 660)
             request = PHImageManager.default().requestImage(for: asset, targetSize: CGSize(width: size, height: size),
-                                                             contentMode: expanded ? .aspectFit : .aspectFill,
+                                                             contentMode: expanded && !cover ? .aspectFit : .aspectFill,
                                                              options: options) { result, info in
                 guard info?[PHImageCancelledKey] as? Bool != true else { return }
                 DispatchQueue.main.async {
+                    guard generation == token else { return }
                     if let result {
                         #if os(iOS)
                         image = Image(uiImage: result)
@@ -217,9 +234,12 @@ private struct DiaryPhotoImage: View {
                 }
             }
         }
-        .onDisappear {
-            if let request { PHImageManager.default().cancelImageRequest(request) }
-            request = nil
-        }
+        .onDisappear(perform: cancel)
+    }
+
+    private func cancel() {
+        generation = UUID()
+        if let request { PHImageManager.default().cancelImageRequest(request) }
+        request = nil
     }
 }

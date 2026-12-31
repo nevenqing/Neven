@@ -2068,10 +2068,11 @@ import XCTest
 
   func testDiary() {
     start("journal")
-    verifyBrowse("时间线", diary: true)
-    switchBrowse("月历")
-    switchBrowse("时间线")
-    switchBrowse("月历")
+    verify("phoneDiarySearch")
+    touch("diaryDate")
+    touch("phoneDiaryToggle")
+    touch("diaryCalendarBack")
+    touch("phoneDiaryToggle")
     verify("回到今天")
     touch("回到今天")
     touch("日记分类")
@@ -2443,12 +2444,17 @@ import XCTest
 
   func testDiaryTask() {
     start("journalDetail")
+    let expectedDay = (node("diaryDate").value as? String) ?? ""
     verify("phoneTab-journal")
     XCTAssertFalse(node("diaryLens").exists)
     XCTAssertFalse(node("phoneDiaryTask").exists)
     XCTAssertFalse(node("建议设为任务").exists)
     touch("日记分类")
     touch("diarySource-聊天")
+    let first = node("phoneDiaryTask")
+    XCTAssertTrue(first.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertTrue(node("diaryWeek-" + expectedDay).isSelected)
+    XCTAssertTrue(app.debugDescription.contains("和团队敲定了下周的发布计划"))
     touch("phoneDiaryTask")
     verify("phoneSaveNewRecord")
     Thread.sleep(forTimeInterval: 1.0)
@@ -2553,6 +2559,7 @@ import XCTest
 
   func testDiaryRecordingGroup() throws {
     start("journalDetail")
+    touch("diaryDate")
     verify("journalRecordings")
     XCTAssertEqual(node("journalRecordings").value as? String, "已收起")
     touch("journalRecordings")
@@ -2580,6 +2587,97 @@ import XCTest
     XCTAssertTrue(node(before).wait(for: \.isHittable, toEqual: true, timeout: 3))
     XCTAssertTrue(node(before).isSelected)
   }
+  func testDiarySingleAndLarge() throws {
+    start("journalSingle")
+    verify("diaryDate")
+    let day = try XCTUnwrap(node("diaryDate").value as? String)
+    let occurrences = app.staticTexts.matching(NSPredicate(format: "label == %@", "路过一棵开花的树。"))
+    verify("diaryHighlight-" + day)
+    XCTAssertEqual(occurrences.count, 1)
+    touch("diaryReveal-" + day)
+    XCTAssertTrue(occurrences.element(boundBy: 1).waitForExistence(timeout: 5))
+    app.terminate()
+    start("journalLarge")
+    verify("diaryDate")
+    let previous = try XCTUnwrap(node("diaryDate").value as? String)
+    XCTAssertNotEqual(day, previous)
+    XCTAssertTrue(node("diaryRuler-" + previous).isHittable)
+    touch("diaryReplay-" + previous)
+    touch("diaryReplayClose")
+    XCTAssertTrue(node("diaryRuler-" + previous).wait(for: \.isHittable, toEqual: true, timeout: 5))
+  }
+
+  func testDiaryRuler() throws {
+    start("journalClock")
+    verify("diaryDate")
+    let today = try XCTUnwrap(node("diaryDate").value as? String)
+    let ruler = node("diaryRuler-" + today)
+    let text = node("diaryHighlight-" + today)
+    XCTAssertTrue(text.label.contains("找到原话"))
+    XCTAssertFalse(node("diaryWeek").exists)
+    let left = ruler.coordinate(withNormalizedOffset: .init(dx: 0.01, dy: 0.48))
+    let middle = ruler.coordinate(withNormalizedOffset: .init(dx: 0.50, dy: 0.48))
+    left.press(forDuration: 0.06, thenDragTo: middle, withVelocity: .slow, thenHoldForDuration: 0.14)
+    let value = try XCTUnwrap(ruler.value as? String)
+    XCTAssertTrue(value.hasPrefix("12:") || value.hasPrefix("11:5"), value)
+    XCTAssertEqual(node("diaryDate").value as? String, today)
+    left.tap()
+    XCTAssertEqual(ruler.value as? String, "00:00")
+    touch("diaryReplay-" + today)
+    verify("diaryReplayClose")
+    touch("diaryReplayNext")
+    XCTAssertTrue(node("diaryReplayPosition").label.hasPrefix("2 /"))
+    touch("diaryReplayClose")
+    XCTAssertEqual(ruler.value as? String, "00:00")
+    touch("diaryNow-" + today)
+    XCTAssertFalse(node("diaryNow-" + today).exists)
+    XCTAssertTrue(text.label.contains("找到原话"))
+    // A vertical flick starting on the ruler must leave the clock alone.
+    let firstY = ruler.frame.minY
+    middle.press(forDuration: 0.05, thenDragTo: middle.withOffset(.init(dx: 1, dy: -125)),
+                 withVelocity: .slow, thenHoldForDuration: 0.1)
+    XCTAssertLessThan(ruler.frame.minY, firstY - 70)
+    XCTAssertFalse(node("diaryNow-" + today).exists)
+  }
+
+  func testDiaryPhotos() {
+    start("journalPhotos")
+    let more = row(containing: "的照片")
+    XCTAssertTrue(more.waitForExistence(timeout: 6))
+    more.tap()
+    verify("diaryReplayClose")
+    XCTAssertTrue(node("diaryReplayPosition").label.hasSuffix("/ 5"))
+    let position = node("diaryReplayPosition").label
+    if node("diaryReplayNext").isEnabled { touch("diaryReplayNext") } else { touch("diaryReplayPrevious") }
+    XCTAssertNotEqual(node("diaryReplayPosition").label, position)
+    touch("diaryReplayClose")
+    XCTAssertTrue(more.waitForExistence(timeout: 4))
+  }
+
+  func testDiaryReplayReading() throws {
+    start("journalDetail")
+    let day = try XCTUnwrap(node("diaryDate").value as? String)
+    let ruler = node("diaryRuler-" + day)
+    let start = ruler.coordinate(withNormalizedOffset: .init(dx: 0.398, dy: 0.5))
+    start.tap()
+    XCTAssertTrue(node("diaryHighlight-" + day).label.contains("轻微振动"))
+    touch("diaryReplay-" + day)
+    verify("diaryReplaySource")
+    touch("diaryReplaySource")
+    let group = node("journalRecordings")
+    XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(group.value as? String, "已展开")
+    touch("journalRecordings")
+    XCTAssertEqual(group.value as? String, "已收起")
+    node("journalTimeline").swipeDown()
+    if node("diaryClockToggle-" + day).isHittable && !ruler.isHittable {
+      touch("diaryClockToggle-" + day)
+    }
+    touch("diaryReveal-" + day)
+    XCTAssertTrue(group.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    XCTAssertEqual(group.value as? String, "已展开")
+  }
+
   func testDiaryNavigation() {
     start("journal")
     let format = DateFormatter()
@@ -2589,17 +2687,18 @@ import XCTest
     func date(_ offset: Int) -> String { format.string(from: Date().addingTimeInterval(86400 * Double(offset))) }
     let today = date(0), yesterday = date(-1)
     verify("diarySection-" + today)
+    touch("diaryDate")
     XCTAssertTrue(node("diaryWeek-" + today).isSelected, app.debugDescription)
     node("diaryWeek").swipeRight()
     XCTAssertTrue(node("diaryWeek-" + date(-7)).wait(for: \.isHittable, toEqual: true, timeout: 3))
     node("diaryWeek").swipeLeft()
     XCTAssertTrue(node("diaryWeek-" + today).wait(for: \.isHittable, toEqual: true, timeout: 3))
-    switchBrowse("月历")
+    touch("phoneDiaryToggle")
     if !node("diaryDay-" + yesterday).exists { touch("上个月") }
     touch("diaryDay-" + yesterday)
     verify("diaryToday")
     XCTAssertLessThan(node("diaryToday").frame.midY, node("diaryWeek").frame.minY)
-    XCTAssertEqual(node("diarySection-" + yesterday).value as? String, "已展开")
+    XCTAssertTrue(node("diaryRuler-" + yesterday).isHittable)
     XCTAssertTrue(node("diaryWeek-" + yesterday).isSelected)
     node("journalTimeline").swipeUp()
     Thread.sleep(forTimeInterval: 0.45)
@@ -2609,12 +2708,14 @@ import XCTest
     let afterSwipe = String(selected.firstMatch.identifier.suffix(10))
     XCTAssertLessThan(afterSwipe, yesterday)
     XCTAssertTrue(node("diarySection-" + afterSwipe).exists)
-    node("journalTimeline").swipeUp(velocity: .fast)
+    for _ in 0..<5 where selected.firstMatch.identifier != "diaryWeek-" + date(-44) {
+      node("journalTimeline").swipeUp(velocity: .fast)
+    }
     XCTAssertEqual(selected.firstMatch.identifier, "diaryWeek-" + date(-44))
     XCTAssertTrue(node("diarySection-" + date(-44)).isHittable)
     touch("diaryToday")
     XCTAssertTrue(node("diaryWeek-" + today).isSelected)
-    switchBrowse("月历")
+    touch("phoneDiaryToggle")
     touch("上个月")
     let previous = app.buttons.matching(NSPredicate(format: "identifier BEGINSWITH 'diaryDay-'")).firstMatch
     let key = String(previous.identifier.suffix(10))
@@ -2642,7 +2743,16 @@ import XCTest
     input.typeText("xyz")
     verify("没有找到相关日记")
     touch("取消")
-    XCTAssertTrue(app.debugDescription.contains("微信 1"))
+    verify("diaryDate")
+    // The reader folds both chats. Open them to verify the cancelled query
+    // no longer excludes the WeChat source or the timestamped Feishu line.
+    let chat = row(containing: "2 条聊天")
+    XCTAssertTrue(chat.waitForExistence(timeout: 4))
+    if chat.frame.maxY > app.frame.height - 180 { node("journalTimeline").swipeUp(velocity: .slow) }
+    chat.tap()
+    verify("收到试用反馈，确认两个需要调整的细节。")
+    XCTAssertTrue(app.debugDescription.contains("微信"))
+    XCTAssertTrue(app.debugDescription.contains("飞书"))
   }
   func testDiaryProtection() {
     start("journal")

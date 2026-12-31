@@ -53,7 +53,7 @@ struct DiaryJourney {
     typealias Line = DiaryBrowser.Line
     typealias Visit = CaptureBrowseCatalog.DiaryVisit
 
-    struct Stop: Identifiable {
+    struct Stop: Identifiable, Equatable {
         let line: Line
         let place: String
         let start: Int
@@ -335,24 +335,174 @@ private struct JourneyMap: View {
     }
 }
 
+// A change to the calendar selection invalidates the outer stream. Keep the
+// expensive topic grouping scoped to its visible day and its actual inputs.
+private final class DiaryProjection {
+    private var lines: [DiaryBrowser.Line] = []
+    private var stops: [DiaryJourney.Stop] = []
+    private var matching: [UUID: DiaryBrowser.Line] = [:]
+    private var combine = false
+    private var story: DiaryStory?
+    private var photos: [DiaryPhoto] = []
+    private var clock: DiaryDayIndex?
+
+    func prepare(_ journey: DiaryJourney, _ originals: [UUID: DiaryBrowser.Line]) -> DiaryStory {
+        if let story, combine == journey.combine, lines == journey.summaryLines,
+           stops == journey.stops, matching == originals { return story }
+        lines = journey.summaryLines
+        stops = journey.stops
+        combine = journey.combine
+        matching = originals
+        let next = DiaryStory(journey, matchingLines: originals)
+        story = next
+        clock = nil
+        return next
+    }
+
+    func index(_ journey: DiaryJourney, story: DiaryStory, photos: [DiaryPhoto]) -> DiaryDayIndex {
+        if let clock, self.photos == photos { return clock }
+        self.photos = photos
+        let next = DiaryDayIndex(journey, story: story, photos: photos)
+        clock = next
+        return next
+    }
+}
+
 struct DiaryJourneyView<Rows: View>: View {
     let journey: DiaryJourney
     let photoDay: String
     var examples: [DiaryPhoto] = []
     var emptyHint: String? = nil
     var matchingLines: [UUID: DiaryBrowser.Line] = [:]
+    var context: DiaryDayContext? = nil
     let jump: (UUID) -> Void
     let showChat: () -> Void
     @ViewBuilder let rows: ([DiaryBrowser.Line], Bool) -> Rows
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var showMap = false
     @State private var expanded = Set<UUID>()
+    @State private var reveal: DiaryRevelation?
+    @State private var preview: UUID?
+    @State private var projection = DiaryProjection()
 
     var body: some View {
-        let story = DiaryStory(journey, matchingLines: matchingLines)
         DiaryPhotoAccess(day: photoDay) { local in
-            presentation(story, photos: photoDay.isEmpty ? examples : local)
+            let story = projection.prepare(journey, matchingLines)
+            let photos = photoDay.isEmpty ? examples : local
+            if let context {
+                paper(context, story: story, index: projection.index(journey, story: story, photos: photos))
+            } else {
+                presentation(story, photos: photos)
+            }
         }
+    }
+
+    private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex) -> some View {
+        // A one-entry day already tells its story above the fold. Keep its
+        // original editor available on demand, including after a later scrub.
+        let only = index.pages.count == 1 ? index.pages[0].event : nil
+        let duplicate = only.map { $0.id == preview && $0.members.count == 1 && $0.related.isEmpty && reveal?.page != $0.id } ?? false
+        return VStack(alignment: .leading, spacing: 0) {
+            DiaryClockStage(context: context, index: index, jump: showOriginal, showChat: showChat) {
+                if preview != $0 { preview = $0 }
+            }
+            VStack(alignment: .leading, spacing: 16) {
+                if let emptyHint, index.pages.isEmpty {
+                    Text(emptyHint).font(.callout).foregroundStyle(.secondary).padding(.vertical, 10)
+                }
+                let more = !journey.stops.isEmpty || !journey.chats.isEmpty
+                if !index.pages.isEmpty && (!duplicate || more) {
+                    ViewThatFits(in: .horizontal) {
+                        if !typeSize.isAccessibilitySize {
+                            HStack(spacing: 12) {
+                                chapter
+                                if more { links.font(.footnote).fixedSize() }
+                            }
+                        }
+                        VStack(alignment: .leading, spacing: 5) {
+                            chapter
+                            if more { links.font(.footnote) }
+                        }
+                    }
+                    if showMap { JourneyMap(stops: journey.stops, jump: jump) }
+                }
+                ForEach(duplicate ? [] : index.pages) { page in
+                    passage(page, context: context, index: index).padding(.vertical, 5).id(page.id)
+                }
+                if !duplicate { ideas(story) }
+            }.diaryPaper()
+        }.frame(maxWidth: .infinity)
+    }
+
+    private var chapter: some View {
+        HStack(spacing: 12) {
+            Text("这一天").font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
+            Rectangle().fill(.primary.opacity(0.1)).frame(minWidth: 4, maxWidth: .infinity).frame(height: 1)
+        }
+    }
+
+    private func showOriginal(_ id: UUID) {
+        reveal = DiaryRevelation(page: id)
+        if journey.stops.contains(where: { $0.id == id }) { expanded.insert(id) }
+        if preview == id {
+            // The sole original may be entering the hierarchy in this update.
+            Task { @MainActor in
+                await Task.yield()
+                if reveal?.page == id { jump(id) }
+            }
+        } else { jump(id) }
+    }
+
+    private func passage(_ page: DiaryStory.Moment, context: DiaryDayContext, index: DiaryDayIndex) -> some View {
+        VStack(alignment: .leading, spacing: 6) {
+            HStack(spacing: 7) {
+                DiaryMarker(symbol: page.markerSymbol)
+                if let time = page.time { Text(time).monospacedDigit() }
+                if let place = page.place {
+                    Text(page.images.isEmpty ? "同期停留 · " + place : place)
+                } else if let event = page.event, event.anchor.sources.count == 1,
+                          let source = event.anchor.sources.first {
+                    Text(DiaryBrowser.sourceLabel(source))
+                }
+            }.font(.footnote.weight(.medium)).foregroundStyle(RecordTimeColor.metadata)
+            if let stop = page.stop {
+                stopHeader(stop, count: page.recordings)
+            } else if let event = page.event {
+                if event.members.count > 1 || !event.related.isEmpty {
+                    DiaryEventView(event: event, reveal: reveal, expanded: { jump(page.id) }) { rows($0, false) }
+                } else {
+                    rows(event.members, true)
+                }
+            } else if !page.images.isEmpty {
+                DiaryPhotoSpread(photos: page.images, context: context, index: index, reveal: { point in
+                    if index.inChat(point) { showChat() } else { showOriginal(point.page) }
+                })
+            }
+        }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    private var links: some View {
+        let layout = typeSize.isAccessibilitySize ? AnyLayout(VStackLayout(alignment: .leading, spacing: 2))
+            : AnyLayout(HStackLayout(spacing: 16))
+        return layout {
+            if !journey.stops.isEmpty {
+                Button { showMap.toggle() } label: {
+                    HStack(spacing: 4) {
+                        NevenActionIcon.map.label("\(journey.stops.count) 处停留")
+                        (showMap ? NevenActionIcon.up : .down).image(13)
+                    }.frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
+                }
+            }
+            if context == nil && !typeSize.isAccessibilitySize { Spacer() }
+            if !journey.chats.isEmpty {
+                Button(action: showChat) {
+                    HStack(spacing: 4) {
+                        NevenActionIcon.messages.label("\(journey.chats.count) 条聊天")
+                        NevenActionIcon.forward.image(12)
+                    }.frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
+                }
+            }
+        }.buttonStyle(.borderless).frame(minHeight: 36)
     }
 
     private func presentation(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
@@ -365,24 +515,9 @@ struct DiaryJourneyView<Rows: View>: View {
                     .font(.headline).lineSpacing(3)
             }
             if !journey.stops.isEmpty || !journey.chats.isEmpty {
-                HStack {
-                    if !journey.stops.isEmpty {
-                        Button { showMap.toggle() } label: {
-                            NevenActionIcon.map.label("\(journey.stops.count) 处停留")
-                            (showMap ? NevenActionIcon.up : .down).image(13)
-                        }
-                    }
-                    Spacer()
-                    if !journey.chats.isEmpty {
-                        Button(action: showChat) {
-                            NevenActionIcon.messages.label("\(journey.chats.count) 条聊天")
-                            NevenActionIcon.forward.image(12)
-                        }
-                    }
-                }.buttonStyle(.borderless).font(.callout).frame(minHeight: 36)
-                if showMap && !journey.stops.isEmpty {
-                    JourneyMap(stops: journey.stops, jump: jump)
-                } else if journey.stops.count > 1 {
+                links.font(.callout)
+                if showMap { JourneyMap(stops: journey.stops, jump: jump) }
+                if !showMap && journey.stops.count > 1 {
                     ScrollView(.horizontal) {
                         HStack(spacing: 8) {
                             ForEach(journey.stops) { stop in
@@ -397,23 +532,27 @@ struct DiaryJourneyView<Rows: View>: View {
                 }
             }
             timeline(story, photos: photos)
-            if !story.ideas.isEmpty {
-                DisclosureGroup {
-                    ForEach(story.ideas) { item in
-                        VStack(alignment: .leading, spacing: 5) {
-                            Text(DiaryStory.body(item)).lineSpacing(3).textSelection(.enabled)
-                            Text(([item.time].compactMap { $0 } + item.sources).joined(separator: " · "))
-                                .font(.caption).foregroundStyle(RecordTimeColor.metadata)
-                        }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
-                    }
-                } label: {
-                    HStack {
-                        NevenActionIcon.idea.label(photoDay.isEmpty || photoDay == DiaryBrowser.key(.now) ? "今天的想法" : "当天的想法").font(.headline)
-                        Text(String(story.ideas.count)).foregroundStyle(.secondary)
-                    }.frame(minHeight: 36)
-                }.padding(12).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
-            }
+            ideas(story)
         }.frame(maxWidth: .infinity, alignment: .leading)
+    }
+
+    @ViewBuilder private func ideas(_ story: DiaryStory) -> some View {
+        if !story.ideas.isEmpty {
+            DisclosureGroup {
+                ForEach(story.ideas) { item in
+                    VStack(alignment: .leading, spacing: 5) {
+                        Text(DiaryStory.body(item)).lineSpacing(3).textSelection(.enabled)
+                        Text(([item.time].compactMap { $0 } + item.sources).joined(separator: " · "))
+                            .font(.caption).foregroundStyle(RecordTimeColor.metadata)
+                    }.padding(.vertical, 6).frame(maxWidth: .infinity, alignment: .leading)
+                }
+            } label: {
+                HStack {
+                    NevenActionIcon.idea.label(photoDay.isEmpty || photoDay == DiaryBrowser.key(.now) ? "今天的想法" : "当天的想法").font(.headline)
+                    Text(String(story.ideas.count)).foregroundStyle(.secondary)
+                }.frame(minHeight: 36)
+            }.padding(12).background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
+        }
     }
 
     private func timeline(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
@@ -497,8 +636,15 @@ struct DiaryJourneyView<Rows: View>: View {
     }
 }
 
+private struct DiaryRevelation: Equatable {
+    let page: UUID
+    let request = UUID()
+}
+
 private struct DiaryEventView<Rows: View>: View {
     let event: DiaryStory.Event
+    var reveal: DiaryRevelation? = nil
+    var expanded: (() -> Void)? = nil
     let rows: ([DiaryBrowser.Line]) -> Rows
     @State private var open = false
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
@@ -516,6 +662,7 @@ private struct DiaryEventView<Rows: View>: View {
                 .fixedSize(horizontal: false, vertical: true).textSelection(.enabled)
             Button {
                 withAnimation(reduceMotion ? nil : .easeOut(duration: 0.16)) { open.toggle() }
+                if open { expanded?() }
             } label: {
                 HStack(spacing: 6) {
                     if interval == nil { NevenActionIcon.stack.image(15) }
@@ -529,6 +676,8 @@ private struct DiaryEventView<Rows: View>: View {
                 .accessibilityIdentifier(interval == nil ? "journalEvidence" : "journalRecordings")
                 .accessibilityValue(open ? "已展开" : "已收起")
             if open { rows(event.originals).transition(.opacity) }
+        }.onChange(of: reveal, initial: true) { _, id in
+            if id?.page == event.id { open = true }
         }.frame(maxWidth: .infinity, alignment: .leading)
             .padding(.top, 3)
     }

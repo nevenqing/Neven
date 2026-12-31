@@ -287,3 +287,147 @@ extension DiaryStory {
         return moments.sorted { rank($0) < rank($1) }
     }
 }
+
+/// The paper and the dial share the same evidence. A grouped recording may
+/// span many minutes: the dial must still address the individual utterances.
+/// A daypart is good enough for reading, never for moving the minute hand.
+struct DiaryDayIndex {
+    typealias Line = DiaryBrowser.Line
+    struct Point: Identifiable {
+        let id: UUID
+        let minute: Int
+        let line: Line?
+        let photo: DiaryPhoto?
+        let page: UUID
+        var plan: Bool {
+            guard let sources = line?.sources, !sources.isEmpty else { return false }
+            return sources.allSatisfy { $0 == DiaryActivity.calendar.rawValue || $0 == DiaryActivity.feishuCalendar.rawValue }
+        }
+        var source: String {
+            if photo != nil { return photo?.screenshot == true ? "截屏" : "照片" }
+            guard let line else { return "" }
+            let label = DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel).joined(separator: " · ")
+            return plan ? label + " · 日程安排" : label
+        }
+        var text: String {
+            guard let line else { return "" }
+            let body = DiaryStory.body(line)
+            return body.isEmpty ? line.sentence : body
+        }
+        // Order a tie without dropping a second meeting, image or utterance.
+        fileprivate var priority: Int {
+            if plan { return 0 }
+            if line?.visit != nil { return 1 }
+            if let photo { return photo.screenshot ? 2 : 3 }
+            return 4
+        }
+    }
+
+    let pages: [DiaryStory.Moment]
+    private let pagePositions: [UUID: Int]
+    let points: [Point]
+    let marks: [Int]
+    let stops: [DiaryJourney.Stop]
+    let positions: [UUID: Int]
+
+    init(_ journey: DiaryJourney, story: DiaryStory, photos: [DiaryPhoto]) {
+        stops = journey.stops
+        let pages = story.moments(in: journey, photos: photos)
+        self.pages = pages
+        pagePositions = Dictionary(pages.enumerated().map { ($1.id, $0) }, uniquingKeysWith: { first, _ in first })
+        var points = [Point]()
+        var seen = Set<UUID>()
+        func insert(_ line: Line, page: UUID) {
+            guard !line.supplemental, let minute = DiaryJourney.minute(line.time),
+                  seen.insert(line.id).inserted else { return }
+            points.append(.init(id: line.id, minute: minute, line: line, photo: nil, page: page))
+        }
+        for page in pages {
+            if let event = page.event {
+                for line in event.members + event.related { insert(line, page: page.id) }
+            } else if let stop = page.stop, stop.start >= 0 {
+                insert(stop.line, page: page.id)
+            }
+            for photo in page.images where (0..<1440).contains(photo.minute) {
+                let id = Line.plannedID("local-photo:" + photo.id)
+                if seen.insert(id).inserted {
+                    points.append(.init(id: id, minute: photo.minute, line: nil, photo: photo, page: page.id))
+                }
+            }
+        }
+        // Mixed-source pages fold chat into a separate reading view. It still
+        // belongs on the clock, including chat with no topic match.
+        for line in journey.chats { insert(line, page: line.id) }
+        points.sort { ($0.minute, $0.priority) < ($1.minute, $1.priority) }
+        self.points = points
+        positions = Dictionary(uniqueKeysWithValues: points.enumerated().map { ($1.id, $0) })
+        marks = Set(points.map(\.minute)).sorted()
+    }
+
+    func page(for point: Point) -> DiaryStory.Moment? { pagePositions[point.page].map { pages[$0] } }
+
+    func inChat(_ point: Point) -> Bool {
+        pagePositions[point.page] == nil && DiaryLens.includesChat(point.line?.sources ?? [])
+    }
+
+    func place(at minute: Int) -> String? {
+        let matches = stops.filter { $0.start <= minute && minute < $0.end }
+        return matches.count == 1 ? matches[0].place : nil
+    }
+
+    /// No upcoming plan or later record can leak into "now". When there is
+    /// no observation, show the calendar explicitly as a plan.
+    func latest(until minute: Int) -> Point? {
+        guard let last = position(at: minute) else { return nil }
+        if !points[last].plan { return points[last] }
+        return points[...last].last(where: { !$0.plan }) ?? points[last]
+    }
+
+    func position(at minute: Int) -> Int? {
+        var start = 0, end = points.count
+        while start < end {
+            let mid = (start + end) / 2
+            if points[mid].minute <= minute { start = mid + 1 } else { end = mid }
+        }
+        return start > 0 ? start - 1 : nil
+    }
+
+    func point(at minute: Int, preferred: UUID?) -> Point? {
+        if let preferred, let index = positions[preferred], points[index].minute == minute { return points[index] }
+        return position(at: minute).map { points[$0] }
+    }
+
+    func neighbor(from minute: Int, preferred: UUID?, direction: Int) -> Point? {
+        let index = preferred.flatMap { positions[$0] }.flatMap { points[$0].minute == minute ? $0 : nil }
+        let next: Int
+        if let index { next = index + direction }
+        else if direction < 0 { next = position(at: minute - 1) ?? -1 }
+        else { next = (position(at: minute) ?? -1) + 1 }
+        return points.indices.contains(next) ? points[next] : nil
+    }
+
+    /// The full day fits in one line. Lift the finger during a horizontal
+    /// scrub to zoom around its current position, keeping the minute fixed.
+    struct Scale: Equatable {
+        let start: Int
+        let span: Int
+        static let day = Scale(start: 0, span: 1440)
+
+        func minute(at fraction: Double) -> Int {
+            min(1439, start + Int((min(1, max(0, fraction)) * Double(span)).rounded()))
+        }
+
+        func fraction(_ minute: Int) -> Double { Double(minute - start) / Double(span) }
+
+        static func detail(at fraction: Double, width: Double) -> Scale {
+            let span = min(420, max(60, Int(width)))
+            let anchor = day.minute(at: fraction)
+            let center = Int((min(1, max(0, fraction)) * Double(span)).rounded())
+            return .init(start: min(1440 - span, max(0, anchor - center)), span: span)
+        }
+    }
+
+    static func clock(_ minute: Int) -> String {
+        String(format: "%02d:%02d", minute / 60, minute % 60)
+    }
+}

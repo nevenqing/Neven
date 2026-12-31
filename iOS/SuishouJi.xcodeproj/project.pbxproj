@@ -66,6 +66,8 @@
 		D11D6B25BD434E7D81710001 /* TaskNotifications.swift in Sources */ = {isa = PBXBuildFile; fileRef = D11D6B25BD434E7D81710002 /* TaskNotifications.swift */; };
 		BB41C907DD3F4983B8B90101 /* DiaryStory.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB41C907DD3F4983B8B90102 /* DiaryStory.swift */; };
 		BB41C907DD3F4983B8B90201 /* DiaryPhotos.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB41C907DD3F4983B8B90202 /* DiaryPhotos.swift */; };
+		BB41C907DD3F4983B8B90601 /* DiaryDaylight.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB41C907DD3F4983B8B90602 /* DiaryDaylight.swift */; };
+		BB41C907DD3F4983B8B90701 /* DiaryImmersion.swift in Sources */ = {isa = PBXBuildFile; fileRef = BB41C907DD3F4983B8B90702 /* DiaryImmersion.swift */; };
 		A100000000000000000000D2 /* LocalInsights.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D2 /* LocalInsights.swift */; };
 		A100000000000000000000D1 /* ContextInsight.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000D1 /* ContextInsight.swift */; };
 		A10000000000000000000032 /* WorkspaceModuleOrder.swift in Sources */ = {isa = PBXBuildFile; fileRef = A20000000000000000000032 /* WorkspaceModuleOrder.swift */; };
@@ -186,6 +188,8 @@
 		D11D6B25BD434E7D81710002 /* TaskNotifications.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = TaskNotifications.swift; sourceTree = "<group>"; };
 		BB41C907DD3F4983B8B90102 /* DiaryStory.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryStory.swift; sourceTree = "<group>"; };
 		BB41C907DD3F4983B8B90202 /* DiaryPhotos.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryPhotos.swift; sourceTree = "<group>"; };
+		BB41C907DD3F4983B8B90602 /* DiaryDaylight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryDaylight.swift; sourceTree = "<group>"; };
+		BB41C907DD3F4983B8B90702 /* DiaryImmersion.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = DiaryImmersion.swift; sourceTree = "<group>"; };
 		A200000000000000000000D2 /* LocalInsights.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = LocalInsights.swift; sourceTree = "<group>"; };
 		A200000000000000000000D1 /* ContextInsight.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ContextInsight.swift; sourceTree = "<group>"; };
 		A20000000000000000000032 /* WorkspaceModuleOrder.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = WorkspaceModuleOrder.swift; sourceTree = "<group>"; };
@@ -455,6 +459,8 @@
 				D11D6B25BD434E7D81710002 /* TaskNotifications.swift */,
 				BB41C907DD3F4983B8B90102 /* DiaryStory.swift */,
 				BB41C907DD3F4983B8B90202 /* DiaryPhotos.swift */,
+				BB41C907DD3F4983B8B90602 /* DiaryDaylight.swift */,
+				BB41C907DD3F4983B8B90702 /* DiaryImmersion.swift */,
 				A200000000000000000000D2 /* LocalInsights.swift */,
 				A200000000000000000000D1 /* ContextInsight.swift */,
 				A20000000000000000000032 /* WorkspaceModuleOrder.swift */,
@@ -775,6 +781,8 @@
 				D11D6B25BD434E7D81710001 /* TaskNotifications.swift in Sources */,
 				BB41C907DD3F4983B8B90101 /* DiaryStory.swift in Sources */,
 				BB41C907DD3F4983B8B90201 /* DiaryPhotos.swift in Sources */,
+				BB41C907DD3F4983B8B90601 /* DiaryDaylight.swift in Sources */,
+				BB41C907DD3F4983B8B90701 /* DiaryImmersion.swift in Sources */,
 				A100000000000000000000D2 /* LocalInsights.swift in Sources */,
 				A100000000000000000000D1 /* ContextInsight.swift in Sources */,
 				A10000000000000000000032 /* WorkspaceModuleOrder.swift in Sources */,

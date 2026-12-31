@@ -694,7 +694,7 @@ enum InboxSnapshots {
         case "undated": (point, text, category) = (.init(x: 369, y: 77), "汇总明天到场的人数", .task)
         case "notes-narrow": (point, text, category) = (.init(x: 140, y: 117), "春日计划", .idea)
         case "collection": (point, text, category) = (.init(x: 350, y: 76), "明天的收藏", .collection)
-        case "journal-light": (point, text, category) = (.init(x: 695, y: 74), "傍晚出门散步。", nil)
+        case "journal-light": (point, text, category) = (.init(x: 695, y: window.contentLayoutRect.height - 28), "傍晚出门散步。", nil)
         default: return
         }
         func click(_ point: NSPoint) async throws {
@@ -2082,6 +2082,12 @@ enum InboxSnapshots {
         precondition(!summary.isEmpty && summary.filter { $0 == "。" }.count == 1)
         precondition(DiaryDigest.extract(["整理项目进展。","整理项目进展。"]) == "整理项目进展。")
         print("PASS diary digest, timeline order, calendar boundaries and phone contribution idempotence after deletion")
+        reloaded.edit(DiaryBrowser.key(.now)) { page in
+            page.items = [
+                JournalItem(section: .life, text: "窗台的薄荷终于发芽了。", minuteOfDay: 0),
+                JournalItem(section: .work, text: "明天先不说按钮在哪儿，看看大家能不能自己找到原话。", minuteOfDay: DiaryActivity.minute(.now))
+            ]
+        }
         for (n, sentence) in [(1,"和团队敲定了下周的发布计划。"), (2,"修改了阅读清单的分组方式。"),
                               (4,"整理了本周的客户访谈记录。"), (11,"讨论了手表录音的交互细节。"), (44,"确定了秋季出行路线。")] {
             reloaded.edit(DiaryBrowser.key(dueOffset(n))) { page in
@@ -2154,6 +2160,24 @@ enum InboxSnapshots {
                 try writeSnapshot(host, name: name)
             }
             if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
+            if name == "journal-calendar" {
+                // Exercise the real split reader, then open the month from
+                // its date. All events stay in this off-screen test window.
+                let mouse = dragEvents(in: window)
+                func point(_ x: CGFloat, _ y: CGFloat) -> CGPoint {
+                    CGPoint(x: x, y: frame.height - y)
+                }
+                try await mouse(.leftMouseDown, point(128, 210))
+                try await mouse(.leftMouseDragged, point(270, 210))
+                try await mouse(.leftMouseDragged, point(285, 155))
+                try await mouse(.leftMouseUp, point(285, 155))
+                try await Task.sleep(for: .milliseconds(260))
+                try writeSnapshot(host, name: "journal-dial")
+                try await mouse(.leftMouseDown, point(163, 28))
+                try await mouse(.leftMouseUp, point(163, 28))
+                try await Task.sleep(for: .milliseconds(300))
+                try writeSnapshot(host, name: "journal-month")
+            }
             try await inspectInline(name, window: window, store: store, global: quick, journalDay: DiaryBrowser.key(.now))
             if name == "light" {
                 try await rapidTaskSwitch(window, store: store, session: detail)

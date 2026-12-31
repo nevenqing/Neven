@@ -410,18 +410,40 @@ enum DayRecordingDigest {
 /// Only explicit navigation issues a scroll request. Reading across midnight
 /// updates the selection without expanding a recap or moving the viewport.
 struct DiaryReading {
+    // Kept only for the duration of this reading session. Moving the ruler
+    // must not invalidate the whole workspace or its list of diary days.
+    struct Cursor: Equatable {
+        let minute: Int
+        var point: UUID?
+    }
+    final class Positions: ObservableObject {
+        var cursors: [String: Cursor] = [:]
+        var clocks = Set<String>()
+        // Only the background observes this. Avoid invalidating every day
+        // or triggering calendar queries while a finger is moving.
+        @Published private(set) var light: [String: Int] = [:]
+        func illuminate(_ key: String, _ minute: Int) {
+            if light[key] != minute { light[key] = minute }
+        }
+    }
+    let positions = Positions()
     struct Jump: Identifiable {
         let day: String
+        let focusClock: Bool
         let id = UUID()
     }
     private(set) var expanded: Set<String> = []
     private(set) var jump: Jump?
     private(set) var selected = ""
 
-    mutating func open(_ day: String) {
+    mutating func open(_ day: String, focusClock: Bool = true) {
+        if focusClock {
+            positions.cursors[day] = nil
+            positions.clocks.insert(day)
+        }
         selected = day
         expanded.insert(day)
-        jump = Jump(day: day)
+        jump = Jump(day: day, focusClock: focusClock)
     }
 
     mutating func follow(_ day: String) { selected = day }
@@ -461,10 +483,10 @@ private struct DiaryTopDay: PreferenceKey {
 
     // The last short entry can never reach the top reading line. Follow it at
     // the bottom, including rubber-banding, unless the entire list fits.
-    static func candidate(_ day: String, in days: [String], rect: CGRect, bottom: CGFloat) -> Candidate? {
+    static func candidate(_ day: String, in days: [String], rect: CGRect, bottom: CGFloat, line: CGFloat) -> Candidate? {
         if day == days.first && rect.minY >= -1 { return .init(day: day, priority: 3) }
         if day == days.last && rect.maxY <= bottom + 1 { return .init(day: day, priority: 2) }
-        if rect.minY <= 40 && rect.maxY > 40 { return .init(day: day, priority: 1) }
+        if rect.minY <= line && rect.maxY > line { return .init(day: day, priority: 1) }
         return nil
     }
 }
@@ -498,10 +520,12 @@ struct DiaryStream<Detail: View, Recap: View>: View {
     var summaryLines: (String) -> [DiaryBrowser.Line] = { _ in [] }
     var scrolling: (Bool) -> Void = { _ in }
     var todayHeader: AnyView? = nil
+    var immersive = false
     @ViewBuilder let detail: (String, ScrollViewProxy) -> Detail
     @ViewBuilder let recap: (String) -> Recap
     @Namespace private var viewport
     @State private var navigating: UUID?
+    @State private var completedJump: UUID?
     @State private var topDay: String?
     @State private var moving = false
     #if os(iOS)
@@ -527,14 +551,18 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
                         ForEach(days, id: \.self) { day in
-                            VStack(alignment: .leading, spacing: 10) {
-                                if months.contains(day) {
+                            VStack(alignment: .leading, spacing: immersive ? 0 : 10) {
+                                if !immersive && months.contains(day) {
                                     Text(String(day.prefix(4)) + "年" + String(Int(day.dropFirst(5).prefix(2)) ?? 0) + "月")
                                         .font(.headline).foregroundStyle(.secondary).padding(.top, 12)
                                 }
                                 VStack(spacing: 0) {
                                     if day == today { todayHeader }
-                                    daySection(day, proxy: proxy, relative: day == today ? "今天" : day == yesterday ? "昨天" : nil)
+                                    if immersive {
+                                        detail(day, proxy)
+                                    } else {
+                                        daySection(day, proxy: proxy, relative: day == today ? "今天" : day == yesterday ? "昨天" : nil)
+                                    }
                                 }
                                 if day == days.last, day == firstRecord, let date = DiaryBrowser.date(day) {
                                     let c = DiaryBrowser.calendar.dateComponents([.year, .month, .day], from: date)
@@ -543,15 +571,16 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                                         .frame(maxWidth: .infinity).padding(.vertical, 10)
                                 }
                             }
-                            .padding(.top, 10).padding(.bottom, 6)
-                            .frame(maxWidth: 700, alignment: .leading)
-                            .padding(.horizontal, bounds.size.width < 500 ? 16 : 28)
+                            .padding(.top, immersive ? 0 : 10).padding(.bottom, immersive ? 24 : 6)
+                            .frame(maxWidth: immersive ? .infinity : 700, alignment: .leading)
+                            .padding(.horizontal, immersive ? 0 : (bounds.size.width < 500 ? 16 : 28))
                             .frame(maxWidth: .infinity)
                             .background {
                                 GeometryReader { box in
                                     let rect = box.frame(in: .named(viewport))
                                     Color.clear.preference(key: DiaryTopDay.self,
-                                        value: DiaryTopDay.candidate(day, in: days, rect: rect, bottom: bottom))
+                                        value: DiaryTopDay.candidate(day, in: days, rect: rect, bottom: bottom,
+                                            line: immersive ? min(126, max(40, bottom * 0.23)) : 40))
                                 }
                             }
                             .id(day)
@@ -568,6 +597,12 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                     scrolling(active)
                 })
                 .coordinateSpace(name: viewport)
+                .background {
+                    if immersive {
+                        DiaryPaperLight(positions: reading.positions, day: reading.selected)
+                            .ignoresSafeArea()
+                    }
+                }
                 .accessibilityIdentifier("journalTimeline")
                 .onDisappear {
                     if moving { moving = false; scrolling(false) }
@@ -575,11 +610,14 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                 .onPreferenceChange(DiaryTopDay.self) { candidate in
                     let day = candidate?.day
                     topDay = day
-                    guard navigating == nil, let day, day != reading.selected, days.contains(day) else { return }
+                    // Ignore the transient top cell while zooming into a new
+                    // scope. Its estimated offset belongs to the old layout.
+                    guard navigating == nil, completedJump == reading.jump?.id,
+                          let day, day != reading.selected, days.contains(day) else { return }
                     reading.follow(day)
                 }
                 .task(id: reading.selected, priority: .utility) {
-                    guard let index = days.firstIndex(of: reading.selected) else { return }
+                    guard !immersive, let index = days.firstIndex(of: reading.selected) else { return }
                     do { try await Task.sleep(for: .milliseconds(180)) } catch { return }
                     for neighbor in [index + 1, index - 1] where days.indices.contains(neighbor) {
                         guard !Task.isCancelled else { return }
@@ -588,13 +626,16 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                     }
                 }
                 .task(id: reading.jump?.id) {
-                    guard let request = reading.jump else { return }
+                    // A full-screen replay suspends this task. Dismiss it in
+                    // place instead of re-running the last calendar jump.
+                    guard let request = reading.jump, request.id != completedJump else { return }
                     navigating = request.id
                     defer { if navigating == request.id { navigating = nil } }
                     // Let the expanded section acquire its real height before positioning.
                     await Task.yield()
                     guard !Task.isCancelled, navigating == request.id, days.contains(request.day) else { return }
                     proxy.scrollTo(request.day, anchor: .top)
+                    completedJump = request.id
                     // A long jump across a lazy stack initially uses estimated heights.
                     do { try await Task.sleep(for: .milliseconds(65)) } catch { return }
                     guard navigating == request.id, days.contains(request.day) else { return }
@@ -612,7 +653,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
             Button {
                 if expanded {
                     withAnimation(reduceMotion ? nil : .easeOut(duration: 0.18)) { reading.collapse(day) }
-                } else { reading.open(day) }
+                } else { reading.open(day, focusClock: false) }
             } label: {
                 VStack(alignment: .leading, spacing: 6) {
                     HStack(spacing: 10) {

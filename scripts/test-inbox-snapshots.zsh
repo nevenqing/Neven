@@ -26,7 +26,7 @@ sed -i '' -e 's/WeChatJournalSchedule.shared/InboxSnapshots.settingsSchedule/g' 
     "$work/JournalScheduleSettings.swift" "$work/JournalConnectionSettings.swift" "$work/WorkspaceSettingsSidebar.swift"
 sed -i '' 's/let tools = AIInstallations.scan()/let tools = AIInstallations()/' "$work/WorkspaceSettings.swift"
 cat Tests/WorkspaceActionFlow.swift Tests/AIResponseFixture.swift >> "$work/WorkspaceAIChat.swift"
-sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = true/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
+sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = false/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
 mkdir -p "$work/Brand"
 cp macOS/Brand/*.png "$work/Brand/"
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 5 -target "$(uname -m)-apple-macosx14.0" \

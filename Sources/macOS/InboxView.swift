@@ -1779,6 +1779,13 @@ struct InboxView: View {
             if !searching { savedRows[scrollSection] = selectedID }
             endSearch()
             boardVisit = nil
+            if target == "journal" && target != module {
+                // Enter at the present. Explicit day links and search results
+                // have their own route and must keep their original date.
+                journalDay = DiaryBrowser.key(.now)
+                journalSourceFilter = ""
+                journalCategoryFilter = ""
+            }
             module = target
             categoriesOpen = false
             if showingTrash { store.removeExpiredSnapshotsIfNeeded() }

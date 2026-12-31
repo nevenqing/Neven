@@ -301,7 +301,7 @@ struct PhoneInboxSnapshots: App {
                     .init(id: UUID(), time: "下午", section: "工作", sentence: "收到试用反馈，确认两个需要调整的细节。", sources: ["微信"], supplemental: false),
                     .init(id: UUID(), time: "19:20", section: "生活", sentence: "晚饭后沿着河边散步。", sources: [], supplemental: false)
                 ]
-                if offset == -1 && ["journalDetail", "journalChat", "journalRecords"].contains(scene) {
+                if offset == -1 && ["journalDetail", "journalLarge", "journalChat", "journalRecords"].contains(scene) {
                     lines += [
                         .init(id: UUID(), time: "09:00", section: "生活", sentence: "在人民公园附近停留了约 1 小时 20 分钟。",
                               sources: ["地点停留"], supplemental: false,
@@ -326,6 +326,21 @@ struct PhoneInboxSnapshots: App {
             })
             let missing = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -3, to: .now)!)
             catalog.diary?[missing] = []
+            if scene == "journalSingle" {
+                catalog.diary?[DiaryBrowser.key(.now)] = [
+                    .init(id: UUID(), time: "00:00", section: "生活", sentence: "路过一棵开花的树。", sources: [], supplemental: false)
+                ]
+            }
+            if scene == "journalClock" {
+                let minute = DiaryActivity.minute(.now)
+                catalog.diary?[DiaryBrowser.key(.now)] = [
+                    .init(id: UUID(), time: "00:00", section: "生活", sentence: "翻开今年的第一本书。", sources: ["笔记"], supplemental: false),
+                    .init(id: UUID(), time: DiaryDayIndex.clock(minute), section: "工作",
+                          sentence: "用手表记录「明天先不说按钮在哪儿，看看大家能不能自己找到原话。」", sources: ["手表录音"], supplemental: false),
+                    .init(id: UUID(), time: "23:59", section: "工作", sentence: "日程安排，等待确认。", sources: ["飞书日历"], supplemental: false),
+                    .init(id: UUID(), time: "下午", section: "生活", sentence: "买了两盆薄荷。", sources: ["微信"], supplemental: false)
+                ]
+            }
             catalog.diaryStatus = [missing: .init(waitingForWeChat: true, waitingForFeishu: false, latestWeChatDay: nil)]
         }
         // A dummy (unresolvable) bookmark enables the normal read-only catalog cache.
@@ -600,7 +615,7 @@ struct PhoneInboxSnapshots: App {
                 }
                 .preferredColorScheme(Self.dark ? .dark : .light)
                 .environment(\.locale, Locale(identifier: "zh_Hans_CN"))
-                .dynamicTypeSize(["large", "holdLarge", "profileLarge"].contains(Self.scene) ? .accessibility1 : .large)
+                .dynamicTypeSize(["large", "holdLarge", "profileLarge", "journalLarge"].contains(Self.scene) ? .accessibility1 : .large)
         }
     }
 }
@@ -851,8 +866,17 @@ private extension PhoneDiary {
     func showDiarySnapshot(_ keys: [String]) {
         switch PhoneInboxSnapshots.scene {
         case "journalExample": showingExample = true
+        case "journalPhotos":
+            let now = DiaryActivity.minute(.now)
+            example = .init(day: DiaryBrowser.key(.now), lines: [
+                .init(id: UUID(), time: "00:00", section: "生活", sentence: "今天想记录一组照片。",
+                      sources: ["笔记"], supplemental: false)
+            ], pictures: ["咖啡店", "手表", "白板", "晚餐"].enumerated().map {
+                .init(minute: max(0, now - 4 + $0.offset), caption: $0.element)
+            })
+            showingExample = true
         case "journalCalendar": calendarMode = true
-        case "journalDetail": if let key = keys.first { open(key) }
+        case "journalDetail", "journalLarge": if let key = keys.first { open(key) }
         case "journalChat": source = DiarySourceGroup.chat.rawValue; if let key = keys.first { open(key) }
         case "journalRecords": source = DiarySourceGroup.records.rawValue; if let key = keys.first { open(key) }
         case "journalDrawer": showDrawer(true)

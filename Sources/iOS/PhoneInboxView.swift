@@ -4939,6 +4939,7 @@ private struct PhoneDiaryExample: Decodable {
 private struct PhoneDiaryPreview: View {
     let example: PhoneDiaryExample
     @State private var lens = DiaryLens.day
+    @State private var reading = DiaryReading()
     @Environment(\.dismiss) private var dismiss
 
     var body: some View {
@@ -4949,16 +4950,18 @@ private struct PhoneDiaryPreview: View {
                     ScrollView {
                         VStack(alignment: .leading, spacing: 14) {
                             Text("模拟内容 · 仅本机预览，不写入日记").font(.footnote).foregroundStyle(.secondary)
+                                .padding(.horizontal)
                             if lens == .day {
                                 DiaryJourneyView(journey: DiaryJourney(lines: example.lines), photoDay: "",
                                                  examples: example.pictures.enumerated().map {
                                                      DiaryPhoto(id: String($0.offset), minute: $0.element.minute, illustration: $0.element.caption)
-                                                 }, jump: { proxy.scrollTo($0, anchor: .top) },
+                                                 }, context: DiaryDayContext(day: example.day, now: .now, reading: reading),
+                                                 jump: { proxy.scrollTo($0, anchor: .top) },
                                                  showChat: { lens = .chat }) { exampleRows($0, embedded: $1) }
                             } else {
-                                exampleRows(example.lines.filter { lens.accepts($0.sources) })
+                                exampleRows(example.lines.filter { lens.accepts($0.sources) }).padding(.horizontal)
                             }
-                        }.padding(16)
+                        }.padding(.vertical, 16)
                     }.id(lens)
                 }
             }
@@ -5131,6 +5134,8 @@ private struct PhoneDiary: View {
     @Binding var initialQuery: String?
     @State private var requestedSync = false
     @State private var calendarMode = false
+    @State private var weekVisible = false
+    @State private var entered = false
     @State private var browsingTimeline = false
     @State private var month = Date()
     @State private var adding: String?
@@ -5141,6 +5146,9 @@ private struct PhoneDiary: View {
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
 
     private var filters: [String] { [category, DiaryBrowser.sourceLabel(source)].filter { !$0.isEmpty } }
+    private var immersive: Bool {
+        range == .all && filters.isEmpty && searchText.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty && lens == .day
+    }
     private func calendarTitle(_ selected: String, compact: Bool = false) -> String {
         let calendar = DiaryBrowser.calendar
         let day = DiaryBrowser.date(selected) ?? month
@@ -5181,8 +5189,12 @@ private struct PhoneDiary: View {
     }
 
     private func open(_ key: String) {
+        visit(key, focusClock: immersive)
+    }
+
+    private func visit(_ key: String, focusClock: Bool) {
         calendarMode = false
-        reading.open(key)
+        reading.open(key, focusClock: focusClock)
         month = DiaryBrowser.date(key) ?? now
     }
 
@@ -5202,8 +5214,9 @@ private struct PhoneDiary: View {
         let days = terms.isEmpty ? timelineDays : matchingDays(in: timelineDays, terms: terms)
         let groups = DiaryBrowser.groups(Array(days.keys), range: range, now: now)
         let keys = groups.flatMap(\.days)
-        let allowsEmpty = range == .all && filters.isEmpty && terms.isEmpty && lens == .day
+        let allowsEmpty = immersive
         let today = DiaryBrowser.key(now)
+        let previousSelection = reading.selected
         let visible = DiaryReading.days(Set(keys), today: today, selected: reading.jump?.day ?? "", includeEmpty: allowsEmpty)
         return NavigationStack {
             browser(keys: keys, days: days, visible: visible, allowsEmpty: allowsEmpty)
@@ -5215,6 +5228,9 @@ private struct PhoneDiary: View {
             sync.syncNow()
         }
         .onAppear {
+            // Dismissing a full-screen photo must not reopen today's page.
+            guard !entered || linkedDay != nil else { return }
+            entered = true
             example = PhoneDiaryExample.load()
             if let day = linkedDay {
                 focusedMatch = linkedMatch
@@ -5224,6 +5240,8 @@ private struct PhoneDiary: View {
                 range = .all
                 linkedDay = nil
                 open(day)
+            } else if allowsEmpty && initialQuery == nil {
+                open(today)
             } else if visible.contains(reading.selected) {
                 open(reading.selected)
             } else if let first = visible.first { open(first) }
@@ -5245,14 +5263,16 @@ private struct PhoneDiary: View {
             searchText = query
         }
         .onChange(of: [range.rawValue, category, source, searchText]) { _, _ in
-            if let key = visible.contains(reading.selected) ? reading.selected : visible.first { open(key) }
+            if let key = visible.contains(previousSelection) ? previousSelection : visible.first {
+                visit(key, focusClock: false)
+            }
         }
         .onChange(of: today) { old, _ in
-            if allowsEmpty && reading.selected == old { open(today) }
+            if allowsEmpty && reading.selected == old && reading.positions.cursors[old] == nil && adding == nil { open(today) }
         }
         .onChange(of: reading.selected) { _, day in month = DiaryBrowser.date(day) ?? now }
         .onChange(of: visible) { _, dates in
-            if !dates.contains(reading.selected), let first = dates.first { open(first) }
+            if !dates.contains(reading.selected), let first = dates.first { visit(first, focusClock: false) }
         }
         .sheet(isPresented: $showingTranscript) {
             DayTranscriptView(live: live) { text, task in
@@ -5326,9 +5346,19 @@ private struct PhoneDiary: View {
                     queryFocused = true
                 }
             }
-            if !queryFocused && !calendarMode {
-                PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
-                    .padding(.horizontal, 12).padding(.top, 4)
+            if !queryFocused && !calendarMode && (weekVisible || !allowsEmpty) {
+                HStack(spacing: 0) {
+                    PhoneDiaryWeek(month: $month, now: now, dates: marked, selected: selected, allowsEmpty: allowsEmpty, open: open)
+                    if allowsEmpty {
+                        Button {
+                            withAnimation(foldAnimation) { calendarMode = true }
+                        } label: {
+                            NevenActionIcon.calendar.image(20).frame(width: 44, height: 50)
+                                .contentShape(Rectangle())
+                        }.accessibilityLabel("打开月历").accessibilityIdentifier("phoneDiaryToggle")
+                    }
+                }.padding(.horizontal, 8).padding(.top, 4)
+                    .transition(.opacity)
             }
             let chips = [range == .all ? "" : range.rawValue] + filters
             if chips.contains(where: { !$0.isEmpty }) {
@@ -5377,9 +5407,7 @@ private struct PhoneDiary: View {
                        !DiaryBrowser.calendar.isDate(date, equalTo: month, toGranularity: .weekOfYear) {
                         withAnimation(foldAnimation) { month = date }
                     }
-                }, todayHeader: allowsEmpty && !searching ? AnyView(
-                    DayRecordingCard(live: live) { showingTranscript = true }
-                ) : nil) { day, proxy in
+                }, immersive: allowsEmpty) { day, proxy in
                     timeline(day, days: days, proxy: proxy)
                 } recap: { day in
                     let lines = days[day] ?? []
@@ -5390,13 +5418,14 @@ private struct PhoneDiary: View {
                         DiaryRecap(lines: lines, source: sourceScope.specific ?? "")
                     }
                 }
+                .id(allowsEmpty)
                 .scrollDismissesKeyboard(.never)
             }
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
-        .background(PhonePalette.canvas.ignoresSafeArea())
+        .background((allowsEmpty && !calendarMode ? PhonePalette.surface : PhonePalette.canvas).ignoresSafeArea())
         .navigationBarTitleDisplayMode(.inline)
-        .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
+        .toolbarBackground(allowsEmpty && !calendarMode ? PhonePalette.surface : PhonePalette.canvas, for: .navigationBar)
         .toolbar {
             ToolbarItemGroup(placement: .topBarLeading) {
                 Button { showDrawer(true) } label: { NevenActionIcon.menu.image() }
@@ -5419,7 +5448,7 @@ private struct PhoneDiary: View {
                         review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue)
                     }.disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
                 }
-                if !searching {
+                if !searching && !allowsEmpty {
                     BrowseSwitcher(modes: [.timeline, .month], current: calendarMode ? .month : .timeline) { next in
                         withAnimation(foldAnimation) {
                             if next == .month {
@@ -5481,7 +5510,37 @@ private struct PhoneDiary: View {
             || !DiaryBrowser.calendar.isDate(month, equalTo: now, toGranularity: .weekOfYear))
         return HStack(spacing: 3) {
             if calendarMode {
-                Text("日记").font(.headline)
+                if immersive {
+                    Button {
+                        withAnimation(foldAnimation) { visit(selected, focusClock: false) }
+                    } label: {
+                        HStack(spacing: 5) {
+                            Text("返回日记").font(.subheadline.weight(.medium))
+                            NevenActionIcon.up.image(12)
+                        }.frame(minHeight: 44).contentShape(Rectangle())
+                    }.buttonStyle(.plain).accessibilityIdentifier("diaryCalendarBack")
+                } else {
+                    Text("日记").font(.headline)
+                }
+            } else if immersive {
+                Button {
+                    withAnimation(foldAnimation) {
+                        month = DiaryBrowser.date(selected) ?? now
+                        weekVisible.toggle()
+                    }
+                } label: {
+                    HStack(spacing: 4) {
+                        let date = DiaryBrowser.calendar.dateComponents([.month, .day], from: DiaryBrowser.date(selected) ?? now)
+                        ViewThatFits(in: .horizontal) {
+                            Text("\(date.month ?? 1)月\(date.day ?? 1)日").fixedSize()
+                            Text("\(date.month ?? 1)/\(date.day ?? 1)").lineLimit(1).minimumScaleFactor(0.75)
+                        }.font(.subheadline.weight(.semibold))
+                        (weekVisible ? NevenActionIcon.up : .down).image(11)
+                    }.frame(minHeight: 44).contentShape(Rectangle())
+                }.buttonStyle(.plain).accessibilityLabel(DiaryBrowser.title(selected))
+                    .accessibilityHint(weekVisible ? "收起周历" : "展开周历")
+                    .accessibilityIdentifier("diaryDate")
+                    .accessibilityValue(selected)
             } else {
                 ViewThatFits(in: .horizontal) {
                     Text(calendarTitle(selected)).fixedSize()
@@ -5527,60 +5586,80 @@ private struct PhoneDiary: View {
                                   normal: [DiaryBrowser.Line], pending: [DiaryBrowser.Line],
                                   jump: @escaping (UUID) -> Void) -> some View {
         let empty = normal.isEmpty && pending.isEmpty
-        return VStack(alignment: .leading, spacing: 12) {
-            if let focusedMatch, let match = (normal + pending).first(where: { $0.id == focusedMatch }) {
-                DiarySearchFocus(text: match.sentence) { self.focusedMatch = nil }.padding(.horizontal, 16)
+        let setup = empty && sync.folderName == nil && filters.isEmpty && searchText.isEmpty
+        return VStack(alignment: .leading, spacing: immersive ? 0 : 12) {
+            if immersive {
+                journeyView(day, days: days, normal: normal, hint: empty && !setup ? "还没有记录，点右下角的加号补记。" : nil, jump: jump)
             }
-            if lens != .records, filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], empty || status.incomplete {
-                (status.incomplete ? NevenActionIcon.clock : .done).label(status.readingStatus(hasRecords: !empty))
-                    .font(.subheadline).foregroundStyle(.secondary)
-            }
-            if lens == .day {
-                let suggestions = normal.filter { $0.suggestedTask == true }
-                if !suggestions.isEmpty {
-                    DiaryFollowUps(day: day, lines: suggestions, handled: store.hasProcessed) {
-                        taskDraft = .init(day: day, quotation: $0, suggestedID: $1)
-                    }.padding(.horizontal, 16)
+            VStack(alignment: .leading, spacing: 12) {
+                if let focusedMatch, let match = (normal + pending).first(where: { $0.id == focusedMatch }) {
+                    DiarySearchFocus(text: match.sentence) { self.focusedMatch = nil }.padding(.horizontal, 16)
                 }
-                let setup = empty && sync.folderName == nil && filters.isEmpty && searchText.isEmpty
-                if setup && day == DiaryBrowser.key(now) {
-                    Button { needsSync = true } label: {
-                        HStack(spacing: 12) {
-                            NevenActionIcon.cloud.image(22).foregroundStyle(PhonePalette.accent)
-                            VStack(alignment: .leading, spacing: 4) {
-                                Text("连接 Mac 同步日记").font(.headline).foregroundStyle(PhonePalette.ink)
-                                Text("点右下角加号就能写日记。连接后会合并本机日记，也能查看 Mac 自动生成的内容。")
-                                    .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
-                                    .fixedSize(horizontal: false, vertical: true)
-                            }
-                            Spacer(minLength: 0)
-                            NevenActionIcon.forward.image(16).foregroundStyle(PhonePalette.tertiaryText)
-                        }
-                        .padding(16)
-                        .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                if lens != .records, filters.isEmpty, let status = sync.browseCatalog?.diaryStatus?[day], empty || status.incomplete {
+                    (status.incomplete ? NevenActionIcon.clock : .done).label(status.readingStatus(hasRecords: !empty))
+                        .font(.subheadline).foregroundStyle(.secondary)
+                }
+                if lens == .day {
+                    let suggestions = normal.filter { $0.suggestedTask == true }
+                    if !suggestions.isEmpty {
+                        DiaryFollowUps(day: day, lines: suggestions, handled: store.hasProcessed) {
+                            taskDraft = .init(day: day, quotation: $0, suggestedID: $1)
+                        }.padding(.horizontal, 16)
                     }
-                    .buttonStyle(.plain)
-                    .accessibilityIdentifier("phoneDiaryConnect")
+                    if setup && day == DiaryBrowser.key(now) {
+                        Button { needsSync = true } label: {
+                            HStack(spacing: 12) {
+                                NevenActionIcon.cloud.image(22).foregroundStyle(PhonePalette.accent)
+                                VStack(alignment: .leading, spacing: 4) {
+                                    Text("连接 Mac 同步日记").font(.headline).foregroundStyle(PhonePalette.ink)
+                                    Text("点右下角加号就能写日记。连接后会合并本机日记，也能查看 Mac 自动生成的内容。")
+                                        .font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+                                        .fixedSize(horizontal: false, vertical: true)
+                                }
+                                Spacer(minLength: 0)
+                                NevenActionIcon.forward.image(16).foregroundStyle(PhonePalette.tertiaryText)
+                            }
+                            .padding(16)
+                            .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
+                        }
+                        .buttonStyle(.plain)
+                        .accessibilityIdentifier("phoneDiaryConnect")
+                    }
+                    if !immersive {
+                        journeyView(day, days: days, normal: normal, hint: empty ? "还没有记录，点右下角的加号补记。" : nil, jump: jump)
+                    }
+                } else {
+                    lineList(normal, day: day)
                 }
-                let hint = setup ? nil : "还没有记录，点右下角的加号补记。"
-                let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
-                let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
-                DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "", emptyHint: empty && sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil, jump: jump, showChat: { source = DiarySourceGroup.chat.rawValue; open(day) }) { group, embedded in
-                    lineList(group, day: day, embedded: embedded, inGroup: !embedded)
+                if !pending.isEmpty {
+                    DisclosureGroup {
+                        lineList(pending, day: day)
+                    } label: {
+                        Text("补充记录（\(pending.count)）").font(.callout.weight(.medium))
+                            .monospacedDigit().foregroundStyle(PhonePalette.ink).frame(minHeight: 44)
+                    }
+                    .padding(.horizontal, 16).padding(.vertical, 4)
+                    .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
                 }
-            } else {
-                lineList(normal, day: day)
-            }
-            if !pending.isEmpty {
-                DisclosureGroup {
-                    lineList(pending, day: day)
-                } label: {
-                    Text("补充记录（\(pending.count)）").font(.callout.weight(.medium))
-                        .monospacedDigit().foregroundStyle(PhonePalette.ink).frame(minHeight: 44)
-                }
-                .padding(.horizontal, 16).padding(.vertical, 4)
-                .background(PhonePalette.surface, in: RoundedRectangle(cornerRadius: 16))
-            }
+            }.diaryPaper(immersive)
+        }
+    }
+
+    private func journeyView(_ day: String, days: [String: [DiaryBrowser.Line]], normal: [DiaryBrowser.Line],
+                             hint: String?, jump: @escaping (UUID) -> Void) -> some View {
+        let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
+        let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
+        let recording = day == DiaryBrowser.key(now) && !searching ? AnyView(
+            DayRecordingCard(live: live) { showingTranscript = true }
+        ) : nil
+        let context = immersive ? DiaryDayContext(day: day, now: now, reading: reading, live: recording) : nil
+        return DiaryJourneyView(journey: journey, photoDay: filters.isEmpty && searchText.isEmpty ? day : "",
+                                emptyHint: sync.browseCatalog?.diaryStatus?[day] == nil ? hint : nil,
+                                context: context, jump: jump, showChat: {
+                                    source = DiarySourceGroup.chat.rawValue
+                                    visit(day, focusClock: false)
+                                }) { group, embedded in
+            lineList(group, day: day, embedded: embedded, inGroup: !embedded)
         }
     }
 
@@ -5605,8 +5684,11 @@ private struct PhoneDiary: View {
                             Text(line.sentence).font(.callout).lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
-                            Text(([line.section] + DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel) + (uploading ? [sync.folderName == nil ? "已存本机" : "待同步至 Mac"] : [])).joined(separator: " · "))
-                                .font(.footnote).foregroundStyle(RecordTimeColor.metadata)
+                            let details = immersive && embedded && line.sources.count == 1 ? [] : DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel)
+                            let captions = ([line.section] + details + (uploading ? [sync.folderName == nil ? "已存本机" : "待同步至 Mac"] : [])).filter { !$0.isEmpty }
+                            if !captions.isEmpty {
+                                Text(captions.joined(separator: " · ")).font(.footnote).foregroundStyle(RecordTimeColor.metadata)
+                            }
                             if lens == .records && DiaryLens.isCapture(line.sources) {
                                 Button {
                                     if let id = DiaryJourney.original(line.id, day: day, records: store.records) {
