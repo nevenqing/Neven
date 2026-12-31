@@ -182,7 +182,8 @@ struct PhoneKeyboardDismissButton: View {
 enum PhoneEditorLayout {
     static let inset: CGFloat = 20
     static let top: CGFloat = 10
-    static let title = Font.title2.weight(.semibold)
+    static let title = Font.title2.weight(.bold)
+    static let titleGap: CGFloat = 12
 }
 
 struct PhoneEditorTimestamp: View {
@@ -583,7 +584,7 @@ struct PhoneRecordView: View {
     private func content(_ record: Capture) -> some View {
         GeometryReader { geometry in
             ScrollView {
-                VStack(alignment: .leading, spacing: 8) {
+                VStack(alignment: .leading, spacing: PhoneEditorLayout.titleGap) {
                     titleView(record)
                         .onGeometryChange(for: CGFloat.self) { $0.size.height } action: { titleHeight = $0 }
                     // Reserve the text's intrinsic height for attachments. The
@@ -621,7 +622,7 @@ struct PhoneRecordView: View {
                 .frame(maxWidth: .infinity, alignment: .leading)
                 .frame(minHeight: max(0, geometry.size.height - 32), alignment: .topLeading)
                 .background {
-                    descriptionView(record).padding(.top, titleHeight + 8)
+                    descriptionView(record).padding(.top, titleHeight + PhoneEditorLayout.titleGap)
                 }
                 .padding(.horizontal, PhoneEditorLayout.inset)
                 .padding(.top, PhoneEditorLayout.top)

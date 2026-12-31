@@ -68,6 +68,7 @@ enum CaptureMarkdown {
             return plain.isEmpty || plain == title ? nil : plain
         }
 
+        var firstHeading: String?
         var rest = source.prefix(512)
         while !rest.isEmpty {
             let end = rest.firstIndex(where: \.isNewline) ?? rest.endIndex
@@ -84,9 +85,15 @@ enum CaptureMarkdown {
             rest = rest[end...].dropFirst()
             guard !line.isEmpty, line != title else { continue }
             let text = previewPrefix.stringByReplacingMatches(in: line, range: NSRange(line.startIndex..., in: line), withTemplate: "")
-            if let preview = distinct(text) { return preview }
+            if let preview = distinct(text) {
+                if line.first == "#", match(heading, in: line) != nil {
+                    if firstHeading == nil { firstHeading = preview }
+                    continue
+                }
+                return preview
+            }
         }
-        return nil
+        return firstHeading
     }
 
     static func titleAndBody(_ text: String) -> (title: String, markdown: String)? {

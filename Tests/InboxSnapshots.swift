@@ -849,7 +849,7 @@ enum InboxSnapshots {
 
     static func calendarFilters() {
         var environment = EnvironmentValues()
-        for (scheme, colors) in [(ColorScheme.light, [0x4269e1, 0xd94045, 0x85858b]),
+        for (scheme, colors) in [(ColorScheme.light, [0x4269e1, 0xd94045, 0x6c6d72]),
                                  (.dark, [0x86a7ff, 0xff7777, 0xaaa9ae])] {
             environment.colorScheme = scheme
             let actual = [RecordTimeColor.scheduled, RecordTimeColor.overdue, RecordTimeColor.metadata].map { tone in
@@ -1843,12 +1843,12 @@ enum InboxSnapshots {
         precondition(sources.allSatisfy(data.stillContains))
         let chat = RecallConversation()
         var calls = [String]()
-        chat.ask("还有几项任务没完成", service: nil, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("还有几项任务没完成", service: .device, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
         chat.cancel()
-        chat.ask("有多少条记录", service: nil, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("有多少条记录", service: .device, scope: nil, corpus: { data }) { calls.append($0 ?? "error") }
         for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(calls.count == 1 && calls[0].contains("4 条") && chat.turns.count == 1)
-        chat.ask("有多少条记录", service: nil, scope: .diary, corpus: { data }) { calls.append($0 ?? "error") }
+        chat.ask("有多少条记录", service: .device, scope: .diary, corpus: { data }) { calls.append($0 ?? "error") }
         for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
         precondition(calls.count == 2 && calls[1].contains("1 条"))
         let earlier = Calendar.current.date(byAdding: .day, value: -2, to: date)!
@@ -1877,7 +1877,7 @@ enum InboxSnapshots {
         let dialogue = RecallConversation()
         func ask(_ question: String, _ count: Int, scope: RecallSource.Kind? = nil) async throws {
             let before = dialogue.turns.count
-            dialogue.ask(question, service: nil, scope: scope, corpus: { sample }) { _ in }
+            dialogue.ask(question, service: .device, scope: scope, corpus: { sample }) { _ in }
             for _ in 0..<200 where dialogue.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
             precondition(dialogue.turns.count == before + 1 && dialogue.turns.last!.answer.contains("\(count) 条"), question)
         }
@@ -1891,7 +1891,7 @@ enum InboxSnapshots {
         try await ask("那明天呢？", 1)
         try await ask("「花市」相关的笔记和收藏有几条？", 2)
         try await ask("其中有几条？", 1, scope: .bookmark)
-        dialogue.ask("明天有几项任务？", service: nil, scope: nil, corpus: { sample }) { _ in preconditionFailure("已打断") }
+        dialogue.ask("明天有几项任务？", service: .device, scope: nil, corpus: { sample }) { _ in preconditionFailure("已打断") }
         dialogue.interrupt()
         try await ask("不对，我问的是今天", 2)
         precondition(dialogue.turns.count == 11)

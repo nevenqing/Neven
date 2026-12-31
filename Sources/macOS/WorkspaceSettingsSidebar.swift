@@ -1,6 +1,7 @@
 import SwiftUI
 
 struct WorkspaceSettingsSidebar: View {
+    @Environment(\.colorScheme) private var scheme
     @Binding var page: WorkspaceSetup.Page
     @ObservedObject var quick: QuickCaptureController
     @ObservedObject var clipboard: ClipboardShelfController
@@ -25,9 +26,10 @@ struct WorkspaceSettingsSidebar: View {
                                 .background(selected ? Color.white.opacity(0.22) : item.tint,
                                             in: RoundedRectangle(cornerRadius: 7))
                             VStack(alignment: .leading, spacing: 2) {
-                                Text(item.title).font(.system(size: 13, weight: .medium))
+                                Text(item.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
+                                    .foregroundStyle(selected ? Color.white : SuishouTheme.ink)
                                 if selected {
-                                    Text(detail.title).foregroundStyle(.secondary)
+                                    Text(detail.title).foregroundStyle(Color.white.opacity(0.94))
                                 } else {
                                     SettingStateLabel(detail)
                                 }
@@ -37,6 +39,14 @@ struct WorkspaceSettingsSidebar: View {
                         }
                         .padding(.vertical, 5)
                         .frame(maxWidth: .infinity, alignment: .leading)
+                        // Keep AppKit's selected row and keyboard navigation, including in inactive windows.
+                        .background {
+                            if selected {
+                                RoundedRectangle(cornerRadius: 7, style: .continuous)
+                                    .fill(scheme == .dark ? SuishouTheme.accent.opacity(0.35) : SuishouTheme.accent)
+                                    .padding(.horizontal, -8).padding(.vertical, -3)
+                            }
+                        }
                         .contentShape(Rectangle())
                         .help(detail.title)
                         .accessibilityElement(children: .combine)

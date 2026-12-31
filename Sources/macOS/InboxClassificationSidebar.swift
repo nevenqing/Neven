@@ -75,7 +75,7 @@ struct SidebarItemLabel: View {
             .foregroundStyle(item.appearance?.tint ?? (active ? SuishouTheme.workspaceUpcoming : SuishouTheme.ink.opacity(0.78)))
             .accessibilityHidden(true)
             Text(emoji == nil ? item.name : String(item.name.dropFirst()).trimmingCharacters(in: .whitespaces))
-                .font(.system(size: 13.5, weight: active ? .semibold : .medium))
+                .font(.system(size: 14, weight: active ? .medium : .regular))
                 .lineLimit(1)
                 .truncationMode(.tail)
         }
@@ -163,7 +163,7 @@ struct InboxClassificationSidebar: View {
     private let rowHeight: CGFloat = 36
     private var sidebarTitle: some View {
         Text(category.label)
-            .font(.system(size: 16, weight: .semibold))
+            .font(SuishouTheme.sidebarHeading)
             .foregroundStyle(SuishouTheme.ink)
     }
 

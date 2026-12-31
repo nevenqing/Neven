@@ -10,6 +10,7 @@ import subprocess
 import sys
 import tempfile
 
+import check_design
 import check_icons
 import release_git as pub
 from release_devices import install_device
@@ -115,6 +116,7 @@ def release(args):
     if base != pub.git("rev-parse", "origin/main"):
         raise RuntimeError("本地已有其他提交或远端跟踪分支发生变化，请先核对")
     check_icons.check()
+    check_design.check()
     tree = pub.snapshot()
     actual = set(pub.git("diff", "--name-only", "--no-renames", "-z", base, tree).split("\0")) - {""}
     # Pin the entire reviewed delta before building. Subsequent snapshots

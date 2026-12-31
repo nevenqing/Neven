@@ -64,7 +64,11 @@ extension EnvironmentValues {
 struct RecordEditorToolbar<Metadata: View>: View {
     @Environment(\.recordEditorInactive) private var inactive
     let category: CaptureCategory
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.accessibilityVoiceOverEnabled) private var voiceOver
+    @State private var hovering = false
     var compact = false
+    var editing = false
     var busy = false
     var originalInput: String? = nil
     var handOffTask: ((_ configure: Bool) -> Void)? = nil
@@ -77,14 +81,14 @@ struct RecordEditorToolbar<Metadata: View>: View {
     var body: some View {
         GeometryReader { area in
             let width = area.size.width
-            let hasChecklist = width >= (compact ? 328 : 296)
-            let hasTable = width >= (compact ? 364 : 332)
+            let showTools = editing || hovering || voiceOver
+            let hasChecklist = showTools && width >= (compact ? 328 : 296)
+            let hasTable = showTools && width >= (compact ? 364 : 332)
             HStack(spacing: NevenActionIcon.spacing) {
                 if compact { icon(.back, "返回记录列表", action: close).keyboardShortcut(.cancelAction) }
                 metadata()
                 Spacer(minLength: 2)
                 Group {
-                    formatMenu(checklist: !hasChecklist, table: !hasTable)
                     if hasChecklist {
                         icon(.checklist, "插入待办清单") { format(.checklist) }
                             .accessibilityIdentifier("recordEditorChecklist")
@@ -93,6 +97,8 @@ struct RecordEditorToolbar<Metadata: View>: View {
                         icon(.table, "插入表格") { format(.table) }
                             .accessibilityIdentifier("recordEditorTable")
                     }
+                    // Expand to the left so the menu under the pointer stays put.
+                    formatMenu(checklist: !hasChecklist, table: !hasTable)
                     icon(.attachment, "添加附件", action: attach)
                         .accessibilityIdentifier("recordAddAttachment")
                     moreMenu
@@ -110,6 +116,9 @@ struct RecordEditorToolbar<Metadata: View>: View {
             .padding(.leading, compact || category == .task ? 10 : RecordEditorLayout.inset(for: width))
             .padding(.trailing, 10)
             .frame(height: 44)
+            .contentShape(Rectangle())
+            .onHover { hovering = $0 }
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.14), value: showTools)
         }
         .frame(height: 44)
         .disabled(inactive)

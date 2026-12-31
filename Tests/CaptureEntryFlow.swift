@@ -173,6 +173,8 @@ struct CaptureEntryFlow {
         for sample in notes {
             precondition(saved(sample).category == .idea && saved(sample).unifiedNoteText == sample.text)
         }
+        precondition(CaptureMarkdown.listPreview(in: "## 走哪条路\n\n沿河走到桥头", excluding: "路线") == "沿河走到桥头")
+        precondition(CaptureMarkdown.listPreview(in: "## 走哪条路", excluding: "路线") == "走哪条路")
         precondition(CaptureMarkdown.listPreview(in: notes[1].text, excluding: "产品 · 规格") == "a · b")
         precondition(CaptureMarkdown.listPreview(in: notes[2].text, excluding: "买丝带") == "准备包装盒")
         let escaped = "# 计划\n\n| 甲 | 乙 |\n|:--|--:|\n| A\\|B | **第二项** |"

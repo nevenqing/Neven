@@ -512,11 +512,11 @@ struct WeChatJournalView: View {
             HStack(spacing: 9) {
                 icon.glyph(17, selected: false).frame(width: 18)
                     .foregroundStyle(SuishouTheme.ink.opacity(0.78))
-                Text(label).font(.system(size: 13.5, weight: .medium)).lineLimit(1)
+                Text(label).font(SuishouTheme.rowTitle).lineLimit(1)
                 Spacer(minLength: 0)
                 if active {
                     NevenActionIcon.check.image(14)
-                        .foregroundStyle(SuishouTheme.muted).accessibilityHidden(true)
+                        .foregroundStyle(value.isEmpty ? SuishouTheme.muted : SuishouTheme.accent).accessibilityHidden(true)
                 }
             }
             .frame(minHeight: 32).padding(.horizontal, 9).contentShape(Rectangle())

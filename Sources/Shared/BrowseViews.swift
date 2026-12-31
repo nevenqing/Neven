@@ -173,16 +173,8 @@ struct BrowseSwitcher: View {
                 Button {
                     if !active { select(mode) }
                 } label: {
-                    Group {
-                        if compact {
-                            mode.icon.image(NevenActionIcon.menuSide).frame(width: 29)
-                        } else {
-                            Text(title(mode)).lineLimit(1).minimumScaleFactor(0.8)
-                                .padding(.horizontal, 8)
-                        }
-                    }
-                    .font(.system(size: 12, weight: .medium))
-                    .frame(minWidth: compact ? 29 : 46, minHeight: 24)
+                    mode.icon.image(NevenActionIcon.menuSide)
+                    .frame(width: compact ? 29 : 32, height: 25)
                     .foregroundStyle(active ? Color.primary : Color.secondary)
                     .background {
                         if active {

@@ -958,6 +958,8 @@ import XCTest
     func verifyScope(_ title: String, _ question: String, _ count: Int, file: StaticString = #filePath, line: UInt = #line) {
       XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
       touch("phoneContextInsight")
+      touch("recallPageTools")
+      verify("contextChatPreview")
       let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
       XCTAssertTrue(suggestion.waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
       suggestion.tap()
@@ -1798,10 +1800,23 @@ import XCTest
 
   func testCompletionUndoStack() {
     start("today")
+    // Match the checkbox visually aligned with this task. Accessibility order
+    // can differ from the visible order while a repeating task advances.
+    func check(_ row: XCUIElement, line: UInt = #line) {
+      let origin = row.frame.minY
+      let buttons = app.buttons.matching(NSPredicate(format: "label == %@", "标为完成"))
+      guard let mark = buttons.allElementsBoundByIndex.first(where: { abs($0.frame.minY - origin) < 3 }) else {
+        XCTFail("Missing checkbox at \(origin)\n" + app.debugDescription, line: line)
+        return
+      }
+      XCTAssertGreaterThanOrEqual(mark.frame.width, 44, line: line)
+      XCTAssertGreaterThanOrEqual(mark.frame.height, 44, line: line)
+      mark.tap()
+      XCTAssertTrue(row.waitForNonExistence(timeout: 3), app.debugDescription, line: line)
+    }
     let first = verifyRow("整理周末徒步")
     let second = verifyRow("给阳台的迷迭香浇水")
-    touch("标为完成")
-    XCTAssertTrue(first.waitForNonExistence(timeout: 3))
+    check(first)
     let undo = app.buttons["phoneUndoTaskCompletion"].firstMatch
     XCTAssertTrue(undo.isHittable)
     XCTAssertTrue(node("completedTaskTitle").label.contains("整理周末徒步"))
@@ -1811,8 +1826,7 @@ import XCTest
     shot.name = "completion-toast"
     shot.lifetime = .keepAlways
     add(shot)
-    touch("标为完成")
-    XCTAssertTrue(second.waitForNonExistence(timeout: 3))
+    check(second)
     XCTAssertTrue(node("completedTaskTitle").label.contains("迷迭香"))
     undo.tap()
     verifyRow("给阳台的迷迭香浇水")

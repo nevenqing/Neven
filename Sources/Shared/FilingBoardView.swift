@@ -152,14 +152,14 @@ struct FilingBoardView: View {
                             }
                         }
                         .padding(.horizontal, 13)
-                        .frame(height: headerHeight - 6)
+                        .frame(height: headerHeight - FilingBoardLayout.bottomInset)
                         .accessibilityElement(children: .combine)
                         .accessibilityIdentifier("filingFolder-" + key)
                         .help(folder.name)
                         grid(rows, columns: span)
                     }
                     .frame(width: frame.width, height: frame.height, alignment: .top)
-                    .background(surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(surface, in: RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous))
                     .modifier(FilingDropArea(preview: preview) { move($0, to: key) })
                     .offset(x: frame.minX, y: frame.minY)
                     .id(key)
@@ -210,9 +210,9 @@ struct FilingBoardView: View {
             }
         }
         .padding(.horizontal, 3)
-        .background(surface.opacity(0.56), in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+        .background(surface.opacity(0.56), in: RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous))
         .overlay {
-            RoundedRectangle(cornerRadius: 15, style: .continuous)
+            RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous)
                 .strokeBorder(.secondary.opacity(0.3), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                 .allowsHitTesting(false)
         }
@@ -360,7 +360,7 @@ struct FilingDropArea: ViewModifier {
         content
             .contentShape(Rectangle())
             .overlay {
-                let shape = RoundedRectangle(cornerRadius: 15, style: .continuous)
+                let shape = RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous)
                 shape.fill(Color.accentColor.opacity(targeted ? 0.09 : 0))
                     .overlay(shape.strokeBorder(Color.accentColor.opacity(targeted ? 1 : 0), lineWidth: 2))
                     .allowsHitTesting(false)

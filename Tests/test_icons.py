@@ -40,7 +40,7 @@ class IconRules(unittest.TestCase):
             rows = [{"Name": name} for name in icons.MODULES | icons.WATCH if name != missing]
             with self.subTest(missing=missing), patch.object(icons.subprocess, "check_output", return_value=json.dumps(rows)):
                 with self.assertRaisesRegex(RuntimeError, missing):
-                    icons.check_mobile_build(Path("Fixture.app"))
+                    icons.check_mobile_assets(Path("Fixture.app"))
 
 
 if __name__ == "__main__":

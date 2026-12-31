@@ -6,6 +6,10 @@ import CoreGraphics
 /// Keep the caller's category order stable. Only the leading (usually largest)
 /// category can span columns, so all remaining drop targets pack without holes.
 enum FilingBoardLayout {
+    static let cardRadius: CGFloat = 15
+    // Reserve identical breathing room below the last row in both boards.
+    static let bottomInset: CGFloat = 4
+
     static func frames(rowCounts: [Int], width: CGFloat, gap: CGFloat, minimumColumnWidth: CGFloat,
                        headerHeight: CGFloat, rowHeight: CGFloat, footerHeights: [CGFloat] = []) -> [CGRect] {
         guard let first = rowCounts.first else { return [] }

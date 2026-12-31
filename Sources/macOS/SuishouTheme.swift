@@ -44,8 +44,13 @@ enum SuishouTheme {
     static let article = accent
     static let overdue = adaptive(0xd23731, 0xff918b)
 
-    static let workspaceCategorySelection = adaptive(0xeaeae5, 0x313133)
-    static let workspaceRecordSelection = adaptive(0xeaecef, 0x323438)
+    // Shared hierarchy for the navigation, record list and detail panes.
+    static let sidebarHeading = Font.system(size: 15, weight: .semibold)
+    static let listHeading = Font.system(size: 18, weight: .semibold)
+    static let sectionHeading = Font.system(size: 13, weight: .semibold)
+    static let rowTitle = Font.system(size: 14)
+    static let workspaceCategorySelection = adaptive(0xedece7, 0x2b2b2d)
+    static let workspaceRecordSelection = adaptive(0xe4e9f1, 0x343a46)
     static let workspaceHover = adaptive(0xf1f0ec, 0x262627)
     static let workspaceEntry = adaptive(0xf3f2ef, 0x252526)
     static let workspaceSeparator = adaptive(0xe9e8e2, 0x313133)

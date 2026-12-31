@@ -695,19 +695,13 @@ struct QuickCaptureView: View {
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 8) {
-                if !choosingTopic {
-                    BrandMark()
-                    .frame(width: 26, height: 26)
-                    Text(SuishouBrand.name).font(.system(size: 16, weight: .semibold))
-                    Spacer()
-                    Button { controller.expanded.toggle() } label: {
-                        (controller.expanded ? NevenActionIcon.collapse : .expand).image()
-                            .frame(width: 26, height: 26)
-                    }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
-                }
-                CaptureDestinationMenu(category: controller.categoryOverride, topics: controller.destinations,
-                                       selection: $controller.destinationID, expanded: $choosingTopic)
-                    .onChange(of: choosingTopic) { _, open in if !open { controller.focusInput() } }
+                BrandMark().frame(width: 21, height: 21)
+                Text(SuishouBrand.name).font(SuishouTheme.sidebarHeading)
+                Spacer()
+                Button { controller.expanded.toggle() } label: {
+                    (controller.expanded ? NevenActionIcon.collapse : .expand).image()
+                        .frame(width: 26, height: 26)
+                }.buttonStyle(WorkspaceControlStyle()).help(controller.expanded ? "收起输入框" : "展开输入框")
                 Button(action: controller.addAttachments) {
                     NevenActionIcon.attachment.label(controller.selectingAttachments ? "添加中…" : "添加附件")
                         .font(.system(size: 13)).foregroundStyle(SuishouTheme.workspaceSecondaryText)
@@ -718,17 +712,24 @@ struct QuickCaptureView: View {
             }
             .padding(.bottom, 12)
 
-            Picker("记录类型", selection: $controller.categoryOverride) {
-                ForEach([CaptureCategory.idea, .task, .collection]) { category in
-                    Text(category.label).tag(category)
+            HStack(spacing: 10) {
+                if !choosingTopic {
+                    Picker("记录类型", selection: $controller.categoryOverride) {
+                        ForEach([CaptureCategory.idea, .task, .collection]) { category in
+                            Text(category.label).tag(category)
+                        }
+                    }
+                    .labelsHidden()
+                    .pickerStyle(.segmented)
+                    .frame(maxWidth: .infinity, alignment: .leading)
+                    .disabled(controller.savedCategory != nil)
+                    .onChange(of: controller.categoryOverride) {
+                        controller.focusInput()
+                    }
                 }
-            }
-            .labelsHidden()
-            .pickerStyle(.segmented)
-            .frame(maxWidth: .infinity, alignment: .leading)
-            .disabled(controller.savedCategory != nil)
-            .onChange(of: controller.categoryOverride) {
-                controller.focusInput()
+                CaptureDestinationMenu(category: controller.categoryOverride, topics: controller.destinations,
+                                       selection: $controller.destinationID, expanded: $choosingTopic)
+                    .onChange(of: choosingTopic) { _, open in if !open { controller.focusInput() } }
             }
             .padding(.bottom, 12)
 
@@ -771,7 +772,7 @@ struct QuickCaptureView: View {
                     let multiline = reviewing || QuickCaptureMarkdown.usesMultilineInput(controller.draft)
                     ViewThatFits(in: .horizontal) {
                         if reviewing {
-                            Text("↵ 换行   ⌘↵ 确认保存")
+                            Text("↵ 换行   ⌘↵ 保存")
                         } else {
                             Text(multiline ? "⌘↵ 保存   Tab 缩进列表" : "↵ 保存   ⇧↵ 换行")
                         }
@@ -780,7 +781,7 @@ struct QuickCaptureView: View {
                     .lineLimit(1).font(.caption).foregroundStyle(SuishouTheme.workspaceSecondaryText)
                 }
                 Spacer()
-                Button(controller.selectionDraftID == nil ? "保存" : "确认保存", action: controller.save)
+                Button("保存", action: controller.save)
                     .buttonStyle(.borderedProminent)
                     .disabled(!controller.hasDraft || controller.selectingAttachments || controller.savedCategory != nil)
             }

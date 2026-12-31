@@ -1213,6 +1213,7 @@ struct PhoneInboxView: View {
             .navigationTitle(searching && searchType != .all ? "搜索" : heading.title)
             .navigationBarTitleDisplayMode(.inline)
             .toolbarBackground(PhonePalette.canvas, for: .navigationBar)
+            .toolbarBackground(.visible, for: .navigationBar)
             .toolbar {
                 DayLeadingToolbar(visible: !searching && page != .all, note: page == .idea, inBoardDetail: boardDetail != nil) {
                     if boardDetail != nil { returnToBoard() }
@@ -1256,6 +1257,7 @@ struct PhoneInboxView: View {
                     }
                     .fixedSize()
                 }
+                .listToolbarBackground()
             }
             .navigationDestination(for: UUID.self) { id in
                 PhoneRecordView(id: id, now: now, store: store, folderSync: folderSync, completionMotion: completionMotion,
@@ -2325,7 +2327,7 @@ private struct PhoneTabPressStyle: PrimitiveButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .scaleEffect(pressed && !reduceMotion ? 0.93 : 1)
+            .scaleEffect(pressed && !reduceMotion ? 0.96 : 1)
             .opacity(pressed ? 0.76 : 1)
             .animation(reduceMotion ? nil : pressed
                        ? .easeOut(duration: 0.08) : .snappy(duration: 0.22), value: pressed)
@@ -2354,12 +2356,6 @@ private struct PhonePageTab: View {
                     }
                 }
                 .frame(height: 26)
-                .overlay(alignment: .trailing) {
-                    if selected && !showsTitle {
-                        Circle().fill(PhonePalette.action).frame(width: 5, height: 5)
-                            .offset(x: 6, y: 8).allowsHitTesting(false)
-                    }
-                }
                 .accessibilityHidden(true)
                 if showsTitle {
                     Text(page.title)
@@ -2469,7 +2465,7 @@ private struct PhonePressStyle: ButtonStyle {
 
     func makeBody(configuration: Configuration) -> some View {
         configuration.label
-            .opacity(configuration.isPressed ? 0.54 : 1)
+            .opacity(configuration.isPressed ? 0.70 : 1)
             .animation(reduceMotion || configuration.isPressed ? nil : .easeOut(duration: 0.14),
                        value: configuration.isPressed)
     }
@@ -2622,7 +2618,7 @@ private struct PhoneRecordList: View {
         ForEach(ordered) { grouped in
             let record = placement.displayed(grouped)
             let last = record.id == ordered.last?.id
-            PhoneRecordRow(record: record, justCompleted: placement.holds(record),
+            PhoneRecordRow(record: record, justCompleted: placement.holds(record), plainNotes: page == .idea && !searching,
                            topic: content.topic(for: record), now: now, calendar: calendar,
                            open: { open(record.id) }, complete: { complete(record.id) },
                            schedule: { edit(.schedule(record.id)) })
@@ -2792,6 +2788,7 @@ struct PhoneTaskMark: View {
 private struct PhoneRecordRow: View {
     let record: Capture
     let justCompleted: Bool
+    var plainNotes = false
     @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
     let topic: InboxClassificationItem?
     let now: Date
@@ -2821,6 +2818,9 @@ private struct PhoneRecordRow: View {
 
     var body: some View {
         let text = record.phoneListText
+        let omitIcon = plainNotes && record.category == .idea && record.attachment == nil && record.phoneListSymbol == nil
+        let host = record.category == .collection ? (record.link ?? record.phonePreviewURL)?.host : nil
+        let source = host == text.title ? nil : host
         HStack(alignment: .top, spacing: 0) {
             if canComplete {
                 Button(action: complete) {
@@ -2835,7 +2835,7 @@ private struct PhoneRecordRow: View {
             VStack(alignment: .leading, spacing: 0) {
                 Button(action: open) {
                     HStack(alignment: .top, spacing: 0) {
-                        if !canComplete {
+                        if !canComplete && !omitIcon {
                             PhoneRowIcon(record: record)
                                 .frame(width: 44, height: max(44, firstLine + 23))
                                 .accessibilityHidden(true)
@@ -2859,7 +2859,7 @@ private struct PhoneRecordRow: View {
                                     }
                                 }.font(.caption).lineLimit(1)
                             }
-                            if let summary = text.summary {
+                            if let summary = text.summary, summary != source, summary != record.link?.absoluteString {
                                 Text(summary).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
                                     .lineLimit(typeSize.isAccessibilitySize ? 2 : 1)
                             }
@@ -2868,10 +2868,10 @@ private struct PhoneRecordRow: View {
                                     ? AnyLayout(VStackLayout(alignment: .leading, spacing: 3))
                                     : AnyLayout(HStackLayout(spacing: 8))
                                 layout {
-                                    Text(record.createdAt, format: creationFormat).monospacedDigit().layoutPriority(1)
-                                    if record.attachment != nil && record.category == .idea {
-                                        NevenActionIcon.attachment.image(15).accessibilityLabel("有附件")
+                                    if let source {
+                                        Text(source).lineLimit(1).truncationMode(.middle).layoutPriority(1)
                                     }
+                                    Text(record.createdAt, format: creationFormat).monospacedDigit().layoutPriority(2)
                                     if let topic {
                                         topicLabel(topic).lineLimit(1).frame(maxWidth: .infinity,
                                             alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
@@ -2890,7 +2890,7 @@ private struct PhoneRecordRow: View {
                 if let date = displayedDate {
                     let layout = typeSize.isAccessibilitySize
                         ? AnyLayout(VStackLayout(alignment: .leading, spacing: 0))
-                        : AnyLayout(HStackLayout(spacing: 8))
+                        : AnyLayout(HStackLayout(alignment: .top, spacing: 8))
                     layout {
                         if canSchedule {
                             Button(action: schedule) { deadline(date) }
@@ -2907,8 +2907,9 @@ private struct PhoneRecordRow: View {
                                 topicLabel(topic).font(.footnote)
                                     .foregroundStyle(RecordTimeColor.metadata)
                                     .lineLimit(1)
+                                    .padding(.top, 5)
                                     .frame(maxWidth: .infinity, minHeight: 44,
-                                           alignment: typeSize.isAccessibilitySize ? .leading : .trailing)
+                                           alignment: typeSize.isAccessibilitySize ? .topLeading : .topTrailing)
                                     .contentShape(Rectangle())
                             }
                             .buttonStyle(PhonePressStyle())
@@ -2931,7 +2932,7 @@ private struct PhoneRecordRow: View {
                 .accessibilityIdentifier("phoneListTaskDate")
             }
         }
-        .padding(.leading, 2)
+        .padding(.leading, omitIcon ? 16 : 2)
         .padding(.trailing, 14)
     }
 
@@ -2964,7 +2965,8 @@ private struct PhoneRecordRow: View {
         }
         .font(.footnote)
         .foregroundStyle(record.deadlineColor(now: now, calendar: calendar))
-        .frame(minWidth: 52, minHeight: 44, alignment: .leading)
+        .padding(.top, 5)
+        .frame(minWidth: 52, minHeight: 44, alignment: .topLeading)
         .contentShape(Rectangle())
     }
 }
@@ -3514,6 +3516,17 @@ private struct PhoneSidebarNameSheet: View {
     }
 }
 
+private extension ToolbarContent {
+    @ToolbarContentBuilder
+    func listToolbarBackground() -> some ToolbarContent {
+        if #available(iOS 26, *) {
+            self.sharedBackgroundVisibility(.hidden)
+        } else {
+            self
+        }
+    }
+}
+
 private struct DayLeadingToolbar: ToolbarContent {
     @Environment(\.dayPanel) private var panel
     let visible: Bool
@@ -3531,6 +3544,7 @@ private struct DayLeadingToolbar: ToolbarContent {
             }
             if let panel { DayCapsuleButton(link: panel) }
         }
+        .listToolbarBackground()
     }
 }
 
@@ -3856,6 +3870,10 @@ private extension Capture {
 
     var phoneListSymbol: String? {
         if archivedTaskStatus != nil { return "archivebox" }
+        if category == .idea {
+            if origin == .watchVoice || origin == .phoneVoice { return "waveform" }
+            if attachment != nil { return "doc.text" }
+        }
         if category == .collection {
             if case .files(let urls) = attachment, let first = urls.first {
                 switch AttachmentFileKind(first) {

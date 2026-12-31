@@ -180,13 +180,18 @@ struct InboxAttachmentThumbnail: View {
     let record: Capture
     let size: CGFloat
     var usesCategoryIcon = false
+    @Environment(\.colorScheme) private var scheme
     @State private var thumbnail: (attachment: CaptureAttachment, image: NSImage)?
 
     var body: some View {
         if usesCategoryIcon || (record.attachment?.count ?? 0) > 0 {
             Group {
                 if let thumbnail, thumbnail.attachment == record.attachment {
-                    Image(nsImage: thumbnail.image).resizable().scaledToFit()
+                    Image(nsImage: thumbnail.image).resizable().scaledToFill()
+                        .frame(width: size, height: size)
+                        .overlay(Color.black.opacity(scheme == .dark ? 0.16 : 0))
+                        .clipShape(RoundedRectangle(cornerRadius: 5))
+                        .overlay(RoundedRectangle(cornerRadius: 5).strokeBorder(.primary.opacity(0.10), lineWidth: 0.5))
                 } else if usesCategoryIcon {
                     record.category.moduleGlyph.glyph(min(20, size * 0.75)).foregroundStyle(record.kind.tint)
                 } else {
@@ -208,11 +213,7 @@ struct InboxAttachmentThumbnail: View {
                 case .files(let urls):
                     let images = urls.filter(Self.isImage)
                     let preview = images.isEmpty ? nil : await ClipboardPreview.fileThumbnail(images, maxPixels: maxPixels)
-                    if let preview { image = preview.image }
-                    else if !usesCategoryIcon, !Task.isCancelled {
-                        let files = urls.filter { !Self.isImage($0) }
-                        image = files.isEmpty ? nil : await ClipboardPreview.fileThumbnail(files, maxPixels: maxPixels)?.image
-                    } else { image = nil }
+                    image = preview?.image
                 }
                 if let image, !Task.isCancelled { thumbnail = (attachment, image) }
             }

@@ -97,9 +97,9 @@ enum MarkdownEditorPage {
         }
         #note > :last-child { margin-bottom: 0; }
         p { margin: 0 0 .65em; }
-        h1, h2, h3, h4, h5, h6 { margin: .7em 0 .3em; line-height: 1.3; }
-        h1 { font-size: 1.4rem; }
-        h2 { font-size: 1.22rem; }
+        h1, h2, h3, h4, h5, h6 { margin: .7em 0 .3em; line-height: 1.3; font-weight: 600; }
+        h1 { font-size: 1.25rem; }
+        h2 { font-size: 1.15rem; }
         h3 { font-size: 1.08rem; }
         h4, h5, h6 { font-size: 1rem; }
         h5, h6 { color: var(--muted); }

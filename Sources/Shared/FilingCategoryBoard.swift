@@ -138,10 +138,10 @@ struct CategoryBoard: View {
                 let span = FilingBoardLayout.span(for: frame, width: width, gap: gap, minimumColumnWidth: minWidth)
                 card(group, count: counts[offset], span: span)
                     .frame(width: frame.width, height: frame.height, alignment: .top)
-                    .background(surface, in: RoundedRectangle(cornerRadius: 15, style: .continuous))
+                    .background(surface, in: RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous))
                     .overlay {
                         if group.topic == nil {
-                            RoundedRectangle(cornerRadius: 15, style: .continuous)
+                            RoundedRectangle(cornerRadius: FilingBoardLayout.cardRadius, style: .continuous)
                                 .strokeBorder(.secondary.opacity(0.32), style: StrokeStyle(lineWidth: 1, dash: [5, 4]))
                                 .allowsHitTesting(false)
                                 .accessibilityHidden(true)
@@ -173,7 +173,7 @@ struct CategoryBoard: View {
             }
         }
         .padding(.horizontal, 13)
-        .frame(height: group.records.isEmpty ? headerHeight : headerHeight - 4)
+        .frame(height: group.records.isEmpty ? headerHeight : headerHeight - FilingBoardLayout.bottomInset)
         .contentShape(Rectangle())
 
         let show = { openTopic(group.topic?.id) }

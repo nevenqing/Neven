@@ -257,7 +257,6 @@ private extension VerticalAlignment {
 
 struct InboxView: View {
     @Environment(\.accessibilityReduceMotion) private var reduceWorkspaceMotion
-    @Namespace private var moduleSelection
     @State private var showingContextFlow = false
     private static let railWidth: CGFloat = 72
     private static let railDividerWidth: CGFloat = 1
@@ -354,7 +353,7 @@ struct InboxView: View {
     @State private var detailPurgeRequest: TrashPurgeRequest?
     @State private var workspaceWarning: String?
 
-    @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 258.0
+    @AppStorage("inbox.workspace.memoListWidth") private var memoListWidth = 365.0
 
     private enum TaskView: String { case list, categories, calendar }
     // Inspect a single card without overwriting the user's sidebar selection,
@@ -1396,7 +1395,7 @@ struct InboxView: View {
                     .rotationEffect(.degrees(folded ? 0 : 90))
                     .accessibilityHidden(true)
             }
-            Text(title).font(.system(size: 13, weight: .semibold))
+            Text(title).font(SuishouTheme.sectionHeading)
                 .foregroundStyle(SuishouTheme.ink)
             Spacer(minLength: 2)
             Text(String(count)).font(.system(size: 11)).monospacedDigit()
@@ -1462,7 +1461,7 @@ struct InboxView: View {
     private func memoRow(title: String, date: Date, summary: String?, folder: String?, selected: Bool) -> some View {
         VStack(alignment: .leading, spacing: 3) {
             Text(InboxSearchMatch.highlight(title, terms: searchTerms))
-                .font(.system(size: 14, weight: selected ? .semibold : .medium)).lineLimit(1)
+                .font(.system(size: 14, weight: selected ? .medium : .regular)).lineLimit(1)
                 .foregroundStyle(SuishouTheme.ink)
             HStack(spacing: 6) {
                 Text(date, format: memoRowDateFormat(date)).monospacedDigit().fixedSize()
@@ -1568,6 +1567,8 @@ struct InboxView: View {
                     )
                 }
             }
+            // The floating assistant sits over the editor when one is open.
+            .padding(.bottom, selectedRecord == nil ? 64 : 0)
             .animation(browseAnimation, value: calendarPeriod)
         }
     }
@@ -1746,8 +1747,7 @@ struct InboxView: View {
             }
             WorkspaceModuleList(axis: .vertical, spacing: 9, order: $moduleOrder, defaults: defaults) { id in
                 if let entry = entries.first(where: { $0.id == id }) {
-                    railButton(entry.label, module: entry.module, active: module == id && !searchAll,
-                               movesSelection: true) { navigate(to: id) }
+                    railButton(entry.label, module: entry.module, active: module == id && !searchAll) { navigate(to: id) }
                         .accessibilityIdentifier(id == "journal" ? "openWeChatJournal" : "macModule-" + id)
                 }
             }
@@ -1764,21 +1764,9 @@ struct InboxView: View {
     }
 
     private func railButton(_ name: String, symbol: String = "", module: NevenModule? = nil, active: Bool,
-                            movesSelection: Bool = false, action: @escaping () -> Void) -> some View {
+                            action: @escaping () -> Void) -> some View {
         Button(action: action) {
             WorkspaceRailIcon(symbol: symbol, module: module, active: active)
-                .background {
-                    if active {
-                        let highlight = RoundedRectangle(cornerRadius: WorkspaceRailIcon.radius, style: .continuous)
-                            .fill(SuishouTheme.railActive.opacity(0.065))
-                            .allowsHitTesting(false)
-                        if movesSelection && !reduceWorkspaceMotion {
-                            highlight.matchedGeometryEffect(id: "module", in: moduleSelection, properties: .position)
-                        } else {
-                            highlight
-                        }
-                    }
-                }
         }
         .buttonStyle(WorkspaceControlStyle(cornerRadius: WorkspaceRailIcon.radius)).help(name)
         .accessibilityLabel(name).accessibilityAddTraits(active ? .isSelected : [])
@@ -2353,7 +2341,7 @@ struct InboxView: View {
         withAnimation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16)) { showingAI.toggle() }
     }
 
-    private var aiBottomInset: CGFloat { selectedRecord == nil ? 16 : 56 }
+    private var aiBottomInset: CGFloat { selectedRecord == nil ? (showingCalendar ? 12 : 16) : 56 }
 
     @ViewBuilder
     private var threadPanel: some View {
@@ -2538,7 +2526,7 @@ struct InboxView: View {
                     }
             }
             VStack(alignment: .leading, spacing: 1) {
-                let heading = Text(listHeading).font(.system(size: 16, weight: .semibold))
+                let heading = Text(listHeading).font(SuishouTheme.listHeading)
                     .foregroundStyle(SuishouTheme.ink)
                     .lineLimit(1).help(listHeading).accessibilityAddTraits(.isHeader)
                 if let category = selectedCategory, CaptureCategory.filingDestinations.contains(category),
@@ -2555,10 +2543,14 @@ struct InboxView: View {
                 } else {
                     heading.accessibilityIdentifier("inboxPageHeading")
                 }
-                if selectedCategory == .idea, selection != InboxSmartFilter.ideaUnsorted.rawValue || searching || searchAll {
-                    Text(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
-                        .font(.system(size: 11)).monospacedDigit().lineLimit(1)
-                }
+            }
+            if selectedCategory == .idea, !compact, selection != InboxSmartFilter.ideaUnsorted.rawValue || searching || searchAll {
+                ViewThatFits(in: .horizontal) {
+                    Text("\(filtered.count)").font(.system(size: 11)).monospacedDigit().fixedSize()
+                        .foregroundStyle(RecordTimeColor.metadata)
+                        .accessibilityLabel(searching || searchAll ? "\(filtered.count) 条结果" : "\(filtered.count) 条笔记")
+                    Color.clear.frame(width: 0, height: 0)
+                }.layoutPriority(-1)
             }
             if showingTrash && !searching {
                 Text("保留 \(TrashRetention.days) 天，到期自动清理")
@@ -3289,7 +3281,10 @@ struct InboxView: View {
                     }
                     VStack(alignment: .leading, spacing: 4) {
                         rowHeadline(record, title: title)
-                            .alignmentGuide(.recordTitle) { $0[VerticalAlignment.center] }
+                            .alignmentGuide(.recordTitle) { dimensions in
+                                let extraLines = dimensions[.lastTextBaseline] - dimensions[.firstTextBaseline]
+                                return (dimensions.height - extraLines) / 2
+                            }
                         if record.kind == .task && (record.taskPriorityLabel != nil || record.taskTags?.isEmpty == false) {
                             HStack(spacing: 8) {
                                 if let priority = record.taskPriorityLabel {
@@ -3342,8 +3337,8 @@ struct InboxView: View {
     @ViewBuilder
     private func rowHeadline(_ record: Capture, title: String) -> some View {
         let headline = Text(InboxSearchMatch.highlight(title, terms: searchTerms))
-            .font(.system(size: 14))
-            .lineLimit(1).strikethrough(record.completed)
+            .font(SuishouTheme.rowTitle)
+            .lineLimit(record.category == .task ? 2 : 1).strikethrough(record.completed)
             .foregroundStyle(record.completed ? RecordTimeColor.metadata : SuishouTheme.ink)
             .animation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16), value: record.completed)
         if let topic = classifications.topicID(for: record),
@@ -3372,6 +3367,7 @@ struct InboxView: View {
 
     private func rowSummary(_ record: Capture, title: String, audio: IdeaAudio?) -> String? {
         let body = record.category == .task ? record.taskMarkdown ?? "" : record.noteBody
+        if record.category == .collection, let host = record.link?.host, !host.isEmpty, host != title { return host }
         if let preview = CaptureMarkdown.listPreview(in: body, excluding: title) { return preview }
         let fallback = record.category == .task ? record.attachment?.title : audio?.recordedAt ?? record.link?.host ?? record.attachment?.title
         return fallback == title ? nil : fallback

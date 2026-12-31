@@ -234,7 +234,7 @@ struct DiaryRecap: View {
             if !name.isEmpty, route.last != name { route.append(name) }
         }
         DiarySummaryText(lines: lines)
-            .font(.callout).lineSpacing(3).foregroundStyle(.secondary)
+            .font(.body).lineSpacing(3).foregroundStyle(.primary)
         Group {
             if !places.isEmpty {
                 NevenActionIcon.location.label(places.joined(separator: " → "))

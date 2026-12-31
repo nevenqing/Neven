@@ -19,7 +19,7 @@ enum RecordTimeColor {
     private static let blue = Tone(light: 0x4269e1, dark: 0x86a7ff, increasedContrast: 0x244bb6)
     static let scheduled = Color(blue)
     static let overdue = Color(Tone(light: 0xd94045, dark: 0xff7777, increasedContrast: 0xaf2230))
-    static let metadata = Color(Tone(light: 0x85858b, dark: 0xaaa9ae, increasedContrast: 0x55555d))
+    static let metadata = Color(Tone(light: 0x6c6d72, dark: 0xaaa9ae, increasedContrast: 0x55555d))
 
     #if os(macOS)
     static let scheduledNative = NSColor(scheduled)

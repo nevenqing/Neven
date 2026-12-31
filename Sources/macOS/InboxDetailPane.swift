@@ -118,6 +118,7 @@ struct InboxDetailPane: View {
     @State private var previewRequest: URL?
     #endif
     @State private var editingWebRemark = false
+    @State private var bodyFocused = false
     @FocusState private var titleFocused: Bool
     @State private var autoSave: Task<Void, Never>?
     @State private var titleSave: Task<Void, Never>?
@@ -213,7 +214,7 @@ struct InboxDetailPane: View {
 
     var body: some View {
         return VStack(alignment: .leading, spacing: 0) {
-            RecordEditorToolbar(category: draft.category, compact: isCompact, busy: saving || selectingAttachments,
+            RecordEditorToolbar(category: draft.category, compact: isCompact, editing: bodyFocused || titleFocused, busy: saving || selectingAttachments,
                                 originalInput: draft.kind == .task ? draft.originalTaskInput : nil,
                                 handOffTask: handOffTask,
                                 format: applyFormat, attach: chooseAttachments, convert: { target in
@@ -384,6 +385,7 @@ struct InboxDetailPane: View {
                            saveChanges: { flush { _ in } }, closeEditor: close, onAttachments: queueAttachments,
                            onAttachmentFailure: { attachmentError = "无法读取附件，请重新粘贴或拖入本机文件。" },
                            onFocusChanged: { focused in
+                               bodyFocused = focused
                                if webPreviewURL != nil { editingWebRemark = focused }
                            })
             .frame(height: height)
