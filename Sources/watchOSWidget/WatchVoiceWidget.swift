@@ -61,7 +61,7 @@ private struct FaceProvider: TimelineProvider {
         let link = WatchFaceBridge.link(for: action)
         var dates = [now]
         if (action == .day && state.day != .idle) || (action == .quick && state.quick) {
-            let expiry = state.date.addingTimeInterval(1801)
+            let expiry = state.expiresAt
             if expiry > now { dates.append(expiry) }
         }
         let entries = dates.map { FaceEntry(date: $0, action: action, status: state.valid(at: $0), link: link) }
@@ -74,8 +74,11 @@ private struct VoiceWidgetLabel: View {
     let entry: FaceEntry
     @Environment(\.widgetFamily) private var family
     @Environment(\.widgetRenderingMode) private var rendering
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var dimmed
     private var action: WatchFaceAction { entry.action }
     private var status: WatchFaceStatus { entry.status }
+    private var timer: ClosedRange<Date>? { action == .day ? status.dayTimer : nil }
     private var caption: String {
         switch action {
         case .day: status.day == .paused ? "全天已暂停" : status.day == .active ? "全天录音中" : "全天记录"
@@ -98,6 +101,26 @@ private struct VoiceWidgetLabel: View {
         }
     }
 
+    private func elapsed(_ interval: ClosedRange<Date>) -> Text {
+        Text(timerInterval: interval, countsDown: false).monospacedDigit()
+    }
+
+    @ViewBuilder private func circular(side: CGFloat) -> some View {
+        if let timer {
+            VStack(spacing: 0) {
+                glyph(Int(side * 0.44))
+                elapsed(timer)
+                    .font(.system(size: side * 0.245, weight: .semibold))
+                    .lineLimit(1).minimumScaleFactor(0.65)
+                    .multilineTextAlignment(.center)
+                    .frame(width: side * 0.78)
+            }
+            .transition(reduceMotion || dimmed ? .identity : .scale(scale: 0.82).combined(with: .opacity))
+        } else {
+            glyph(Int(side * 0.72))
+        }
+    }
+
     var body: some View {
         Group {
             switch family {
@@ -108,16 +131,24 @@ private struct VoiceWidgetLabel: View {
                     glyph(28)
                     VStack(alignment: .leading, spacing: 1) {
                         Text(caption).font(.headline)
-                        Text(action == .home ? "打开应用" : "括号清单").font(.caption2).foregroundStyle(.secondary)
+                        if let timer {
+                            elapsed(timer).font(.caption.weight(.semibold))
+                        } else {
+                            Text(action == .home ? "打开应用" : "括号清单").font(.caption2).foregroundStyle(.secondary)
+                        }
                     }.lineLimit(1).minimumScaleFactor(0.8)
                 }.frame(maxWidth: .infinity, alignment: .leading)
             case .accessoryCorner:
-                glyph(21).widgetLabel(caption)
+                if let timer {
+                    glyph(21).widgetLabel { elapsed(timer) }
+                } else {
+                    glyph(21).widgetLabel(caption)
+                }
             default:
                 ZStack {
                     AccessoryWidgetBackground()
                     GeometryReader { bounds in
-                        glyph(Int(min(bounds.size.width, bounds.size.height) * 0.72))
+                        circular(side: min(bounds.size.width, bounds.size.height))
                             .position(x: bounds.size.width / 2, y: bounds.size.height / 2)
                     }
                 }

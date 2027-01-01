@@ -53,7 +53,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         lastCheckpoint = now
         WatchFaceBridge.update(.init(day: dayStartedAt == nil ? .idle : dayPaused ? .paused : .active,
                                      quick: startedAt != nil && !isPaused || markedClip != nil,
-                                     date: now))
+                                     date: now, dayElapsed: dayStartedAt != nil && !dayPaused ? dayElapsed : nil))
         #endif
     }
 

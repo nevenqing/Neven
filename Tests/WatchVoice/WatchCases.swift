@@ -27,6 +27,27 @@ struct Cases {
         precondition(session.sends == sends, "unrelated feedback triggered new traffic")
     }
 
+    static func verifyFaceTimer() throws {
+        let start = Date(timeIntervalSinceReferenceDate: 500)
+        let snapshot = WatchFaceStatus(day: .active, date: start, dayElapsed: 0)
+        precondition(snapshot.dayTimer == start...start.addingTimeInterval(1800))
+        let marked = snapshot.updatingQuick(true)
+        precondition(marked.quick && marked.dayTimer == snapshot.dayTimer)
+        var paused = snapshot
+        paused.day = .paused
+        precondition(paused.dayTimer == nil)
+        // One minute recorded, ten minutes paused, then a marked clip during recording.
+        let now = start.addingTimeInterval(660)
+        let resumed = WatchFaceStatus(day: .active, quick: true, date: now, dayElapsed: 60)
+        let restored = try JSONDecoder().decode(WatchFaceStatus.self, from: JSONEncoder().encode(resumed))
+        precondition(restored.dayTimer?.lowerBound == start.addingTimeInterval(600))
+        let expired = restored.valid(at: restored.expiresAt)
+        precondition(expired.dayTimer == nil && !expired.quick && expired.day == .idle)
+        let legacy = try JSONDecoder().decode(WatchFaceStatus.self, from:
+            Data(#"{"day":"active","quick":false,"date":500}"#.utf8))
+        precondition(legacy.day == .active && legacy.dayTimer == nil)
+    }
+
     static func verifyProtocol() throws {
         let sample = (0..<300).map { _ in UUID() }
         let query = WatchVoiceQuery(ids: sample)
@@ -649,6 +670,7 @@ struct Cases {
         try FileManager.default.createDirectory(at: Fixture.root, withIntermediateDirectories: false)
         defer { try? FileManager.default.removeItem(at: Fixture.root) }
         try verifyProtocol()
+        try verifyFaceTimer()
         try await verifyLaunch()
         try await verifyTimeoutAndCleanup()
         let entry = try await start()

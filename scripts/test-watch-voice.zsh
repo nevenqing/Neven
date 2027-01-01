@@ -23,6 +23,10 @@ s=s.replace('Task.sleep(for: .seconds(90))', 'Task.sleep(for: .milliseconds(250)
 s=s.replace('access(spool.audio(for: id).path, F_OK)', 'Fixture.probe(spool.audio(for: id), id: id)')
 assert 'Fixture.probe' in s
 Path('Recorder.swift').write_text(s)
+# Exercise the complication checkpoint without the watch-only keychain or WidgetKit.
+face = (root / 'Shared/WatchFaceControls.swift').read_text()
+start = face.index('struct WatchFaceStatus:')
+Path('Face.swift').write_text('import Foundation\n' + face[start:face.index('\n}', start) + 2])
 p=(root / 'Shared/WatchVoiceExchange.swift').read_text()
 assert 'URL.applicationSupportDirectory' in p
 # Count full queue walks independently of targeted ID lookups.
@@ -63,7 +67,7 @@ tests="$project/Tests/WatchVoice"
 compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$project/build/ModuleCache" -parse-as-library -j 2)
 "${compiler[@]}" "$project"/Sources/Shared/{WatchDayAudio,WatchVoiceExchange}.swift "$project"/Sources/watchOS/WatchDayStream.swift "$tests"/DayStreamCases.swift -o segments-test
 ./segments-test
-"${compiler[@]}" Spool.swift Recorder.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
+"${compiler[@]}" Spool.swift Recorder.swift Face.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
 ./watch
 # The phone's DayRecordingDigest lives in DiaryBrowser, which uses the shared
 # diary reader and its native icons. Compile that same dependency set here.

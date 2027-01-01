@@ -82,16 +82,34 @@ struct WatchFaceStatus: Codable, Equatable {
     var day = Day.idle
     var quick = false
     var date = Date()
+    // Recorded audio seconds at the checkpoint. Older widgets stored flags only.
+    var dayElapsed: TimeInterval?
+    var expiresAt: Date { date.addingTimeInterval(1800) }
+
+    var dayTimer: ClosedRange<Date>? {
+        guard day == .active, let dayElapsed, dayElapsed.isFinite, dayElapsed >= 0 else { return nil }
+        // Anchor to audio duration, excluding time spent paused. The system ticks
+        // this interval without requiring per-second timeline reloads.
+        return date.addingTimeInterval(-dayElapsed)...expiresAt
+    }
+
+    // Marking a clip reloads just the quick complication. Keep the day
+    // checkpoint until its own renewal so frequent marks cannot defer it.
+    func updatingQuick(_ active: Bool) -> Self {
+        var copy = self
+        copy.quick = active
+        return copy
+    }
 
     func valid(at now: Date) -> Self {
         var copy = self
         // Don't leave a crashed recording looking live on the face indefinitely.
-        if now.timeIntervalSince(date) > 1800 { copy.quick = false; copy.day = .idle }
+        if now >= expiresAt { copy.quick = false; copy.day = .idle; copy.dayElapsed = nil }
         return copy
     }
 }
 
-// A dedicated local access group shares only display flags and a per-install
+// A dedicated local access group shares display state and a per-install
 // launch token. No spoken text, audio or model credentials reach the extension.
 enum WatchFaceBridge {
     private static func query(_ account: String) -> [CFString: Any]? {
@@ -133,7 +151,8 @@ enum WatchFaceBridge {
             let day = prior.day != status.day
             let quick = prior.quick != status.quick
             let renew = (status.day != .idle || status.quick) && status.date.timeIntervalSince(prior.date) >= 1200
-            guard day || quick || renew, let data = try? JSONEncoder().encode(status),
+            let checkpoint = !day && !renew && status.day == .active ? prior.updatingQuick(status.quick) : status
+            guard day || quick || renew, let data = try? JSONEncoder().encode(checkpoint),
                   write(data, account: "state", replace: true) else { return }
             if day || renew { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.day.kind) }
             if quick || renew { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.quick.kind) }
