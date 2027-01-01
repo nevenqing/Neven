@@ -34,8 +34,8 @@ struct SuishouWatchApp: App {
 
 private enum WatchPalette {
     static let ink = Color(red: 0.98, green: 0.976, blue: 0.96)
-    static let action = Color(red: 0.25, green: 0.40, blue: 0.92)
-    static let glow = Color(red: 0.58, green: 0.68, blue: 1)
+    static let action = WatchFacePalette.active
+    static let glow = WatchFacePalette.glow
     static let recording = Color(red: 1, green: 0.36, blue: 0.32)
 }
 
@@ -152,7 +152,7 @@ private struct WatchVoiceView: View {
                         Button { minimizedDay = nil } label: {
                             VStack(spacing: 2) {
                                 HStack(spacing: 5) {
-                                    Circle().fill(WatchPalette.recording).frame(width: 6, height: 6)
+                                    WatchFaceGlyph(action: .day, size: 16).foregroundStyle(WatchPalette.glow)
                                     Text("全天录音中")
                                     NevenActionIcon.forward.image(13).foregroundStyle(.secondary).accessibilityHidden(true)
                                 }.font(.footnote.weight(.medium))
@@ -560,7 +560,7 @@ private struct DayPanel: View {
             VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     WatchFaceGlyph(action: .day, size: 17, paused: paused)
-                        .foregroundStyle(paused ? Color.orange : WatchPalette.recording)
+                        .foregroundStyle(paused ? WatchFacePalette.paused : WatchPalette.glow)
                     Text(paused ? "全天已暂停" : "全天录音中")
                     DayClock(recorder: recorder)
                 }

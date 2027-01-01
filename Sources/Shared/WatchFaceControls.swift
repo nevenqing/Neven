@@ -1,5 +1,12 @@
 import SwiftUI
 
+enum WatchFacePalette {
+    static let idle = Color(red: 0.16, green: 0.17, blue: 0.19)
+    static let active = Color(red: 0.25, green: 0.40, blue: 0.92)
+    static let glow = Color(red: 0.58, green: 0.68, blue: 1)
+    static let paused = Color(red: 1, green: 0.75, blue: 0.32)
+}
+
 enum WatchFaceAction: String, CaseIterable, Identifiable {
     case day, quick, home
     var id: String { rawValue }
@@ -56,10 +63,8 @@ struct WatchFaceGlyph: View {
         let side = CGFloat(size)
         Group {
             switch action {
-            case .day:
-                mask(paused ? .pause : .day)
-            case .quick:
-                mask(.quick)
+            case .day, .quick:
+                mask(paused ? .pause : (action == .day ? .day : .quick))
             case .home:
                 #if os(watchOS)
                 Image("BracketMonogram").resizable().scaledToFit().unredacted()
@@ -84,7 +89,16 @@ struct WatchFaceStatus: Codable, Equatable {
     var date = Date()
     // Recorded audio seconds at the checkpoint. Older widgets stored flags only.
     var dayElapsed: TimeInterval?
+    // A mark can start long after the day checkpoint. Its clock is independent.
+    var quickAnchor: Date?
+    var quickPaused: Bool?
+    var hasQuick: Bool { quick || quickPaused == true }
     var expiresAt: Date { date.addingTimeInterval(1800) }
+
+    var quickTimer: ClosedRange<Date>? {
+        guard quick, quickPaused != true, let quickAnchor, quickAnchor < expiresAt else { return nil }
+        return quickAnchor...expiresAt
+    }
 
     var dayTimer: ClosedRange<Date>? {
         guard day == .active, let dayElapsed, dayElapsed.isFinite, dayElapsed >= 0 else { return nil }
@@ -95,17 +109,17 @@ struct WatchFaceStatus: Codable, Equatable {
 
     // Marking a clip reloads just the quick complication. Keep the day
     // checkpoint until its own renewal so frequent marks cannot defer it.
-    func updatingQuick(_ active: Bool) -> Self {
+    func updatingQuick(from next: Self) -> Self {
         var copy = self
-        copy.quick = active
+        copy.quick = next.quick
+        copy.quickAnchor = next.quickAnchor
+        copy.quickPaused = next.quickPaused
         return copy
     }
 
     func valid(at now: Date) -> Self {
-        var copy = self
         // Don't leave a crashed recording looking live on the face indefinitely.
-        if now >= expiresAt { copy.quick = false; copy.day = .idle; copy.dayElapsed = nil }
-        return copy
+        return now >= expiresAt ? Self(date: date) : self
     }
 }
 
@@ -149,9 +163,9 @@ enum WatchFaceBridge {
         queue.async {
             let prior = readStatus()
             let day = prior.day != status.day
-            let quick = prior.quick != status.quick
-            let renew = (status.day != .idle || status.quick) && status.date.timeIntervalSince(prior.date) >= 1200
-            let checkpoint = !day && !renew && status.day == .active ? prior.updatingQuick(status.quick) : status
+            let quick = prior.quick != status.quick || prior.quickPaused != status.quickPaused
+            let renew = (status.day != .idle || status.hasQuick) && status.date.timeIntervalSince(prior.date) >= 1200
+            let checkpoint = !day && !renew && status.day == .active ? prior.updatingQuick(from: status) : status
             guard day || quick || renew, let data = try? JSONEncoder().encode(checkpoint),
                   write(data, account: "state", replace: true) else { return }
             if day || renew { WidgetCenter.shared.reloadTimelines(ofKind: WatchFaceAction.day.kind) }

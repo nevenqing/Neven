@@ -298,9 +298,9 @@ private struct BracketFaceGuide: View {
             ForEach(slots) { action in
                 HStack(spacing: 14) {
                     WatchFaceGlyph(action: action, size: 27)
-                        .foregroundStyle(action == .quick ? PhonePalette.action : Color.primary)
+                        .foregroundStyle(.primary)
                         .frame(width: 42, height: 42)
-                        .background(action == .quick ? PhonePalette.selection : Color.secondary.opacity(0.09), in: Circle())
+                        .background(Color.secondary.opacity(0.09), in: Circle())
                     VStack(alignment: .leading, spacing: 4) {
                         HStack(spacing: 8) {
                             Text(action.title).font(.body.weight(.medium))
@@ -350,10 +350,10 @@ private struct BracketFaceGuide: View {
             Spacer(minLength: 10)
             HStack(spacing: 11) {
                 ForEach(slots) { action in
-                    WatchFaceGlyph(action: action, size: 31)
-                        .foregroundStyle(action == .quick ? Color(red: 0.43, green: 0.67, blue: 1) : .white)
+                    WatchFaceGlyph(action: action, size: action == .home ? 31 : 29)
+                        .foregroundStyle(.white)
                         .frame(width: 44, height: 44)
-                        .background(.white.opacity(0.13), in: Circle())
+                        .background(action == .home ? Color.white.opacity(0.13) : WatchFacePalette.idle, in: Circle())
                 }
             }
         }

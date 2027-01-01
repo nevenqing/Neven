@@ -47,13 +47,21 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
 
     private var lastCheckpoint = Date.distantPast
 
+    func faceStatus(at now: Date) -> WatchFaceStatus {
+        // A standalone take can pause. A mark during all-day recording cannot
+        // pause and uses the same time origin as the in-app mark counter.
+        let single = startedAt != nil && !isPaused
+        let anchor = markedClip?.startedAt ?? (single ? now.addingTimeInterval(-elapsed) : nil)
+        return .init(day: dayStartedAt == nil ? .idle : dayPaused ? .paused : .active,
+                     quick: anchor != nil, date: now,
+                     dayElapsed: dayStartedAt != nil && !dayPaused ? dayElapsed : nil,
+                     quickAnchor: anchor, quickPaused: startedAt != nil && isPaused ? true : nil)
+    }
+
     private func updateFace() {
         #if os(watchOS)
-        let now = Date()
-        lastCheckpoint = now
-        WatchFaceBridge.update(.init(day: dayStartedAt == nil ? .idle : dayPaused ? .paused : .active,
-                                     quick: startedAt != nil && !isPaused || markedClip != nil,
-                                     date: now, dayElapsed: dayStartedAt != nil && !dayPaused ? dayElapsed : nil))
+        lastCheckpoint = Date()
+        WatchFaceBridge.update(faceStatus(at: lastCheckpoint))
         #endif
     }
 

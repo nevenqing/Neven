@@ -31,8 +31,13 @@ struct Cases {
         let start = Date(timeIntervalSinceReferenceDate: 500)
         let snapshot = WatchFaceStatus(day: .active, date: start, dayElapsed: 0)
         precondition(snapshot.dayTimer == start...start.addingTimeInterval(1800))
-        let marked = snapshot.updatingQuick(true)
-        precondition(marked.quick && marked.dayTimer == snapshot.dayTimer)
+        let mark = start.addingTimeInterval(700)
+        let marked = snapshot.updatingQuick(from: .init(day: .active, quick: true, date: mark,
+                                                        dayElapsed: 700, quickAnchor: mark))
+        precondition(marked.quickTimer == mark...snapshot.expiresAt && marked.dayTimer == snapshot.dayTimer)
+        precondition(marked.updatingQuick(from: snapshot).quickTimer == nil)
+        precondition(marked.valid(at: marked.expiresAt).quickTimer == nil)
+        precondition(WatchFaceStatus(quick: true, date: start, quickAnchor: start.addingTimeInterval(1900)).quickTimer == nil)
         var paused = snapshot
         paused.day = .paused
         precondition(paused.dayTimer == nil)
@@ -45,7 +50,7 @@ struct Cases {
         precondition(expired.dayTimer == nil && !expired.quick && expired.day == .idle)
         let legacy = try JSONDecoder().decode(WatchFaceStatus.self, from:
             Data(#"{"day":"active","quick":false,"date":500}"#.utf8))
-        precondition(legacy.day == .active && legacy.dayTimer == nil)
+        precondition(legacy.day == .active && legacy.dayTimer == nil && legacy.quickTimer == nil)
     }
 
     static func verifyProtocol() throws {
@@ -630,18 +635,28 @@ struct Cases {
 
     static func verifySwitching() async throws {
         let old = try await start()
+        let now = Date()
+        let active = recorder.faceStatus(at: now)
+        precondition(active.quickTimer?.lowerBound == now.addingTimeInterval(-recorder.elapsed))
+        precondition(active.dayTimer == nil && active.quick)
         let engine = Fixture.lastAudio!
         let starts = WatchDayStream.starts
         let stops = WatchDayStream.stops
         recorder.pause()
         try recorder.switchToDay(from: old.startedAt)
         precondition(recorder.isPaused && recorder.dayStartedAt == nil)
+        let paused = recorder.faceStatus(at: now)
+        precondition(paused.quickPaused == true && paused.quickTimer == nil && paused.hasQuick)
         precondition(recorder.resume())
+        let later = now.addingTimeInterval(120)
+        let restarted = recorder.faceStatus(at: later)
+        precondition(restarted.quickTimer?.lowerBound == later.addingTimeInterval(-recorder.elapsed))
         try recorder.switchToDay(from: .distantPast)
         precondition(recorder.startedAt == old.startedAt && recorder.dayStartedAt == nil)
         let elapsed = recorder.elapsed
         try recorder.switchToDay(from: old.startedAt)
         precondition(recorder.dayStartedAt == old.startedAt && recorder.startedAt == nil)
+        precondition(!recorder.faceStatus(at: now).hasQuick && recorder.faceStatus(at: now).dayTimer != nil)
         precondition(recorder.dayElapsed == elapsed && recorder.status == .ready)
         precondition(!session.transferred.contains(old.id))
         recorder.toggleDayPause()
@@ -649,8 +664,11 @@ struct Cases {
         recorder.toggleDayPause()
         await recorder.quickCaptureGesture {}
         precondition(recorder.markedClip != nil && recorder.markedClip?.id != old.id)
+        let both = recorder.faceStatus(at: Date())
+        precondition(both.quickTimer?.lowerBound == recorder.markedClip?.startedAt && both.dayTimer != nil)
         await recorder.quickCaptureGesture {}
         precondition(recorder.markedClip == nil && recorder.dayStartedAt == old.startedAt)
+        precondition(!recorder.faceStatus(at: now).hasQuick && recorder.faceStatus(at: now).dayTimer != nil)
         precondition(WatchDayStream.starts == starts && WatchDayStream.stops == stops)
         precondition(engine === Fixture.lastAudio && engine.isRecording && Fixture.sessionActive)
         recorder.endDay()

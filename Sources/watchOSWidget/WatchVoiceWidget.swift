@@ -60,7 +60,7 @@ private struct FaceProvider: TimelineProvider {
         let state = WatchFaceBridge.readStatus()
         let link = WatchFaceBridge.link(for: action)
         var dates = [now]
-        if (action == .day && state.day != .idle) || (action == .quick && state.quick) {
+        if (action == .day && state.day != .idle) || (action == .quick && state.hasQuick) {
             let expiry = state.expiresAt
             if expiry > now { dates.append(expiry) }
         }
@@ -78,11 +78,29 @@ private struct VoiceWidgetLabel: View {
     @Environment(\.isLuminanceReduced) private var dimmed
     private var action: WatchFaceAction { entry.action }
     private var status: WatchFaceStatus { entry.status }
-    private var timer: ClosedRange<Date>? { action == .day ? status.dayTimer : nil }
+    private var timer: ClosedRange<Date>? {
+        switch action {
+        case .day: status.dayTimer
+        case .quick: status.quickTimer
+        case .home: nil
+        }
+    }
+    private var paused: Bool {
+        (action == .day && status.day == .paused) || (action == .quick && status.quickPaused == true)
+    }
+    private var live: Bool {
+        (action == .day && status.day == .active) || (action == .quick && status.quick)
+    }
+    private var tint: Color {
+        guard rendering == .fullColor else { return .primary }
+        if paused { return WatchFacePalette.paused }
+        if family == .accessoryCircular { return .white }
+        return live ? WatchFacePalette.glow : .primary
+    }
     private var caption: String {
         switch action {
         case .day: status.day == .paused ? "全天已暂停" : status.day == .active ? "全天录音中" : "全天记录"
-        case .quick: status.quick ? "速记中" : "记一条"
+        case .quick: paused ? "速记已暂停" : status.quick ? "速记中" : "记一条"
         case .home: action.title
         }
     }
@@ -92,12 +110,9 @@ private struct VoiceWidgetLabel: View {
             Image("BracketSignature").renderingMode(.original).resizable().scaledToFit().unredacted()
                 .frame(width: CGFloat(size), height: CGFloat(size))
         } else {
-            let live = (action == .day && status.day == .active) || (action == .quick && status.quick)
-            let tint: Color = live ? .red : action == .day && status.day == .paused ? .orange :
-                action == .quick ? Color(red: 0.43, green: 0.67, blue: 1) : .primary
-            WatchFaceGlyph(action: action, size: size, paused: status.day == .paused)
-                .foregroundStyle(rendering == .fullColor ? tint : .primary)
-                .widgetAccentable()
+            WatchFaceGlyph(action: action, size: size, paused: paused)
+                .foregroundStyle(tint)
+                .widgetAccentable(live)
         }
     }
 
@@ -108,16 +123,17 @@ private struct VoiceWidgetLabel: View {
     @ViewBuilder private func circular(side: CGFloat) -> some View {
         if let timer {
             VStack(spacing: 0) {
-                glyph(Int(side * 0.44))
+                glyph(Int(side * 0.46))
                 elapsed(timer)
-                    .font(.system(size: side * 0.245, weight: .semibold))
+                    .font(.system(size: side * 0.245, weight: .semibold, design: .rounded))
+                    .foregroundStyle(tint)
                     .lineLimit(1).minimumScaleFactor(0.65)
                     .multilineTextAlignment(.center)
                     .frame(width: side * 0.78)
             }
-            .transition(reduceMotion || dimmed ? .identity : .scale(scale: 0.82).combined(with: .opacity))
+            .transition(reduceMotion || dimmed ? .identity : .opacity)
         } else {
-            glyph(Int(side * 0.72))
+            glyph(Int(side * (action == .home ? 0.72 : 0.66)))
         }
     }
 
@@ -146,7 +162,11 @@ private struct VoiceWidgetLabel: View {
                 }
             default:
                 ZStack {
-                    AccessoryWidgetBackground()
+                    if rendering == .fullColor && action != .home {
+                        Circle().fill(live ? WatchFacePalette.active : WatchFacePalette.idle)
+                    } else {
+                        AccessoryWidgetBackground()
+                    }
                     GeometryReader { bounds in
                         circular(side: min(bounds.size.width, bounds.size.height))
                             .position(x: bounds.size.width / 2, y: bounds.size.height / 2)

@@ -677,14 +677,23 @@ enum NevenActionIcon: String, CaseIterable {
             c.addLines(between: [.init(x: 10, y: 8), .init(x: 16, y: 12), .init(x: 10, y: 16)])
             c.fillPath()
         case .dayWave, .dayPause:
-            c.strokeEllipse(in: .init(x: 2.2, y: 2.2, width: 19.6, height: 19.6))
+            // Leave the top and bottom open like the brand's brackets. A
+            // closed ring would duplicate the circular complication bezel.
+            for sign: CGFloat in [-1, 1] {
+                let edge = 12 + 6.2 * sign
+                let outer = 12 + 11.4 * sign
+                c.move(to: .init(x: edge, y: 3.6))
+                c.addCurve(to: .init(x: edge, y: 20.4), control1: .init(x: outer, y: 8),
+                           control2: .init(x: outer, y: 16))
+                c.strokePath()
+            }
             if self == .dayPause {
-                line(9.8, 8.6, 9.8, 15.4)
-                line(14.2, 8.6, 14.2, 15.4)
+                line(9.7, 7.7, 9.7, 16.3)
+                line(14.3, 7.7, 14.3, 16.3)
             } else {
-                line(8, 10.1, 8, 13.9)
-                line(12, 7, 12, 17)
-                line(16, 9, 16, 15)
+                line(7.7, 9.5, 7.7, 14.5)
+                line(12, 6.2, 12, 17.8)
+                line(16.3, 8.6, 16.3, 15.4)
             }
         case .microphone:
             box(8.5, 2, 7, 12, 3.5)
