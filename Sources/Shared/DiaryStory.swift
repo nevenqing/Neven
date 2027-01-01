@@ -287,7 +287,7 @@ extension DiaryStory {
                 moments[moments.count - 1].images.append(photo)
             } else {
                 let place = journey.stops.first { $0.id == stop }?.place
-                moments.append(.init(id: Line.plannedID("local-photo:" + photo.id),
+                moments.append(.init(id: photo.removalID,
                                      time: photo.time, images: [photo], place: place))
             }
             lastStop = stop
@@ -375,7 +375,7 @@ struct DiaryDayIndex {
                 insert(stop.line, page: page.id)
             }
             for photo in page.images where (0..<1440).contains(photo.minute) {
-                let id = Line.plannedID("local-photo:" + photo.id)
+                let id = photo.removalID
                 if seen.insert(id).inserted {
                     points.append(.init(id: id, minute: photo.minute, line: nil, photo: photo, page: page.id))
                 }

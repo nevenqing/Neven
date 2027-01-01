@@ -166,7 +166,8 @@ enum PhoneDiaryCalendar {
             let text = "日历安排「" + title + "」"
             let key = (time ?? "") + text.lowercased()
             guard seen.insert(key).inserted else { return nil }
-            return DiaryBrowser.Line(id: DiaryBrowser.Line.plannedID("iphone-calendar:" + day + key), time: time, section: "日程",
+            let eventID = DiaryBrowser.Line.calendarKey(day: day, minute: event.isAllDay ? nil : m, title: title)
+            return DiaryBrowser.Line(id: DiaryBrowser.Line.plannedID(eventID), time: time, section: "日程",
                                      sentence: text, sources: [DiaryActivity.calendar.rawValue], supplemental: false)
         }
     }

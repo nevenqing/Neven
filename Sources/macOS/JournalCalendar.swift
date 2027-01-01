@@ -37,7 +37,7 @@ extension JournalDay {
             guard DiaryBrowser.key(plan.start) == day, !title.isEmpty else { continue }
             let minute = plan.allDay ? nil : DiaryActivity.minute(plan.start)
             // Shared invitations can appear in several calendars or in Feishu.
-            let key = "calendar:" + JournalSignal.fingerprint([day, String(minute ?? -1), title.lowercased()])
+            let key = DiaryBrowser.Line.calendarKey(day: day, minute: minute, title: title)
             guard seenEvidence.insert(key).inserted else { continue }
             let text = "日历安排「\(title)」"
             let evidence = JournalEvidence(source: .init(rawValue: plan.feishu ? DiaryActivity.feishuCalendar.rawValue : DiaryActivity.calendar.rawValue),

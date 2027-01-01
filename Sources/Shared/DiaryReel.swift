@@ -157,6 +157,8 @@ struct DiaryReplay: View {
     @State private var moving = false
     @State private var narrating = false
     @State private var alternatives: [UUID: String] = [:]
+    @Environment(\.removeDiaryPhoto) private var removePhoto
+    @State private var removing: DiaryPhoto?
     @State private var confirming = false
     @State private var failure = false
     @State private var request: CaptureModelConfig?
@@ -210,6 +212,10 @@ struct DiaryReplay: View {
             }
             if !Task.isCancelled { seek(reel.end); moving = false }
         }
+        .photoRemoval($removing) { item in
+            close(nil)
+            removePhoto?(item)
+        }
         .alert("为这次回顾生成旁白？", isPresented: $confirming) {
             Button("取消", role: .cancel) {}
             Button("生成旁白") { request = model }
@@ -257,6 +263,14 @@ struct DiaryReplay: View {
                             .accessibilityIdentifier("diaryReplayClose")
                         Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.65)
                         Spacer(minLength: 0)
+                        if reel.manual, let photo = scene.point.photo, removePhoto != nil {
+                            Button {
+                                seek(reel.time(for: frame.position))
+                                removing = photo
+                            } label: { icon(.trash) }
+                            .accessibilityLabel("从日记移除照片")
+                            .accessibilityIdentifier("diaryRemovePhoto")
+                        }
                         if model != nil {
                             Button {
                                 if alternatives.isEmpty { seek(elapsed); confirming = true }

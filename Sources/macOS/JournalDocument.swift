@@ -162,6 +162,26 @@ struct JournalDay: Codable, Equatable {
     }
     // Keep the receipt on deletion so an offline phone cannot bring an old entry back.
     var acceptedMobileEntries: Set<UUID>?
+    var removedIDs: Set<UUID>?
+
+    mutating func removeEntry(_ id: UUID) {
+        // A matching calendar plan is stored separately but was displayed as
+        // part of this one row. Do not match on prose, time or source alone.
+        var ids: Set<UUID> = [id]
+        if let row = timelineItems.first(where: { $0.id == id }) {
+            for evidence in row.evidence {
+                if let key = evidence.eventID, key.hasPrefix("calendar:") {
+                    ids.insert(JournalItem.plannedID(key))
+                }
+            }
+        }
+        removedIDs = (removedIDs ?? []).union(ids)
+        items.removeAll { ids.contains($0.id) }
+        pending.removeAll { ids.contains($0.id) }
+        otherRecords?.removeAll { ids.contains($0.id) }
+        // Retain seenEvidence and mobile receipts. Removing a row should
+        // not force unrelated future imports for the day into review.
+    }
 
     mutating func incorporate(_ incoming: [JournalItem], verifiedFeishu: Bool = false) {
         incorporateSignals(incoming.filter { $0.evidence.first?.signal != nil }, verifiedFeishu: verifiedFeishu)
@@ -559,6 +579,22 @@ final class JournalDocumentStore: ObservableObject {
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("写入失败，已保留草稿，可重试保存。") }
     }
 
+    func removeEntry(_ id: UUID, day: String, receipt: UUID? = nil) -> Bool {
+        guard JournalInput.validDay(day), !unreadableDays.contains(day) else { return false }
+        var page = days[day] ?? JournalDay()
+        if let receipt {
+            if page.acceptedMobileEntries?.contains(receipt) == true { return true }
+            if page.acceptedMobileEntries == nil { page.acceptedMobileEntries = [] }
+            page.acceptedMobileEntries?.insert(receipt)
+        }
+        page.removeEntry(id)
+        do { try write(page, day: day) }
+        catch { return false }
+        unsavedDays.remove(day)
+        days[day] = page
+        return true
+    }
+
     func acceptMobileEntry(_ id: UUID, day: String, section: String, minute: Int?, text: String, source: String? = nil, suggestedTask: Bool? = nil,
                            visit: CaptureBrowseCatalog.DiaryVisit? = nil) -> Bool {
         guard JournalInput.validDay(day), let category = JournalSection(rawValue: section),
@@ -571,7 +607,7 @@ final class JournalDocumentStore: ObservableObject {
         update(day) { page in
             if page.acceptedMobileEntries == nil { page.acceptedMobileEntries = [] }
             page.acceptedMobileEntries?.insert(id)
-            if !page.items.contains(where: { $0.id == id }) {
+            if page.removedIDs?.contains(id) != true && !page.items.contains(where: { $0.id == id }) {
                 var item = JournalItem(id: id, section: category, text: text, minuteOfDay: minute)
                 if let source, source == DiaryActivity.visit.rawValue || source == DiaryActivity.ambient.rawValue {
                     let ambient = source == DiaryActivity.ambient.rawValue
@@ -618,6 +654,12 @@ final class JournalDocumentStore: ObservableObject {
     func update(_ day: String, _ change: (inout JournalDay) -> Void) {
         var page = days[day] ?? JournalDay()
         change(&page)
+        // An offline removal can arrive before the corresponding import.
+        if let removed = page.removedIDs {
+            page.items.removeAll { removed.contains($0.id) }
+            page.pending.removeAll { removed.contains($0.id) }
+            page.otherRecords?.removeAll { removed.contains($0.id) }
+        }
         guard page != days[day] else { return }
         days[day] = page
         save(day)

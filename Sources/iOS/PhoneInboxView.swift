@@ -5185,6 +5185,8 @@ private struct PhoneDiary: View {
     @State private var example: PhoneDiaryExample?
     @State private var showingExample = false
     @State private var removeExample = false
+    @State private var removingEntry: DiaryRemoval?
+    @State private var entryRemovalFailed = false
     @State private var removalFailed = false
     private var sourceScope: DiarySourceFilter { DiarySourceFilter(source) }
     private var lens: DiaryLens { sourceScope.lens }
@@ -5248,11 +5250,7 @@ private struct PhoneDiary: View {
                 (provider != .feishu && line.sources == [DiaryActivity.feishuCalendar.rawValue])
             }
         }
-        for entry in sync.pendingDiary {
-            if days[entry.day]?.contains(where: { $0.id == entry.id }) != true {
-                days[entry.day, default: []].append(entry.line)
-            }
-        }
+        days = CaptureBrowseCatalog.DiaryAddition.applying(sync.pendingDiary, to: days)
         for day in Set(sync.pendingDiary.map(\.day)) {
             days[day]?.sort { DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time) }
         }
@@ -5585,6 +5583,13 @@ private struct PhoneDiary: View {
                     }
             }
         }
+        .diaryRemoval($removingEntry) { item in
+            do {
+                try sync.appendDiary(.removal(day: item.day, id: item.id))
+                if focusedMatch == item.id { focusedMatch = nil }
+            } catch { entryRemovalFailed = true }
+        }
+        .alert("未能删除，日记记录已保留", isPresented: $entryRemovalFailed) { Button("好") {} }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
     }
 
@@ -5661,8 +5666,10 @@ private struct PhoneDiary: View {
     private func timeline(_ day: String, days: [String: [DiaryBrowser.Line]], proxy: ScrollViewProxy) -> some View {
         let lines = days[day] ?? []
         let includePlans = (sync.browseCatalog?.calendarChoice?.provider ?? .apple) == .apple && calendarEnabled && lens == .day && filters.isEmpty && searchText.isEmpty && calendarPhase == .active
+        let removed = (sync.browseCatalog?.diaryRemovals?[day] ?? []).union(
+            sync.pendingDiary.compactMap { $0.day == day ? $0.removedLine : nil })
         return PhoneDiaryPlans(day: day, rows: lines, enabled: includePlans) { plans in
-            timelineContents(day, days: days, normal: lines.filter { !$0.supplemental } + plans,
+            timelineContents(day, days: days, normal: lines.filter { !$0.supplemental } + plans.filter { !removed.contains($0.id) },
                              pending: lines.filter(\.supplemental)) { id in
                 withAnimation(foldAnimation) { proxy.scrollTo(id, anchor: .top) }
             }
@@ -5807,6 +5814,15 @@ private struct PhoneDiary: View {
                         }
                     }
                     .padding(.vertical, embedded ? 3 : (inGroup ? 9 : 13))
+                    .contentShape(Rectangle())
+                    .contextMenu {
+                        NevenActionIcon.trash.button("删除日记记录", role: .destructive) {
+                            removingEntry = .init(day: day, id: line.id, sentence: line.sentence)
+                        }
+                    }
+                    .accessibilityAction(named: "删除日记记录") {
+                        removingEntry = .init(day: day, id: line.id, sentence: line.sentence)
+                    }
                     .background(alignment: .topLeading) {
                         if !embedded {
                             if stacked {

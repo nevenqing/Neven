@@ -250,10 +250,22 @@ struct JournalLocalTimelineTest {
         precondition(merged.timelineItems.contains { $0.text == "日历安排「郊游」" && $0.minuteOfDay == nil })
         precondition(merged.timelineItems.contains { $0.text == "完成任务「交付文档」" && $0.evidence.count == 2 })
         var repeatTitle = merged
-        repeatTitle.addCalendarPlans([.init(title: "交付文档", start: date.addingTimeInterval(16 * 3600),
-                                           allDay: false, work: true)], day: day)
+        let later = JournalCalendarPlan(title: "交付文档", start: date.addingTimeInterval(16 * 3600), allDay: false, work: true)
+        repeatTitle.addCalendarPlans([later], day: day)
         let keys = repeatTitle.items.flatMap(\.evidence).filter { $0.title == "交付文档" }.map(\.key)
         precondition(keys.count == 2 && Set(keys).count == 2)
+        let removalDir = dir.appendingPathComponent("single-removal")
+        let removalStore = JournalDocumentStore(directory: removalDir)
+        removalStore.update(day) { $0 = repeatTitle }
+        let matchedID = merged.timelineItems.first { $0.text == "完成任务「交付文档」" }!.id
+        precondition(removalStore.removeEntry(matchedID, day: day))
+        removalStore.update(day) { $0.addCalendarPlans(plans + [later], day: day, live: true, replacing: true) }
+        let reloadedPage = JournalDocumentStore(directory: removalDir).days[day]!
+        precondition(reloadedPage.timelineItems.count == repeatTitle.timelineItems.count - 1)
+        precondition(reloadedPage.timelineItems.contains { $0.minuteOfDay == 960 && $0.sentence.contains("交付文档") })
+        precondition(reloadedPage.removedIDs?.contains(DiaryBrowser.Line.plannedID(DiaryBrowser.Line.calendarKey(
+            day: day, minute: 720, title: "交付文档"))) == true)
+        precondition(reloadedPage.manuallyEdited == repeatTitle.manuallyEdited)
         let createdStore = JournalDocumentStore(directory: dir.appendingPathComponent("created"))
         var created = record("下午跟进", .task, hour: 8)
         created.completed = true
@@ -306,6 +318,30 @@ struct JournalLocalTimelineTest {
         let ambientSaved = after.items.first { $0.id == suggestion.id }!
         precondition(ambientSaved.evidence.first?.localOnly == true && ambientSaved.evidence.first?.source.rawValue == "全天记录")
         precondition(DayRecordingDigest.taskID(ambientSaved.id) == DayRecordingDigest.taskID(suggestion.id))
+        let operation = CaptureBrowseCatalog.DiaryAddition.removal(day: day, id: suggestion.id)
+        let data = try JSONEncoder().encode(operation)
+        let decoded = try JSONDecoder().decode(CaptureBrowseCatalog.DiaryAddition.self, from: data)
+        precondition(decoded == operation && decoded.sentence.isEmpty && decoded.id != suggestion.id)
+        let changes = [decoded, suggestion, operation]
+        let visible = CaptureBrowseCatalog.DiaryAddition.applying(changes, to: pages)
+        precondition(visible[day] == [channelHit])
+        precondition(DiarySearchHit.find(terms: ["报价"], days: pages, pending: changes).isEmpty)
+        for _ in 0..<2 {
+            precondition(reopened.removeEntry(suggestion.id, day: day, receipt: operation.id))
+        }
+        let restored = JournalDocumentStore(directory: dir.appendingPathComponent("mixed"))
+        precondition(restored.days[day]?.acceptedMobileEntries?.contains(operation.id) == true)
+        precondition(restored.days[day]?.items.count == after.items.count - 1)
+        precondition(restored.days[day]?.items.contains(where: { $0.id == stop.id }) == true)
+        precondition(removalStore.removeEntry(suggestion.id, day: day, receipt: operation.id))
+        precondition(removalStore.acceptMobileEntry(suggestion.id, day: day, section: suggestion.section,
+            minute: suggestion.minute, text: suggestion.sentence, source: suggestion.source))
+        precondition(removalStore.days[day]?.items.contains(where: { $0.id == suggestion.id }) == false)
+        precondition(removalStore.days[day]?.pending.contains(where: { $0.id == suggestion.id }) == false)
+        let one = DiaryPhoto(id: "one", minute: 435)
+        let two = DiaryPhoto(id: "two", minute: 435)
+        precondition(one.removalID != two.removalID && one.removalID == DiaryPhoto(id: "one", minute: 436).removalID)
+        print("通过：单条删除、离线重发、日历重载和同分钟照片独立标识。")
         try testJourney(date, dir: dir, stop: stop)
         print("通过：全天记录摘录、建议去重、仅本地整理、重启后保留待确认状态。")
         print("通过：聊天与本机同跑、离线表端任务、按来源关闭、日历计划合并、跨日地点停留、重启不重复。")

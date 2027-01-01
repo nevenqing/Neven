@@ -708,12 +708,12 @@ struct DiarySearchHit: Identifiable, Sendable {
     static func find(terms: [String], days: [String: [DiaryBrowser.Line]],
                      pending: [CaptureBrowseCatalog.DiaryAddition] = []) -> [Self] {
         guard !terms.isEmpty else { return [] }
-        let additions = Dictionary(grouping: pending, by: \.day)
+        let visible = CaptureBrowseCatalog.DiaryAddition.applying(pending, to: days)
         var results = [Self]()
-        for day in Set(days.keys).union(additions.keys).sorted(by: >) {
+        for day in visible.keys.sorted(by: >) {
             guard !Task.isCancelled else { return [] }
             var seen = Set<UUID>()
-            let entries = (days[day] ?? []) + (additions[day] ?? []).map(\.line)
+            let entries = visible[day] ?? []
             for line in entries where seen.insert(line.id).inserted && !line.sentence.isEmpty {
                 guard !Task.isCancelled else { return [] }
                 if DiaryBrowser.matches(terms, day: day, sentence: line.sentence, time: line.time,

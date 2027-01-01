@@ -2758,6 +2758,45 @@ import UIKit
     XCTAssertTrue(more.waitForExistence(timeout: 4))
   }
 
+  func testDiaryRemoval() {
+    start("journalDetail")
+    touch("日记分类")
+    touch("diarySource-聊天")
+    let line = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "和团队敲定了下周的发布计划")).firstMatch
+    XCTAssertTrue(line.wait(for: \.isHittable, toEqual: true, timeout: 6))
+    for action in ["取消", "删除"] {
+        line.press(forDuration: 0.9)
+        touch("删除日记记录")
+        let button = app.alerts.buttons[action].firstMatch
+        XCTAssertTrue(button.waitForExistence(timeout: 4))
+        button.tap()
+    }
+    XCTAssertTrue(line.waitForNonExistence(timeout: 4))
+    XCTAssertTrue(app.debugDescription.contains("收到试用反馈"))
+  }
+
+  func testDiaryRemovePhoto() {
+    start("journalPhotos")
+    let thumbnail = verifyRow("的照片")
+    thumbnail.tap()
+    touch("diaryRemovePhoto")
+    app.alerts.buttons["取消"].firstMatch.tap()
+    XCTAssertTrue(node("diaryReplayPosition").label.hasSuffix("/ 5"))
+    touch("diaryRemovePhoto")
+    app.alerts.buttons["移除"].firstMatch.tap()
+    XCTAssertTrue(node("diaryReplayClose").waitForNonExistence(timeout: 5))
+    verifyRow("的照片").tap()
+    verify("diaryReplayClose")
+    XCTAssertTrue(node("diaryReplayPosition").label.hasSuffix("/ 4"))
+    touch("diaryReplayClose")
+    verifyRow("的照片").press(forDuration: 0.9)
+    touch("从日记移除照片")
+    app.alerts.buttons["移除"].firstMatch.tap()
+    verifyRow("的照片").tap()
+    verify("diaryReplayClose")
+    XCTAssertTrue(node("diaryReplayPosition").label.hasSuffix("/ 3"))
+  }
+
   func testDiaryReplayReading() throws {
     start("journalDetail")
     let day = try XCTUnwrap(node("diaryDate").value as? String)

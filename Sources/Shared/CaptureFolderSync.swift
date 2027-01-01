@@ -1067,7 +1067,10 @@ final class CaptureFolderSync: ObservableObject {
         var ids = Set(pendingDiary.map(\.id))
         let additions = entries.filter { ids.insert($0.id).inserted }
         guard !additions.isEmpty else { return }
-        try saveDiaryQueue(pendingDiary + additions)
+        let batch = pendingDiary + additions
+        let removals = Dictionary(grouping: batch.filter { $0.removedLine != nil }, by: \.day)
+            .mapValues { Set($0.compactMap(\.removedLine)) }
+        try saveDiaryQueue(batch.filter { removals[$0.day]?.contains($0.id) != true })
         schedule()
     }
 

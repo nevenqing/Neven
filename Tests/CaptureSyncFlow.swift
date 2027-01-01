@@ -238,6 +238,29 @@ struct CaptureSyncFlow {
         precondition(received == 1)
         let restarted = CaptureFolderSync(store: a.store, preferences: first)
         precondition(restarted.pendingDiary.isEmpty && restarted.browseCatalog?.diary?[extra.day] == [extra.line])
+        let remove = CaptureBrowseCatalog.DiaryAddition.removal(day: extra.day, id: extra.id)
+        desktop.acceptDiary = { change in
+            precondition(change == remove)
+            received += 1
+            catalog.diary?[change.day] = []
+            catalog.diaryRemovals = [extra.day: [extra.id]]
+            catalog.diaryReceipts?.insert(change.id)
+            return true
+        }
+        try mobile.appendDiary(remove)
+        try mobile.appendDiary(remove)
+        await mobile.flushPendingChanges()
+        precondition(mobile.pendingDiary == [remove])
+        desktop.syncNow()
+        await desktop.flushPendingChanges()
+        mobile.syncNow()
+        await mobile.flushPendingChanges()
+        precondition(received == 2 && mobile.pendingDiary.isEmpty)
+        let reloaded = CaptureFolderSync(store: a.store, preferences: first)
+        precondition(reloaded.browseCatalog?.diary?[extra.day] == [])
+        precondition(reloaded.browseCatalog?.diaryRemovals?[extra.day] == [extra.id])
+        precondition(reloaded.browseCatalog?.diaryReceipts == [extra.id, remove.id])
+        print("PASS single diary removal, retained receipt and cache reload")
         mobile.disconnect()
         desktop.disconnect()
         print("PASS live diary synchronization with acknowledgements, cache reload and no duplicate")

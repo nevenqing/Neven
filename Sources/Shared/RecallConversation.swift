@@ -112,11 +112,7 @@ struct RecallCorpus: Sendable {
                                 overdue: isTask && InboxSmartFilter.taskOverdue.matches(record, hasTopic: false, dates: dates)))
         }
         guard includesDiary(in: scope) else { return result }
-        var days = catalog.diary ?? [:]
-        for item in pending where days[item.day]?.contains(where: { $0.id == item.id }) != true {
-            if Task.isCancelled { return [] }
-            days[item.day, default: []].append(item.line)
-        }
+        let days = CaptureBrowseCatalog.DiaryAddition.applying(pending, to: catalog.diary ?? [:])
         for (day, lines) in days {
             for line in lines where !line.sentence.isEmpty {
                 if Task.isCancelled { return [] }
@@ -136,6 +132,7 @@ struct RecallCorpus: Sendable {
 
     func stillContains(_ source: RecallSource) -> Bool {
         if source.kind == .diary {
+            guard !pending.contains(where: { $0.day == source.day && $0.removedLine == source.id }) else { return false }
             let current = catalog.diary?[source.day]?.first { $0.id == source.id }
                 ?? pending.first { $0.day == source.day && $0.id == source.id }?.line
             return current?.sentence == source.title + source.detail

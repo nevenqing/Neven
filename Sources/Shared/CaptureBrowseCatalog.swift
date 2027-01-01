@@ -227,6 +227,14 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         }
 
 
+        // Match the Mac import, including all-day plans, so EventKit cannot
+        // reintroduce the same day/slot/title after a removal on either device.
+        static func calendarKey(day: String, minute: Int?, title: String) -> String {
+            let parts = [day, String(minute ?? -1), title.lowercased()]
+            return "calendar:" + SHA256.hash(data: Data(parts.joined(separator: "\n").utf8))
+                .map { String(format: "%02x", $0) }.joined()
+        }
+
         let id: UUID
         let time: String?
         let section: String
@@ -247,6 +255,26 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         var source: String? = nil
         var suggestedTask: Bool? = nil
         var visit: DiaryVisit? = nil
+        // Removal has its own receipt. A previously acknowledged addition may
+        // still be in an offline snapshot. Never include its text in a removal.
+        var removedLine: UUID? = nil
+        static func removal(day: String, id: UUID) -> Self {
+            Self(id: DiaryLine.plannedID("remove:\(day):\(id)"), day: day, section: "",
+                 minute: nil, sentence: "", removedLine: id)
+        }
+
+        static func applying(_ changes: [Self], to days: [String: [DiaryLine]]) -> [String: [DiaryLine]] {
+            guard !changes.isEmpty else { return days }
+            var result = days
+            for (day, batch) in Dictionary(grouping: changes, by: \.day) {
+                let removed = Set(batch.compactMap(\.removedLine))
+                var seen = removed
+                result[day] = ((days[day] ?? []) + batch.filter { $0.removedLine == nil }.map(\.line))
+                    .filter { seen.insert($0.id).inserted }
+            }
+            return result
+        }
+
         var line: DiaryLine {
             let time = minute.map { String(format: "%02d:%02d", $0 / 60, $0 % 60) }
             return DiaryLine(id: id, time: time, section: section, sentence: sentence, sources: source.map { [$0] } ?? [], supplemental: false, suggestedTask: suggestedTask, visit: visit)
@@ -307,6 +335,7 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
     var diaryStatus: [String: DiaryStatus]? = nil
     var diary: [String: [DiaryLine]]? = nil
     var diaryReceipts: Set<UUID>? = nil
+    var diaryRemovals: [String: Set<UUID>]? = nil
     var sections: [String: [InboxClassificationSection]] = [:]
     var memberships: [String: [String: String]] = [:]
     var membershipDates: [String: [String: Date]]?

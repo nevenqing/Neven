@@ -13,6 +13,9 @@ struct DiaryPhoto: Identifiable, Sendable, Equatable {
     var screenshot = false
     var time: String { String(format: "%02d:%02d", minute / 60, minute % 60) }
 
+    // Only this device can resolve a PhotoKit local identifier.
+    var removalID: UUID { DiaryBrowser.Line.plannedID("local-photo:" + id) }
+
     // A photo captured during a visit isn't proof of its GPS location.
     func stopID(in stops: [DiaryJourney.Stop]) -> UUID? {
         let candidates = stops.filter { $0.start <= minute && minute < $0.end }
@@ -52,10 +55,33 @@ private final class PhotoChanges: NSObject, PHPhotoLibraryChangeObserver, Observ
 }
 
 /// Off until separately enabled, even if screenshot capture already has access.
-/// The only persisted field is the opt-in. Never write IDs or pixels to the diary.
+/// Only one-way exclusion tokens live in local preferences. No PhotoKit
+/// identifier or pixels are put in journal pages or sync payloads.
 struct DiaryPhotoAccess<Content: View>: View {
     let day: String
+    var examples: [DiaryPhoto] = []
     @ViewBuilder let content: ([DiaryPhoto]) -> Content
+    @AppStorage("diary.removedLocalPhotos.v1") private var removedData = Data()
+    @State private var removedExamples: Set<UUID> = []
+
+    private var removed: Set<UUID> {
+        (try? JSONDecoder().decode(Set<UUID>.self, from: removedData)) ?? []
+    }
+
+    private func remove(_ item: DiaryPhoto) {
+        if item.illustration != nil {
+            removedExamples.insert(item.removalID)
+        } else if let data = try? JSONEncoder().encode(removed.union([item.removalID])) {
+            removedData = data
+        }
+    }
+
+    private var visiblePhotos: [DiaryPhoto] {
+        if day.isEmpty { return examples.filter { !removedExamples.contains($0.removalID) } }
+        guard enabled, allowed, let loaded, loaded.day == day else { return [] }
+        let hidden = removed
+        return hidden.isEmpty ? loaded.photos : loaded.photos.filter { !hidden.contains($0.removalID) }
+    }
     @AppStorage("diary.showLocalPhotos") private var enabled = false
     @Environment(\.scenePhase) private var phase
     @StateObject private var changes = PhotoChanges()
@@ -64,7 +90,8 @@ struct DiaryPhotoAccess<Content: View>: View {
 
     private var allowed: Bool { status == .authorized || status == .limited }
     var body: some View {
-        content(enabled && allowed && loaded?.day == day ? (loaded?.photos ?? []) : [])
+        content(visiblePhotos)
+            .environment(\.removeDiaryPhoto, remove)
         .task(id: "\(day)-\(enabled)-\(phase == .active)-\(changes.revision)") {
             guard enabled, !day.isEmpty, phase == .active else { loaded = nil; return }
             status = PHPhotoLibrary.authorizationStatus(for: .readWrite)
@@ -120,10 +147,37 @@ struct DiaryPhotoSettings: View {
 }
 #endif
 
+private struct RemoveDiaryPhotoKey: EnvironmentKey {
+    static let defaultValue: ((DiaryPhoto) -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var removeDiaryPhoto: ((DiaryPhoto) -> Void)? {
+        get { self[RemoveDiaryPhotoKey.self] }
+        set { self[RemoveDiaryPhotoKey.self] = newValue }
+    }
+}
+
+extension View {
+    func photoRemoval(_ target: Binding<DiaryPhoto?>, perform: @escaping (DiaryPhoto) -> Void) -> some View {
+        alert("从日记移除这张照片？", isPresented: Binding(
+            get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }
+        ), presenting: target.wrappedValue) { item in
+            Button("移除", role: .destructive) { perform(item) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text(item.illustration == nil ? "仅从这台设备的日记和回顾中移除，系统相册保留原图。" : "仅在本次预览中移除示例照片。")
+        }
+    }
+}
+
 struct DiaryPhotoStrip: View {
     let photos: [DiaryPhoto]
     var open: ((DiaryPhoto) -> Void)? = nil
+    @Environment(\.removeDiaryPhoto) private var remove
+    @State private var removing: DiaryPhoto?
     @State private var preview: DiaryPhoto?
+    @State private var previewRemoval: DiaryPhoto?
     var body: some View {
         if !photos.isEmpty {
             let feature = photos.count == 1 && photos.first?.screenshot == false
@@ -139,18 +193,28 @@ struct DiaryPhotoStrip: View {
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
                                 .contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityLabel(item.time + " 的照片")
+                        .contextMenu {
+                            NevenActionIcon.trash.button("从日记移除照片", role: .destructive) { removing = item }
+                        }
+                        .accessibilityAction(named: "从日记移除照片") { removing = item }
                     }
                 }
             }.frame(height: height).scrollIndicators(.hidden)
+            .photoRemoval($removing) { remove?($0) }
             .sheet(item: $preview) { item in
                 VStack {
                     HStack {
                         Text(item.time).monospacedDigit().foregroundStyle(RecordTimeColor.metadata)
                         Spacer()
+                        Button("移除照片", role: .destructive) { previewRemoval = item }
                         Button("完成") { preview = nil }.keyboardShortcut(.cancelAction)
                     }
                     DiaryPhotoImage(item: item, expanded: true)
                 }.padding()
+                .photoRemoval($previewRemoval) { photo in
+                    preview = nil
+                    remove?(photo)
+                }
                 #if os(macOS)
                 .frame(width: 620, height: 500)
                 #endif

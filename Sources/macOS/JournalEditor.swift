@@ -340,6 +340,7 @@ private struct JournalSourceLinks: View {
 struct JournalOtherRecords: View {
     let entries: [JournalVisibleEntry]
     let searchTerms: [String]
+    let remove: (JournalItem) -> Void
     let promote: (UUID) -> Void
     @State private var expanded = false
 
@@ -362,6 +363,7 @@ struct JournalOtherRecords: View {
                                 Button("移入正文") { promote(entry.id) }
                                     .buttonStyle(.link)
                                     .accessibilityIdentifier("journalPromoteOther")
+                                Button("删除", role: .destructive) { remove(entry.item) }.buttonStyle(.link)
                             }
                             .font(.system(size: 12)).foregroundStyle(RecordTimeColor.metadata)
                             Text(entry.sentence).font(.system(size: 14)).lineSpacing(2)

@@ -92,6 +92,8 @@ struct SuishouMacApp: App {
                 journal.unsavedDays.contains(day) ? [] : Array(page.acceptedMobileEntries ?? [])
             })
             if !receipts.isEmpty { catalog.diaryReceipts = receipts }
+            let removals = journal.days.compactMapValues(\.removedIDs)
+            if !removals.isEmpty { catalog.diaryRemovals = removals }
             let statuses = journal.days.compactMapValues(\.visibleStatus)
             if !statuses.isEmpty { catalog.diaryStatus = statuses }
             catalog.diary = journal.days.mapValues { day in
@@ -110,7 +112,11 @@ struct SuishouMacApp: App {
         }, applyOrder: classifications.applySidebarOrders, applyMobileTopics: classifications.applyMobileTopics)
         diarySync.acceptSidebar = classifications.acceptSidebar
         diarySync.acceptDiary = { addition in
-            JournalDocumentStore.shared.acceptMobileEntry(addition.id, day: addition.day, section: addition.section,
+            if let id = addition.removedLine {
+                guard addition == .removal(day: addition.day, id: id) else { return false }
+                return JournalDocumentStore.shared.removeEntry(id, day: addition.day, receipt: addition.id)
+            }
+            return JournalDocumentStore.shared.acceptMobileEntry(addition.id, day: addition.day, section: addition.section,
                                                           minute: addition.minute, text: addition.sentence, source: addition.source,
                                                           suggestedTask: addition.suggestedTask, visit: addition.visit)
         }

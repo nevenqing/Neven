@@ -62,6 +62,8 @@ struct WeChatJournalView: View {
     let handled: (UUID) -> Bool
     let openOriginal: (UUID) -> Void
     @State private var missingOriginal = false
+    @State private var removingEntry: DiaryRemoval?
+    @State private var removalFailed = false
     let taskTopics: [InboxClassificationItem]
     let createTask: (JournalTaskDraft, String, String?, Date?) -> UUID?
     let undoTask: (UUID) -> Bool
@@ -368,6 +370,13 @@ struct WeChatJournalView: View {
             if focus == nil { composingDay = nil }
             else if composingDay == nil { composingDay = dayKey }
         }
+        .diaryRemoval($removingEntry) { target in
+            if documents.removeEntry(target.id, day: target.day) {
+                matchingLines.removeValue(forKey: target.id)
+                if editedMatch == target.id { editedMatch = nil }
+            } else { removalFailed = true }
+        }
+        .alert("未能删除，日记记录已保留", isPresented: $removalFailed) { Button("好") {} }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
         .onChange(of: createRequest) { _, request in
             guard let request else { return }
@@ -627,7 +636,9 @@ struct WeChatJournalView: View {
                     }
                 }
                 if !others.isEmpty {
-                    JournalOtherRecords(entries: others, searchTerms: searchTerms) { id in
+                    JournalOtherRecords(entries: others, searchTerms: searchTerms, remove: { item in
+                        removingEntry = .init(day: day, id: item.id, sentence: item.sentence)
+                    }) { id in
                         documents.edit(day) { $0.promoteOther(id) }
                         revealItem = id
                     }
@@ -700,13 +711,7 @@ struct WeChatJournalView: View {
                 }
             }
         }, remove: {
-            let related = Set(item.evidence.map(\.key))
-            documents.edit(day) { page in
-                page.items.removeAll { row in
-                    row.id == item.id || ([DiaryActivity.calendar.rawValue, DiaryActivity.feishuCalendar.rawValue].contains(row.evidence.first?.source.rawValue ?? "") &&
-                        row.evidence.contains { related.contains($0.key) })
-                }
-            }
+            removingEntry = .init(day: day, id: item.id, sentence: item.sentence)
         }, makeTask: lens == .day ? nil : { taskDraft = .init(day: day, quotation: $0, suggestedID: suggestedID) })
     }
 
@@ -757,7 +762,7 @@ struct WeChatJournalView: View {
                                 $0.items.append(item)
                             }
                         }
-                        Button("忽略") { documents.edit(day) { $0.pending.removeAll { $0.id == item.id } } }
+                        Button("删除", role: .destructive) { removingEntry = .init(day: day, id: item.id, sentence: item.sentence) }
                     }
                     .buttonStyle(.link)
                 }

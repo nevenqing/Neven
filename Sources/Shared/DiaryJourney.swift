@@ -370,6 +370,25 @@ private final class DiaryProjection {
     }
 }
 
+struct DiaryRemoval {
+    let day: String
+    let id: UUID
+    let sentence: String
+}
+
+extension View {
+    func diaryRemoval(_ target: Binding<DiaryRemoval?>, perform: @escaping (DiaryRemoval) -> Void) -> some View {
+        alert("删除这条日记记录？", isPresented: Binding(
+            get: { target.wrappedValue != nil }, set: { if !$0 { target.wrappedValue = nil } }
+        ), presenting: target.wrappedValue) { item in
+            Button("删除", role: .destructive) { perform(item) }
+            Button("取消", role: .cancel) {}
+        } message: { item in
+            Text("「\(item.sentence.prefix(60))\(item.sentence.count > 60 ? "…" : "")」\n只删除日记中的这一条，保留来源内容。")
+        }
+    }
+}
+
 struct DiaryJourneyView<Rows: View>: View {
     let journey: DiaryJourney
     let photoDay: String
@@ -391,9 +410,8 @@ struct DiaryJourneyView<Rows: View>: View {
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
-        DiaryPhotoAccess(day: photoDay) { local in
+        DiaryPhotoAccess(day: photoDay, examples: examples) { photos in
             let story = projection.prepare(journey, matchingLines, independent: context != nil)
-            let photos = photoDay.isEmpty ? examples : local
             if let context {
                 paper(context, story: story, index: projection.index(journey, story: story, photos: photos))
             } else {
@@ -551,7 +569,7 @@ struct DiaryJourneyView<Rows: View>: View {
                             }
                             if index != nil {
                                 DiaryPhotoStrip(photos: moment.images) { photo in
-                                    photoStart = DiaryBrowser.Line.plannedID("local-photo:" + photo.id)
+                                    photoStart = photo.removalID
                                 }
                             } else {
                                 DiaryPhotoStrip(photos: moment.images)
