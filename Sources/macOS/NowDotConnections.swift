@@ -6,18 +6,30 @@ struct NowDotConnections: View {
     @ObservedObject private var bridge = NowDotBridge.shared
     @State private var showing: NowDotClient?
     @State private var history = false
+    @State private var showingMemory = false
     @State private var expanded = false
 
     var body: some View {
+        if let memory = bridge.memory {
+            Section {
+                Button("AI 个人记忆…") { showingMemory = true }
+                    .accessibilityIdentifier("nowdot-memory")
+                    .accessibilityHint("管理可提供给 AI 的偏好、背景和目标")
+            } footer: {
+                Text("把希望不同模型都能了解的事写一次。保存于本机，在下方访问权限中按应用授权。")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .sheet(isPresented: $showingMemory) { NowDotMemoryPanel(memory: memory) }
+        }
         Section {
             DisclosureGroup(isExpanded: $expanded) {
-                Text("允许应用新增记录、读取自己新增的内容并回传结果。读取已有记录需要另外授权。")
+                Text("Jarvis 只读。其他应用初次连接可新增记录、读取自己新增的内容并回传结果。已有资料和个人记忆均需单独授权。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ForEach(NowDotClient.allCases) { client in
                     HStack(spacing: 10) {
                         let configured = bridge.configured.contains(client)
                         let connected = configured && bridge.seen.contains(client)
-                        let available = client == .codex ? detected.codex != nil : detected.workBuddy != nil
+                        let available = client == .jarvis || (client == .codex ? detected.codex != nil : detected.workBuddy != nil)
                         let status =
                             !available
                             ? "未检测到应用"
@@ -140,6 +152,9 @@ private struct NowDotPermissions: View {
                     Text(error).foregroundStyle(.orange)
                 } else if bridge.seen.contains(client) && bridge.configured.contains(client) {
                     NevenActionIcon.done.label("已在本机建立连接").foregroundStyle(.green)
+                } else if client == .jarvis {
+                    Text("请在 Jarvis 的「连接与记忆」中检查连接。可以随时撤销权限。")
+                        .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 } else {
                     Text(client == .codex ? "请在 Codex 新建对话。若未显示 NowDot，请重启客户端。" : "请在 WorkBuddy 新建任务，点输入框的「+」启用 nowdot 连接器。")
                         .foregroundStyle(.secondary).font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -148,8 +163,8 @@ private struct NowDotPermissions: View {
             .padding(.horizontal, 20).padding(.top, 18)
             Form {
                 Section {
-                    ForEach(["note", "task", "bookmark", "diary"], id: \.self) { key in
-                        let label = ["note": "笔记", "task": "任务", "bookmark": "收藏", "diary": "日记摘要（只读）"][key]!
+                    ForEach(["memory", "note", "task", "bookmark", "diary"], id: \.self) { key in
+                        let label = ["memory": "AI 个人记忆（只读）", "note": "笔记", "task": "任务", "bookmark": "收藏", "diary": "日记摘要（只读）"][key]!
                         Toggle(
                             label,
                             isOn: Binding(
@@ -163,22 +178,27 @@ private struct NowDotPermissions: View {
                 } header: {
                     Text("允许读取已有内容")
                 } footer: {
-                    Text("读取的内容可能发送给 \(client.rawValue) 的模型服务。日记不包含原始聊天记录。")
+                    Text(client == .jarvis
+                        ? "Jarvis 仅可读取所选资料。授权后可在本机对话中使用。日记只提供已开放的摘要。"
+                        : "读取的内容可能发送给 \(client.rawValue) 的模型服务。个人记忆与笔记分开授权。日记不包含原始聊天记录。")
+                        .fixedSize(horizontal: false, vertical: true)
                 }
-                Section {
-                    Toggle("新增记录并读取自己新增的内容", isOn: setting(\.create))
-                    Toggle("将结果追加到交给它的任务", isOn: setting(\.results))
-                    Toggle("追加文字、移动分类和完成任务", isOn: setting(\.edit))
-                    Toggle("读取记录中的图片和文本附件", isOn: setting(\.attachments))
-                } header: {
-                    Text("允许操作")
-                } footer: {
-                    Text("修改限已开放的模块。回传会在原任务下追加摘要，保留原文和完成状态。")
+                if client != .jarvis {
+                    Section {
+                        Toggle("新增记录并读取自己新增的内容", isOn: setting(\.create))
+                        Toggle("将结果追加到交给它的任务", isOn: setting(\.results))
+                        Toggle("追加文字、移动分类和完成任务", isOn: setting(\.edit))
+                        Toggle("读取记录中的图片和文本附件", isOn: setting(\.attachments))
+                    } header: {
+                        Text("允许操作")
+                    } footer: {
+                        Text("修改限已开放的模块。回传会在原任务下追加摘要，保留原文和完成状态。")
+                    }
                 }
             }
             .formStyle(.grouped)
             .toggleStyle(.switch)
-        }.frame(width: 492, height: 552)
+        }.frame(width: 492, height: client == .jarvis ? 414 : 552)
             .background(Color(nsColor: .windowBackgroundColor))
     }
 }

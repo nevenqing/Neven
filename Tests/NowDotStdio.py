@@ -22,7 +22,13 @@ class Client:
         result = self.send("initialize", {"protocolVersion": "2025-06-18", "capabilities": {}})
         assert result["protocolVersion"] == "2025-06-18"
         self.proc.stdin.write('{"jsonrpc":"2.0","method":"notifications/initialized"}\n')
-        assert len(self.send("tools/list", {})["tools"]) == 9
+        listing = self.send("tools/list", {})
+        tools = {t["name"] for t in listing["tools"]}
+        if name == "voice":
+            assert tools == {"get_record", "list_folders", "search_records", "read_personal_memory"}
+            assert listing["_meta"]["read_scope"] == ["diary", "memory", "task"]
+        else:
+            assert len(tools) == 9 and "read_personal_memory" not in tools
 
     def send(self, method, args):
         self.n += 1
@@ -44,6 +50,22 @@ class Client:
 
 
 a, b = Client("codex"), Client("buddy")
+voice = Client("voice")
+for other in (a, b):
+    other.call("read_personal_memory", reject=True)
+entries = voice.call("read_personal_memory")["items"]
+assert len(entries) == 1 and entries[0]["text"] == "请先说结论，再解释。"
+assert not voice.call("read_personal_memory", query="停用")["items"]
+voice.call("read_personal_memory", limit=1000, reject=True)
+voice.call("get_record", id=fixture["note"], reject=True)
+voice.call("create_record", kind="task", title="拒绝创建", request_id="never", reject=True)
+voice.call("report_result", id=fixture["task"], receipt=fixture["ticket"], request_id="no", summary="no", reject=True)
+assert voice.call("search_records", kind="task")["records"][0]["id"] == fixture["task"]
+assert voice.call("search_records", kind="diary")["records"][0]["text"] == "日记示例"
+assert not voice.call("search_records", kind="note")["records"]
+assert all("结论" not in str(x) for x in b.call("search_records")["records"])
+voice.close()
+print("PASS · independent memory, disabled row excluded, isolated clients and read-only voice permissions")
 assert not a.call("search_records")["records"]
 assert b.call("search_records", source="watch")["records"][0]["preview"] == "手表原文"
 assert b.call("search_records", kind="diary", section="生活")["records"][0]["time"] == "上午"

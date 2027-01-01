@@ -43,6 +43,7 @@ final class NowDotBridge: ObservableObject {
     private let queue = DispatchQueue(label: "com.neven.nowdot.mcp", qos: .userInitiated)
     private var ports: [NowDotClient: CFMessagePort] = [:]
     private var records: NowDotRecords?
+    var memory: NowDotMemory? { records?.memory }
     @Published private(set) var access: [NowDotClient: NowDotAccess] = [:]
     @Published private(set) var events: [Event] = []
     @Published private(set) var seen: Set<NowDotClient> = []
@@ -88,7 +89,13 @@ final class NowDotBridge: ObservableObject {
         guard WorkspaceConfiguration.current.allowsPersonalConnections, records != nil else {
             throw NowDotRegistration.Problem("当前版本未开启外部连接。")
         }
-        let settings = access[client] ?? NowDotAccess()
+        var settings = access[client] ?? NowDotAccess()
+        if client == .jarvis {
+            settings.create = false
+            settings.results = false
+            settings.edit = false
+            settings.attachments = false
+        }
         try listen(client, settings)
         do { try registration.change(client, secret: settings.secret, connect: true) } catch {
             if access[client] == nil, let port = ports.removeValue(forKey: client) { CFMessagePortInvalidate(port) }
@@ -157,7 +164,12 @@ final class NowDotBridge: ObservableObject {
         }
         if !seen.contains(client) { seen.insert(client) }
         if request["method"] as? String == "tools/list" {
-            reply.finish(["tools": NowDotWire.tools])
+            let tools = NowDotWire.tools.filter { item in
+                guard let name = item["name"] as? String else { return false }
+                if name == "read_personal_memory" && !permission.modules.contains("memory") { return false }
+                return client != .jarvis || NowDotRecords.voiceReads.contains(name)
+            }
+            reply.finish(["tools": tools, "_meta": ["read_scope": permission.modules.sorted()]])
             return
         }
         guard request["method"] as? String == "tools/call", let params = request["params"] as? NowDotWire.Object,
@@ -166,6 +178,11 @@ final class NowDotBridge: ObservableObject {
             let args = (params["arguments"] ?? NowDotWire.Object()) as? NowDotWire.Object, Self.valid(args, schema: fields)
         else {
             reply.finish(NowDotWire.failure("请检查操作名称和参数。"))
+            return
+        }
+        if client == .jarvis && !NowDotRecords.voiceReads.contains(tool) {
+            log(client, tool, false)
+            reply.finish(NowDotWire.failure("语音连接只读。"))
             return
         }
         func perform(_ ready: Bool) {

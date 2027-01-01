@@ -7,7 +7,7 @@ server=""
 flags=(-swift-version 5 -j 3 -parse-as-library -target "$(uname -m)-apple-macosx14.0" -module-cache-path "$work/cache")
 xcrun swiftc "$flags[@]" Sources/macOS/NowDotProtocol.swift Sources/NowDotMCP/main.swift -o "$work/nowdot-mcp"
 xcrun swiftc "$flags[@]" \
-    Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenActionIcon}.swift \
+    Sources/Shared/{SettingStatus,CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,NevenActionIcon}.swift \
     Sources/macOS/{IdeaSortPlan,InboxClassificationStore,InboxRecordDrag,RecordContextMenu,TaskClipboard,AIConnections,WorkspaceConfiguration,NowDot*}.swift \
     Tests/NowDotBridgeTests.swift -o "$work/server"
 "$work/server" "$work" &

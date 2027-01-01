@@ -4,6 +4,7 @@ import Foundation
 enum NowDotClient: String, CaseIterable, Codable, Identifiable {
     case codex = "Codex"
     case buddy = "WorkBuddy"
+    case jarvis = "Jarvis"
     var id: Self { self }
 }
 
@@ -73,7 +74,10 @@ struct NowDotRegistration {
     }
 
     func file(_ client: NowDotClient) -> URL {
-        client == .codex ? codexHome.appendingPathComponent("config.toml") : home.appendingPathComponent(".workbuddy/mcp.json")
+        if client == .jarvis {
+            return home.appendingPathComponent("Library/Application Support/JarvisVoiceLab/Connections/nowdot.json")
+        }
+        return client == .codex ? codexHome.appendingPathComponent("config.toml") : home.appendingPathComponent(".workbuddy/mcp.json")
     }
     private func entry(_ secret: String) -> [String: Any] {
         [
@@ -116,6 +120,13 @@ struct NowDotRegistration {
     func change(_ client: NowDotClient, secret: String, connect: Bool) throws {
         let fm = FileManager.default
         let file = file(client)
+        if client == .jarvis {
+            for directory in [file.deletingLastPathComponent(), file.deletingLastPathComponent().deletingLastPathComponent()] {
+                if (try? fm.destinationOfSymbolicLink(atPath: directory.path)) != nil {
+                    throw Problem("连接目录为链接，请检查后重试。")
+                }
+            }
+        }
         if connect && !fm.isExecutableFile(atPath: helper.path) { throw Problem("未找到连接组件，请检查安装。") }
         let conflict = Problem("已有同名配置或格式不兼容，已保留原文件。请检查 " + file.lastPathComponent + "。")
         if (try? file.resourceValues(forKeys: [.isSymbolicLinkKey]).isSymbolicLink) == true { throw conflict }

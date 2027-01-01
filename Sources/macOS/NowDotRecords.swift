@@ -13,6 +13,7 @@ final class NowDotRecords {
     let store: CaptureStore
     let folders: InboxClassificationStore
     let defaults: UserDefaults
+    let memory: NowDotMemory
     var diary: () -> [NowDotDiaryLine] = { [] }
     var flush: (UUID, @escaping (Bool) -> Void) -> Void = { _, done in done(true) }
 
@@ -20,6 +21,7 @@ final class NowDotRecords {
         self.store = store
         self.folders = folders
         self.defaults = defaults
+        self.memory = NowDotMemory(directory: store.localDirectory)
     }
 
     private func kind(_ category: CaptureCategory) -> String {
@@ -268,7 +270,16 @@ final class NowDotRecords {
         ])
     }
 
+    static let voiceReads: Set<String> = ["search_records", "get_record", "list_folders", "read_personal_memory"]
+
     func call(_ name: String, args: Object, client: NowDotClient, access: NowDotAccess) throws -> Object {
+        if client == .jarvis && !Self.voiceReads.contains(name) {
+            throw Problem("语音连接仅支持只读访问。")
+        }
+        if name == "read_personal_memory" {
+            guard access.modules.contains("memory") else { throw Problem("个人记忆尚未授权。") }
+            return NowDotWire.answer(try memory.read(args))
+        }
         guard store.readableRecords != nil else { throw Problem("本地记录暂不可用。") }
         let owned = defaults.dictionary(forKey: ownedKey(access)) as? [String: String] ?? [:]
         func visible(_ row: Capture) -> Bool {
