@@ -15,6 +15,23 @@ struct RecallSourceCacheTests {
         let now = calendar.date(from: DateComponents(year: 2026, month: 12, day: 31, hour: 23))!
         let next = now.addingTimeInterval(7200)
         let day = RecallSearch.day(now, calendar: calendar)
+        // A cold query may have many timestamps on one local day. Preserve
+        // the full text even when the hundredth character is a joined emoji.
+        let heading = String(repeating: "字", count: 99) + "👩‍💻"
+        let times = [now, now.addingTimeInterval(30), next]
+        let entries = times.map { date in
+            Capture(id: UUID(), text: heading + "尾", kind: .task, createdAt: date,
+                    completed: false, updatedAt: date, taskMarkdown: "下一行")
+        }
+        let cold = RecallCorpus(records: entries, catalog: .init(), pending: [])
+        let coldCache = RecallSourceCache()
+        for offset in [0, 8 * 3600] {
+            var zone = calendar
+            zone.timeZone = TimeZone(secondsFromGMT: offset)!
+            let sources = coldCache.sources(for: cold, now: now, calendar: zone)
+            precondition(sources.map(\.day) == times.map { RecallSearch.day($0, calendar: zone) })
+            precondition(sources.allSatisfy { $0.title == heading && $0.detail == "尾\n下一行" })
+        }
         let task = Capture(id: UUID(), text: "花市买玫瑰", kind: .task, createdAt: now, dueDate: now,
                            completed: false, updatedAt: now, dueDateIsManual: true, taskMarkdown: "红色")
         let note = Capture(id: UUID(), text: "仅限笔记", kind: .thought, createdAt: now, completed: false, updatedAt: now)

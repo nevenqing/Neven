@@ -47,7 +47,20 @@ struct RecallCorpus: Sendable {
     fileprivate func prepare(now: Date, calendar: Calendar, scope: RecallScope,
                              reuse: (Capture, RecallSource.Kind, String) -> RecallSource?) -> [RecallSource] {
         let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
-        func day(_ date: Date) -> String { RecallSearch.day(date, calendar: calendar) }
+        // Formatting every timestamp separately is costly for a large first query.
+        // Group by local calendar components, even on days with a time-zone transition.
+        struct Day: Hashable {
+            let year, month, day: Int
+        }
+        var labels = [Day: String]()
+        func day(_ date: Date) -> String {
+            let d = calendar.dateComponents([.year, .month, .day], from: date)
+            let key = Day(year: d.year ?? 0, month: d.month ?? 0, day: d.day ?? 0)
+            if let existing = labels[key] { return existing }
+            let value = String(format: "%04d-%02d-%02d", key.year, key.month, key.day)
+            if labels.count < 4096 { labels[key] = value }
+            return value
+        }
         let names = Dictionary(catalog.sections.values.flatMap { $0 }.flatMap { section in
             section.items.map { ($0.id, section.name + " / " + $0.name) }
         }, uniquingKeysWith: { a, _ in a })
@@ -78,7 +91,9 @@ struct RecallCorpus: Sendable {
             }
             let parts = text.split(maxSplits: 1, whereSeparator: \.isNewline)
             let first = parts.first.map(String.init) ?? "无标题"
-            let body = String(first.dropFirst(100)) + (parts.count > 1 ? "\n" + parts[1] : "")
+            let boundary = first.index(first.startIndex, offsetBy: 100, limitedBy: first.endIndex) ?? first.endIndex
+            let title = boundary == first.endIndex ? first : String(first[..<boundary])
+            let body = String(first[boundary...]) + (parts.count > 1 ? "\n" + parts[1] : "")
             let isTask = kind == .task
             let due = isTask ? record.dueDate.map(day) : nil
             let completed = isTask && record.completed ? record.taskCompletedAt.map(day) : nil
@@ -90,7 +105,7 @@ struct RecallCorpus: Sendable {
             else if let due { status = "未完成 · 截止 " + due + time }
             else { status = "未完成 · 无截止日期" }
             result.append(.init(id: record.id, kind: kind, day: completed ?? due ?? created,
-                                title: String(first.prefix(100)), detail: body,
+                                title: title, detail: body,
                                 topic: topic,
                                 status: status, revision: record.updatedAt, done: record.completed,
                                 dueDay: due, dueTime: time, createdDay: created, completedDay: completed,
