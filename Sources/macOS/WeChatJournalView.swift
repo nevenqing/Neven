@@ -149,7 +149,7 @@ struct WeChatJournalView: View {
             filteredTimeline(items, day: day).compactMap { entry in
                 guard !entry.sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty else { return nil }
                 return .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
-                             sentence: entry.sentence, sources: entry.sources, supplemental: supplemental, visit: entry.item.visit)
+                             sentence: entry.sentence, sources: entry.sources, supplemental: supplemental, visit: entry.item.visit, display: document.displayChoices?[entry.id])
             }
         }
         return lines(document.timelineItems, supplemental: false) + lines(document.pending, supplemental: true)
@@ -376,7 +376,7 @@ struct WeChatJournalView: View {
                 if editedMatch == target.id { editedMatch = nil }
             } else { removalFailed = true }
         }
-        .alert("未能删除，日记记录已保留", isPresented: $removalFailed) { Button("好") {} }
+        .alert("未能保存更改，日记记录已保留", isPresented: $removalFailed) { Button("好") {} }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
         .onChange(of: createRequest) { _, request in
             guard let request else { return }
@@ -606,7 +606,7 @@ struct WeChatJournalView: View {
                     .padding(.top, 8)
                 }
                 if lens == .day {
-                    let suggestions = items.filter { $0.item.suggestedTask == true }
+                    let suggestions = items.filter { $0.item.suggestedTask == true && page.displayChoices?[$0.id]?.mode != .hide }
                     if !suggestions.isEmpty {
                         DiaryFollowUps(day: day, lines: suggestions.map {
                             .init(id: $0.id, time: $0.timeLabel, section: $0.item.section.rawValue,
@@ -651,7 +651,7 @@ struct WeChatJournalView: View {
     private func journeyView(_ items: [JournalVisibleEntry], day: String, compact: Bool, emptyHint: String?) -> some View {
         func line(_ entry: JournalVisibleEntry) -> DiaryBrowser.Line {
             .init(id: entry.id, time: entry.timeLabel, section: entry.item.section.rawValue,
-                  sentence: entry.sentence, sources: entry.sources, supplemental: false, suggestedTask: entry.item.suggestedTask, visit: entry.item.visit)
+                  sentence: entry.sentence, sources: entry.sources, supplemental: false, suggestedTask: entry.item.suggestedTask, visit: entry.item.visit, display: documents.days[day]?.displayChoices?[entry.id])
         }
         let unfiltered = sourceFilter.isEmpty && categoryFilter.isEmpty && searchTerms.isEmpty
         let carry = unfiltered ? DiaryJourney.carryOver(day: day) { key in
@@ -691,12 +691,16 @@ struct WeChatJournalView: View {
         let item = entry.item
         let reveal = editedMatch != entry.id && !entry.matchesSummary(day: day, terms: searchTerms)
         let suggestedID = lens != .day && item.suggestedTask == true ? DayRecordingDigest.taskID(item.id) : nil
-        let open: (() -> Void)? = lens == .records && DiaryLens.isCapture(entry.sources) ? {
+        let open: (() -> Void)? = (lens == .records || (allowsEmpty && !embedded)) && DiaryLens.isCapture(entry.sources) ? {
             if let id = DiaryJourney.original(item.id, day: day, records: documents.localRecords?() ?? []) {
                 openOriginal(id)
             } else { missingOriginal = true }
         } : nil
-        return JournalItemRow(embedded: embedded, entry: entry, openOriginal: open, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
+        return JournalItemRow(embedded: embedded, entry: entry, openOriginal: open,
+                              visibility: documents.days[day]?.displayChoices?[item.id]?.mode,
+                              setVisibility: { mode in
+            if !documents.setDisplay(.init(target: item.id, mode: mode), day: day) { removalFailed = true }
+        }, suggestionHandled: suggestedID.map(handled) ?? false, isFirst: isFirst, isLast: isLast, compact: compact, revealEvidence: reveal, save: { sentence in
             guard !entry.isExcerpt, sentence != item.sentence else { return }
             // Keep the active editor alive even if an edit removes the search term.
             if !searchTerms.isEmpty { editedMatch = item.id }

@@ -103,7 +103,7 @@ struct SuishouMacApp: App {
                         return .init(id: item.id, time: item.timeLabel, section: item.section.rawValue,
                                      sentence: item.sentence, sources: Set(item.evidence.map { $0.source.rawValue }).sorted(),
                                      supplemental: supplemental, sourceMethods: supplemental ? nil : FlowStatistics.journalMethods(item.evidence),
-                                     suggestedTask: item.suggestedTask, visit: item.visit)
+                                     suggestedTask: item.suggestedTask, visit: item.visit, display: day.displayChoices?[item.id])
                     }
                 }
                 return lines(day.timelineItems, supplemental: false) + lines(day.pending, supplemental: true)
@@ -112,6 +112,10 @@ struct SuishouMacApp: App {
         }, applyOrder: classifications.applySidebarOrders, applyMobileTopics: classifications.applyMobileTopics)
         diarySync.acceptSidebar = classifications.acceptSidebar
         diarySync.acceptDiary = { addition in
+            if let display = addition.display {
+                guard addition.removedLine == nil, addition.sentence.isEmpty, addition.source == nil else { return false }
+                return JournalDocumentStore.shared.setDisplay(display, day: addition.day, receipt: addition.id)
+            }
             if let id = addition.removedLine {
                 guard addition == .removal(day: addition.day, id: id) else { return false }
                 return JournalDocumentStore.shared.removeEntry(id, day: addition.day, receipt: addition.id)

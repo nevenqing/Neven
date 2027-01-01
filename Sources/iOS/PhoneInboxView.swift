@@ -5589,7 +5589,7 @@ private struct PhoneDiary: View {
                 if focusedMatch == item.id { focusedMatch = nil }
             } catch { entryRemovalFailed = true }
         }
-        .alert("未能删除，日记记录已保留", isPresented: $entryRemovalFailed) { Button("好") {} }
+        .alert("未能保存更改，日记记录已保留", isPresented: $entryRemovalFailed) { Button("好") {} }
         .alert("原记录已移除或尚未同步", isPresented: $missingOriginal) { Button("好") {} }
     }
 
@@ -5694,7 +5694,7 @@ private struct PhoneDiary: View {
                         .font(.subheadline).foregroundStyle(.secondary)
                 }
                 if lens == .day {
-                    let suggestions = normal.filter { $0.suggestedTask == true }
+                    let suggestions = normal.filter { $0.suggestedTask == true && $0.display?.mode != .hide }
                     if !suggestions.isEmpty {
                         DiaryFollowUps(day: day, lines: suggestions, handled: store.hasProcessed) {
                             taskDraft = .init(day: day, quotation: $0, suggestedID: $1)
@@ -5784,7 +5784,7 @@ private struct PhoneDiary: View {
                             if !captions.isEmpty {
                                 Text(captions.joined(separator: " · ")).font(.footnote).foregroundStyle(RecordTimeColor.metadata)
                             }
-                            if lens == .records && DiaryLens.isCapture(line.sources) {
+                            if (lens == .records || (immersive && inGroup)) && DiaryLens.isCapture(line.sources) {
                                 Button {
                                     if let id = DiaryJourney.original(line.id, day: day, records: store.records) {
                                         viewRecord(id)
@@ -5816,6 +5816,12 @@ private struct PhoneDiary: View {
                     .padding(.vertical, embedded ? 3 : (inGroup ? 9 : 13))
                     .contentShape(Rectangle())
                     .contextMenu {
+                        if DiaryStory.canChooseDisplay(line.sources) {
+                            DiaryDisplayMenu(current: line.display?.mode) { mode in
+                                do { try sync.appendDiary(.presentation(day: day, id: line.id, mode: mode)) }
+                                catch { entryRemovalFailed = true }
+                            }
+                        }
                         NevenActionIcon.trash.button("删除日记记录", role: .destructive) {
                             removingEntry = .init(day: day, id: line.id, sentence: line.sentence)
                         }

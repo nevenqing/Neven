@@ -216,6 +216,14 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         let minutes: Int
         var cell: Cell? = nil
     }
+    // Visibility is a per-day preference, never a replacement for the source record.
+    struct DiaryDisplay: Codable, Equatable, Sendable {
+        enum Mode: String, Codable, Sendable { case show, hide, automatic }
+        let target: UUID
+        let mode: Mode
+        var changed = Date()
+    }
+
     struct DiaryLine: Codable, Equatable, Sendable, Identifiable {
         /// Stable UUIDv8 for the same source event, even on a clean rebuild.
         static func plannedID(_ eventID: String) -> UUID {
@@ -244,6 +252,7 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         var sourceMethods: [String: String]? = nil
         var suggestedTask: Bool? = nil
         var visit: DiaryVisit? = nil
+        var display: DiaryDisplay? = nil
     }
     // A phone contributes manual additions or opted-in summaries, never a replacement day.
     struct DiaryAddition: Codable, Equatable, Sendable, Identifiable {
@@ -258,6 +267,12 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
         // Removal has its own receipt. A previously acknowledged addition may
         // still be in an offline snapshot. Never include its text in a removal.
         var removedLine: UUID? = nil
+        var display: DiaryDisplay? = nil
+        static func presentation(day: String, id: UUID, mode: DiaryDisplay.Mode) -> Self {
+            Self(id: UUID(), day: day, section: "", minute: nil, sentence: "",
+                 display: .init(target: id, mode: mode))
+        }
+
         static func removal(day: String, id: UUID) -> Self {
             Self(id: DiaryLine.plannedID("remove:\(day):\(id)"), day: day, section: "",
                  minute: nil, sentence: "", removedLine: id)
@@ -269,8 +284,18 @@ struct CaptureBrowseCatalog: Codable, Equatable, Sendable {
             for (day, batch) in Dictionary(grouping: changes, by: \.day) {
                 let removed = Set(batch.compactMap(\.removedLine))
                 var seen = removed
-                result[day] = ((days[day] ?? []) + batch.filter { $0.removedLine == nil }.map(\.line))
+                let preferences = Dictionary(batch.compactMap(\.display).map { ($0.target, $0) },
+                    uniquingKeysWith: { $0.changed > $1.changed ? $0 : $1 })
+                let additions = batch.filter { $0.removedLine == nil && $0.display == nil }.map(\.line)
+                result[day] = ((days[day] ?? []) + additions)
                     .filter { seen.insert($0.id).inserted }
+                    .map { line in
+                        guard let preference = preferences[line.id],
+                              preference.changed >= (line.display?.changed ?? .distantPast) else { return line }
+                        var updated = line
+                        updated.display = preference
+                        return updated
+                    }
             }
             return result
         }

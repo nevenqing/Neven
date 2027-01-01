@@ -140,6 +140,54 @@ struct JournalLocalTimelineTest {
         print("PASS continuous diary selection, no scroll feedback, empty dates, week and year boundaries")
     }
 
+    private static func reviewSelection() throws {
+        typealias Row = DiaryBrowser.Line
+        typealias Change = CaptureBrowseCatalog.DiaryAddition
+        func row(_ source: String, _ text: String, _ time: String = "09:02") -> Row {
+            .init(id: UUID(), time: time, section: "工作", sentence: text, sources: [source], supplemental: false)
+        }
+        let chat = row("飞书", "和团队确认青竹试点的门店范围。", "09:00")
+        let note = row("笔记", "记下笔记「我觉得青竹试点的关键在体验」")
+        let task = row("新建任务", "新建任务「整理青竹试点报价」")
+        let link = row("收藏", "收藏「青竹试点文档」")
+        let shot = row("收藏", "收藏「截图 · 2026年12月30日 17:39」")
+        let walk = row("手表录音", "用手表记录「沿湖走了一小段，雾还没散。」")
+        let duplicate = row("笔记", "记下笔记「沿湖走了一小段，雾还没散」", "09:03")
+        let routine = row("已完成任务", "完成任务「取快递」")
+        let success = row("已完成任务", "完成任务「发布第一版」")
+        let later = row("收藏", "收藏「青竹试点报价」", "19:30")
+        let untimed = row("收藏", "收藏「青竹试点报价」", "上午")
+        let raw = [chat, note, task, link, shot, walk, duplicate, routine, success, later, untimed]
+        let day = "2026-12-30"
+        for lines in [raw, Array(raw.reversed())] {
+            let journey = DiaryJourney(lines: lines, foldChats: false)
+            let story = DiaryStory(journey, independent: true)
+            let anchors = story.groups.values.flatMap { $0 }
+            let references = anchors.first { $0.id == chat.id }!.references
+            precondition(Set(anchors.map(\.id)) == Set([chat.id, walk.id, success.id]))
+            precondition(Set(references.map(\.id)) == Set([note.id, task.id, link.id]))
+            precondition(anchors.first { $0.id == chat.id }?.referenceLabel == "相关 · 笔记、任务、收藏")
+            precondition(story.ideas == [note])
+            let accounted = anchors.flatMap(\.members) + references + story.tucked
+            precondition(accounted.count == raw.count && Set(accounted.map(\.id)) == Set(lines.map(\.id)))
+            let dial = DiaryDayIndex(journey, story: story, photos: [])
+            precondition(Set(dial.points.map(\.id)) == Set(anchors.map(\.id)))
+        }
+        let rival = row("微信", "另一场青竹试点复盘。", "09:00")
+        let ambiguous = DiaryStory(DiaryJourney(lines: [chat, rival, link], foldChats: false), independent: true)
+        precondition(ambiguous.tucked == [link])
+        let changes: [Change] = [.presentation(day: day, id: shot.id, mode: .show),
+                                 .presentation(day: day, id: note.id, mode: .hide)]
+        let decoded = try JSONDecoder().decode([Change].self, from: JSONEncoder().encode(changes))
+        let visible = Change.applying(decoded, to: [day:raw])[day]!
+        precondition(visible.map(\.sentence) == raw.map(\.sentence))
+        let manual = DiaryStory(DiaryJourney(lines: visible, foldChats: false), independent: true)
+        precondition(manual.ideas.isEmpty && !manual.tucked.contains { $0.id == shot.id })
+        let cleared = Change.applying([.presentation(day: day, id: shot.id, mode: .automatic)], to: [day:visible])[day]!
+        precondition(DiaryStory(DiaryJourney(lines: cleared, foldChats: false), independent: true).tucked.contains { $0.id == shot.id })
+        print("PASS review selection, direct links, ambiguity, preserved originals, clock and synced choices")
+    }
+
     static func main() async throws {
         continuousDiary()
         let dir = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
@@ -258,6 +306,14 @@ struct JournalLocalTimelineTest {
         let removalStore = JournalDocumentStore(directory: removalDir)
         removalStore.update(day) { $0 = repeatTitle }
         let matchedID = merged.timelineItems.first { $0.text == "完成任务「交付文档」" }!.id
+        let preference = CaptureBrowseCatalog.DiaryAddition.presentation(day: day, id: matchedID, mode: .hide)
+        precondition(removalStore.setDisplay(preference.display!, day: day, receipt: preference.id))
+        let unchanged = JournalDocumentStore(directory: removalDir).days[day]!
+        precondition(unchanged.timelineItems == repeatTitle.timelineItems && unchanged.manuallyEdited == repeatTitle.manuallyEdited)
+        precondition(unchanged.displayChoices?[matchedID]?.mode == .hide && unchanged.acceptedMobileEntries?.contains(preference.id) == true)
+        precondition(removalStore.setDisplay(.init(target: matchedID, mode: .show, changed: .now.addingTimeInterval(10)), day: day))
+        precondition(removalStore.setDisplay(preference.display!, day: day, receipt: UUID()))
+        precondition(removalStore.days[day]?.displayChoices?[matchedID]?.mode == .show)
         precondition(removalStore.removeEntry(matchedID, day: day))
         removalStore.update(day) { $0.addCalendarPlans(plans + [later], day: day, live: true, replacing: true) }
         let reloadedPage = JournalDocumentStore(directory: removalDir).days[day]!
@@ -495,8 +551,9 @@ struct JournalLocalTimelineTest {
             .init(id: "photo", minute: 610), .init(id: "private", minute: 720, screenshot: true)])
         let items = timeline.timeline(until: 630)
         precondition(items.first?.time == "10:28" && items.contains { $0.id == message.id })
-        precondition(items.contains { $0.id == note.id } && items.contains { $0.id == todo.id })
-        precondition(timeline.points.map(\.id).contains(note.id))
+        precondition(!items.contains { $0.id == todo.id || $0.id == bookmark.id })
+        precondition(!timeline.points.map(\.id).contains(todo.id))
+        try reviewSelection()
         let reel = DiaryReel(timeline, until: 630)
         precondition(!reel.manual && reel.scenes.allSatisfy { $0.point.minute <= 630 })
         precondition(reel.narratable.allSatisfy { $0.point.line?.visit == nil && $0.point.photo == nil && !$0.point.plan })
@@ -519,8 +576,8 @@ struct JournalLocalTimelineTest {
         precondition(minutes == samples.reversed().compactMap { reel.frame($0)?.minute }.reversed())
         precondition(DiaryReel(timeline, until: 540).frame(0) == nil)
         precondition(!DiaryReel(timeline, until: 1439).scenes.contains { $0.image?.screenshot == true })
-        let review = DiaryReel(timeline, until: 1439, start: note.id)
-        precondition(review.manual && review.scenes[review.initial].id == note.id)
+        let review = DiaryReel(timeline, until: 1439, start: first.id)
+        precondition(review.manual && review.scenes[review.initial].id == first.id)
         precondition(review.scenes.count == timeline.points.count)
         let mixedMedia = DiaryDayIndex(all, story: DiaryStory(all, independent: true), photos: [
             .init(id: "garden", minute: 604), .init(id: "late", minute: 1113)

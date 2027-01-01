@@ -117,6 +117,8 @@ struct JournalItemRow: View {
     var embedded = false
     let entry: JournalVisibleEntry
     let openOriginal: (() -> Void)?
+    var visibility: CaptureBrowseCatalog.DiaryDisplay.Mode? = nil
+    var setVisibility: ((CaptureBrowseCatalog.DiaryDisplay.Mode) -> Void)? = nil
     let suggestionHandled: Bool
     let isFirst: Bool
     let isLast: Bool
@@ -220,6 +222,9 @@ struct JournalItemRow: View {
                     makeTask(selectedText.isEmpty ? sentence.trimmingCharacters(in: .whitespacesAndNewlines) : selectedText)
                 } label: { NevenModule.task.label("转为任务", size: 16) }
                 .disabled(suggestionHandled || sentence.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty)
+            }
+            if let setVisibility, DiaryStory.canChooseDisplay(entry.sources) {
+                DiaryDisplayMenu(current: visibility, apply: setVisibility)
             }
             NevenActionIcon.trash.button("删除", role: .destructive, action: remove)
         } label: {

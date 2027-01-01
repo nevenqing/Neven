@@ -10,6 +10,19 @@ struct DiaryStory {
         var related: [Line] = []
         // Temporal neighbours are a reading group, not evidence of a common topic.
         var byTime = false
+        // Linked material has its own disclosure, never a second clock tick.
+        var references: [Line] = []
+        var referenceLabel: String {
+            let kinds = references.compactMap { $0.sources.first.flatMap(DiaryActivity.init(rawValue:)) }
+            let notes = kinds.filter { $0 == .watch || $0 == .note }.count
+            let tasks = kinds.filter { $0 == .task || $0 == .createdTask }.count
+            let saved = kinds.filter { $0 == .bookmark }.count
+            let counts: [(Int, String)] = [(notes, "笔记"), (tasks, "任务"), (saved, "收藏")]
+            let labels = counts.filter { $0.0 > 0 }.map { count, name in
+                count == 1 ? name : "\(name) \(count)"
+            }
+            return "相关 · " + labels.joined(separator: "、")
+        }
         var id: UUID { anchor.id }
         var clips: [Line] { members.filter { $0.sources.contains(DiaryActivity.ambient.rawValue) } }
         var recordingInterval: String? {
@@ -63,6 +76,7 @@ struct DiaryStory {
 
     let groups: [UUID: [Event]]
     let ideas: [Line]
+    private(set) var tucked: [Line] = []
 
     /// Select a complete, concrete utterance locally. Do not splice unrelated
     /// speech into a single sentence or remove an uncertain/negative qualifier.
@@ -90,7 +104,7 @@ struct DiaryStory {
         var output = [Event]()
         func ambientOnly(_ event: Event) -> Bool {
             event.related.isEmpty && event.members.allSatisfy {
-                !$0.supplemental && $0.sources == [DiaryActivity.ambient.rawValue] && DiaryJourney.minute($0.time) != nil
+                !$0.supplemental && $0.display?.mode != .show && $0.sources == [DiaryActivity.ambient.rawValue] && DiaryJourney.minute($0.time) != nil
             }
         }
         for item in events {
@@ -108,6 +122,10 @@ struct DiaryStory {
             output[output.count - 1].byTime = true
         }
         return output
+    }
+
+    static func canChooseDisplay(_ sources: [String]) -> Bool {
+        sources.count == 1 && (DiaryLens.isCapture(sources) || sources.first == DiaryActivity.ambient.rawValue)
     }
 
     static func body(_ line: Line) -> String {
@@ -145,6 +163,7 @@ struct DiaryStory {
             for word in ["讨论了","确认了","已经","今天","明天","下周","我们","决定","确定了","完成了","达成一致","产品","项目","客户","安排","会议","需要","一下","我负责","可以","方案","关于","记得","就是说","然后","这个","那个","的话","就是","什么","我觉得","对不对"] {
                 text = text.replacingOccurrences(of: word, with: " ")
             }
+            text = text.replacingOccurrences(of: #"(?:https?://|www\.)\S+"#, with: " ", options: .regularExpression)
             var pieces = Set<String>(), names = Set<String>()
             for part in text.split(whereSeparator: { !$0.isLetter }) {
                 let chars = Array(part)
@@ -157,6 +176,14 @@ struct DiaryStory {
             grams = pieces
             words = names
         }
+        func relevance(_ other: Topic) -> Int {
+            let distance = abs(minute - other.minute)
+            let phrases = grams.intersection(other.grams).count
+            let names = words.intersection(other.words).subtracting(["http","https","image","screenshot","test","meeting","notes","file"]).count
+            let evidence = phrases + names * 2
+            guard evidence >= 2, distance <= 90 || evidence >= 5 else { return 0 }
+            return evidence * 10 + (distance <= 15 ? 2 : distance <= 90 ? 1 : 0)
+        }
         func score(_ other: Topic) -> Int {
             guard abs(minute - other.minute) <= 90 else { return 0 }
             let n = grams.intersection(other.grams).count + 2 * words.intersection(other.words).count
@@ -165,16 +192,11 @@ struct DiaryStory {
     }
 
     init(_ journey: DiaryJourney, matchingLines: [UUID: Line] = [:], independent: Bool = false) {
-        // In the everyday timeline a calendar entry, a chat and a deliberate
-        // capture always keep their own IDs. Only adjacent ambient clips can
-        // fold. Their exact minutes remain individually addressable.
         if independent {
-            ideas = Self.thoughts(journey.highlights)
-            var rows = [UUID: [Event]]()
-            for block in journey.blocks {
-                rows[block.id] = Self.batches(block.lines.map { Event(anchor: $0, members: [$0]) })
-            }
-            groups = rows
+            let review = Self.reading(journey, matching: matchingLines)
+            groups = review.groups
+            tucked = review.tucked
+            ideas = review.ideas
             return
         }
         ideas = Self.thoughts(journey.highlights)
@@ -258,7 +280,7 @@ extension DiaryStory {
         var moments = [Moment]()
         var recordings = [UUID: Int]()
         for block in journey.blocks {
-            if let stop = block.stop { recordings[stop.id, default: 0] += block.recordingCount }
+            if let stop = block.stop { recordings[stop.id, default: 0] += (groups[block.id] ?? []).reduce(0) { $0 + $1.clips.count } }
         }
         for stop in journey.stops {
             moments.append(.init(id: stop.id, time: stop.start < 0 ? "跨日" : stop.line.time,
@@ -484,5 +506,142 @@ struct DiaryDayIndex {
 
     static func clock(_ minute: Int) -> String {
         String(format: "%02d:%02d", minute / 60, minute % 60)
+    }
+}
+
+// Classify only the reading copy. IDs, times, evidence and the editor's text
+// stay intact. No remote call or attachment read in the scroll path.
+private extension DiaryStory {
+    enum Role { case event, memory, context, tucked }
+
+    static func role(_ line: Line) -> Role {
+        guard !line.supplemental, line.sources.count == 1,
+              let source = DiaryActivity(rawValue: line.sources[0]),
+              source != .calendar && source != .feishuCalendar && source != .visit else { return .event }
+        switch line.display?.mode {
+        case .hide: return .tucked
+        case .show: return .event
+        default: break
+        }
+        if line.suggestedTask == true { return .event }
+        let body = body(line).trimmingCharacters(in: .whitespacesAndNewlines)
+        let lower = body.lowercased()
+        let key = lower.filter { $0.isLetter || $0.isNumber }
+        if key.isEmpty || !key.contains(where: \.isLetter) ||
+            ["测试","测试一下","test","未命名","未命名记录","无标题","新建笔记","一张图片","暂无内容","待办","收到","好的","ok","链接"].contains(key) ||
+            lower.range(of: #"^(?:[a-z0-9-]+\.)+[a-z]{2,}(?:/\S*)?$"#, options: .regularExpression) != nil ||
+            ["验证码","复制打开抖音","复制此链接","复制这条信息"].contains(where: lower.contains) ||
+            lower.range(of: #"^(?:(?:截图|截屏|屏幕快照|screenshot|img|image|文件|图片|附件)[\d\s_./年月日·:：-]*(?:\.\w+)?|(?:https?://|www\.)\S+|[^\n]+\.(?:png|jpe?g|heic|gif|mov|mp4))$"#,
+                        options: .regularExpression) != nil { return .tucked }
+        switch source {
+        case .ambient:
+            // Continuous, repetitive speech fragments without punctuation
+            // shouldn't displace a clear observation in the day or its replay.
+            let repeats = body.filter { "我你他她嗯啊呃".contains($0) }.count
+            if key.count >= 30 && repeats >= 5 && repeats * 10 >= key.count &&
+                !body.contains(where: { "。！？、，：!?,".contains($0) }) { return .tucked }
+            return key.count < 3 ? .tucked : .event
+        case .bookmark, .createdTask:
+            return .context
+        case .task:
+            let milestone = ["签约","发布","交付","上线","通过","签署","拿到","面试","验收","提交","搬家","毕业"].contains(where: body.contains)
+            return milestone || key.count >= 10 ? .memory : .context
+        case .watch, .note:
+            if ["提醒我","记得","明天去","待办"].contains(where: body.hasPrefix) { return .context }
+            let personal = ["第一次","想法","感动","真好","难过","开心","想你","喜欢","下雪","决定","终于","今天"].contains(where: body.contains)
+            return personal || key.count >= 6 ? .memory : .context
+        default: return .event
+        }
+    }
+
+    struct Reading {
+        var groups = [UUID: [Event]]()
+        var tucked = [Line]()
+        var ideas = [Line]()
+    }
+
+    static func reading(_ journey: DiaryJourney, matching: [UUID: Line]) -> Reading {
+        var result = Reading()
+        var roles = [UUID: Role]()
+        var topics = [UUID: Topic]()
+        var seen = [String: Int]()
+        // Ignore punctuation differences between the watch and the imported
+        // note. For equal timestamps use a stable ID, independent of sync order.
+        let lines = journey.blocks.flatMap(\.lines).sorted {
+            let a = DiaryBrowser.timeRank($0.time), b = DiaryBrowser.timeRank($1.time)
+            return a == b ? $0.id.uuidString < $1.id.uuidString : a < b
+        }
+        var memories = [Line](), references = [Line]()
+        for row in lines {
+            let line = matching[row.id] ?? row
+            var role = row.display == nil ? Self.role(line) : Self.role(row)
+            if (role == .memory || role == .context),
+               let minute = DiaryJourney.minute(row.time) {
+                let source = row.sources[0]
+                let kind = source == DiaryActivity.watch.rawValue ? DiaryActivity.note.rawValue : source
+                let key = kind + ":" + body(line).lowercased().filter { $0.isLetter || $0.isNumber }
+                if let previous = seen[key], abs(minute - previous) <= 1 { role = .tucked }
+                else { seen[key] = minute }
+            }
+            roles[row.id] = role
+            if role == .memory { memories.append(row) }
+            if role == .context { references.append(row) }
+        }
+        // Find one strong direct match. No link by clock/place alone, no
+        // transitive grouping, and no guess between equally credible events.
+        var links = [UUID: [Line]]()
+        var linked = Set<UUID>()
+        if !memories.isEmpty || !references.isEmpty {
+            for row in lines where roles[row.id] != .tucked {
+                topics[row.id] = Topic(matching[row.id] ?? row)
+            }
+            // Only score anchors that share a token. No all-pairs scan on long recording days.
+            var candidates = [String: Set<UUID>]()
+            func index(_ line: Line) {
+                guard let topic = topics[line.id] else { return }
+                for token in topic.grams.union(topic.words) { candidates[token, default: []].insert(line.id) }
+            }
+            func link(_ item: Line) {
+                guard let source = topics[item.id] else { return }
+                var best: UUID?, high = 0
+                var matches = Set<UUID>()
+                for token in source.grams.union(source.words) {
+                    if let ids = candidates[token] { matches.formUnion(ids) }
+                }
+                for id in matches {
+                    guard let target = topics[id] else { continue }
+                    let rank = source.relevance(target)
+                    if rank > high { high = rank; best = id }
+                    else if rank == high { best = nil }
+                }
+                if let best {
+                    links[best, default: []].append(item)
+                    linked.insert(item.id)
+                }
+            }
+            for line in lines where roles[line.id] == .event { index(line) }
+            for item in memories { link(item) }
+            for item in memories where !linked.contains(item.id) { index(item) }
+            for item in references { link(item) }
+        }
+        result.tucked = lines.filter {
+            roles[$0.id] == .tucked || (roles[$0.id] == .context && !linked.contains($0.id))
+        }
+        result.ideas = thoughts(lines.filter { roles[$0.id] != .tucked && roles[$0.id] != .context })
+        for block in journey.blocks {
+            let groups = batches(block.lines.map { Event(anchor: $0, members: [$0]) })
+            result.groups[block.id] = groups.compactMap { batch in
+                let kept = batch.members.filter { line in
+                    (roles[line.id] == .event || roles[line.id] == .memory) && !linked.contains(line.id)
+                }
+                guard let first = kept.first else { return nil }
+                var event = Event(anchor: first, members: kept, byTime: kept.count > 1)
+                event.references = kept.flatMap { links[$0.id] ?? [] }.sorted {
+                    DiaryBrowser.timeRank($0.time) < DiaryBrowser.timeRank($1.time)
+                }
+                return event
+            }
+        }
+        return result
     }
 }

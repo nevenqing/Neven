@@ -163,6 +163,7 @@ struct JournalDay: Codable, Equatable {
     // Keep the receipt on deletion so an offline phone cannot bring an old entry back.
     var acceptedMobileEntries: Set<UUID>?
     var removedIDs: Set<UUID>?
+    var displayChoices: [UUID: CaptureBrowseCatalog.DiaryDisplay]?
 
     mutating func removeEntry(_ id: UUID) {
         // A matching calendar plan is stored separately but was displayed as
@@ -577,6 +578,26 @@ final class JournalDocumentStore: ObservableObject {
             $0.feishuRevision = revision
         }
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("写入失败，已保留草稿，可重试保存。") }
+    }
+
+    // A visibility change must not mark a day manually edited or block late imports.
+    func setDisplay(_ choice: CaptureBrowseCatalog.DiaryDisplay, day: String, receipt: UUID? = nil) -> Bool {
+        guard JournalInput.validDay(day), !unreadableDays.contains(day) else { return false }
+        var page = days[day] ?? JournalDay()
+        if let receipt {
+            if page.acceptedMobileEntries?.contains(receipt) == true { return true }
+            page.acceptedMobileEntries = (page.acceptedMobileEntries ?? []).union([receipt])
+        }
+        if choice.changed >= (page.displayChoices?[choice.target]?.changed ?? .distantPast),
+           page.removedIDs?.contains(choice.target) != true {
+            if page.displayChoices == nil { page.displayChoices = [:] }
+            page.displayChoices?[choice.target] = choice
+        }
+        do { try write(page, day: day) }
+        catch { return false }
+        unsavedDays.remove(day)
+        days[day] = page
+        return true
     }
 
     func removeEntry(_ id: UUID, day: String, receipt: UUID? = nil) -> Bool {

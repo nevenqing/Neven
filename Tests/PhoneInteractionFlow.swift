@@ -2579,6 +2579,30 @@ import UIKit
     XCTAssertFalse(node("diaryLiveCard").exists)
   }
 
+  func testDiaryReview() {
+    start("journalReview")
+    func text(_ part: String) -> XCUIElement {
+        app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", part)).firstMatch
+    }
+    XCTAssertTrue(text("确认青竹试点").waitForExistence(timeout: 6))
+    XCTAssertFalse(text("试点报价").exists || text("截图 ·").exists)
+    touch("diaryRelated")
+    XCTAssertTrue(text("试点报价").waitForExistence(timeout: 4))
+    XCTAssertTrue(text("试点先收集反馈").exists && text("试点文档").exists)
+    touch("diaryRelated")
+    XCTAssertTrue(text("试点报价").waitForNonExistence(timeout: 4))
+    touch("diaryTucked")
+    let entry = text("截图 ·")
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 5))
+    entry.press(forDuration: 0.9)
+    touch("在这一天单独展示")
+    XCTAssertTrue(node("diaryTucked").waitForNonExistence(timeout: 4))
+    XCTAssertTrue(entry.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    entry.press(forDuration: 0.9)
+    touch("恢复自动判断")
+    verify("diaryTucked")
+  }
+
   func testDiaryRecordingGroup() throws {
     start("journalDetail")
     touch("diaryDate")

@@ -2107,6 +2107,10 @@ enum InboxSnapshots {
         reloaded.edit(DiaryBrowser.key(.now)) { page in
             page.items = [
                 JournalItem(section: .life, text: "窗台的薄荷终于发芽了。", minuteOfDay: 0),
+                JournalItem(section: .life, text: "收藏「窗台的薄荷养护指南」",
+                            evidence: [.init(source: .init(rawValue: "收藏"), title: "", text: "收藏「窗台的薄荷养护指南」", links: [])], minuteOfDay: 2),
+                JournalItem(section: .life, text: "收藏「截图 · 2026年12月30日 17:39」",
+                            evidence: [.init(source: .init(rawValue: "收藏"), title: "", text: "收藏「截图 · 2026年12月30日 17:39」", links: [])], minuteOfDay: 3),
                 JournalItem(section: .work, text: "明天先不说按钮在哪儿，看看大家能不能自己找到原话。", minuteOfDay: DiaryActivity.minute(.now))
             ]
         }

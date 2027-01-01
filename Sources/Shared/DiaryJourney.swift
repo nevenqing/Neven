@@ -370,6 +370,18 @@ private final class DiaryProjection {
     }
 }
 
+struct DiaryDisplayMenu: View {
+    typealias Mode = CaptureBrowseCatalog.DiaryDisplay.Mode
+    let current: Mode?
+    let apply: (Mode) -> Void
+
+    var body: some View {
+        if current != .show { Button("在这一天单独展示") { apply(.show) } }
+        if current != .hide { Button("从时间轴收起") { apply(.hide) } }
+        if let current, current != .automatic { Button("恢复自动判断") { apply(.automatic) } }
+    }
+}
+
 struct DiaryRemoval {
     let day: String
     let id: UUID
@@ -413,14 +425,15 @@ struct DiaryJourneyView<Rows: View>: View {
         DiaryPhotoAccess(day: photoDay, examples: examples) { photos in
             let story = projection.prepare(journey, matchingLines, independent: context != nil)
             if let context {
-                paper(context, story: story, index: projection.index(journey, story: story, photos: photos))
+                paper(context, story: story, index: projection.index(journey, story: story, photos: photos.filter { !$0.screenshot }),
+                      screens: photos.filter(\.screenshot))
             } else {
                 presentation(story, photos: photos)
             }
         }
     }
 
-    private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex) -> some View {
+    private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex, screens: [DiaryPhoto]) -> some View {
         // Order days and their contents in the same direction. Keep entries
         // without a reliable time below the timed rail. An upcoming appointment
         // remains accessible but cannot become the first "just happened" item.
@@ -446,6 +459,12 @@ struct DiaryJourneyView<Rows: View>: View {
                 })
             if !story.ideas.isEmpty {
                 ideas(story).diaryPaper().padding(.top, 6)
+            }
+            if !story.tucked.isEmpty || !screens.isEmpty {
+                DiaryRecordFold(title: "已收起的记录 · \(story.tucked.count + screens.count)", identifier: "diaryTucked") {
+                    DiaryPhotoStrip(photos: screens)
+                    rows(story.tucked, false)
+                }.diaryPaper().padding(.top, 6)
             }
         }.frame(maxWidth: .infinity)
     }
@@ -561,6 +580,11 @@ struct DiaryJourneyView<Rows: View>: View {
                             } else {
                                 rows(event.members, true)
                             }
+                            if !event.references.isEmpty {
+                                DiaryRecordFold(title: event.referenceLabel, identifier: "diaryRelated") {
+                                    rows(event.references, false)
+                                }
+                            }
                         } else {
                             if let place = moment.place {
                                 Text(place).font(.caption).foregroundStyle(RecordTimeColor.metadata)
@@ -639,6 +663,36 @@ private struct DiaryTimelineMark: ViewModifier {
 private struct DiaryRevelation: Equatable {
     let page: UUID
     let request = UUID()
+}
+
+// Keep the button's hit area independent of any expanded text, menus or links.
+// Hidden rows do not instantiate editors or photo thumbnails while scrolling.
+private struct DiaryRecordFold<Content: View>: View {
+    let title: String
+    let identifier: String
+    @ViewBuilder let content: () -> Content
+    @State private var open = false
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 0) {
+            Button {
+                withAnimation(reduceMotion ? nil : .easeOut(duration: 0.14)) { open.toggle() }
+            } label: {
+                HStack(spacing: 6) {
+                    NevenActionIcon.forward.image(12)
+                        .rotationEffect(.degrees(open ? 90 : 0)).accessibilityHidden(true)
+                    Text(title).font(.footnote).fixedSize(horizontal: false, vertical: true)
+                }
+                .foregroundStyle(RecordTimeColor.metadata)
+                .frame(maxWidth: .infinity, minHeight: NevenActionIcon.target, alignment: .leading)
+                .contentShape(Rectangle())
+            }.buttonStyle(.plain)
+                .accessibilityIdentifier(identifier)
+                .accessibilityValue(open ? "已展开" : "已收起")
+            if open { content().transition(.opacity) }
+        }
+    }
 }
 
 private struct DiaryEventView<Rows: View>: View {

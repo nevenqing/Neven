@@ -326,6 +326,16 @@ struct PhoneInboxSnapshots: App {
             })
             let missing = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -3, to: .now)!)
             catalog.diary?[missing] = []
+            if scene == "journalReview" {
+                let day = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: .now)!)
+                catalog.diary?[day] = [
+                    .init(id: UUID(), time: "09:30", section: "工作", sentence: "和团队确认青竹试点的门店范围。", sources: ["飞书"], supplemental: false),
+                    .init(id: UUID(), time: "09:32", section: "工作", sentence: "记下笔记「青竹试点先收集反馈」", sources: ["笔记"], supplemental: false),
+                    .init(id: UUID(), time: "09:33", section: "工作", sentence: "新建任务「整理青竹试点报价」", sources: ["新建任务"], supplemental: false),
+                    .init(id: UUID(), time: "09:34", section: "工作", sentence: "收藏「青竹试点文档」", sources: ["收藏"], supplemental: false),
+                    .init(id: UUID(), time: "09:35", section: "生活", sentence: "收藏「截图 · 2026年12月30日 17:39」", sources: ["收藏"], supplemental: false)
+                ]
+            }
             if scene == "journalSingle" {
                 catalog.diary?[DiaryBrowser.key(.now)] = [
                     .init(id: UUID(), time: "00:00", section: "生活", sentence: "路过一棵开花的树。", sources: [], supplemental: false)
@@ -901,7 +911,7 @@ private extension PhoneDiary {
             })
             showingExample = true
         case "journalCalendar": calendarMode = true
-        case "journalDetail", "journalLarge", "journalDaylight": if let key = keys.first { open(key) }
+        case "journalReview", "journalDetail", "journalLarge", "journalDaylight": if let key = keys.first { open(key) }
         case "journalChat": source = DiarySourceGroup.chat.rawValue; if let key = keys.first { open(key) }
         case "journalRecords": source = DiarySourceGroup.records.rawValue; if let key = keys.first { open(key) }
         case "journalDrawer": showDrawer(true)
