@@ -92,6 +92,9 @@ struct RecallConstraints: Sendable {
     var byCreation = false
     var dueToday = false
     var groups = [[String]]()
+    // Reapply the same topic on a refinement, including “其中有几条”.
+    // A fresh count or an explicitly quoted term always stays literal.
+    var subject: String?
     var quoted = false
     var pageOnly = false
     var selectedID: UUID?
@@ -139,6 +142,209 @@ struct RecallCitation {
         body += output[next...]
         answer = body
         ordered = order.isEmpty ? candidates : order.map { candidates[$0 - 1] }
+    }
+}
+
+/// Query-side expansion only. No record index, embedding or vocabulary is saved.
+/// One bit per phrase prevents a repeated word in a long note
+/// from outvoting an independent clue. Frequencies are local to the allowed scope.
+private struct RecallClues {
+    // Short spoken expressions are often split into individual characters by
+    // NLTokenizer. Keep commonly interchangeable phrases together, including
+    // abbreviations used in Chinese notes. Never rewrite the user's prompt.
+    private static let families = [
+        "会议 开会 例会 周会 碰头会 meeting", "会议纪要 会后总结 会谈记录 会议记录",
+        "合同 合约 协议书", "续订 续约 续签 续租", "报价 报价单 询价 核价",
+        "打款 付款 汇款 转账 支付", "回款 到账 收款", "开支 支出 费用 花销 开销",
+        "发票 开票 报销 票据", "出差 差旅 公出", "酒店 旅店 宾馆 住宿 客房",
+        "客户 顾客 甲方 客户方", "供应商 供货商 供方", "应聘 求职 面试 招聘",
+        "求职简历 简历 cv", "入职 报到 入司", "离职 辞职 离任", "年假 调休 请假 休假",
+        "上线 发布 发版 上架", "故障 报错 异常 bug 缺陷", "修复 修好 修正 排障",
+        "复盘 回溯 回顾总结", "延期 推迟 往后挪 顺延", "改期 改时间 调整时间",
+        "截止日期 最晚交 最迟交 ddl deadline", "交付 交稿 提交成果", "负责人 谁负责 谁跟进 对接人",
+        "文档 文件 document", "幻灯片 演示文稿 ppt keynote", "表格 excel 电子表格",
+        "误删 恢复数据 恢复文件 还原 备份 快照", "恢复 还原 找回来", "下载 保存到本地 离线保存", "邮箱 电子邮件 email e-mail",
+        "无线网 无线网络 wifi wi-fi 无线局域网", "路由器 路由设置 无线网", "访客 客人 来宾",
+        "停车 车停 车位 泊车 停放车辆", "汽车 轿车 私家车 车子", "充电 补电 充电桩", "电价 电费 每度电",
+        "地铁 轨道交通 捷运", "高铁 火车 列车 动车 铁路", "飞机 航班 机票", "改签 换票 更换车次",
+        "导航 地图 路线 路网", "离线 无信号 没信号 断网", "包裹 快递 快件 收件 寄件 邮寄",
+        "租房 租金 房租 房东 租约 租客", "房屋 房子 住房 住所 租房 房东", "续住 续租 续约", "搬家 搬迁 乔迁",
+        "门禁 进楼 门卡 出入卡", "挂失 遗失 弄丢 丢失 丢了", "出入境 出境 护照",
+        "医院 就医 看病 门诊", "体检 健康检查 查体", "接种 预防针 疫苗 免疫针", "理疗 康复治疗 物理治疗",
+        "小孩 孩子 小朋友 儿童 宝宝", "身高 个头 多高", "父亲 爸爸 老爸", "母亲 妈妈 老妈",
+        "学校 校园 校内", "学费 教育费 课时费", "借书 还书 图书 书籍 借阅", "归还 还给 退还",
+        "游泳 泳池 泳馆", "健身 锻炼 健身房", "露营 野营 扎营 帐篷", "徒步 远足 登山",
+        "浇水 浇花 灌溉 补水", "花草 植物 盆栽 绿植", "阳台 窗台 露台", "衣服 衣物 衣裳",
+        "洗护 水洗 手洗 机洗 干洗", "书桌 桌子 办公桌 写字台", "尺寸 宽度 多宽 长宽",
+        "调味 调料 调味料 佐料", "做法 食谱 菜谱 配方", "酸甜 糖醋 甜酸", "咖啡 意式 手冲 咖啡豆",
+    ].map { $0.split(separator: " ").map(String.init) }
+
+    // Useful in isolation, but poor evidence of a specific subject when
+    // accompanied by other terms (e.g. "天文社报名资料").
+    private static let incidental: Set<String> = [
+        "家里","同事","资料","材料","信息","准备","最近","东西","链接","中心","地方","地点","时间","办公",
+        "上次","之前","下来","回去","一下","出来","可以","直接","哪个","哪儿","什么时候","能用","多久",
+        "几号","在哪","怎么","如何","应该","一点","提前","回来","需要","哪种","怎么办","现在","周末",
+        "报名","步骤","相关","具体","负责","操作","找到","办法","查一下","还有","上面","公司","里面",
+        "最后","最终","来着","要求","部门","那儿","经过","编号","对应","结果",
+    ]
+    private static let filler = Set("的我是你他她它们和或与有无在要不没了过得这那个些样件条份只着能用来上下里去给做把还帮再到可哪儿几多么吗呢呀啊吧时天一二三四五六七八九十怎什谁为很太以想该就说被前后请问看")
+    private struct Term {
+        let word: String
+        let bit: UInt64
+    }
+    private var byPrefix = [UInt16: [Term]]()
+    private enum Signal: Int {
+        case token = 10, alias = 7, pair = 5, neighbor = 3, incidental = 2, character = 1
+    }
+    private var signals = [Signal]()
+    private var fragmentCount = 0
+    private var primary: UInt64 = 0
+    private var pairs: UInt64 = 0
+    private var neighbors: UInt64 = 0
+    private var singleWords = Set<UInt64>()
+    private(set) var anchors = [String]()
+    struct Hit {
+        let index: Int
+        let heading: UInt64
+        let all: UInt64
+    }
+    private var counts = [Int]()
+    private(set) var hits = [Hit]()
+
+    static func shortTopic(_ phrase: String) -> String? {
+        let phrase = phrase.lowercased().replacingOccurrences(of: "的", with: "")
+        return families.lazy.compactMap { $0.first(where: phrase.contains) }.first
+    }
+
+    init(phrase: String, words: [String]) {
+        let lower = phrase.lowercased()
+        var seen = Set<String>()
+        func group(_ variants: [String], _ signal: Signal) {
+            guard signals.count < 64 else { return }
+            let bit = UInt64(1) << signals.count
+            var added = false
+            for word in variants where seen.insert(word).inserted {
+                let bytes = word.utf8
+                guard let first = bytes.first, let second = bytes.dropFirst().first else { continue }
+                let key = UInt16(first) << 8 | UInt16(second)
+                byPrefix[key, default: []].append(Term(word: word, bit: bit))
+                if signal == .token || signal == .alias || signal == .pair { anchors.append(word) }
+                added = true
+            }
+            if added {
+                switch signal {
+                case .token, .alias: primary |= bit
+                case .pair: pairs |= bit
+                case .neighbor: neighbors |= bit
+                case .character: fragmentCount += 1
+                case .incidental: break
+                }
+                signals.append(signal)
+            }
+        }
+        for word in words {
+            group([word], words.count > 1 && Self.incidental.contains(word) ? .incidental : .token)
+        }
+        let joined = lower.replacingOccurrences(of: "的", with: "")
+        for family in Self.families where family.contains(where: joined.contains) {
+            // Different phrases have different frequencies. A common label
+            // shouldn't hide a rare, more specific synonym.
+            for variant in family { group([variant], .alias) }
+        }
+        // Recover short nouns missed by segmentation, with weaker support
+        // from separate characters. Neither a lone character nor an embedding
+        // neighbour is enough to admit a record.
+        var subject = String(lower.prefix(90))
+        for word in words where words.count > 1 && Self.incidental.contains(word) {
+            subject = subject.replacingOccurrences(of: word, with: " ")
+        }
+        let chars = Array(subject)
+        let meaningful = chars.map { $0.unicodeScalars.first?.properties.isIdeographic == true && !Self.filler.contains($0) }
+        for i in chars.indices.dropFirst() where meaningful[i] && meaningful[i-1] {
+            let pair = String(chars[(i-1)...i])
+            if !Self.incidental.contains(pair) { group([pair], .pair) }
+        }
+        if let model = NLEmbedding.wordEmbedding(for: .simplifiedChinese) {
+            for word in words.filter({ !Self.incidental.contains($0) && $0.count <= 5 }).prefix(5) {
+                let near = model.neighbors(for: word, maximumCount: 6)
+                group(near.compactMap { $0.1 < 0.91 && $0.0.count > 1 ? $0.0 : nil }, .neighbor)
+            }
+        }
+        // Two fragments of a single token are not independent clues. Use
+        // word boundaries here, not adjacency in the original spoken sentence.
+        var singles = [Character: UInt64]()
+        for i in chars.indices where meaningful[i] {
+            let start = signals.count
+            group([String(chars[i])], .character)
+            if signals.count > start { singles[chars[i]] = 1 << start }
+        }
+        for word in words where word.count == 2 {
+            if let a = word.first.flatMap({ singles[$0] }), let b = word.last.flatMap({ singles[$0] }) {
+                singleWords.insert(a | b)
+            }
+        }
+        counts = Array(repeating: 0, count: signals.count)
+    }
+
+    private func matches(_ text: String) -> UInt64 {
+        guard !text.isEmpty else { return 0 }
+        var lower = text.lowercased()
+        return lower.withUTF8 { bytes in
+            var result: UInt64 = 0
+            for i in bytes.indices.dropLast() where bytes[i] & 0xc0 != 0x80 {
+                let key = UInt16(bytes[i]) << 8 | UInt16(bytes[i+1])
+                guard let terms = byPrefix[key] else { continue }
+                for term in terms where result & term.bit == 0 && bytes[i...].starts(with: term.word.utf8) {
+                    result |= term.bit
+                }
+            }
+            return result
+        }
+    }
+
+    mutating func consider(_ item: RecallSource, index: Int) {
+        let title = matches(item.title) | matches(item.topic)
+        let all = title | matches(item.detail)
+        if all == 0 { return }
+        var bits = all
+        while bits != 0 {
+            counts[bits.trailingZeroBitCount] += 1
+            bits &= bits - 1
+        }
+        hits.append(.init(index: index, heading: title, all: all))
+    }
+
+    func score(_ hit: Hit, population: Int) -> Int {
+        var bits = hit.all, score = 0, supporting: UInt64 = 0
+        var fragments = 0
+        while bits != 0 {
+            let i = bits.trailingZeroBitCount
+            let bit = UInt64(1) << i
+            let rare = counts[i] <= max(2, population / 100)
+            let typical = counts[i] <= max(4, population / 10)
+            let importance = rare ? 4 : typical ? 2 : 1
+            if signals[i] == .character {
+                if rare { supporting |= bit }
+                fragments += 1
+            }
+            score += signals[i].rawValue * importance * (hit.heading & bit != 0 ? 3 : 2)
+            bits &= bits - 1
+        }
+        if hit.all & primary == 0 {
+            // Word vectors often relate opposites or different proper names.
+            // Never accept a lone neighbour with fragments of the same word.
+            let multipleNeighbors = (hit.all & neighbors).nonzeroBitCount >= 2
+            // Two scattered characters in the same field are weak evidence.
+            // Require subject coverage or distinct clues in title and body.
+            let bothFields = supporting & hit.heading != 0 && supporting & ~hit.heading != 0
+            let coverage = fragments * 3 >= fragmentCount || bothFields
+            let lexical = !singleWords.contains(supporting) &&
+                ((supporting.nonzeroBitCount >= 2 && coverage) || (hit.all & pairs != 0 && supporting != 0))
+            let spanning = supporting & hit.heading != 0 && fragments >= 3
+            guard lexical || multipleNeighbors || spanning else { return 0 }
+        }
+        return score
     }
 }
 
@@ -257,17 +463,23 @@ struct RecallSearch: Sendable {
         let filters = q.replacingOccurrences(of: #"[「“"][^」”"]+[」”"]"#, with: " ", options: .regularExpression)
         let compact = filters.filter { !$0.isPunctuation && !$0.isWhitespace }
         let period = Self.period(compact, now: now, calendar: calendar)
-        let explicitKinds = Set(RecallSource.Kind.allCases.filter { compact.contains($0.rawValue) })
+        // Record types can be embedded in other nouns (笔记本、收藏家).
+        let typeText = compact.replacingOccurrences(of: "笔记本|收藏家|收藏品", with: " ", options: .regularExpression)
+        let explicitKinds = Set(RecallSource.Kind.allCases.filter { typeText.contains($0.rawValue) })
         let askingAgenda = period != nil && (explicitKinds.isEmpty || explicitKinds == [.task]) &&
             ["要做","该做","需做","要干嘛","要干什么","有什么安排","有哪些安排","需要处理","哪些到期","几项到期"].contains(where: compact.contains)
         let unresolved = ["没落实", "未落实", "没有落实", "还没办", "还没处理"].contains(where: compact.contains)
         let taskScope = scope == .kind(.task) || ((scope == .page || scope == .selection) && page.kind == .task)
-        let state = Self.state(compact) ?? (askingAgenda || (unresolved && (taskScope || explicitKinds.contains(.task))) ? .open : nil)
-        let wantsCount = ["多少","几条","几个","几项","几篇","几份","几件","数量"].contains(where: compact.contains)
+        // "证件过期了怎么办" asks about a document, not the overdue-task list.
+        let expiryInText = !taskScope && !explicitKinds.contains(.task) &&
+            compact.contains(#/(?:到期|过期|截止)(?:了|后|前)?(?:要|需|该|带|用|办|怎么|怎办|如何|能|可|换|补|去|得|想|再|时)/#)
+        let state = (expiryInText ? nil : Self.state(compact)) ?? (askingAgenda || (unresolved && (taskScope || explicitKinds.contains(.task))) ? .open : nil)
+        let wantsCount = compact.contains(#/多少(?!小时|公里|公斤|分钟|[元钱克斤米毫升度岁天分年时月块倍万次折])/#)
+            || ["几条","几个","几项","几篇","几份","几件","数量"].contains(where: compact.contains)
         let isList = askingAgenda || ["哪些","列出","列一下","列举","分别是","都有谁","都有啥","是什么","哪几"].contains(where: compact.contains)
         let asksWhenFinished = ["哪天完成","什么时候完成","何时完成","什么时间完成","哪天做完","什么时候做完"].contains(where: compact.contains)
         let asksStatus = ["完成了吗","完成了没","完成没有","有没有完成","是否完成","是否已完成","做完了吗","做完了没","做完没有","办完了吗"].contains(where: compact.contains)
-        let wantsDeadline = !wantsCount && (asksWhenFinished || ["到期","截止","什么时候做","有日期吗","有日期没","哪天做","的日期呢","有没有日期","有没有设置日期"].contains(where: compact.contains))
+        let wantsDeadline = !expiryInText && !wantsCount && (asksWhenFinished || ["到期","截止","什么时候做","有日期吗","有日期没","哪天做","的日期呢","有没有日期","有没有设置日期"].contains(where: compact.contains))
         var syntax = filters.replacingOccurrences(of: #"(?<=[\u4e00-\u9fff0-9])\s+(?=[\u4e00-\u9fff0-9])"#, with: "", options: .regularExpression)
         if let period { syntax = syntax.replacingOccurrences(of: period.0, with: " ") }
         if unresolved {
@@ -283,7 +495,7 @@ struct RecallSearch: Sendable {
         let grammar = [
             #"(?:没有|未|没|已|有|无)(?:设置|安排|设定|设)?(?:截止|完成|到期)?(?:日期|时间)|设置了(?:日期|时间)"#,
             #"(?:多少|几)(?:条|篇|项|个|件|份)?|未完成|没(?:有)?完成|已完成|已逾期|逾期|过期|完成了|还没做|没(?:有)?做完|未办"#,
-            "待办|任务|笔记|收藏|日记|记录|创建|新增|新建|添加|录入|我问的是|我说的是|再查一下|其中|只看|不对",
+            "待办|任务|笔记(?!本)|收藏(?!家|品)|日记|记录|创建|新增|新建|添加|录入|我问的是|我说的是|再查一下|其中|只看|不对",
             "分别是|总共有|一共|相关的|换个话题|另外问|重新查|从头开始|把这些|列出来?|列一下|它们|哪几"
         ]
         syntax = syntax.replacingOccurrences(of: grammar.joined(separator: "|"), with: " ", options: .regularExpression)
@@ -299,6 +511,10 @@ struct RecallSearch: Sendable {
                 && !["那条","那项","这项","任务","待办","它的"].contains(subject) {
                 parsed = [subject.lowercased()]
             }
+        }
+        if parsed.isEmpty && quoted == nil && !wantsCount && !askingAgenda && !wantsDeadline && !asksStatus,
+           let topic = RecallClues.shortTopic(syntax) {
+            parsed = [topic]
         }
         // Chinese speakers often omit the subject and sentence-final “呢”.
         // Only infer a continuation for a bare change of time, count or form.
@@ -339,7 +555,13 @@ struct RecallSearch: Sendable {
         let last = prior?.evidence ?? []
         let explicitSelection = ["选中","当前","正在看"].contains(where: compact.contains)
         let restart = ["换个话题","另外问","重新查","所有记录","全部记录","从头开始"].contains(where: compact.contains)
-        let references = !isPage && !explicitSelection && !restart && !namedTask && (ordinal != nil || (follow && quoted == nil))
+        // A conversational prefix alone ("那…呢") need not bind a new
+        // named subject to the previous record.
+        let newSubject = prior != nil && ordinal == nil && !current && !singular && !isList && !wantsCount &&
+            (compact.hasPrefix("那") || compact.hasSuffix("呢")) &&
+            !["那条","那个","那些","那项","那份"].contains(where: compact.hasPrefix) &&
+            !parsed.isEmpty && RecallClues.shortTopic(syntax) != nil
+        let references = !newSubject && !isPage && !explicitSelection && !restart && !namedTask && (ordinal != nil || (follow && quoted == nil))
         let referenced = references && prior != nil
         let lost = references && !previous.isEmpty && prior == nil
         let previousTarget = last.count == 1 ? last.first?.id : nil
@@ -407,13 +629,13 @@ struct RecallSearch: Sendable {
             plan.quoted = true
         } else if !single && !current && (!referenced || wantsCount || isList || compact.hasPrefix("只看")) && !parsed.isEmpty {
             plan.groups.append(parsed)
+            plan.subject = plan.count ? nil : syntax
             if quoted != nil { plan.quoted = true }
         }
         let invalid = lost || (ordinal != nil && target == nil) || focusMissing
         plan.valid = !invalid
         context = plan
         let keywords = plan.groups.flatMap { $0 }
-        terms = keywords
         let mentionsPage = plan.pageOnly || (target == page.selectedID && target != nil)
         switch scope {
         case .page, .selection: pageHint = String(page.title.prefix(60))
@@ -423,6 +645,17 @@ struct RecallSearch: Sendable {
         referenceHint = ordinal.flatMap { index in
             target.map { _ in "用户指的是上次回答中的第\(index + 1)条出处，本轮重编号为 [1]。" }
         } ?? (plan.selectedID == nil ? "" : "用户指的是本轮选中的原文 [1]。")
+        // Admit paraphrases before ranking by recency. Quoted literals, fresh
+        // counts, named task status queries and selections use strict matching.
+        var clues: RecallClues?
+        if semantic, !invalid, !plan.quoted, let subject = plan.subject,
+           plan.groups.count == 1, plan.selectedID == nil, scope != .selection {
+            let query = RecallClues(phrase: subject, words: keywords)
+            terms = query.anchors + keywords.filter { !query.anchors.contains($0) }
+            clues = query
+        } else {
+            terms = keywords
+        }
         if invalid {
             exact = lost ? "上一轮的原文已变更，请重新说一下要查的内容。"
                 : ordinal != nil ? "上一轮没有对应的出处，请告诉我具体指哪件事。" : "你指的是哪条记录？可以说标题或第几条。"
@@ -432,8 +665,7 @@ struct RecallSearch: Sendable {
             total = 0
             return
         }
-        // Count the whole matching corpus, but only retain the ten displayed
-        // citations (or the forty candidates the optional semantic pass reads).
+        // Retain just the ten displayed citations and small masks for the scoring pass.
         typealias Row = (item: RecallSource, score: Int, context: Int)
         func precedes(_ a: Row, _ b: Row) -> Bool {
             if a.score != b.score { return a.score > b.score }
@@ -442,16 +674,29 @@ struct RecallSearch: Sendable {
             if a.item.revision != b.item.revision { return (a.item.revision ?? .distantPast) > (b.item.revision ?? .distantPast) }
             return a.item.id.uuidString < b.item.id.uuidString
         }
-        let broad = keywords.isEmpty || plan.pageOnly || referenced || scope == .selection
-        let useSemantic = semantic && !broad && !plan.count && !plan.quoted
-        let capacity = useSemantic ? 40 : 10
         var ranked: [Row] = []
-        var candidateCount = 0, literalCount = 0
-        for item in sources {
+        var candidateCount = 0, matchCount = 0
+        func insert(_ item: RecallSource, score: Int, onPage: Bool) {
+            matchCount += 1
+            let relevance = referenced ? last.firstIndex(where: { $0.id == item.id }).map { 12 - $0 } ?? 0 : 0
+            let row: Row = (item, score, relevance + (onPage ? 1 : 0))
+            if ranked.count == 10, let tail = ranked.last {
+                guard precedes(row, tail) else { return }
+                ranked.removeLast()
+            }
+            let position = ranked.firstIndex { precedes(row, $0) } ?? ranked.endIndex
+            ranked.insert(row, at: position)
+        }
+        for (index, item) in sources.enumerated() {
             if Task.isCancelled { break }
             guard scope.includes(item.id, kind: item.kind, in: page) else { continue }
             let onPage = page.ids.contains(item.id)
             guard plan.accepts(item, onPage: onPage) else { continue }
+            if clues != nil {
+                candidateCount += 1
+                clues?.consider(item, index: index)
+                continue
+            }
             var score = 0
             if !keywords.isEmpty {
                 let heading = (item.title + " " + item.topic).lowercased()
@@ -465,53 +710,26 @@ struct RecallSearch: Sendable {
                     }
                     if score == start { included = false; break }
                 }
-                if !included {
-                    if plan.quoted || plan.count || plan.groups.count > 1 || referenced { continue }
-                    score = 0
-                }
-                if score > 0 { literalCount += 1 }
+                if !included { continue }
             }
-            candidateCount += 1
-            let relevance = referenced ? last.firstIndex(where: { $0.id == item.id }).map { 12 - $0 } ?? 0 : 0
-            let row: Row = (item, score, relevance + (onPage ? 1 : 0))
-            if ranked.count == capacity, let tail = ranked.last {
-                guard precedes(row, tail) else { continue }
-                ranked.removeLast()
-            }
-            let position = ranked.firstIndex { precedes(row, $0) } ?? ranked.endIndex
-            ranked.insert(row, at: position)
+            insert(item, score: score, onPage: onPage)
         }
-
-        // Fuse literal hits and a bounded on-device semantic pass. Dates,
-        // counts, ordinal follow-ups and quoted searches stay deterministic.
-        let hasMatch = literalCount > 0
-        var semanticIDs: [UUID] = []
-        if useSemantic && !Task.isCancelled,
-           let embedding = NLEmbedding.sentenceEmbedding(for: .simplifiedChinese) {
-            var neighbors: [(UUID, Double)] = []
-            for row in ranked.prefix(hasMatch ? 16 : 40) {
+        if let clues {
+            for hit in clues.hits {
                 if Task.isCancelled { break }
-                let passage = row.item.passage(for: keywords, limit: 90)
-                let distance = embedding.distance(between: q, and: passage)
-                if distance < (hasMatch ? 0.29 : 0.35) { neighbors.append((row.item.id, distance)) }
+                let score = clues.score(hit, population: candidateCount)
+                guard score > 0 else { continue }
+                let item = sources[hit.index]
+                insert(item, score: score, onPage: page.ids.contains(item.id))
             }
-            semanticIDs = neighbors.sorted { $0.1 < $1.1 }.prefix(5).map(\.0)
         }
-        if hasMatch || !semanticIDs.isEmpty {
-            ranked.removeAll { $0.score == 0 && !semanticIDs.contains($0.item.id) }
-            total = literalCount + ranked.filter { $0.score == 0 }.count
-        } else {
-            total = broad ? candidateCount : 0
+        total = matchCount
+        // Avoid sending low-confidence neighbours when a clearly better
+        // source exists. Preserve full counts and explicit list requests.
+        if clues != nil, !plan.count, !isList, let first = ranked.first {
+            ranked.removeAll { $0.score * 4 < first.score }
         }
-        var matches = ranked.map(\.item)
-        if !semanticIDs.isEmpty {
-            let literal = ranked.filter { $0.score > 0 }.map { $0.item.id }
-            var weights = [UUID: Double]()
-            for (rank, id) in literal.enumerated() { weights[id, default: 0] += 2 / Double(61 + rank) }
-            for (rank, id) in semanticIDs.enumerated() { weights[id, default: 0] += 1 / Double(61 + rank) }
-            matches.sort { weights[$0.id, default: 0] > weights[$1.id, default: 0] }
-        }
-        if !broad && !hasMatch && semanticIDs.isEmpty { matches.removeAll() }
+        let matches = ranked.map(\.item)
         if plan.count {
             let topic: String
             switch plan.state {

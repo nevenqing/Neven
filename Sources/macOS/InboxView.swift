@@ -2323,7 +2323,7 @@ struct InboxView: View {
             focus = .init(title: listHeading, ids: ids, selectedID: start.selectedID.flatMap { ids.contains($0) ? $0 : nil },
                           kind: start.kind)
         }
-        return RecallCorpus(records: store.records, catalog: catalog, pending: [], focus: focus)
+        return RecallCorpus(store: store, catalog: catalog, pending: [], focus: focus)
     }
 
     private func primaryAI() {

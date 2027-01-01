@@ -3,6 +3,9 @@ set -euo pipefail
 cd "${0:A:h:h}"
 work=$(mktemp -d "${TMPDIR:-/tmp}/bracket-recall-tests.XXXXXXXX")
 trap 'rm -r -- "$work"' EXIT
+xcrun swiftc -O -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
+    Sources/Shared/RecallSearch.swift Tests/RecallParaphraseTests.swift -o "$work/paraphrases"
+"$work/paraphrases"
 cat Sources/Shared/RecallVoice.swift Tests/RecallFlow.swift > "$work/RecallVoice.swift"
 xcrun swiftc -parse-as-library -swift-version 5 -target "$(uname -m)-apple-macosx14.0" \
     Sources/Shared/RecallSearch.swift Sources/macOS/{WorkspaceConfiguration,AIConnections,CodexCLI,RecallChatGPT}.swift \

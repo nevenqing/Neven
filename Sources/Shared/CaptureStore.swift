@@ -509,7 +509,35 @@ struct CaptureDocument: Codable, Equatable, Sendable {
 private struct CaptureFilePages {
     private static let pageSize = 128
     private static let limit = 8 * 1024 * 1024
-    private var pages: [Int: Data] = [:]
+    private var pages: [Int: Page] = [:]
+
+    private struct Page {
+        private(set) var data: Data
+        let jsonSize: Int
+        private var triedCompression = false
+
+        init(_ json: Data) {
+            data = json
+            jsonSize = json.count
+        }
+
+        // Reconsider raw pages as the library grows. Try at most once per
+        // version, and avoid compressing large blobs such as embedded photos.
+        mutating func compressIfNeeded(target: Int) {
+            guard !triedCompression, jsonSize > target, jsonSize <= 256 * 1024 else { return }
+            triedCompression = true
+            if let packed = try? (data as NSData).compressed(using: .lz4), packed.length < jsonSize {
+                data = Data(bytes: packed.bytes, count: packed.length)
+            }
+        }
+
+        var json: Data? {
+            if data.count == jsonSize { return data }
+            guard let raw = try? (data as NSData).decompressed(using: .lz4),
+                  raw.length == jsonSize else { return nil }
+            return raw as Data
+        }
+    }
 
     mutating func write(_ next: CaptureDocument, replacing old: CaptureDocument, to url: URL) throws {
         let encoder = JSONEncoder()
@@ -521,7 +549,7 @@ private struct CaptureFilePages {
     }
 
     private func encodePages(_ next: CaptureDocument, replacing old: CaptureDocument,
-                             using encoder: JSONEncoder) throws -> (bytes: Data, pages: [Int: Data])? {
+                             using encoder: JSONEncoder) throws -> (bytes: Data, pages: [Int: Page])? {
         guard next.records.count >= 4 * Self.pageSize else { return nil }
         // Let Codable write every other field (including the local trash).
         // Splice in the array only if its empty placeholder is unambiguous.
@@ -532,28 +560,36 @@ private struct CaptureFilePages {
         guard let slot = envelope.range(of: placeholder),
               slot == envelope.range(of: placeholder, options: .backwards) else { return nil }
         var bytes = Data()
-        bytes.reserveCapacity(envelope.count + pages.values.reduce(0) { $0 + $1.count })
+        let cachedSize = pages.values.reduce(0) { $0 + $1.jsonSize }
+        bytes.reserveCapacity(envelope.count + min(cachedSize, 4 * Self.limit))
         bytes.append(envelope.prefix(slot.upperBound - 1))
-        var staged = [Int: Data]()
+        var staged = [Int: Page]()
+        let pageCount = (next.records.count + Self.pageSize - 1) / Self.pageSize
+        let target = Self.limit / pageCount
         var remaining = Self.limit
         for start in stride(from: 0, to: next.records.count, by: Self.pageSize) {
             let end = min(start + Self.pageSize, next.records.count)
             let range = start..<end
-            let page: Data
+            let json: Data
+            var page: Page
             // Filing can change with no updatedAt change. Compare the entire
             // value, and never reuse an old page with a different length.
             if let cached = pages[start], end == min(start + Self.pageSize, old.records.count),
-               next.records[range].elementsEqual(old.records[range]) {
+               next.records[range].elementsEqual(old.records[range]), let raw = cached.json {
                 page = cached
+                json = raw
             } else {
-                page = try encoder.encode(Array(next.records[range]))
-                guard page.first == UInt8(ascii: "["), page.last == UInt8(ascii: "]") else { return nil }
+                json = try encoder.encode(Array(next.records[range]))
+                guard json.first == UInt8(ascii: "["), json.last == UInt8(ascii: "]") else { return nil }
+                page = Page(json)
             }
             if start > 0 { bytes.append(UInt8(ascii: ",")) }
-            bytes.append(page.dropFirst().dropLast())
-            if page.count <= remaining {
+            bytes.append(json.dropFirst().dropLast())
+            guard remaining >= 1024 else { continue }
+            page.compressIfNeeded(target: target)
+            if page.data.count <= remaining {
                 staged[start] = page
-                remaining -= page.count
+                remaining -= page.data.count
             }
         }
         bytes.append(envelope[(slot.upperBound - 1)...])
@@ -1661,12 +1697,17 @@ final class CaptureStore: ObservableObject {
     }
 
     private func sortedRecords(_ entries: [Capture]) -> [Capture] {
-        entries.sorted {
-            if $0.createdAt == $1.createdAt {
-                return $0.id.uuidString < $1.id.uuidString
+        func isEarlier(_ lhs: Capture, _ rhs: Capture) -> Bool {
+            if lhs.createdAt == rhs.createdAt {
+                return lhs.id.uuidString < rhs.id.uuidString
             }
-            return $0.createdAt > $1.createdAt
+            return lhs.createdAt > rhs.createdAt
         }
+        // Keep sharing the document's array when it is already in display order.
+        for i in entries.indices.dropFirst() where isEarlier(entries[i], entries[i - 1]) {
+            return entries.sorted(by: isEarlier)
+        }
+        return entries
     }
 }
 

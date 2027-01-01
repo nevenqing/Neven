@@ -357,9 +357,11 @@ struct CaptureSyncFlow {
         let file = root.appendingPathComponent("captures.json")
         let store = CaptureStore(fileURL: file)
         let now = Date()
-        let records = (0..<513).map { index in
+        // Grow past the 8 MiB cache budget, keeping a one-record final page.
+        let body = String(repeating: "上下文", count: 176) + "换行\n🌱 \"records\":[] / \\"
+        let records = (0..<5121).map { index in
             Capture(id: UUID(), text: "第 \(index) 条", kind: .task, createdAt: now.addingTimeInterval(-Double(index)),
-                    completed: false, updatedAt: now, taskMarkdown: "换行\n🌱 \"records\":[] / \\")
+                    completed: false, updatedAt: now, taskMarkdown: body)
         }.sorted { $0.id < $1.id }
         func verify() throws {
             let decoded = try JSONDecoder().decode(CaptureDocument.self, from: Data(contentsOf: file))
@@ -367,7 +369,11 @@ struct CaptureSyncFlow {
             precondition(decoded.deletions == store.collectionDeletions)
             precondition((decoded.recentDeletions ?? []).sorted { $0.deletedAt > $1.deletedAt } == store.recentlyDeleted)
         }
-        precondition(store.importRecords(records) == records.count)
+        precondition(store.importRecords(Array(records.prefix(513))) == 513)
+        try verify()
+        precondition(store.importRecords(Array(records.dropFirst(513))) == records.count - 513)
+        let size = try file.resourceValues(forKeys: [.fileSizeKey]).fileSize!
+        precondition(size > 8 * 1024 * 1024)
         try verify()
         // A move arriving from another device need not bump the text clock.
         let base = store.folderSyncDocument!
@@ -399,7 +405,9 @@ struct CaptureSyncFlow {
         precondition(store.purgeDeleted(Set(store.collectionDeletions.map(\.identity))))
         precondition(store.add("重回大库", kindOverride: .thought) != nil)
         try verify()
-        print("PASS large library atomic save, same-clock sync, boundary, delete, restore, failure and retry")
+        let reopened = CaptureStore(fileURL: file)
+        precondition(reopened.records == store.records && reopened.recentlyDeleted == store.recentlyDeleted)
+        print("PASS large library atomic save, page compression, same-clock sync, boundary, delete, restore, failure, retry and reopen")
     }
 
     static func receiptIndex(_ root: URL) throws {

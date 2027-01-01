@@ -124,6 +124,29 @@ extension CaptureDocument {
     }
 }
 
+private extension CaptureDocument {
+    // Validated snapshots already have unique, disjoint record and deletion IDs.
+    var isCanonicalSnapshot: Bool {
+        records.indices.dropFirst().allSatisfy { records[$0 - 1].id < records[$0].id } &&
+            deletions.indices.dropFirst().allSatisfy { deletions[$0 - 1].id < deletions[$0].id } &&
+            records.allSatisfy { $0.topicAssignment == nil || $0.topicAssignment?.category == $0.category }
+    }
+
+    // The store may keep insertion order. Compare complete values, including
+    // same-clock filing changes, using only a temporary index of array offsets.
+    func matchesLocal(_ local: CaptureDocument) -> Bool {
+        guard records.count == local.records.count, deletions.count == local.deletions.count,
+              deletions == local.deletions || Set(deletions) == Set(local.deletions) else { return false }
+        if records == local.records { return true }
+        var positions = [UUID: Int](minimumCapacity: local.records.count)
+        for i in local.records.indices { positions[local.records[i].id] = i }
+        for item in records {
+            guard let i = positions[item.id], local.records[i] == item else { return false }
+        }
+        return true
+    }
+}
+
 // Only state, never microphone samples or live text. An end report supersedes
 // delayed "recording" snapshots instead of resurrecting the menu-bar indicator.
 struct DayRecordingPresence: Codable, Sendable, Equatable {
@@ -448,47 +471,10 @@ struct CaptureFolderExchange {
             localMedia[portable] = source
             return portable
         }
-        // A validated snapshot has unique, disjoint record and deletion IDs.
-        // Our own writer also sorts by ID and keeps only applicable assignments.
-        // Reuse that representation for the common two-device case. Older,
-        // noncanonical snapshots and multiple peers still take the full merge.
-        let remote: CaptureDocument
-        if snapshots.count == 1, let peer = snapshots.first,
-           peer.records.indices.dropFirst().allSatisfy({ peer.records[$0 - 1].id < peer.records[$0].id }),
-           peer.deletions.indices.dropFirst().allSatisfy({ peer.deletions[$0 - 1].id < peer.deletions[$0].id }),
-           peer.records.allSatisfy({ $0.topicAssignment == nil || $0.topicAssignment?.category == $0.category }) {
-            remote = peer
-        } else {
-            remote = try CaptureDocument.reconcile(snapshots)
-        }
-        // Both devices may have written their own snapshots before iCloud
-        // delivers either of them. Use the older base only if BOTH branches
-        // identify it as their parent, never for an ordinary sequential edit.
         let baseURL = localDirectory.appendingPathComponent("edit-bases-\(deviceID.uuidString).json")
-        var pending: [UUID: Capture] = [:]
-        if let parents = previous?.editParents, let data = try? Data(contentsOf: baseURL),
-           let saved = try? JSONDecoder().decode([Capture].self, from: data) {
-            for item in saved where parents[item.id.uuidString] == item.updatedAt { pending[item.id] = item }
-        }
-        let peers = Dictionary(uniqueKeysWithValues: remote.records.map { ($0.id, $0.updatedAt) })
-        var common = previous?.document
-        if !pending.isEmpty, var records = common?.records {
-            for i in records.indices {
-                let id = records[i].id
-                if let old = pending[id], let peer = peerParents[id],
-                   peer.base == old.updatedAt, peer.revision == peers[id] {
-                    records[i] = old
-                }
-            }
-            common?.records = records
-        }
-        let local: CaptureDocument
-        if let previous, previous.document != outgoing {
-            local = try CaptureDocument.reconcile([previous.document, outgoing])
-        } else {
-            local = outgoing
-        }
-        var merged = try CaptureDocument.integrating(local, with: remote, since: common)
+        let (resolved, nextBases, unchanged) = try merge(outgoing, previous: previous, snapshots: snapshots,
+                                                       peerParents: peerParents, baseURL: baseURL)
+        var merged = resolved
         // Upgrade only the winning version, on the exchange worker. Both copies
         // must be verified before replacing inline bytes with a v1 file reference.
         for index in merged.records.indices {
@@ -497,7 +483,10 @@ struct CaptureFolderExchange {
             localMedia[image.reference] = image.local
             merged.records[index].attachment = .files([image.reference])
         }
-        let incoming = try replacingFiles(in: merged) { file in
+        // Keep the store's order unless an inline image just migrated. Resolve
+        // file URLs as usual, then check for in-flight edits on the main actor.
+        let useLocalOrder = unchanged && merged == resolved
+        let incoming = try replacingFiles(in: useLocalOrder ? outgoing : merged) { file in
             let reference = try Self.parseReference(file)
             if let existing = localMedia[file] { return existing }
             let digest = reference.digest
@@ -556,18 +545,6 @@ struct CaptureFolderExchange {
         }
         received?.calendarChoice = choice
         received?.mergeOrders(orders)
-        var nextBases: [Capture] = []
-        if let previous {
-            let last = Dictionary(uniqueKeysWithValues: previous.document.records.map { ($0.id, $0) })
-            for item in merged.records {
-                guard let prior = last[item.id], let peer = peers[item.id], peer < item.updatedAt,
-                      item.category == prior.category else { continue }
-                // A peer with a newer revision already participated in this merge.
-                let old = pending[item.id] ?? prior
-                guard peer == old.updatedAt, old.updatedAt < item.updatedAt else { continue }
-                nextBases.append(old)
-            }
-        }
         if !nextBases.isEmpty {
             snapshot.editParents = Dictionary(uniqueKeysWithValues: nextBases.map { ($0.id.uuidString, $0.updatedAt) })
         }
@@ -583,6 +560,65 @@ struct CaptureFolderExchange {
         return Result(document: incoming, browseCatalog: received, diaryAdditions: additions,
                       sidebarAdditions: sidebar, recordingPresence: peerRecording, phoneAlerts: confirmed, hasPeerSnapshot: !snapshots.isEmpty,
                       transfer: transfer)
+    }
+
+    private func merge(_ outgoing: CaptureDocument, previous: CaptureSyncSnapshot?, snapshots: [CaptureDocument],
+                       peerParents: [UUID: (revision: Date, base: Date)], baseURL: URL) throws
+        -> (document: CaptureDocument, nextBases: [Capture], unchanged: Bool) {
+        // Every snapshot was read and validated this round. If all peers agree
+        // and no edit awaits acknowledgement, the prior snapshot is already
+        // the canonical merge. Attachments and metadata still run every time.
+        let local: CaptureDocument
+        if let previous, previous.document.isCanonicalSnapshot, previous.document.matchesLocal(outgoing) {
+            local = previous.document
+            if previous.editParents == nil, snapshots.allSatisfy({ $0 == local }) {
+                return (local, [], true)
+            }
+        } else if let previous, previous.document != outgoing {
+            local = try CaptureDocument.reconcile([previous.document, outgoing])
+        } else {
+            local = outgoing
+        }
+        let remote: CaptureDocument
+        if snapshots.count == 1, let peer = snapshots.first, peer.isCanonicalSnapshot {
+            remote = peer
+        } else {
+            remote = try CaptureDocument.reconcile(snapshots)
+        }
+        // Both devices may have written their own snapshots before iCloud
+        // delivers either of them. Use the older base only if BOTH branches
+        // identify it as their parent, never for an ordinary sequential edit.
+        var pending: [UUID: Capture] = [:]
+        if let parents = previous?.editParents, let data = try? Data(contentsOf: baseURL),
+           let saved = try? JSONDecoder().decode([Capture].self, from: data) {
+            for item in saved where parents[item.id.uuidString] == item.updatedAt { pending[item.id] = item }
+        }
+        let peers = Dictionary(uniqueKeysWithValues: remote.records.map { ($0.id, $0.updatedAt) })
+        var common = previous?.document
+        if !pending.isEmpty, var records = common?.records {
+            for i in records.indices {
+                let id = records[i].id
+                if let old = pending[id], let peer = peerParents[id],
+                   peer.base == old.updatedAt, peer.revision == peers[id] {
+                    records[i] = old
+                }
+            }
+            common?.records = records
+        }
+        let merged = try CaptureDocument.integrating(local, with: remote, since: common)
+        var nextBases: [Capture] = []
+        if let previous, !peers.isEmpty {
+            let last = Dictionary(uniqueKeysWithValues: previous.document.records.map { ($0.id, $0) })
+            for item in merged.records {
+                guard let prior = last[item.id], let peer = peers[item.id], peer < item.updatedAt,
+                      item.category == prior.category else { continue }
+                // A peer with a newer revision already participated in this merge.
+                let old = pending[item.id] ?? prior
+                guard peer == old.updatedAt, old.updatedAt < item.updatedAt else { continue }
+                nextBases.append(old)
+            }
+        }
+        return (merged, nextBases, false)
     }
 
     private func storeInlineImage(_ bytes: Data, in assets: URL) throws -> (reference: URL, local: URL)? {

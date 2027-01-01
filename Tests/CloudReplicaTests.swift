@@ -9,11 +9,14 @@ private actor TestWire: CloudTransport {
     var rows = [String: CloudRow]()
     var files = [String: URL]()
     var changed = 0
+    var pulls = 0, pushes = 0
+    func calls() -> (Int, Int) { (pulls, pushes) }
     func network(_ enabled: Bool) { connected = enabled }
     func signIn(_ account: String) { owner = account }
     func pull(_ replica: CloudReplica) throws {
         guard connected else { throw CloudIdentityError.unavailable }
         try CloudOwner.check(owner, in: replica.folder)
+        pulls += 1
         for row in rows.values where row.writer != replica.writer {
             if let file = files[row.name] { try replica.install(row, source: file) }
         }
@@ -22,6 +25,7 @@ private actor TestWire: CloudTransport {
     func push(_ replica: CloudReplica) throws {
         guard connected else { throw CloudIdentityError.unavailable }
         try CloudOwner.check(owner, in: replica.folder)
+        pushes += 1
         let updates = try replica.outgoing()
         changed = updates.values.filter { rows[$0.name] != $0 }.count
         rows = rows.filter { $0.value.writer != replica.writer }
@@ -168,11 +172,46 @@ struct CloudReplicaTests {
         #endif
     }
 
+    static func testIdleExchange(_ root: URL) throws {
+        let local = root.appendingPathComponent("idle")
+        let replica = CloudReplica.account(in: local, writer: UUID())
+        let exchange = CaptureFolderExchange(folder: replica.folder, localDirectory: local,
+                                             deviceID: replica.writer, localProjection: true)
+        let date = Date(timeIntervalSince1970: 1_766_000_000)
+        let ids = (0..<4).map { _ in UUID() }.sorted(by: >)
+        var doc = CaptureDocument(
+            records: ids.prefix(2).map { Capture(id: $0, text: "A", kind: .task, createdAt: date,
+                                                completed: false, updatedAt: date) },
+            deletions: ids.suffix(2).map { CaptureDeletion(id: $0, updatedAt: date) }
+        )
+        let own = replica.path(replica.writer), peer = replica.path(UUID())
+        _ = try exchange.exchange(doc, localBrowseCatalog: nil)
+        try FileManager.default.copyItem(at: own, to: peer)
+        let alerts = [ids[0]: date]
+        let idle = try exchange.exchange(doc, localBrowseCatalog: nil, phoneAlerts: alerts)
+        let published = try JSONDecoder().decode(CaptureSyncSnapshot.self, from: Data(contentsOf: own))
+        let canonical = try CaptureDocument.reconcile([doc])
+        precondition(idle.document == doc && published.document == canonical && published.phoneAlerts == alerts)
+
+        // Neither an equal record clock nor a stable deletion count proves equality.
+        doc.records[0].topicAssignment = .init(category: .task, topicID: "project", changedAt: date)
+        doc.deletions[0].collection = .init(date: date, origin: .watchVoice)
+        let filed = try exchange.exchange(doc, localBrowseCatalog: nil)
+        precondition(filed.document.records[1] == doc.records[0] && filed.document.deletions[1] == doc.deletions[0])
+        var changed = filed.document
+        changed.records[0].text = "Z"
+        try JSONEncoder().encode(CaptureSyncSnapshot(changed)).write(to: peer, options: .atomic)
+        let result = try exchange.exchange(doc, localBrowseCatalog: nil)
+        precondition(result.document == changed)
+        print("PASS idle local order, canonical snapshot, alerts, same-clock filing, tombstone and peer edit")
+    }
+
     static func main() async throws {
         let root = FileManager.default.temporaryDirectory.appendingPathComponent(UUID().uuidString)
         defer { try? FileManager.default.removeItem(at: root) }
         try testCodec(root)
         try await testMigration(root)
+        try testIdleExchange(root)
         let wire = TestWire()
         let sandbox = UserDefaults(suiteName: UUID().uuidString)!
         let realPath = CaptureStore(fileURL: root.appendingPathComponent("existing/captures.json"))
@@ -283,9 +322,13 @@ struct CloudReplicaTests {
         try await cycle(largeSync)
         let written = await independent.changed
         precondition(written == 1)
+        let before = await independent.calls()
+        let original = try Data(contentsOf: url)
         try await cycle(largeSync)
         let idle = await independent.changed
-        precondition(idle == 0)
+        let after = await independent.calls()
+        let untouched = try Data(contentsOf: url)
+        precondition(idle == 0 && after == (before.0 + 1, before.1 + 1) && untouched == original)
         print("PASS 10000 entries, one edit = one changed row, idle = zero")
     }
 }

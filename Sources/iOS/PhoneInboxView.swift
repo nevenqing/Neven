@@ -1575,7 +1575,7 @@ struct PhoneInboxView: View {
         // If a topic vanished during sync, the normal list falls back to the
         // module. Never let that fallback expand an already-open conversation.
         let samePage = liveScope?.item?.id == chatScope?.item?.id
-        return RecallCorpus(records: store.records, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
+        return RecallCorpus(store: store, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
                             focus: .init(title: page.title, ids: samePage ? ids : [], selectedID: selectedID,
                                          kind: page.category.map(RecallSource.Kind.init) ?? .diary))
     }

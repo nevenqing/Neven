@@ -21,23 +21,51 @@ extension RecallSource.Kind {
 }
 
 struct RecallCorpus: Sendable {
+    struct StoreVersion: Sendable {
+        weak var store: CaptureStore?
+        let revision: UInt64
+    }
+
     let records: [Capture]
     let catalog: CaptureBrowseCatalog
     let pending: [CaptureBrowseCatalog.DiaryAddition]
     var focus: RecallFocus = .init()
+    private(set) var version: StoreVersion?
+
+    fileprivate func includesDiary(in scope: RecallScope) -> Bool {
+        switch scope {
+        case .all: true
+        case .kind(let kind): kind == .diary
+        case .page, .selection: focus.kind == .diary
+        }
+    }
 
     func sources(now: Date = Date(), calendar: Calendar = .current, scope: RecallScope = .all) -> [RecallSource] {
+        prepare(now: now, calendar: calendar, scope: scope) { _, _, _ in nil }
+    }
+
+    fileprivate func prepare(now: Date, calendar: Calendar, scope: RecallScope,
+                             reuse: (Capture, RecallSource.Kind, String) -> RecallSource?) -> [RecallSource] {
         let dates = InboxSmartFilter.DateRanges(now: now, calendar: calendar)
         func day(_ date: Date) -> String { RecallSearch.day(date, calendar: calendar) }
         let names = Dictionary(catalog.sections.values.flatMap { $0 }.flatMap { section in
             section.items.map { ($0.id, section.name + " / " + $0.name) }
         }, uniquingKeysWith: { a, _ in a })
         var result = [RecallSource]()
+        if scope == .all {
+            let lines = catalog.diary?.values.reduce(0) { $0 + $1.count } ?? 0
+            result.reserveCapacity(records.count + lines + pending.count)
+        }
         for record in records where record.archivedTaskStatus == nil {
             if Task.isCancelled { return [] }
             let kind = RecallSource.Kind(record.category)
             // Reject unrelated records before parsing Markdown or formatting dates.
             guard scope.includes(record.id, kind: kind, in: focus) else { continue }
+            let topic = catalog.topicID(for: record).flatMap { names[$0] } ?? ""
+            if let existing = reuse(record, kind, topic) {
+                result.append(existing)
+                continue
+            }
             let text: String
             switch record.category {
             case .idea, .memo:
@@ -63,19 +91,20 @@ struct RecallCorpus: Sendable {
             else { status = "未完成 · 无截止日期" }
             result.append(.init(id: record.id, kind: kind, day: completed ?? due ?? created,
                                 title: String(first.prefix(100)), detail: body,
-                                topic: catalog.topicID(for: record).flatMap { names[$0] } ?? "",
+                                topic: topic,
                                 status: status, revision: record.updatedAt, done: record.completed,
                                 dueDay: due, dueTime: time, createdDay: created, completedDay: completed,
                                 overdue: isTask && InboxSmartFilter.taskOverdue.matches(record, hasTopic: false, dates: dates)))
         }
-        if case .kind(let kind) = scope, kind != .diary { return result }
-        if (scope == .page || scope == .selection) && focus.kind != .diary { return result }
+        guard includesDiary(in: scope) else { return result }
         var days = catalog.diary ?? [:]
         for item in pending where days[item.day]?.contains(where: { $0.id == item.id }) != true {
+            if Task.isCancelled { return [] }
             days[item.day, default: []].append(item.line)
         }
         for (day, lines) in days {
             for line in lines where !line.sentence.isEmpty {
+                if Task.isCancelled { return [] }
                 guard scope.includes(line.id, kind: .diary, in: focus) else { continue }
                 let info = ([line.section, line.time ?? ""] + line.sources).filter { !$0.isEmpty }.joined(separator: " · ")
                 result.append(.init(id: line.id, kind: .diary, day: day, title: String(line.sentence.prefix(100)),
@@ -86,7 +115,8 @@ struct RecallCorpus: Sendable {
     }
 
     func stillIncludes(_ source: RecallSource, in scope: RecallScope) -> Bool {
-        scope.includes(source.id, kind: source.kind, in: focus) && stillContains(source)
+        (source.kind != .diary || includesDiary(in: scope)) &&
+            scope.includes(source.id, kind: source.kind, in: focus) && stillContains(source)
     }
 
     func stillContains(_ source: RecallSource) -> Bool {
@@ -97,6 +127,183 @@ struct RecallCorpus: Sendable {
         }
         return records.contains { $0.id == source.id && $0.updatedAt == source.revision &&
             $0.archivedTaskStatus == nil && RecallSource.Kind($0.category) == source.kind }
+    }
+}
+
+extension RecallCorpus {
+    @MainActor
+    init(store: CaptureStore, catalog: CaptureBrowseCatalog, pending: [CaptureBrowseCatalog.DiaryAddition], focus: RecallFocus) {
+        self.init(records: store.records, catalog: catalog, pending: pending, focus: focus,
+                  version: .init(store: store, revision: store.recordsRevision))
+    }
+}
+
+/// One evictable entry per conversation. NSCache synchronizes access, including
+/// a voice interruption racing an older search. Each entry is immutable.
+final class RecallSourceCache: @unchecked Sendable {
+    // Match the inputs to the expensive title, Markdown and deadline parsing.
+    // An edit can leave updatedAt unchanged. Keep no attachment bytes or full
+    // store array, which would force copy-on-write during the next edit.
+    private struct Input: Equatable {
+        enum Content: Equatable {
+            case task(String, String?, Date?, Bool?, CaptureDeadlinePrecision?, Date?)
+            case memo(String)
+            case note(String, String?, String?, URL?)
+            case bookmark(String, String?, String?, URL?)
+        }
+        let created: Date
+        let content: Content
+
+        init?(_ record: Capture) {
+            created = record.createdAt
+            switch record.category {
+            case .task:
+                guard record.attachment == nil else { return nil }
+                content = .task(record.text, record.taskMarkdown, record.dueDate, record.dueDateIsManual,
+                                record.manualPrecision, record.taskCompletedAt)
+            case .idea, .memo:
+                if let memo = record.quickMemoText {
+                    content = .memo(memo)
+                } else {
+                    // Unusual legacy notes assemble text from attachments or
+                    // other fields. Rebuild those on a revision change.
+                    guard record.attachment == nil, record.feishuMedia == nil,
+                          record.noteMarkdown != nil || (record.taskMarkdown == nil && record.collectionNote == nil)
+                    else { return nil }
+                    let legacy = record.noteTitle == nil || record.noteMarkdown == nil ? record.text : ""
+                    content = .note(legacy, record.noteTitle, record.noteMarkdown, record.link)
+                }
+            case .collection:
+                content = .bookmark(record.noteTitle ?? record.text, record.collectionNote, record.noteMarkdown, record.link)
+            }
+        }
+    }
+
+    private final class Entry {
+        let version: RecallCorpus.StoreVersion?
+        let records: [Capture]?
+        let catalog: CaptureBrowseCatalog
+        let pending: [CaptureBrowseCatalog.DiaryAddition]
+        let calendar: Calendar
+        let today: Date
+        let scope: RecallScope
+        let focus: RecallFocus
+        let sources: [RecallSource]
+        let inputs: [Input?]
+
+        init(_ data: RecallCorpus, calendar: Calendar, today: Date, scope: RecallScope,
+             sources: [RecallSource], inputs: [Input?]) {
+            version = data.version
+            // A live store invalidates on every replacement. Do not pin the
+            // original records or attachments across turns. For standalone
+            // snapshots compare full values, since filing can leave updatedAt unchanged.
+            records = data.version == nil ? data.records : nil
+            let diary = data.includesDiary(in: scope)
+            catalog = CaptureBrowseCatalog(diary: diary ? data.catalog.diary : nil, sections: data.catalog.sections,
+                                           memberships: data.catalog.memberships, membershipDates: data.catalog.membershipDates)
+            pending = diary ? data.pending : []
+            self.calendar = calendar
+            self.today = today
+            self.scope = scope
+            focus = scope == .page || scope == .selection ? data.focus : .init()
+            self.sources = sources
+            self.inputs = inputs
+        }
+
+        func compatible(with data: RecallCorpus, calendar: Calendar, today: Date) -> Bool {
+            guard self.calendar == calendar, self.today == today else { return false }
+            if let version {
+                guard let store = version.store else { return false }
+                return store === data.version?.store
+            }
+            return data.version == nil
+        }
+
+        func covers(_ data: RecallCorpus, scope requested: RecallScope) -> Bool {
+            if let version {
+                guard version.revision == data.version?.revision else { return false }
+            } else if records != data.records { return false }
+            guard catalog.sections == data.catalog.sections, catalog.memberships == data.catalog.memberships,
+                  catalog.membershipDates == data.catalog.membershipDates else { return false }
+            if data.includesDiary(in: requested), catalog.diary != data.catalog.diary || pending != data.pending { return false }
+            switch scope {
+            case .all: return true
+            case .kind(let kind):
+                return requested == scope || ((requested == .page || requested == .selection) && data.focus.kind == kind)
+            case .page, .selection:
+                guard requested == scope || (scope == .page && requested == .selection) else { return false }
+                return focus.kind == data.focus.kind && focus.ids == data.focus.ids &&
+                    (scope != .selection || focus.selectedID == data.focus.selectedID)
+            }
+        }
+    }
+
+    private let last = NSCache<NSString, Entry>()
+    private let byteLimit: Int
+
+    init(byteLimit: Int = 64 * 1024 * 1024) {
+        self.byteLimit = byteLimit
+    }
+
+    func clear() {
+        last.removeAllObjects()
+    }
+
+    func sources(for data: RecallCorpus, now: Date = Date(), calendar: Calendar = .current,
+                 scope: RecallScope = .all) -> [RecallSource] {
+        guard !Task.isCancelled else { return [] }
+        let today = calendar.startOfDay(for: now)
+        let previous = last.object(forKey: "sources").flatMap {
+            $0.compatible(with: data, calendar: calendar, today: today) ? $0 : nil
+        }
+        if let entry = previous, entry.covers(data, scope: scope) {
+            if entry.scope == scope { return entry.sources }
+            // A wider scope was explicitly requested earlier. Narrow it again
+            // using this turn's live page and selection before search or export.
+            let diary = data.includesDiary(in: scope)
+            var subset = [RecallSource]()
+            for source in entry.sources {
+                if Task.isCancelled { return [] }
+                if scope == .selection && source.id != data.focus.selectedID { continue }
+                if source.kind == .diary && !diary { continue }
+                if scope.includes(source.id, kind: source.kind, in: data.focus) { subset.append(source) }
+            }
+            return subset
+        }
+        // Only build the lookup table on a miss. The ordered input array
+        // corresponds to the records prefix, before any diary lines.
+        var positions = [UUID: Int]()
+        if let previous {
+            positions.reserveCapacity(previous.inputs.count)
+            for index in previous.inputs.indices where previous.inputs[index] != nil {
+                if Task.isCancelled { return [] }
+                positions[previous.sources[index].id] = index
+            }
+        }
+        var inputs = [Input?]()
+        if scope == .all { inputs.reserveCapacity(data.records.count) }
+        let sources = data.prepare(now: now, calendar: calendar, scope: scope) { record, kind, topic in
+            let input = Input(record)
+            inputs.append(input)
+            guard let input, let previous, let index = positions[record.id], previous.inputs[index] == input else { return nil }
+            let old = previous.sources[index]
+            guard old.kind == kind, old.revision == record.updatedAt, old.done == record.completed, old.topic == topic
+            else { return nil }
+            return old
+        }
+        guard !Task.isCancelled else { return [] }
+        // Do not retain oversized libraries between turns. This budget covers
+        // the derived rows and their text, excluding shared catalog storage.
+        var cost = sources.capacity * MemoryLayout<RecallSource>.stride + inputs.capacity * MemoryLayout<Input?>.stride
+        guard cost <= byteLimit else { clear(); return sources }
+        for source in sources {
+            cost += source.title.utf8.count + source.detail.utf8.count + source.topic.utf8.count + source.status.utf8.count
+            if cost > byteLimit { clear(); return sources }
+        }
+        guard !Task.isCancelled else { return [] }
+        let entry = Entry(data, calendar: calendar, today: today, scope: scope, sources: sources, inputs: inputs)
+        last.setObject(entry, forKey: "sources", cost: cost)
+        return sources
     }
 }
 
@@ -135,6 +342,15 @@ final class RecallConversation: ObservableObject {
     private var job: Task<Void, Never>?
     private var sequence = 0
     private var interrupted: String?
+    private var sourceCache = RecallSourceCache()
+
+    func finish() {
+        cancel()
+        let retired = sourceCache
+        sourceCache = RecallSourceCache()
+        // Releasing a large number of strings should not block dismissal.
+        Task.detached(priority: .utility) { retired.clear() }
+    }
 
     func cancel() {
         sequence += 1
@@ -160,6 +376,7 @@ final class RecallConversation: ObservableObject {
         error = nil
         let token = sequence
         let snapshot = corpus()
+        let cache = sourceCache
         // Switching the visible scope keeps the timeline. Only consult turns made
         // in this scope; a narrower request must never export a broader history.
         let past = turns.filter { $0.scope == scope }
@@ -174,7 +391,8 @@ final class RecallConversation: ObservableObject {
             do {
                 let search = Task.detached(priority: .userInitiated) {
                     let now = Date()
-                    let sources = snapshot.sources(now: now, scope: scope)
+                    let calendar = Calendar.current
+                    let sources = cache.sources(for: snapshot, now: now, calendar: calendar, scope: scope)
                     var context = past
                     // A spoken correction can arrive while the very first answer
                     // is pending. Carry filters only, never invent an answer or
@@ -182,7 +400,7 @@ final class RecallConversation: ObservableObject {
                     var filters: RecallConstraints?
                     if let correction {
                         filters = RecallSearch(correction, sources: sources, previous: past, focus: snapshot.focus, scope: scope,
-                                               now: now, semantic: false).context
+                                               now: now, calendar: calendar, semantic: false).context
                     } else if past.isEmpty, case .kind(let kind) = scope, var carried = carry, carried.selectedID == nil {
                         carried.kinds = [kind]
                         if kind != .task { carried.state = nil }
@@ -192,7 +410,8 @@ final class RecallConversation: ObservableObject {
                         context = [.init(question: "", answer: "", evidence: [], dependencies: [],
                                          provider: "", context: filters, scope: scope)]
                     }
-                    return RecallSearch(q, sources: sources, previous: context, focus: snapshot.focus, scope: scope, now: now)
+                    return RecallSearch(q, sources: sources, previous: context, focus: snapshot.focus, scope: scope,
+                                        now: now, calendar: calendar)
                 }
                 let result = await withTaskCancellationHandler { await search.value } onCancel: { search.cancel() }
                 try Task.checkCancellation()
@@ -646,7 +865,7 @@ struct RecallPanel: View {
         voice.stop()
         voice.onQuestion = nil
         voice.onInterrupt = nil
-        chat.cancel()
+        chat.finish()
     }
 }
 
