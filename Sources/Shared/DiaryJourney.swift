@@ -342,18 +342,20 @@ private final class DiaryProjection {
     private var stops: [DiaryJourney.Stop] = []
     private var matching: [UUID: DiaryBrowser.Line] = [:]
     private var combine = false
+    private var independent = false
     private var story: DiaryStory?
     private var photos: [DiaryPhoto] = []
     private var clock: DiaryDayIndex?
 
-    func prepare(_ journey: DiaryJourney, _ originals: [UUID: DiaryBrowser.Line]) -> DiaryStory {
-        if let story, combine == journey.combine, lines == journey.summaryLines,
+    func prepare(_ journey: DiaryJourney, _ originals: [UUID: DiaryBrowser.Line], independent: Bool) -> DiaryStory {
+        if let story, self.independent == independent, combine == journey.combine, lines == journey.summaryLines,
            stops == journey.stops, matching == originals { return story }
         lines = journey.summaryLines
         stops = journey.stops
         combine = journey.combine
         matching = originals
-        let next = DiaryStory(journey, matchingLines: originals)
+        self.independent = independent
+        let next = DiaryStory(journey, matchingLines: originals, independent: independent)
         story = next
         clock = nil
         return next
@@ -375,21 +377,22 @@ struct DiaryJourneyView<Rows: View>: View {
     var emptyHint: String? = nil
     var matchingLines: [UUID: DiaryBrowser.Line] = [:]
     var context: DiaryDayContext? = nil
+    var sourceMarker: ((UUID) -> AnyView?)? = nil
     let jump: (UUID) -> Void
     let showChat: () -> Void
     @ViewBuilder let rows: ([DiaryBrowser.Line], Bool) -> Rows
     @Environment(\.dynamicTypeSize) private var typeSize
+    @State private var photoStart: UUID?
     @State private var showMap = false
     @State private var expanded = Set<UUID>()
     @State private var reveal: DiaryRevelation?
-    @State private var preview: UUID?
     @State private var projection = DiaryProjection()
     @Environment(\.diaryDimmed) private var dimmed
     @Environment(\.colorSchemeContrast) private var contrast
 
     var body: some View {
         DiaryPhotoAccess(day: photoDay) { local in
-            let story = projection.prepare(journey, matchingLines)
+            let story = projection.prepare(journey, matchingLines, independent: context != nil)
             let photos = photoDay.isEmpty ? examples : local
             if let context {
                 paper(context, story: story, index: projection.index(journey, story: story, photos: photos))
@@ -400,116 +403,39 @@ struct DiaryJourneyView<Rows: View>: View {
     }
 
     private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex) -> some View {
-        // A one-entry day already tells its story above the fold. Keep its
-        // original editor available on demand, including after a later scrub.
-        let only = index.pages.count == 1 ? index.pages[0].event : nil
-        let duplicate = only.map { $0.id == preview && $0.members.count == 1 && $0.related.isEmpty && reveal?.page != $0.id } ?? false
-        let more = !journey.stops.isEmpty || !journey.chats.isEmpty
-        let first = (index.pageLights.first ?? .neutral).paper(dark: dimmed, contrast: contrast == .increased)
-        let last = (index.pageLights.last ?? .neutral).paper(dark: dimmed, contrast: contrast == .increased)
+        // Order days and their contents in the same direction. Keep entries
+        // without a reliable time below the timed rail. An upcoming appointment
+        // remains accessible but cannot become the first "just happened" item.
+        let moments = index.timeline(until: context.current ? DiaryActivity.minute(.now) : 1439)
         return VStack(alignment: .leading, spacing: 0) {
-            DiaryClockStage(context: context, index: index, compactEnd: duplicate && !more,
-                            jump: showOriginal, showChat: showChat) {
-                if preview != $0 { preview = $0 }
+            DiaryClockStage(context: context, index: index, jump: showOriginal, showChat: showChat)
+            if moments.isEmpty, let emptyHint {
+                Text(emptyHint).font(.callout).foregroundStyle(.secondary)
+                    .padding(.vertical, 10).diaryPaper()
             }
-            if index.pages.isEmpty {
-                // No independent time here. Keep the clock's paper underneath
-                // an empty hint or a shortcut to chat-only days.
-                if let emptyHint {
-                    Text(emptyHint).font(.callout).foregroundStyle(.primary.opacity(0.75))
-                        .padding(.vertical, 10).diaryPaper()
-                }
-                if more { links.font(.footnote).diaryPaper() }
-            } else if !duplicate || more {
-                VStack(alignment: .leading, spacing: 12) {
-                    ViewThatFits(in: .horizontal) {
-                        if !typeSize.isAccessibilitySize {
-                            HStack(spacing: 12) {
-                                chapter
-                                if more { links.font(.footnote).fixedSize() }
-                            }
-                        }
-                        VStack(alignment: .leading, spacing: 5) {
-                            chapter
-                            if more { links.font(.footnote) }
-                        }
-                    }
+            if !journey.stops.isEmpty {
+                VStack(alignment: .leading, spacing: 8) {
+                    links.font(.footnote)
                     if showMap { JourneyMap(stops: journey.stops, jump: jump) }
-                }
-                .diaryPaper().diaryLight(first)
+                }.diaryPaper().padding(.bottom, 12)
             }
-            if !duplicate {
-                ForEach(index.pages) { page in
-                    let appearance = index.light(for: page)
-                    let light = appearance.sky.paper(dark: dimmed, contrast: contrast == .increased)
-                    passage(page, context: context, index: index, light: light)
-                        .id(page.id)
-                        .padding(.vertical, 14)
-                        .background { DiaryAtmosphere(light: light, seed: appearance.seed) }
-                        .padding(.top, appearance.boundary ? DiaryLightPath.transition : 6)
-                }
-                if !story.ideas.isEmpty {
-                    ideas(story).diaryPaper().diaryLight(last).padding(.top, 16)
-                }
-                if last.night && index.pages.count > 1 {
-                    DiaryAtmosphere(light: last, seed: Int(context.day.suffix(2)) ?? 1, horizon: true).frame(height: 62)
-                }
+            timeline(moments, index: index).diaryPaper()
+                .modifier(DiaryFramePresentation(
+                    showing: Binding(get: { photoStart != nil }, set: { if !$0 { photoStart = nil } }),
+                    context: context, index: index, start: photoStart, still: true
+                ) { point in
+                    if index.inChat(point) { showChat() } else { showOriginal(point.page) }
+                })
+            if !story.ideas.isEmpty {
+                ideas(story).diaryPaper().padding(.top, 6)
             }
         }.frame(maxWidth: .infinity)
-    }
-
-    private var chapter: some View {
-        HStack(spacing: 12) {
-            Text("这一天").font(.headline).fixedSize().accessibilityAddTraits(.isHeader)
-            Rectangle().fill(.primary.opacity(0.1)).frame(minWidth: 4, maxWidth: .infinity).frame(height: 1)
-        }
     }
 
     private func showOriginal(_ id: UUID) {
         reveal = DiaryRevelation(page: id)
         if journey.stops.contains(where: { $0.id == id }) { expanded.insert(id) }
-        if preview == id {
-            // The sole original may be entering the hierarchy in this update.
-            Task { @MainActor in
-                await Task.yield()
-                if reveal?.page == id { jump(id) }
-            }
-        } else { jump(id) }
-    }
-
-    private func passage(_ page: DiaryStory.Moment, context: DiaryDayContext,
-                         index: DiaryDayIndex, light: DiaryLight) -> some View {
-        VStack(alignment: .leading, spacing: 8) {
-            VStack(alignment: .leading, spacing: 8) {
-                HStack(spacing: 7) {
-                    DiaryMarker(symbol: page.markerSymbol)
-                    if let time = page.time { Text(time).monospacedDigit() }
-                    if let place = page.place {
-                        Text(page.images.isEmpty ? "同期停留 · " + place : place)
-                    } else if let event = page.event, event.anchor.sources.count == 1,
-                              let source = event.anchor.sources.first {
-                        Text(DiaryBrowser.sourceLabel(source))
-                    } else if !page.images.isEmpty {
-                        Text(page.images.allSatisfy(\.screenshot) ? "截屏" : "照片")
-                    }
-                }.font(.footnote.weight(.medium)).foregroundStyle(.primary.opacity(0.75))
-                if let stop = page.stop {
-                    stopHeader(stop, count: page.recordings)
-                } else if let event = page.event {
-                    if event.members.count > 1 || !event.related.isEmpty {
-                        DiaryEventView(event: event, reveal: reveal, expanded: { jump(page.id) }) { rows($0, false) }
-                    } else {
-                        rows(event.members, true)
-                    }
-                }
-            }.diaryPaper().diaryLight(light, landmark: DiaryLandmark(page))
-                .id(DiaryLandmark.Target(id: page.id))
-            if !page.images.isEmpty {
-                DiaryPhotoSpread(photos: page.images, context: context, index: index, reveal: { point in
-                    if index.inChat(point) { showChat() } else { showOriginal(point.page) }
-                }).environment(\.colorScheme, light.appearance)
-            }
-        }.frame(maxWidth: .infinity, alignment: .leading)
+        jump(id)
     }
 
     private var links: some View {
@@ -562,7 +488,7 @@ struct DiaryJourneyView<Rows: View>: View {
                     }.scrollIndicators(.hidden)
                 }
             }
-            timeline(story, photos: photos)
+            timeline(story.moments(in: journey, photos: photos))
             ideas(story).padding(.horizontal, 12).padding(.vertical, 7)
                 .background(.secondary.opacity(0.08), in: RoundedRectangle(cornerRadius: 14))
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -587,8 +513,7 @@ struct DiaryJourneyView<Rows: View>: View {
         }
     }
 
-    private func timeline(_ story: DiaryStory, photos: [DiaryPhoto]) -> some View {
-        let moments = story.moments(in: journey, photos: photos)
+    private func timeline(_ moments: [DiaryStory.Moment], index: DiaryDayIndex? = nil) -> some View {
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(moments) { moment in
                 HStack(alignment: .top, spacing: 0) {
@@ -598,7 +523,10 @@ struct DiaryJourneyView<Rows: View>: View {
                             .lineLimit(1).minimumScaleFactor(0.75)
                             .frame(width: 45, height: 28, alignment: .trailing)
                     }
-                    DiaryMarker(symbol: moment.markerSymbol).frame(width: 38, height: 28)
+                    Group {
+                        if let marker = sourceMarker?(moment.id) { marker }
+                        else { DiaryMarker(symbol: moment.markerSymbol) }
+                    }.frame(width: 38, height: 28)
                     VStack(alignment: .leading, spacing: 4) {
                         if typeSize.isAccessibilitySize, let time = moment.time {
                             Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
@@ -611,7 +539,7 @@ struct DiaryJourneyView<Rows: View>: View {
                                     .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
                             if event.members.count > 1 || !event.related.isEmpty {
-                                DiaryEventView(event: event) { rows($0, false) }
+                                DiaryEventView(event: event, reveal: reveal, expanded: { jump(moment.id) }) { rows($0, false) }
                             } else {
                                 rows(event.members, true)
                             }
@@ -621,7 +549,13 @@ struct DiaryJourneyView<Rows: View>: View {
                             } else {
                                 Text("照片").font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
-                            DiaryPhotoStrip(photos: moment.images)
+                            if index != nil {
+                                DiaryPhotoStrip(photos: moment.images) { photo in
+                                    photoStart = DiaryBrowser.Line.plannedID("local-photo:" + photo.id)
+                                }
+                            } else {
+                                DiaryPhotoStrip(photos: moment.images)
+                            }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
                         .padding(.bottom, 18).padding(.leading, 4)
@@ -630,6 +564,7 @@ struct DiaryJourneyView<Rows: View>: View {
                     DiaryRail(first: moment.id == moments.first?.id, last: moment.id == moments.last?.id, center: 14)
                         .padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
                 }
+                .modifier(DiaryTimelineMark(item: moment, index: index, dark: dimmed, contrast: contrast == .increased))
                 .id(moment.id)
             }
         }
@@ -665,6 +600,21 @@ struct DiaryJourneyView<Rows: View>: View {
     @ViewBuilder private func details(_ stop: DiaryJourney.Stop, count: Int) -> some View {
         Text(stop.start < 0 || typeSize.isAccessibilitySize ? stop.interval : "停留至 " + stop.interval.suffix(5)).monospacedDigit()
         if count > 0 { NevenActionIcon.waveform.label("\(count) 条录音摘录") }
+    }
+}
+
+private struct DiaryTimelineMark: ViewModifier {
+    let item: DiaryStory.Moment
+    let index: DiaryDayIndex?
+    let dark: Bool
+    let contrast: Bool
+
+    @ViewBuilder func body(content: Content) -> some View {
+        if let index {
+            content.diaryLight(index.light(for: item).sky.tintPaper(dark: dark, contrast: contrast),
+                               landmark: DiaryLandmark(item))
+                .id(DiaryLandmark.Target(id: item.id))
+        } else { content }
     }
 }
 

@@ -341,9 +341,14 @@ struct PhoneInboxSnapshots: App {
                     ("20:16", "回到家，把书桌收拾好。"),
                     ("22:36", "合上书，窗外只剩几盏灯。")
                 ]
-                catalog.diary?[DiaryBrowser.key(.now)] = itinerary.map { time, text in
-                    .init(id: UUID(), time: time, section: "生活", sentence: text, sources: [], supplemental: false)
-                }
+                let yesterday = DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: .now)!
+                catalog.diary?[DiaryBrowser.key(yesterday)] = itinerary.map { time, text in
+                    .init(id: UUID(), time: time, section: "生活", sentence: text, sources: ["笔记"], supplemental: false)
+                } + [
+                    .init(id: UUID(), time: "07:30", section: "生活", sentence: "在湖边停留了约 30 分钟。",
+                          sources: ["地点停留"], supplemental: false,
+                          visit: .init(place: "湖边", minutes: 30, cell: .init(latitudeHundredths: 3025, longitudeHundredths: 12015)))
+                ]
             }
             if scene == "journalClock" {
                 let minute = DiaryActivity.minute(.now)
@@ -896,7 +901,7 @@ private extension PhoneDiary {
             })
             showingExample = true
         case "journalCalendar": calendarMode = true
-        case "journalDetail", "journalLarge": if let key = keys.first { open(key) }
+        case "journalDetail", "journalLarge", "journalDaylight": if let key = keys.first { open(key) }
         case "journalChat": source = DiarySourceGroup.chat.rawValue; if let key = keys.first { open(key) }
         case "journalRecords": source = DiarySourceGroup.records.rawValue; if let key = keys.first { open(key) }
         case "journalDrawer": showDrawer(true)

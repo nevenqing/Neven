@@ -241,7 +241,7 @@ struct JournalItemRow: View {
     }
 
     private var needsSourceIcons: Bool {
-        entry.icons.count > 1 || DiaryLens.includesChat(entry.sources)
+        entry.icons.count > 1 || (!embedded && DiaryLens.includesChat(entry.sources))
     }
 
     private var sourceIcons: some View {
@@ -393,7 +393,7 @@ extension JournalSource {
 }
 
 @MainActor
-private struct JournalSourceIcon: View {
+struct JournalSourceIcon: View {
     let source: JournalSource
     let evidence: [JournalEvidence]
 

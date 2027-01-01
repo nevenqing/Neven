@@ -2614,10 +2614,9 @@ import UIKit
     verify("diaryDate")
     let day = try XCTUnwrap(node("diaryDate").value as? String)
     let occurrences = app.staticTexts.matching(NSPredicate(format: "label == %@", "路过一棵开花的树。"))
-    verify("diaryHighlight-" + day)
+    verify("diaryReplay-" + day)
     XCTAssertEqual(occurrences.count, 1)
-    touch("diaryReveal-" + day)
-    XCTAssertTrue(occurrences.element(boundBy: 1).waitForExistence(timeout: 5))
+    XCTAssertFalse(node("diaryHighlight-" + day).exists)
     app.terminate()
     start("journalLarge")
     verify("diaryDate")
@@ -2631,58 +2630,63 @@ import UIKit
 
   func testDiaryDaylight() throws {
     start("journalDaylight")
-    let timeline = node("journalTimeline")
-    let today = try XCTUnwrap(node("diaryDate").value as? String)
-    let sunset = app.staticTexts["夕阳把水面染成了金色。"].firstMatch
-    let evening = app.staticTexts["沿着湖边走回来，路灯亮了。"].firstMatch
-    let end = app.staticTexts["合上书，窗外只剩几盏灯。"].firstMatch
-    func drag(_ distance: CGFloat) {
-      let anchor = timeline.coordinate(withNormalizedOffset: .init(dx: 0.39, dy: distance < 0 ? 0.73 : 0.22))
-      anchor.press(forDuration: 0.05, thenDragTo: anchor.withOffset(.init(dx: 0, dy: distance)),
-                   withVelocity: .slow, thenHoldForDuration: 0.15)
+    let day = try XCTUnwrap(node("diaryDate").value as? String)
+    func capture(_ name: String) {
+      let snap = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+      snap.name = name
+      snap.lifetime = .keepAlways
+      add(snap)
     }
-    func capture(_ label: String) throws -> CGImage {
-      let shot = XCUIScreen.main.screenshot()
-      let attachment = XCTAttachment(screenshot: shot)
-      attachment.name = label
-      attachment.lifetime = .keepAlways
-      add(attachment)
-      return try XCTUnwrap(shot.image.cgImage)
-    }
-    // Sample the blank left margin at the same height as the words.
-    func brightness(_ cg: CGImage, _ y: CGFloat) throws -> Int {
-      let scale = CGFloat(cg.width) / app.frame.width
-      let cut = try XCTUnwrap(cg.cropping(to: CGRect(x: 5 * scale, y: y * scale, width: 8, height: 8)))
-      var pixel = [UInt8](repeating: 0, count: 4)
-      try pixel.withUnsafeMutableBytes { bytes in
-        let target = try XCTUnwrap(CGContext(data: bytes.baseAddress, width: 1, height: 1,
-          bitsPerComponent: 8, bytesPerRow: 4, space: CGColorSpaceCreateDeviceRGB(),
-          bitmapInfo: CGImageAlphaInfo.premultipliedLast.rawValue))
-        target.draw(cut, in: CGRect(x: 0, y: 0, width: 1, height: 1))
-      }
-      return (Int(pixel[0]) + 2 * Int(pixel[1]) + Int(pixel[2])) / 4
-    }
-    let step = min(284, app.frame.height * 0.33)
-    for _ in 0..<5 where !sunset.exists || sunset.frame.midY > app.frame.height * 0.54 { drag(-step) }
-    XCTAssertTrue(sunset.isHittable && evening.isHittable)
-    let first = try capture("Dusk")
-    let warm = try brightness(first, sunset.frame.midY)
-    let cool = try brightness(first, evening.frame.midY)
-    XCTAssertGreaterThan(warm, 170)
-    XCTAssertLessThan(cool, 95)
-    drag(-95)
-    drag(95)
-    let back = try capture("Reverse")
-    XCTAssertEqual(try brightness(back, sunset.frame.midY), warm, accuracy: 5)
-    XCTAssertEqual(try brightness(back, evening.frame.midY), cool, accuracy: 5)
-    for _ in 0..<4 where !end.exists || end.frame.midY > app.frame.height * 0.43 { drag(-step) }
-    XCTAssertTrue(end.isHittable)
-    let across = try capture("AcrossDays")
-    XCTAssertLessThan(try brightness(across, end.frame.midY), 75)
-    for _ in 0..<3 where node("diaryDate").value as? String == today { drag(-step) }
-    XCTAssertNotEqual(node("diaryDate").value as? String, today)
-    for _ in 0..<3 where node("diaryDate").value as? String != today { drag(step) }
-    XCTAssertEqual(node("diaryDate").value as? String, today)
+    capture("Timeline")
+    touch("diaryReplay-" + day)
+    verify("diaryReplayToggle")
+    XCTAssertEqual(node("diaryReplayToggle").label, "暂停")
+    touch("diaryReplayToggle")
+    XCTAssertEqual(node("diaryReplayToggle").label, "播放")
+    let ruler = node("diaryReplayRuler")
+    let first = ruler.coordinate(withNormalizedOffset: .init(dx: 0.005, dy: 0.5))
+    let last = ruler.coordinate(withNormalizedOffset: .init(dx: 0.995, dy: 0.5))
+    first.tap()
+    XCTAssertEqual(node("diaryReplayTime").label, "07:30")
+    XCTAssertTrue(node("diaryReplayPlace").label.contains("湖边"))
+    touch("diaryReplayNext")
+    XCTAssertTrue(node("diaryReplayCaption").label.contains("沿湖"))
+    capture("First")
+    first.press(forDuration: 0.08, thenDragTo: last, withVelocity: .slow, thenHoldForDuration: 0.1)
+    XCTAssertEqual(node("diaryReplayTime").label, "22:36")
+    XCTAssertFalse(node("diaryReplayPlace").exists)
+    XCTAssertTrue(node("diaryReplayCaption").label.contains("合上书"))
+    capture("Night")
+    last.press(forDuration: 0.08, thenDragTo: first, withVelocity: .slow, thenHoldForDuration: 0.1)
+    XCTAssertEqual(node("diaryReplayTime").label, "07:30")
+    capture("Reverse")
+    touch("diaryReplayClose")
+    XCTAssertEqual(node("diaryDate").value as? String, day)
+    XCTAssertFalse(node("diaryNow-" + day).exists)
+  }
+
+  func testDiaryAutoplay() throws {
+    start("journalDaylight")
+    let day = try XCTUnwrap(node("diaryDate").value as? String)
+    touch("diaryReplay-" + day)
+    verify("diaryReplayToggle")
+    let position = node("diaryReplayPosition")
+    // Waiting for the first map to settle can exceed a reading interval on a
+    // cold simulator. Verify that playback advances without touching the screen.
+    let before = position.label
+    XCTAssertEqual(node("diaryReplayToggle").label, "暂停")
+    let next = NSPredicate(format: "label != %@", before)
+    let reached = XCTNSPredicateExpectation(predicate: next, object: position)
+    XCTAssertEqual(XCTWaiter.wait(for: [reached], timeout: 15), .completed)
+    touch("diaryReplayToggle")
+    let time = node("diaryReplayTime").label
+    Thread.sleep(forTimeInterval: 0.7)
+    XCTAssertEqual(time, node("diaryReplayTime").label)
+    node("diaryReplayRuler").coordinate(withNormalizedOffset: .init(dx: 0.995, dy: 0.5)).tap()
+    touch("diaryReplayEarlier")
+    XCTAssertTrue(node("diaryReplayClose").wait(for: \.isHittable, toEqual: true, timeout: 6))
+    touch("diaryReplayClose")
+    XCTAssertNotEqual(node("diaryDate").value as? String, day)
   }
 
   func testDiaryPeriod() throws {
@@ -2712,7 +2716,7 @@ import UIKit
     verify("diaryDate")
     let today = try XCTUnwrap(node("diaryDate").value as? String)
     let ruler = node("diaryRuler-" + today)
-    let text = node("diaryHighlight-" + today)
+    let text = app.staticTexts.matching(NSPredicate(format: "label CONTAINS '找到原话'")).firstMatch
     XCTAssertTrue(text.label.contains("找到原话"))
     XCTAssertFalse(node("diaryWeek").exists)
     let left = ruler.coordinate(withNormalizedOffset: .init(dx: 0.01, dy: 0.48))
@@ -2844,13 +2848,10 @@ import UIKit
     verify("没有找到相关日记")
     touch("取消")
     verify("diaryDate")
-    // The reader folds both chats. Open them to verify the cancelled query
-    // no longer excludes the WeChat source or the timestamped Feishu line.
-    let chat = row(containing: "2 条聊天")
-    XCTAssertTrue(chat.waitForExistence(timeout: 4))
-    if chat.frame.maxY > app.frame.height - 180 { node("journalTimeline").swipeUp(velocity: .slow) }
-    chat.tap()
+    // Cancelling restores both individual source rows without an extra disclosure.
+    XCTAssertFalse(row(containing: "2 条聊天").exists)
     verify("收到试用反馈，确认两个需要调整的细节。")
+    verify("和团队敲定了下周的发布计划。")
     XCTAssertTrue(app.debugDescription.contains("微信"))
     XCTAssertTrue(app.debugDescription.contains("飞书"))
   }

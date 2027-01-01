@@ -35,13 +35,27 @@ extension View {
     }
 }
 
-private struct DiaryFramePresentation: ViewModifier {
+private struct DiaryPreviousKey: EnvironmentKey {
+    static let defaultValue: (() -> Void)? = nil
+}
+
+extension EnvironmentValues {
+    var diaryPrevious: (() -> Void)? {
+        get { self[DiaryPreviousKey.self] }
+        set { self[DiaryPreviousKey.self] = newValue }
+    }
+}
+
+struct DiaryFramePresentation: ViewModifier {
     @Binding var showing: Bool
     let context: DiaryDayContext
     let index: DiaryDayIndex
     let start: UUID?
+    var still = false
     let reveal: (DiaryDayIndex.Point) -> Void
     @State private var requested: UUID?
+    @State private var earlier = false
+    @Environment(\.diaryPrevious) private var previous
 
     func body(content: Content) -> some View {
         #if os(iOS)
@@ -54,14 +68,18 @@ private struct DiaryFramePresentation: ViewModifier {
     }
 
     private var viewer: some View {
-        DiaryReplay(context: context, index: index, start: start) { point in
+        let limit = context.current && !still ? DiaryActivity.minute(.now) : 1439
+        let reel = DiaryReel(index, until: limit, start: start, still: still)
+        return DiaryReplay(title: context.title, reel: reel, hasPrevious: previous != nil && !still,
+                           earlier: { earlier = true; showing = false }) { point in
             requested = point?.id
             showing = false
         }
     }
 
     private func finish() {
-        defer { requested = nil }
+        defer { requested = nil; earlier = false }
+        if earlier { previous?(); return }
         if let requested, let position = index.positions[requested] {
             reveal(index.points[position])
         }
@@ -71,10 +89,8 @@ private struct DiaryFramePresentation: ViewModifier {
 struct DiaryClockStage: View {
     let context: DiaryDayContext
     let index: DiaryDayIndex
-    let compactEnd: Bool
     let jump: (UUID) -> Void
     let showChat: () -> Void
-    let preview: (UUID?) -> Void
 
     @State private var held: DiaryReading.Cursor?
     @State private var touch = DiaryRuler.Touch.idle
@@ -86,7 +102,7 @@ struct DiaryClockStage: View {
     @Environment(\.colorSchemeContrast) private var contrast
     @Environment(\.accessibilityReduceMotion) private var reduced
     @Environment(\.dynamicTypeSize) private var type
-    @ScaledMetric(relativeTo: .largeTitle) private var clockSize: CGFloat = 52
+    @ScaledMetric(relativeTo: .largeTitle) private var clockSize: CGFloat = 32
     @ScaledMetric(relativeTo: .title3) private var size: CGFloat = 23
 
     var body: some View {
@@ -99,17 +115,22 @@ struct DiaryClockStage: View {
                 stage(now: nil)
             } else {
                 let point = index.points.last
-                let start = index.pageLights.first ?? index.points.first.map { DiaryLight.at($0.minute) } ?? .neutral
-                let first = start.paper(dark: dimmed, contrast: contrast == .increased)
+                let start = index.pageLights.last ?? index.points.first.map { DiaryLight.at($0.minute) } ?? .neutral
+                let first = start.tintPaper(dark: dimmed, contrast: contrast == .increased)
                 dayTitle(point, compact: true)
-                    .onAppear { preview(nil) }
                     .frame(maxWidth: 680).padding(.horizontal, 24).padding(.vertical, 21)
                     .frame(maxWidth: .infinity)
-                    .background { DiaryAtmosphere(light: first) }
                     .diaryLight(first)
             }
         }
         .onAppear { held = context.positions.cursors[context.day] }
+        .onChange(of: context.reset, initial: true) { _, _ in
+            if context.positions.replayOnArrival == context.day {
+                context.positions.replayOnArrival = nil
+                start = nil
+                showing = !index.points.isEmpty
+            }
+        }
         .onChange(of: context.reset) { _, id in
             if id != nil {
                 openClock = true
@@ -142,15 +163,13 @@ struct DiaryClockStage: View {
         let minute = held?.minute ?? now ?? last?.minute ?? 720
         let point = held == nil ? last : index.point(at: minute, preferred: held?.point)
         let place = index.place(at: minute)
-        let light = DiaryLight.at(minute).clock(dark: dimmed, contrast: contrast == .increased)
-        let opening = DiaryLight.at(now ?? last?.minute ?? 720)
-        let gap = index.pageLights.first?.night == opening.night ? CGFloat(46) : DiaryLightPath.transition
-        let split = wide && !type.isAccessibilitySize
+        let light = DiaryLight.at(minute).tintPaper(dark: dimmed, contrast: contrast == .increased)
+        let split = wide && !type.isAccessibilitySize && (held != nil || context.live != nil)
         let layout = split ? AnyLayout(HStackLayout(alignment: .top, spacing: 46))
-            : AnyLayout(VStackLayout(alignment: .leading, spacing: 12))
+            : AnyLayout(VStackLayout(alignment: .leading, spacing: 5))
 
         return layout {
-            VStack(alignment: .leading, spacing: 12) {
+            VStack(alignment: .leading, spacing: 5) {
                 heading(minute: minute, point: point, place: place)
                 DiaryRuler(day: context.day, index: index, minute: minute, ink: light.accent, now: now, move: { minute, touch in
                     choose(.init(minute: minute), touch: touch)
@@ -159,9 +178,9 @@ struct DiaryClockStage: View {
             .frame(maxWidth: split ? 360 : .infinity, alignment: .leading)
             VStack(alignment: .leading, spacing: 0) {
                 if held == nil { context.live }
-                if let point {
+                if let point, held != nil {
                     focused(point, minute: minute)
-                } else if let first = index.points.first {
+                } else if point == nil, let first = index.points.first {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("这个时间之前还没有记录").font(.body).foregroundStyle(.secondary)
                         Button {
@@ -173,7 +192,7 @@ struct DiaryClockStage: View {
                             }.frame(minHeight: NevenActionIcon.target)
                         }.buttonStyle(.plain).foregroundStyle(.tint)
                     }
-                } else if !index.pages.isEmpty {
+                } else if index.points.isEmpty && !index.pages.isEmpty {
                     Text("这一天的记录没有标明具体时间。").font(.callout).foregroundStyle(.secondary)
                 }
             }.frame(maxWidth: .infinity, alignment: .leading)
@@ -181,14 +200,10 @@ struct DiaryClockStage: View {
         }
         .frame(maxWidth: split ? 920 : 680)
         .padding(.horizontal, split ? 38 : 24)
-        .padding(.top, split ? 32 : 18)
-        .padding(.bottom, split ? 38 : 12)
+        .padding(.vertical, 10)
         .frame(maxWidth: .infinity)
-        .background { DiaryAtmosphere(light: light) }
         .diaryLight(light)
-        .padding(.bottom, compactEnd || index.pages.isEmpty ? 8 : gap)
         .onGeometryChange(for: Bool.self) { proxy in proxy.size.width >= 780 } action: { wide = $0 }
-        .onChange(of: index.pages.count == 1 ? point?.line?.id : nil, initial: true) { _, id in preview(id) }
     }
 
     private func dayTitle(_ point: DiaryDayIndex.Point?, compact: Bool) -> some View {
@@ -222,16 +237,20 @@ struct DiaryClockStage: View {
                     .accessibilityLabel(compact ? "展开时间刻度" : "收起时间刻度")
                     .accessibilityIdentifier("diaryClockToggle-" + context.day)
             }
-            if let first = index.points.first {
-                Button { replay(point ?? first) } label: {
+            if let first = index.points.first(where: { $0.photo?.screenshot != true }),
+               !context.current || first.minute <= DiaryActivity.minute(.now) {
+                Button {
+                    start = held == nil ? nil : point?.id
+                    showing = true
+                } label: {
                     HStack(spacing: 6) {
                         NevenActionIcon.play.image(12)
-                        Text("回放").font(.subheadline.weight(.medium)).fixedSize()
+                        Text("重温这一天").font(.subheadline.weight(.medium)).fixedSize()
                     }
                     .padding(.horizontal, 12).padding(.vertical, 7)
                     .background(.thinMaterial, in: Capsule())
                     .frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityLabel("片刻回放")
+                }.buttonStyle(.plain).accessibilityLabel("重温这一天")
                     .accessibilityIdentifier("diaryReplay-" + context.day)
             }
         }
@@ -346,256 +365,5 @@ struct DiaryClockStage: View {
             if count > 1 { return event.byTime ? "查看这段时间的 \(count) 条原文" : "查看相关的 \(count) 条原文" }
         }
         return index.inChat(point) ? "查看当天聊天" : "查看原文"
-    }
-}
-
-/// A frame can be revisited independently of the scroll position. Only an
-/// explicit "查看原文" leaves the reader at a different point in the day.
-private struct DiaryReplay: View {
-    typealias Point = DiaryDayIndex.Point
-    let context: DiaryDayContext
-    let index: DiaryDayIndex
-    let start: UUID?
-    let close: (Point?) -> Void
-    @State private var current: UUID?
-    @Environment(\.accessibilityReduceMotion) private var reduced
-    @Environment(\.scenePhase) private var phase
-    @Environment(\.dynamicTypeSize) private var type
-    @ScaledMetric(relativeTo: .title) private var size: CGFloat = 27
-
-    private var position: Int { (current ?? start).flatMap { index.positions[$0] } ?? 0 }
-    private var fade: Animation? { reduced ? nil : .easeOut(duration: 0.18) }
-
-    var body: some View {
-        ZStack {
-            Color.black.ignoresSafeArea()
-            if index.points.indices.contains(position) {
-                let point = index.points[position]
-                if phase == .active {
-                    background(point)
-                    VStack(spacing: 0) {
-                        header(point)
-                        GeometryReader { bounds in
-                            VStack(spacing: 0) {
-                                Spacer(minLength: 0)
-                                caption(point)
-                                    .frame(maxHeight: bounds.size.height * (type.isAccessibilitySize ? 0.9 : 0.63), alignment: .bottom)
-                            }
-                            .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottom)
-                            .contentShape(Rectangle())
-                            #if os(iOS)
-                            .simultaneousGesture(DragGesture(minimumDistance: 22).onEnded { gesture in
-                                let d = gesture.translation
-                                if abs(d.width) > max(35, abs(d.height) * 1.25) {
-                                    advance(d.width < 0 ? 1 : -1)
-                                }
-                            })
-                            #endif
-                        }
-                        strip(point)
-                    }
-                }
-            } else {
-                Button("完成") { close(nil) }.keyboardShortcut(.cancelAction)
-            }
-        }.foregroundStyle(.white)
-            .environment(\.colorScheme, .dark)
-            .privacySensitive()
-            #if os(iOS)
-            .statusBarHidden()
-            #endif
-    }
-
-    private func advance(_ distance: Int) {
-        let target = position + distance
-        if index.points.indices.contains(target) { current = index.points[target].id }
-    }
-
-    private func background(_ point: Point) -> some View {
-        ZStack {
-            DiaryDaylight(minute: point.minute)
-            if let photo = point.photo, !photo.screenshot {
-                Color.clear.overlay {
-                    DiaryPhotoImage(item: photo, expanded: true, timestamp: false, cover: true)
-                }.clipped().id(photo.id).transition(.opacity)
-            }
-            LinearGradient(stops: [.init(color: .black.opacity(0.55), location: 0),
-                                   .init(color: .clear, location: 0.26),
-                                   .init(color: .black.opacity(0.35), location: 0.5),
-                                   .init(color: .black.opacity(0.94), location: 1)],
-                           startPoint: .top, endPoint: .bottom)
-            if let photo = point.photo, photo.screenshot {
-                Color.clear.overlay {
-                    DiaryPhotoImage(item: photo, expanded: true, timestamp: false)
-                }.clipped().padding(.vertical, 182).padding(.horizontal, 20)
-            }
-        }.animation(fade, value: point.id).ignoresSafeArea()
-    }
-
-    private func header(_ point: Point) -> some View {
-        HStack(spacing: 10) {
-            Button { close(nil) } label: {
-                NevenActionIcon.close.image(18).frame(width: 44, height: 44)
-                    .background(.ultraThinMaterial, in: Circle())
-            }.keyboardShortcut(.cancelAction).accessibilityLabel("关闭回放").accessibilityIdentifier("diaryReplayClose")
-            Text(DiaryBrowser.title(context.day)).font(.subheadline).lineLimit(1)
-                .minimumScaleFactor(0.74)
-            Spacer(minLength: 0)
-            Text("\(position + 1) / \(index.points.count)").font(.footnote.monospacedDigit())
-                .accessibilityIdentifier("diaryReplayPosition")
-        }.buttonStyle(.plain).padding(.horizontal, 18).padding(.top, 12)
-    }
-
-    private func caption(_ point: Point) -> some View {
-        VStack(alignment: .leading, spacing: 10) {
-            Text([DiaryDayIndex.clock(point.minute), point.source, index.place(at: point.minute)]
-                .compactMap { $0 }.joined(separator: "   ·   "))
-                .font(.callout.weight(.medium)).monospacedDigit()
-            if !point.text.isEmpty {
-                ViewThatFits(in: .vertical) {
-                    copy(point).fixedSize(horizontal: false, vertical: true)
-                    ScrollView { copy(point) }.id(point.id)
-                }
-            }
-            if point.line != nil {
-                Button { close(point) } label: {
-                    HStack {
-                        Text("查看原文").font(.subheadline)
-                        NevenActionIcon.forward.image(13)
-                    }.frame(minHeight: 44).contentShape(Rectangle())
-                }.buttonStyle(.plain).accessibilityIdentifier("diaryReplaySource")
-            }
-        }.frame(maxWidth: 640, alignment: .leading)
-            .padding(.horizontal, 26).padding(.bottom, 12)
-            .animation(fade, value: point.id)
-    }
-
-    private func copy(_ point: Point) -> some View {
-        Text(point.text).font(.system(size: min(size, 38), weight: .medium, design: .serif))
-            .lineSpacing(7).textSelection(.enabled)
-            .contentTransition(.opacity)
-            .frame(maxWidth: .infinity, alignment: .leading)
-    }
-
-    private func strip(_ selected: Point) -> some View {
-        HStack(spacing: 0) {
-            button(-1)
-            ScrollViewReader { reader in
-                ScrollView(.horizontal) {
-                    LazyHStack(spacing: 10) {
-                        ForEach(index.points) { point in
-                            thumbnail(point, active: point.id == selected.id).id(point.id)
-                        }
-                    }.padding(.vertical, 5).padding(.horizontal, 4)
-                }
-                .scrollIndicators(.hidden)
-                .onChange(of: selected.id, initial: true) { old, id in
-                    withAnimation(old == id ? nil : fade) { reader.scrollTo(id, anchor: .center) }
-                }
-            }
-            button(1)
-        }.frame(height: type.isAccessibilitySize ? 110 : 90)
-            .padding(.horizontal, 4).padding(.bottom, 14)
-    }
-
-    private func button(_ distance: Int) -> some View {
-        Button { advance(distance) } label: {
-            (distance == 1 ? NevenActionIcon.forward : .back).image(17)
-                .frame(width: 44, height: 52).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain).disabled(!index.points.indices.contains(position + distance))
-        .keyboardShortcut(distance == 1 ? .rightArrow : .leftArrow, modifiers: [])
-        .accessibilityLabel(distance == 1 ? "下一刻" : "上一刻")
-        .accessibilityIdentifier(distance == 1 ? "diaryReplayNext" : "diaryReplayPrevious")
-    }
-
-    private func thumbnail(_ point: Point, active: Bool) -> some View {
-        Button { current = point.id } label: {
-            VStack(spacing: 6) {
-                Color.clear.frame(width: 50, height: 50).overlay {
-                    if let photo = point.photo {
-                        DiaryPhotoImage(item: photo, expanded: false, timestamp: false)
-                    } else {
-                        ZStack {
-                            DiaryDaylight(minute: point.minute)
-                            Color.black.opacity(0.25)
-                            SidebarIcon.activity(DiaryMarker.symbol(for: point.line?.sources ?? [])).glyph(20, selected: false)
-                        }
-                    }
-                }.clipShape(RoundedRectangle(cornerRadius: 9))
-                    .overlay(RoundedRectangle(cornerRadius: 11).inset(by: -2.5).stroke(.white.opacity(active ? 1 : 0), lineWidth: 1.8))
-                Text(DiaryDayIndex.clock(point.minute)).font(.caption.monospacedDigit())
-                    .lineLimit(1).minimumScaleFactor(0.6)
-            }.opacity(active ? 1 : 0.7).contentShape(Rectangle())
-        }
-        .buttonStyle(.plain)
-        .accessibilityLabel(DiaryDayIndex.clock(point.minute) + " " + point.source)
-        .accessibilityAddTraits(active ? .isSelected : [])
-    }
-}
-
-/// A single photo can carry the light from one passage into the next.
-/// Screenshots retain their original aspect ratio and stay out of the cover.
-struct DiaryPhotoSpread: View {
-    let photos: [DiaryPhoto]
-    let context: DiaryDayContext
-    let index: DiaryDayIndex
-    let reveal: (DiaryDayIndex.Point) -> Void
-    @State private var showing = false
-    @State private var start: UUID?
-
-    var body: some View {
-        let pictures = photos.filter { !$0.screenshot }
-        let documents = photos.filter(\.screenshot)
-        VStack(alignment: .leading, spacing: 10) {
-            if photos.count == 1, let picture = pictures.first, picture.illustration == nil {
-                Color.clear.aspectRatio(1.38, contentMode: .fit)
-                    .frame(maxWidth: 960)
-                    .overlay { frame(picture) }
-                    .mask {
-                        LinearGradient(stops: [.init(color: .clear, location: 0),
-                                               .init(color: .black, location: 0.16),
-                                               .init(color: .black, location: 0.76),
-                                               .init(color: .clear, location: 1)],
-                                       startPoint: .top, endPoint: .bottom)
-                    }
-                    .frame(maxWidth: .infinity)
-            } else if let cover = pictures.first {
-                HStack(spacing: 6) {
-                    frame(cover)
-                    if pictures.count > 1 {
-                        VStack(spacing: 6) {
-                            frame(pictures[1])
-                            if pictures.count > 2 {
-                                frame(pictures[2], more: pictures.count - 3)
-                            }
-                        }.containerRelativeFrame(.horizontal) { width, _ in min(215, width * 0.30) }
-                    }
-                }
-                .frame(height: 212)
-                .clipShape(RoundedRectangle(cornerRadius: 15, style: .continuous))
-                .diaryPaper()
-            }
-            if !documents.isEmpty { DiaryPhotoStrip(photos: documents).diaryPaper() }
-        }.modifier(DiaryFramePresentation(showing: $showing, context: context, index: index, start: start, reveal: reveal))
-    }
-
-    private func frame(_ item: DiaryPhoto, more: Int = 0) -> some View {
-        Button {
-            start = index.points.first(where: { $0.photo?.id == item.id })?.id
-            showing = true
-        } label: {
-            Color.clear.overlay {
-                DiaryPhotoImage(item: item, expanded: false, timestamp: false, cover: true)
-            }.clipped()
-            .overlay {
-                if more > 0 {
-                    ZStack {
-                        Color.black.opacity(0.38)
-                        Text("+\(more)").font(.headline.monospacedDigit()).foregroundStyle(.white)
-                    }
-                }
-            }.contentShape(Rectangle())
-        }.buttonStyle(.plain).accessibilityLabel(item.time + " 的照片")
     }
 }

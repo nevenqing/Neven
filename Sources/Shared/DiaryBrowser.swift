@@ -422,6 +422,7 @@ struct DiaryReading {
         let top = DiaryEdgeLight()
         let bottom = DiaryEdgeLight()
         let guide = DiaryTimeGuide()
+        var replayOnArrival: String?
     }
     let positions = Positions()
     struct Jump: Identifiable {
@@ -532,6 +533,17 @@ struct DiaryStream<Detail: View, Recap: View>: View {
     #endif
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
 
+    private func previousAction(_ day: String) -> (() -> Void)? {
+        guard let date = DiaryBrowser.date(day),
+              let previous = DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: date) else { return nil }
+        let key = DiaryBrowser.key(previous)
+        guard days.contains(key) else { return nil }
+        return {
+            reading.positions.replayOnArrival = key
+            reading.open(key)
+        }
+    }
+
     var body: some View {
         let today = DiaryBrowser.key(now)
         let yesterday = DiaryBrowser.key(DiaryBrowser.calendar.date(byAdding: .day, value: -1, to: now) ?? now)
@@ -574,7 +586,8 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                             .padding(.horizontal, immersive ? 0 : (bounds.size.width < 500 ? 16 : 28))
                             .frame(maxWidth: .infinity)
                             .diaryLeaf(immersive, day: day)
-                            .padding(.bottom, immersive && day != days.last ? DiaryLightPath.transition : 0)
+                            .padding(.bottom, immersive && day != days.last ? 24 : 0)
+                            .environment(\.diaryPrevious, immersive ? previousAction(day) : nil)
                             .background {
                                 GeometryReader { box in
                                     let rect = box.frame(in: .named(viewport))

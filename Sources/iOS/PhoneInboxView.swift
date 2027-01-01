@@ -4992,7 +4992,7 @@ private struct PhoneDiaryPreview: View {
                             Text("模拟内容 · 仅本机预览，不写入日记").font(.footnote).foregroundStyle(.secondary)
                                 .padding(.horizontal)
                             if lens == .day {
-                                DiaryJourneyView(journey: DiaryJourney(lines: example.lines), photoDay: "",
+                                DiaryJourneyView(journey: DiaryJourney(lines: example.lines, foldChats: false), photoDay: "",
                                                  examples: example.pictures.enumerated().map {
                                                      DiaryPhoto(id: String($0.offset), minute: $0.element.minute, illustration: $0.element.caption)
                                                  }, context: DiaryDayContext(day: example.day, now: .now, reading: reading),
@@ -5735,7 +5735,7 @@ private struct PhoneDiary: View {
     private func journeyView(_ day: String, days: [String: [DiaryBrowser.Line]], normal: [DiaryBrowser.Line],
                              hint: String?, jump: @escaping (UUID) -> Void) -> some View {
         let carry = filters.isEmpty ? DiaryJourney.carryOver(day: day) { days[$0] ?? [] } : []
-        let journey = DiaryJourney(lines: normal, carry: carry, foldChats: source.isEmpty && searchText.isEmpty)
+        let journey = DiaryJourney(lines: normal, carry: carry, foldChats: !immersive && source.isEmpty && searchText.isEmpty)
         let recording = day == DiaryBrowser.key(now) && !searching ? AnyView(
             DayRecordingCard(live: live) { showingTranscript = true }
         ) : nil
@@ -5769,10 +5769,10 @@ private struct PhoneDiary: View {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             }
                             Text(line.sentence).font(immersive && embedded ? .body : .callout)
-                                .lineSpacing(immersive && embedded ? 6 : 4).textSelection(.enabled)
+                                .lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }
-                            let details = immersive && embedded && line.sources.count == 1 ? [] : DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel)
+                            let details = DiaryBrowser.sources(line).map(DiaryBrowser.sourceLabel)
                             let captions = ([line.section] + details + (uploading ? [sync.folderName == nil ? "已存本机" : "待同步至 Mac"] : [])).filter { !$0.isEmpty }
                             if !captions.isEmpty {
                                 Text(captions.joined(separator: " · ")).font(.footnote).foregroundStyle(RecordTimeColor.metadata)

@@ -164,7 +164,19 @@ struct DiaryStory {
         }
     }
 
-    init(_ journey: DiaryJourney, matchingLines: [UUID: Line] = [:]) {
+    init(_ journey: DiaryJourney, matchingLines: [UUID: Line] = [:], independent: Bool = false) {
+        // In the everyday timeline a calendar entry, a chat and a deliberate
+        // capture always keep their own IDs. Only adjacent ambient clips can
+        // fold. Their exact minutes remain individually addressable.
+        if independent {
+            ideas = Self.thoughts(journey.highlights)
+            var rows = [UUID: [Event]]()
+            for block in journey.blocks {
+                rows[block.id] = Self.batches(block.lines.map { Event(anchor: $0, members: [$0]) })
+            }
+            groups = rows
+            return
+        }
         ideas = Self.thoughts(journey.highlights)
         var result = [UUID: [Event]]()
         var topics = [UUID: Topic]()
@@ -376,6 +388,29 @@ struct DiaryDayIndex {
         self.points = points
         positions = Dictionary(uniqueKeysWithValues: points.enumerated().map { ($1.id, $0) })
         marks = Set(points.map(\.minute)).sorted()
+    }
+
+    func timeline(until minute: Int) -> [DiaryStory.Moment] {
+        var timed = [DiaryStory.Moment](), upcoming = [DiaryStory.Moment](), other = [DiaryStory.Moment]()
+        for page in pages {
+            if let exact = DiaryJourney.minute(page.time), exact > minute, page.stop == nil {
+                upcoming.append(page)
+            } else if page.stop != nil || DiaryLight.reading(page.time) != nil {
+                timed.append(page)
+            } else {
+                other.append(page)
+            }
+        }
+        timed.reverse()
+        // A daypart sorts at its far edge, but "上午" is not evidence
+        // something happened after the last known minute of this morning.
+        if let newest = timed.firstIndex(where: { DiaryJourney.minute($0.time) != nil }),
+           newest > 0,
+           DiaryBrowser.timeRank(timed[0].time) >= minute * 2,
+           DiaryLandmark(timed[0])?.period == DiaryLandmark(timed[newest])?.period {
+            timed.insert(timed.remove(at: newest), at: 0)
+        }
+        return timed + upcoming + other
     }
 
     func page(for point: Point) -> DiaryStory.Moment? { pagePositions[point.page].map { pages[$0] } }

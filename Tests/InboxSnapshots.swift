@@ -2233,6 +2233,29 @@ enum InboxSnapshots {
             }
             window.close()
         }
+        if diaryOnly {
+            let day = DiaryJourney(lines: [
+                .init(id: UUID(), time: "07:42", section: "生活", sentence: "清晨沿湖走了一圈。",
+                      sources: ["手表录音"], supplemental: false),
+                .init(id: UUID(), time: "17:18", section: "生活", sentence: "落日映在江面上。回去时，桥上的灯亮了。",
+                      sources: ["笔记"], supplemental: false)
+            ], foldChats: false)
+            let index = DiaryDayIndex(day, story: DiaryStory(day, independent: true), photos: [])
+            for (key, width, height) in [("dawn", 760.0, 580.0), ("sunset", 490.0, 450.0)] {
+                let reel = DiaryReel(index, until: 1439, start: key == "dawn" ? index.points.first?.id : index.points.last?.id)
+                let content = DiaryReplay(title: "昨天   2026 年 12 月 31 日", reel: reel, hasPrevious: true,
+                                          earlier: {}, close: { _ in })
+                let host = NSHostingView(rootView: content.environment(\.scenePhase, .active))
+                let window = NSWindow(contentRect: .init(x: -15000, y: -15000, width: width, height: height),
+                                      styleMask: [.borderless], backing: .buffered, defer: false)
+                window.contentView = host
+                window.setContentSize(.init(width: width, height: height))
+                window.orderBack(nil)
+                try await Task.sleep(for: .milliseconds(450))
+                try writeSnapshot(host, name: "journal-replay-" + key)
+                window.orderOut(nil)
+            }
+        }
         if diaryOnly { return }
         let raw = "明天下午三点 和客户讨论产品方案"
         quick.prepareDraft(category: .task, date: nil)

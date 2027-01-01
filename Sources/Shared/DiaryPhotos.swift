@@ -122,6 +122,7 @@ struct DiaryPhotoSettings: View {
 
 struct DiaryPhotoStrip: View {
     let photos: [DiaryPhoto]
+    var open: ((DiaryPhoto) -> Void)? = nil
     @State private var preview: DiaryPhoto?
     var body: some View {
         if !photos.isEmpty {
@@ -130,7 +131,9 @@ struct DiaryPhotoStrip: View {
             ScrollView(.horizontal) {
                 LazyHStack(spacing: 8) {
                     ForEach(photos) { item in
-                        Button { preview = item } label: {
+                        Button {
+                            if let open { open(item) } else { preview = item }
+                        } label: {
                             DiaryPhotoImage(item: item, expanded: false)
                                 .frame(width: feature ? 220 : (item.screenshot ? 76 : 136), height: height)
                                 .clipShape(RoundedRectangle(cornerRadius: 12))
@@ -161,8 +164,10 @@ struct DiaryPhotoImage: View {
     let expanded: Bool
     var timestamp = true
     var cover = false
+    private struct Request: Equatable { let id: String; let expanded: Bool }
     @State private var request: PHImageRequestID?
     @State private var generation = UUID()
+    @State private var imageID: String?
     @State private var image: Image?
     @State private var unavailable = false
 
@@ -184,7 +189,7 @@ struct DiaryPhotoImage: View {
                     Text(illustration).font(expanded ? .headline : .caption.bold())
                     Text(item.time + " · 示意图").font(.caption2)
                 }.foregroundStyle(.white)
-            } else if let image {
+            } else if let image, imageID == item.id {
                 image.resizable().aspectRatio(contentMode: item.screenshot || (expanded && !cover) ? .fit : .fill)
             } else if unavailable {
                 NevenActionIcon.cloudOffline.image()
@@ -198,10 +203,10 @@ struct DiaryPhotoImage: View {
         }
         .clipped()
         .privacySensitive()
-        .task(id: item.id) {
+        .task(id: Request(id: item.id, expanded: expanded)) {
             cancel()
             let token = generation
-            image = nil
+            if imageID != item.id { image = nil; imageID = item.id }
             unavailable = false
             guard item.illustration == nil else { return }
             // Coalesce fast sweeps. Avoid repeatedly opening PhotoKit assets

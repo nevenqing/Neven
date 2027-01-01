@@ -650,11 +650,15 @@ struct WeChatJournalView: View {
                 return line(entry)
             }
         } : []
-        let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: searchTerms.isEmpty && sourceFilter.isEmpty)
+        let journey = DiaryJourney(lines: items.map(line), carry: carry, foldChats: !allowsEmpty && searchTerms.isEmpty && sourceFilter.isEmpty)
         let lookup = Dictionary(items.map { ($0.id, $0) }, uniquingKeysWith: { first, _ in first })
         let context = allowsEmpty ? DiaryDayContext(day: day, now: clock, reading: reading) : nil
         return DiaryJourneyView(journey: journey, photoDay: unfiltered ? day : "", emptyHint: emptyHint, matchingLines: matchingLines,
-                                context: context, jump: { revealItem = $0 },
+                                context: context, sourceMarker: { id in
+            guard let item = lookup[id], let source = item.icons.first,
+                  item.icons.count == 1, DiaryLens.includesChat(item.sources) else { return nil }
+            return AnyView(JournalSourceIcon(source: source, evidence: item.evidence))
+        }, jump: { revealItem = $0 },
                                 showChat: { sourceFilter = DiarySourceGroup.chat.rawValue; selectDate(day, focusClock: false) }) { group, embedded in
             timelineRows(group.compactMap { lookup[$0.id] }, day: day, compact: compact, embedded: embedded)
         }

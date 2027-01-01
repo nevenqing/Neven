@@ -8,48 +8,53 @@ import UIKit
 struct DiaryDaylight: View {
     let minute: Int
 
-    private struct Light {
-        let minute: Int
-        let sky: Int
-        let glow: Int
-        init(_ minute: Int, _ sky: Int, _ glow: Int) {
-            self.minute = minute
-            self.sky = sky
-            self.glow = glow
-        }
-    }
-    private static let light = [
-        Light(0, 0xb7bfe9, 0xddc9e8), Light(280, 0xc5c8e6, 0xf1c7c2),
-        Light(390, 0xffd09f, 0xffebc0), Light(510, 0xffe6c9, 0xcaeadb),
-        Light(720, 0xbcdfeb, 0xd5f1dd), Light(920, 0xcce4d4, 0xffeac0),
-        Light(1090, 0xf6c5ad, 0xffdab7), Light(1180, 0xe4bdd0, 0xd4c5f1),
-        Light(1310, 0xb1c4ea, 0xddd0ef), Light(1440, 0xb7bfe9, 0xddc9e8)
-    ]
-
-    private func tone(_ key: KeyPath<Light, Int>) -> Color {
-        let t = min(1439, max(0, minute))
-        let i = Self.light.firstIndex { $0.minute > t } ?? (Self.light.count - 1)
-        let a = Self.light[i - 1], b = Self.light[i]
-        let fraction = Double(t - a.minute) / Double(b.minute - a.minute)
-        func channel(_ shift: Int) -> Double {
-            let start = (a[keyPath: key] >> shift) & 255, end = (b[keyPath: key] >> shift) & 255
-            let value = (Double(start) + fraction * Double(end - start)) / 255
-            return max(0, value * 1.65 - 0.89)
-        }
-        return Color(red: channel(16), green: channel(8), blue: channel(0))
-    }
-
     var body: some View {
-        let sky = tone(\.sky), light = tone(\.glow)
-        ZStack {
-            Color.black
-            LinearGradient(colors: [sky, sky.opacity(0.65), light],
-                           startPoint: .top, endPoint: .bottom)
-            EllipticalGradient(colors: [light, light.opacity(0.48), .clear],
-                               center: UnitPoint(x: 0.12 + 0.76 * Double(minute) / 1440, y: 0.18),
-                               startRadiusFraction: 0, endRadiusFraction: 0.66)
-        }
-        .allowsHitTesting(false).accessibilityHidden(true)
+        Canvas { canvas, size in
+            let w = size.width, h = size.height
+            let t = Double(minute)
+            let sun = min(1, max(0, (t - 310) / 90), max(0, (1120 - t) / 80))
+            let noon = max(0, sin(.pi * (t - 400) / 640))
+            let day = DiaryLight(0x83525f).blended(to: DiaryLight(0x347eb5), by: noon)
+            let top = DiaryLight(0x071022).blended(to: day, by: sun)
+            let low = DiaryLight(0x2f4971).blended(to: .at(minute), by: sun)
+            let middle = DiaryLight(0x17284b).blended(to: DiaryLight(0xf9a36d).blended(to: .init(0x95cce2), by: noon), by: sun)
+            let rect = Path(CGRect(origin: .zero, size: size))
+            canvas.fill(rect, with: .linearGradient(Gradient(colors: [top.color, middle.color, low.color]),
+                                                    startPoint: .zero, endPoint: .init(x: 0, y: h * 0.49)))
+            let orbit = min(1, max(0, (t - 320) / 800))
+            let orb = CGPoint(x: w * (0.12 + 0.72 * orbit), y: h * (0.43 - 0.24 * sin(.pi * orbit)))
+            let radius = min(w, h) * 0.044
+            let glow = Color(red: 1, green: 0.9, blue: 0.68)
+            canvas.fill(rect, with: .radialGradient(Gradient(colors: [glow.opacity(sun * 0.8), glow.opacity(sun * 0.25), .clear]),
+                                                     center: orb, startRadius: radius, endRadius: radius * 8))
+            canvas.fill(Path(ellipseIn: CGRect(x: orb.x - radius, y: orb.y - radius, width: 2 * radius, height: 2 * radius)),
+                        with: .color(.white.opacity(sun * 0.94)))
+            if sun < 1 {
+                for n in 0..<min(185, Int(w * h / 2850)) {
+                    let x = w * CGFloat((n * 719 + 43) % 997) / 997
+                    let y = h * CGFloat((n * n * 59 + n * 113 + 79) % 991) / 1990
+                    let d: CGFloat = n.isMultiple(of: 7) ? 2 : 1
+                    let alpha = (1 - sun) * (0.22 + 0.13 * Double(n % 5))
+                    canvas.fill(Path(ellipseIn: .init(x: x, y: y, width: d, height: d)), with: .color(.white.opacity(alpha)))
+                }
+            }
+            // Smooth ridges keep their shape when reversing or scrubbing quickly.
+            for i in 0..<4 {
+                let k = CGFloat(i)
+                let base = h * (0.40 + k * 0.048)
+                var ridge = Path()
+                ridge.move(to: CGPoint(x: 0, y: h))
+                for j in 0...96 {
+                    let x = CGFloat(j) / 96
+                    let y = sin(5.6 * x + k * 1.8) + sin(12 * x + 2 * k) * 0.46 + sin(31 * x + k) * 0.10
+                    ridge.addLine(to: CGPoint(x: x * w, y: base - h * y * 0.042))
+                }
+                ridge.addLine(to: CGPoint(x: w, y: h))
+                ridge.closeSubpath()
+                let tone = low.blended(to: .init(0x050d20), by: 0.22 + 0.22 * k)
+                canvas.fill(ridge, with: .color(tone.color))
+            }
+        }.allowsHitTesting(false).accessibilityHidden(true)
     }
 }
 
@@ -126,6 +131,13 @@ struct DiaryLight: Equatable {
         guard !contrast else { return paper }
         let t = min(1, abs(luminance - 0.18) / (night ? 0.12 : 0.32))
         return blended(to: paper, by: t * t * (3 - 2 * t))
+    }
+
+    // The everyday rail keeps system ink and a restrained hint of hour.
+    // Reserve the full dawn-to-night range for playback.
+    func tintPaper(dark: Bool, contrast: Bool) -> Self {
+        let base = DiaryLight(dark ? 0x19191b : 0xfffefa)
+        return base.blended(to: self, by: contrast ? 0.012 : (dark ? 0.030 : 0.038))
     }
 
     static func reading(_ label: String?, after lastMinute: Int = 0) -> Self? {
@@ -484,63 +496,6 @@ struct DiaryChrome<Content: View>: View {
     }
 }
 
-/// A still wash of light and a few fixed stars move with the paper. No
-/// tickers, random values during layout, or animation loops while reading.
-struct DiaryAtmosphere: View {
-    let light: DiaryLight
-    var seed = 0
-    var horizon = false
-    @Environment(\.colorSchemeContrast) private var contrast
-
-    var body: some View {
-        if contrast != .increased {
-            let night = light.night
-            Canvas { context, size in
-                let w = size.width, h = size.height
-                let sun = CGPoint(x: w * (seed.isMultiple(of: 2) ? 0.8 : 0.22), y: h * 0.5)
-                let strength: Double = h < 190 ? 0.42 : 1
-                let glow = night ? Color(red: 0.38, green: 0.57, blue: 0.94).opacity(0.14 * strength)
-                    : Color.white.opacity(0.38 * strength)
-                context.fill(Path(CGRect(origin: .zero, size: size)),
-                             with: .radialGradient(Gradient(colors: [glow, glow.opacity(0)]),
-                                                   center: sun, startRadius: 0, endRadius: max(80, w * 0.65)))
-                guard night else { return }
-                for n in 0..<min(125, Int(w * h / 3900)) {
-                    let x = CGFloat((n * 719 + seed * 47) % 997) / 997
-                    let y = CGFloat((n * n * 59 + n * 113 + seed * 73) % 991) / 991
-                    let dim = x > 0.88 || x < 0.10 || horizon ? 0.53 : 0.23
-                    let side: CGFloat = n.isMultiple(of: 5) ? 1.7 : 1
-                    let dot = CGRect(x: w * x, y: h * y, width: side, height: side)
-                    context.fill(Path(ellipseIn: dot), with: .color(.white.opacity(dim)))
-                }
-                if horizon {
-                    for layer in 0..<3 {
-                        var ridge = Path()
-                        ridge.move(to: CGPoint(x: 0, y: h))
-                        let steps = max(16, Int(w / 23))
-                        for n in 0...steps {
-                            let x = CGFloat(n) / CGFloat(steps)
-                            let variation = CGFloat((n * n * 13 + n * (17 + seed) + layer * 11) % 31) / 158
-                            let depth = 0.2 + abs(x - 0.48) * 0.87 + variation
-                            ridge.addLine(to: CGPoint(x: w * x, y: h - h * depth * (1 - CGFloat(layer) * 0.32)))
-                        }
-                        ridge.addLine(to: CGPoint(x: w, y: h))
-                        ridge.closeSubpath()
-                        let tint = [0x394f70, 0x243a5d, 0x0b142b][layer]
-                        context.fill(ridge, with: .color(DiaryLight(tint).color.opacity(0.52)))
-                    }
-                }
-            }
-            .mask(LinearGradient(stops: [.init(color: .clear, location: 0), .init(color: .black, location: 0.22),
-                                         .init(color: .black, location: 0.75), .init(color: .clear, location: 1)],
-                                  startPoint: .top, endPoint: .bottom))
-            .allowsHitTesting(false).accessibilityHidden(true)
-        }
-    }
-}
-
-/// Detect the axis before accepting a drag. A vertical flick that starts on
-/// the ruler still belongs to the enclosing diary, even during deceleration.
 #if os(iOS)
 private struct DiaryRulerTouch: UIViewRepresentable {
     typealias Pick = (CGFloat, CGFloat, Bool) -> Void
