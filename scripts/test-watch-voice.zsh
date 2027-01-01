@@ -65,8 +65,11 @@ compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$projec
 ./segments-test
 "${compiler[@]}" Spool.swift Recorder.swift "$tests"/Watch{Cases,Stubs}.swift -o watch
 ./watch
+# The phone's DayRecordingDigest lives in DiaryBrowser, which uses the shared
+# diary reader and its native icons. Compile that same dependency set here.
 "${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift \
     "$project"/Sources/Shared/{WatchDayAudio,CaptureModelPreferences,CaptureModelService}.swift "$project"/Sources/iOS/{PhoneLiveSpeech,PhoneDayLive}.swift \
-    "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker,DiaryBrowser,NevenActionIcon}.swift \
-    "$project"/Sources/macOS/IdeaSortPlan.swift -o phone
+    "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker}.swift \
+    "$project"/Sources/Shared/Diary*.swift "$project"/Sources/Shared/{BrandMark,NevenActionIcon,NevenIcons,RecordTimeColor,TaskCompletionMotion}.swift \
+    "$project"/Sources/macOS/{IdeaSortPlan,SuishouTheme}.swift -o phone
 ./phone
