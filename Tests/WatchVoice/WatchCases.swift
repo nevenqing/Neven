@@ -755,6 +755,28 @@ struct Cases {
         for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
         WKApplication.mode = .active
         precondition(!recorder.presentingQuickCapture && ids == before && WatchDayStream.starts == starts)
+        // Simulate a slow route change. The UI must be able to process a
+        // second tap and a background transition before activation returns.
+        for mode in [WatchVoiceRecorder.StartMode.quick, .day] {
+            var checked = false
+            Fixture.onActivation = {
+                precondition(!Thread.isMainThread)
+                DispatchQueue.main.sync {
+                    precondition(recorder.startingMode == mode && recorder.startedAt == nil)
+                    recorder.startFromFace()
+                    precondition(recorder.startingMode == mode)
+                    WKApplication.mode = .background
+                    checked = true
+                }
+            }
+            if mode == .quick { recorder.startFromFace() } else { recorder.beginDay() }
+            for _ in 0..<100 where recorder.isStarting { try await Task.sleep(for: .milliseconds(1)) }
+            Fixture.onActivation = nil
+            WKApplication.mode = .active
+            precondition(checked && !recorder.isStarting && !Fixture.sessionActive)
+            precondition(ids == before && WatchDayStream.starts == starts)
+        }
+        print("PASS startup keeps UI responsive and releases the route on backgrounding")
         print("PASS first permission, denial, failed microphone and background never show a live take")
     }
 

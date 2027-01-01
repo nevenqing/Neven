@@ -70,6 +70,6 @@ compiler=(xcrun --sdk macosx swiftc -swift-version 5 -module-cache-path "$projec
 "${compiler[@]}" Shared.swift Inbox.swift "$tests"/Phone{Cases,Stubs}.swift \
     "$project"/Sources/Shared/{WatchDayAudio,CaptureModelPreferences,CaptureModelService}.swift "$project"/Sources/iOS/{PhoneLiveSpeech,PhoneDayLive}.swift \
     "$project"/Sources/Shared/{CaptureStore,CaptureMarkdown,CaptureFolderSync,CaptureBrowseCatalog,Classifier,CaptureDeadline,TaskRecurrence,MainlandChinaHolidays,RecordAttachmentPicker}.swift \
-    "$project"/Sources/Shared/Diary*.swift "$project"/Sources/Shared/{BrandMark,NevenActionIcon,NevenIcons,RecordTimeColor,TaskCompletionMotion}.swift \
+    "$project"/Sources/Shared/Diary*.swift "$project"/Sources/Shared/{BrandMark,AIEyes,NevenActionIcon,NevenIcons,RecordTimeColor,TaskCompletionMotion}.swift \
     "$project"/Sources/macOS/{IdeaSortPlan,SuishouTheme}.swift -o phone
 ./phone

@@ -21,6 +21,7 @@ enum Fixture {
     static var refuseDelete: UUID?
     static var db: Float = -23
     static var sessionActive = false
+    static var onActivation: (() -> Void)?
     static var lastAudio: WatchDayStream?
 }
 
@@ -48,7 +49,10 @@ struct AVAudioSession {
     static let interruptionNotification = Notification.Name("fixture")
     func setCategory(_ category: Category, mode: Mode) throws {}
     func setAllowHapticsAndSystemSoundsDuringRecording(_ enabled: Bool) throws {}
-    func setActive(_ active: Bool) throws { Fixture.sessionActive = active }
+    func setActive(_ active: Bool) throws {
+        if active { Fixture.onActivation?() }
+        Fixture.sessionActive = active
+    }
 }
 final class AVAudioPCMBuffer {
     var frameLength = 0

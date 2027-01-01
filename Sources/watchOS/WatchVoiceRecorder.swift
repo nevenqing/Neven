@@ -19,6 +19,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     @Published private(set) var startedAt: Date?
     enum StartMode { case quick, day }
     @Published private(set) var startingMode: StartMode?
+    private var startupInterrupted = false
     var isStarting: Bool { startingMode != nil }
     var presentingQuickCapture: Bool { startedAt != nil || startingMode == .quick }
     @Published private(set) var isPaused = false
@@ -274,8 +275,14 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
     func begin() { start(allDay: false) }
     func beginDay() { start(allDay: true) }
 
+    private func canStart(allDay: Bool) -> Bool {
+        let state = WKApplication.shared().applicationState
+        return !startupInterrupted && (allDay ? state == .active : state != .background)
+    }
+
     private func start(allDay: Bool) {
         guard stream == nil, !isStarting else { return }
+        startupInterrupted = false
         startingMode = allDay ? .day : .quick
         dayMessage = nil
         latestStoppedID = nil
@@ -291,9 +298,7 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
                 status = .microphoneDenied
                 return
             }
-            let state = WKApplication.shared().applicationState
-            guard allDay ? state == .active : state != .background else { return }
-            let session = AVAudioSession.sharedInstance()
+            guard canStart(allDay: allDay) else { return }
             let token = UUID()
             let audio = WatchDayStream(spool: spool) { [weak self] clip in
                 Task { @MainActor in self?.completedSegment(clip) }
@@ -305,14 +310,24 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
             }
             let single = allDay ? nil : WatchVoiceRecording()
             do {
-                try session.setCategory(.record, mode: .default)
-                try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
-                try session.setActive(true)
+                // Activation can block on the audio route. Keep the main actor
+                // free to draw the startup icon until the microphone is ready.
+                try await Task.detached(priority: .userInitiated) {
+                    let session = AVAudioSession.sharedInstance()
+                    try session.setCategory(.record, mode: .default)
+                    try? session.setAllowHapticsAndSystemSoundsDuringRecording(true)
+                    try session.setActive(true)
+                }.value
+                guard canStart(allDay: allDay) else {
+                    try? AVAudioSession.sharedInstance().setActive(false)
+                    if startupInterrupted { status = .failedToStart }
+                    return
+                }
                 // Select the file destination before the very first input buffer.
                 if let single { audio.mark(single) }
                 try audio.start()
             } catch {
-                try? session.setActive(false)
+                try? AVAudioSession.sharedInstance().setActive(false)
                 if let single { signal(.failed, single) }
                 status = .failedToStart
                 return
@@ -731,6 +746,10 @@ final class WatchVoiceRecorder: NSObject, ObservableObject, WCSessionDelegate {
         Task { @MainActor [weak self] in
             // A paused take may be awaiting a discard decision. Do not send it.
             guard let self, !isPaused else { return }
+            if isStarting {
+                startupInterrupted = true
+                return
+            }
             if dayStartedAt != nil {
                 if !dayPaused { endDay("系统中断，请重新开启") }
             } else { stop() }

@@ -175,7 +175,8 @@ private struct WatchVoiceView: View {
                     .accessibilityIdentifier("voiceToggle")
                     if !recordingDay {
                         Button { confirmDay = true } label: {
-                            modeLabel("全天记录", symbol: .dayWave, fill: Color(white: 0.16), height: height)
+                            modeLabel("全天记录", symbol: .dayWave, fill: Color(white: 0.16),
+                                      height: height, starting: recorder.startingMode == .day)
                         }
                         .accessibilityIdentifier("dayStart")
                         .accessibilityHint("确认后开始全天录音")
@@ -192,9 +193,15 @@ private struct WatchVoiceView: View {
         }
     }
 
-    private func modeLabel(_ title: String, symbol: NevenActionIcon, fill: Color, height: CGFloat) -> some View {
+    private func modeLabel(_ title: String, symbol: NevenActionIcon, fill: Color, height: CGFloat,
+                           starting: Bool = false) -> some View {
         HStack(spacing: 7) {
-            symbol.image(20).accessibilityHidden(true)
+            if starting {
+                RecordingStartupIcon(symbol: symbol, diameter: 28)
+                    .frame(width: 20, height: 20)
+            } else {
+                symbol.image(20).accessibilityHidden(true)
+            }
             Text(title)
         }
         .font(.body.weight(.semibold))
@@ -202,6 +209,44 @@ private struct WatchVoiceView: View {
         .frame(maxWidth: .infinity, minHeight: height)
         .background(fill, in: Capsule())
         .contentShape(Capsule())
+    }
+}
+
+// Show activity, not audio levels, until the recorder confirms the first start.
+private struct RecordingStartupIcon: View {
+    let symbol: NevenActionIcon
+    let diameter: CGFloat
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+    @Environment(\.isLuminanceReduced) private var dimmed
+    @Environment(\.scenePhase) private var phase
+
+    var body: some View {
+        ZStack {
+            symbol.image(Int((diameter * 0.58).rounded()))
+            Circle().stroke(.white.opacity(0.22), lineWidth: 1.5)
+            if !reduceMotion && !dimmed && phase == .active {
+                Orbit()
+            }
+        }
+        .frame(width: diameter, height: diameter)
+        .foregroundStyle(.white)
+        .allowsHitTesting(false)
+        .accessibilityHidden(true)
+    }
+
+    private struct Orbit: View {
+        @State private var spinning = false
+
+        var body: some View {
+            Circle().trim(from: 0, to: 0.29)
+                .stroke(style: StrokeStyle(lineWidth: 2, lineCap: .round))
+                .rotationEffect(.degrees(spinning ? 270 : -90))
+                .onAppear {
+                    withAnimation(.linear(duration: 1.05).repeatForever(autoreverses: false)) {
+                        spinning = true
+                    }
+                }
+        }
     }
 }
 
@@ -327,14 +372,18 @@ private struct RecordingPanel: View {
                         VoiceDisc(primary: true)
                             .frame(width: diameter, height: diameter)
                             .overlay {
-                                (paused ? NevenActionIcon.play : .pause).image(Int((diameter * 0.52).rounded()))
-                                    .accessibilityHidden(true)
+                                if ready {
+                                    (paused ? NevenActionIcon.play : .pause).image(Int((diameter * 0.52).rounded()))
+                                        .accessibilityHidden(true)
+                                } else {
+                                    RecordingStartupIcon(symbol: .microphone, diameter: diameter * 0.77)
+                                }
                             }
                             .contentShape(Circle())
                     }
                     .accessibilityIdentifier("voicePause")
-                    .accessibilityLabel(paused ? "继续录音" : "暂停录音")
-                    .accessibilityHint(paused ? "继续本次录音" : "暂停后仍可继续或保存")
+                    .accessibilityLabel(!ready ? "正在启动麦克风" : paused ? "继续录音" : "暂停录音")
+                    .accessibilityHint(!ready ? "" : paused ? "继续本次录音" : "暂停后仍可继续或保存")
                     Spacer(minLength: 0)
                     Button { recorder.stop() } label: {
                         control(.stop, color: WatchPalette.recording, width: width)
