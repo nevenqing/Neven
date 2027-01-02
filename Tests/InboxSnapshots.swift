@@ -1988,6 +1988,12 @@ enum InboxSnapshots {
         }
         if diaryOnly {
             let day = DiaryJourney(lines: [
+                .init(id: UUID(), time: "07:30", section: "生活", sentence: "在湖边停留。",
+                      sources: ["地点停留"], supplemental: false, visit: .init(place: "湖边", minutes: 90,
+                          cell: .init(latitudeHundredths: 3025, longitudeHundredths: 12015))),
+                .init(id: UUID(), time: "17:00", section: "生活", sentence: "在江边停留。",
+                      sources: ["地点停留"], supplemental: false, visit: .init(place: "江边", minutes: 90,
+                          cell: .init(latitudeHundredths: 3066, longitudeHundredths: 10406))),
                 .init(id: UUID(), time: "07:42", section: "生活", sentence: "清晨沿湖走了一圈。",
                       sources: ["手表录音"], supplemental: false),
                 .init(id: UUID(), time: "17:18", section: "生活", sentence: "落日映在江面上。回去时，桥上的灯亮了。",
@@ -1995,7 +2001,8 @@ enum InboxSnapshots {
             ], foldChats: false)
             let index = DiaryDayIndex(day, story: DiaryStory(day, independent: true), photos: [])
             for (key, width, height) in [("dawn", 760.0, 580.0), ("sunset", 490.0, 450.0)] {
-                let reel = DiaryReel(index, until: 1439, start: key == "dawn" ? index.points.first?.id : index.points.last?.id)
+                let reel = DiaryReel(index, until: 1439, start: key == "dawn" ? index.points[1].id : index.points.last?.id,
+                                     day: "2026-12-31")
                 let content = DiaryReplay(title: "昨天   2026 年 12 月 31 日", reel: reel, hasPrevious: true,
                                           earlier: {}, close: { _ in })
                 let host = NSHostingView(rootView: content.environment(\.scenePhase, .active))

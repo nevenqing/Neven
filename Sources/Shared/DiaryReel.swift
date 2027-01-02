@@ -15,11 +15,13 @@ struct DiaryReel {
 
     let scenes: [Scene]
     let stops: [DiaryJourney.Stop]
+    let weatherRoute: DiaryWeather.Route
     let initial: Int
     let manual: Bool
     let marks: [Int]
 
-    init(_ index: DiaryDayIndex, until: Int, start: UUID? = nil, still: Bool = false) {
+    init(_ index: DiaryDayIndex, until: Int, start: UUID? = nil, still: Bool = false, day: String = "") {
+        weatherRoute = .init(day, index.stops)
         stops = index.stops
         let all = index.points.prefix { $0.minute <= until }
         let specific = start.flatMap { id in all.firstIndex { $0.id == id } }
@@ -128,7 +130,7 @@ struct DiaryReel {
     }
 }
 
-private extension Array where Element == DiaryJourney.Stop {
+extension Array where Element == DiaryJourney.Stop {
     func uniqueVisit(at minute: Int) -> DiaryJourney.Stop? {
         var match: Element?
         for stop in self where stop.start <= minute && minute < stop.end {
@@ -150,6 +152,7 @@ struct DiaryReplay: View {
     @Environment(\.scenePhase) private var phase
     @Environment(\.dynamicTypeSize) private var type
     @ScaledMetric(relativeTo: .title) private var size: CGFloat = 26
+    @State private var weather: [DiaryWeather.Query: DiaryWeather] = [:]
     @State private var offset = 0.0
     @State private var began: TimeInterval?
     @State private var drag: (origin: Double, resume: Bool)?
@@ -249,12 +252,15 @@ struct DiaryReplay: View {
 
     private func stage(_ frame: DiaryReel.Frame, finished: Bool) -> some View {
         let scene = reel.scenes[frame.position]
+        let query = reel.weatherRoute.query(frame.visit)
+        let data = query.flatMap { weather[$0] }
+        let sky = reel.weatherRoute.instant(frame.minute).flatMap { $0 <= Date.now ? data?.sky(at: $0) : nil }
         let tallText = type.isAccessibilitySize
         return GeometryReader { geo in
             let compact = geo.size.height < 580
             let inset: CGFloat = geo.size.width < 500 ? 24 : 38
             ZStack {
-                DiaryScenery(reel: reel, frame: frame, reduced: reduced || drag != nil)
+                DiaryScenery(reel: reel, frame: frame, sky: sky, animating: began != nil, reduced: reduced || drag != nil)
                     .ignoresSafeArea().allowsHitTesting(false)
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
@@ -341,7 +347,29 @@ struct DiaryReplay: View {
                     .padding(.bottom, compact ? 10 : 22)
                 }
                 .frame(maxWidth: 680).padding(.horizontal, inset)
+                if let sky, let data {
+                    HStack(spacing: 10) {
+                        Text(sky.caption).font(.subheadline.weight(.medium)).monospacedDigit()
+                            .lineLimit(1).minimumScaleFactor(0.72)
+                            .accessibilityIdentifier("diaryReplayWeather")
+                        DiaryWeatherCredit(credit: data.credit)
+                    }
+                    .padding(.horizontal, 12)
+                    .frame(minHeight: NevenActionIcon.target)
+                    .background(.black.opacity(0.38), in: Capsule())
+                    .frame(maxWidth: 680, alignment: .leading)
+                    .padding(.horizontal, inset)
+                    .padding(.top, compact ? 52 : 66)
+                    .frame(maxHeight: .infinity, alignment: .top)
+                }
             }
+        }
+        .task(id: query) {
+            guard let query, weather[query] == nil else { return }
+            if drag != nil { try? await Task.sleep(for: .milliseconds(90)) }
+            guard !Task.isCancelled else { return }
+            let result = await DiaryWeatherCache.shared.read(query)
+            if !Task.isCancelled { weather[query] = result }
         }
     }
 
@@ -452,6 +480,8 @@ struct DiaryReplay: View {
 private struct DiaryScenery: View {
     let reel: DiaryReel
     let frame: DiaryReel.Frame
+    let sky: DiaryWeather.Sky?
+    let animating: Bool
     let reduced: Bool
 
     var body: some View {
@@ -461,7 +491,8 @@ private struct DiaryScenery: View {
         return GeometryReader { bounds in
             let h = bounds.size.height
             ZStack {
-                DiaryDaylight(minute: frame.minute).transaction { $0.animation = nil }
+                DiaryDaylight(minute: frame.minute, weather: sky)
+                    .transaction { $0.animation = nil }
                 ForEach(unique) { image in
                     let a = frame.left
                     let b = min(a + 1, reel.scenes.count - 1)
@@ -477,6 +508,11 @@ private struct DiaryScenery: View {
                     .offset(y: image.screenshot ? -h * 0.19 : 0)
                     .opacity(weight)
                     .transaction { $0.animation = nil }
+                }
+                if let sky {
+                    DiarySkyEffects(sky: sky, minute: frame.minute, playing: animating && !reduced)
+                        .opacity(unique.isEmpty ? 1 : 0.58)
+                        .transition(.opacity)
                 }
                 LinearGradient(stops: [
                     .init(color: .black.opacity(0.6), location: 0),

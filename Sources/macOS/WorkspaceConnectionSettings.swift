@@ -75,7 +75,11 @@ enum RemoteCollectionGuide {
     static var phoneSources: some View {
         Section {
             method(.photo, "照片", "照片和截图仅在 iPhone 的「这一天」显示。")
+            #if BRACKET_PUBLIC_CN || NEVEN_STANDALONE
             method(.location, "位置记录", "允许后台定位后记录停留地点，可选择是否开启足迹地图。")
+            #else
+            method(.location, "位置记录", "开启足迹地图后，查看日记时用已记录的大致位置和日期向 Apple 天气查询天气与日出日落。")
+            #endif
             #if BRACKET_PUBLIC_CN
             method(.calendar, "日历", "在 iPhone 上选择要显示的日历。日程代表计划。")
             #else

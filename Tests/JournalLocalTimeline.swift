@@ -645,6 +645,7 @@ struct JournalLocalTimelineTest {
         }
         precondition(minutes == samples.reversed().compactMap { reel.frame($0)?.minute }.reversed())
         precondition(DiaryReel(timeline, until: 540).frame(0) == nil)
+        try checkDiaryWeather()
         precondition(!DiaryReel(timeline, until: 1439).scenes.contains { $0.image?.screenshot == true })
         let review = DiaryReel(timeline, until: 1439, start: first.id)
         precondition(review.manual && review.scenes[review.initial].id == first.id)
@@ -698,5 +699,37 @@ struct JournalLocalTimelineTest {
         print("PASS diary clock, simultaneous entries, photo groups, folded chat, plan boundaries and all 1,440 minutes")
         print("通过：跨来源归并、原文不丢失、筛选、想法提取、照片时段关联。")
         print("通过：三视图、地点元数据往返、旧版停留、交叠与跨日、计划和时段不推断位置。")
+    }
+    private static func checkDiaryWeather() throws {
+        func stop(_ time: String, _ lat: Int?, _ minutes: Int) -> DiaryJourney.Stop {
+            let cell = lat.map { CaptureBrowseCatalog.DiaryVisit.Cell(latitudeHundredths: $0, longitudeHundredths: 10406) }
+            return DiaryJourney.Stop(.init(id: UUID(), time: time, section: "生活", sentence: "停留",
+                sources: ["地点停留"], supplemental: false, visit: .init(place: "河畔", minutes: minutes, cell: cell)))!
+        }
+        let a = stop("07:00", 3066, 180), b = stop("10:00", 3025, 90)
+        let route = DiaryWeather.Route("2026-12-31", [a,b])
+        precondition(route.primary == a && route.visit(599) == a && route.visit(600) == b && route.visit(690) == nil)
+        precondition(route.query(a) != route.query(b) && route.query(stop("07:00", nil, 90)) == nil)
+        precondition(route.query(stop("07:00", 9200, 90)) == nil)
+        precondition(DiaryWeather.Route("2018-01-01", [a]).query(a) == nil)
+        precondition(DiaryWeather.Route(route.day, [a,stop("09:00", 3025, 60)]).visit(550) == nil)
+        func time(_ m: Int) -> Date { route.instant(m)! }
+        let hours = [4,7,8,9,12,17,21].map { h in
+            DiaryWeather.Hour(date: time(h * 60), degrees: 6, condition: h == 8 ? .rain : .clear,
+                              cloud: 0.2, daylight: (7...17).contains(h))
+        }
+        let weather = DiaryWeather(days: [.init(date: time(0), dawn: time(450), dusk: time(1050),
+                                                  low: 3, high: 14, condition: .mostlyClear)], hours: hours, credit: nil)
+        precondition(weather.sky(at: time(479))?.rain == false && weather.sky(at: time(480))?.rain == true)
+        precondition(weather.sky(at: time(600)) == nil)
+        precondition(weather.sky(at: time(450))?.lightMinute == 355)
+        precondition(weather.sky(at: time(1050))?.lightMinute == 1080)
+        precondition(weather.summary(stop: a, route: route)?.contains("8 时转雨") == true)
+        let remote = DiaryWeather(days: [.init(date: time(0), dawn: time(1220), dusk: time(338),
+                                                 low: 2, high: 8, condition: .clear)], hours: hours, credit: nil)
+        precondition(remote.sky(at: time(270))!.lightMinute < 1080 && remote.sky(at: time(270))!.lightMinute > 355)
+        precondition(remote.sky(at: time(720))!.lightMinute < 310 || remote.sky(at: time(720))!.lightMinute > 1120)
+        precondition(remote.sky(at: time(1260))!.lightMinute > 355 && remote.sky(at: time(1260))!.lightMinute < 1080)
+        print("PASS weather route, missing hours, ambiguous stops, rain change, cross-midnight sun")
     }
 }

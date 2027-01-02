@@ -368,6 +368,9 @@ struct PhoneDiarySources: View {
                     Text("记录开启后系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。不持续跟踪路线，系统可能延迟或漏报。关闭后保留已写入的日记。")
                     if visits.enabled {
                         Text("另开启「足迹地图」后，新的停留会随日记同步约 1 公里精度的位置。")
+                        #if !BRACKET_PUBLIC_CN && !NEVEN_STANDALONE
+                        Text("查看日记时，有足迹的日期会用大致位置和日期向 Apple 天气查询天气与日出日落，不发送日记内容。")
+                        #endif
                     }
                 }
             }

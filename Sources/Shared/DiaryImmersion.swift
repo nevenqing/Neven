@@ -69,7 +69,7 @@ struct DiaryFramePresentation: ViewModifier {
 
     private var viewer: some View {
         let limit = context.current && !still ? DiaryActivity.minute(.now) : 1439
-        let reel = DiaryReel(index, until: limit, start: start, still: still)
+        let reel = DiaryReel(index, until: limit, start: start, still: still, day: context.day)
         return DiaryReplay(title: context.title, reel: reel, hasPrevious: previous != nil && !still,
                            earlier: { earlier = true; showing = false }) { point in
             requested = point?.id
@@ -209,6 +209,16 @@ struct DiaryClockStage: View {
         let stacked = type.isAccessibilitySize
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 8))
+        return VStack(alignment: .leading, spacing: 0) {
+            titleRow(layout, point, compact)
+            #if !BRACKET_PUBLIC_CN && !NEVEN_STANDALONE
+            DiaryWeatherLine(route: .init(context.day, index.stops), cursor: compact ? nil : held?.minute)
+            #endif
+        }
+    }
+
+    private func titleRow(_ layout: AnyLayout, _ point: DiaryDayIndex.Point?, _ compact: Bool) -> some View {
+        let stacked = type.isAccessibilitySize
         return layout {
             Group {
                 if context.current {

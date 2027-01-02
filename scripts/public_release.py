@@ -133,6 +133,8 @@ def prepare_plists(root, config, contact):
         else:
             ent["com.apple.security.application-groups"] = [CAPTURE]
         if name == "Phone":
+            # This distinct distribution ID has not opted into Apple Weather.
+            ent.pop("com.apple.developer.weatherkit", None)
             ent["com.apple.developer.icloud-container-identifiers"] = [CLOUD]
             ent["com.apple.developer.icloud-container-environment"] = "Production"
             # Distribution signing replaces this on export. Never trust the source entitlement alone.

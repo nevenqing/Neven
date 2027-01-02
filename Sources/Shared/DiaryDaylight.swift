@@ -7,34 +7,38 @@ import UIKit
 /// The full-screen replay always uses white captions on a dark image.
 struct DiaryDaylight: View {
     let minute: Int
+    var weather: DiaryWeather.Sky? = nil
 
     var body: some View {
         Canvas { canvas, size in
             let w = size.width, h = size.height
-            let t = Double(minute)
+            let t = weather?.lightMinute ?? Double(minute)
+            let veil = weather?.cloud ?? 0
+            let brightness = 1 - veil * 0.96
             let sun = min(1, max(0, (t - 310) / 90), max(0, (1120 - t) / 80))
             let noon = max(0, sin(.pi * (t - 400) / 640))
             let day = DiaryLight(0x83525f).blended(to: DiaryLight(0x347eb5), by: noon)
-            let top = DiaryLight(0x071022).blended(to: day, by: sun)
-            let low = DiaryLight(0x2f4971).blended(to: .at(minute), by: sun)
+            let overcast = DiaryLight(0x182334).blended(to: .init(0x73899b), by: sun)
+            let top = DiaryLight(0x071022).blended(to: day, by: sun).blended(to: overcast, by: veil)
+            let low = DiaryLight(0x2f4971).blended(to: .at(Int(t)), by: sun).blended(to: overcast, by: veil * 0.8)
             let middle = DiaryLight(0x17284b).blended(to: DiaryLight(0xf9a36d).blended(to: .init(0x95cce2), by: noon), by: sun)
             let rect = Path(CGRect(origin: .zero, size: size))
-            canvas.fill(rect, with: .linearGradient(Gradient(colors: [top.color, middle.color, low.color]),
+            canvas.fill(rect, with: .linearGradient(Gradient(colors: [top.color, middle.blended(to: overcast, by: veil * 0.75).color, low.color]),
                                                     startPoint: .zero, endPoint: .init(x: 0, y: h * 0.49)))
             let orbit = min(1, max(0, (t - 320) / 800))
             let orb = CGPoint(x: w * (0.12 + 0.72 * orbit), y: h * (0.43 - 0.24 * sin(.pi * orbit)))
             let radius = min(w, h) * 0.044
             let glow = Color(red: 1, green: 0.9, blue: 0.68)
-            canvas.fill(rect, with: .radialGradient(Gradient(colors: [glow.opacity(sun * 0.8), glow.opacity(sun * 0.25), .clear]),
+            canvas.fill(rect, with: .radialGradient(Gradient(colors: [glow.opacity(sun * brightness * 0.8), glow.opacity(sun * brightness * 0.25), .clear]),
                                                      center: orb, startRadius: radius, endRadius: radius * 8))
             canvas.fill(Path(ellipseIn: CGRect(x: orb.x - radius, y: orb.y - radius, width: 2 * radius, height: 2 * radius)),
-                        with: .color(.white.opacity(sun * 0.94)))
+                        with: .color(.white.opacity(sun * brightness * 0.94)))
             if sun < 1 {
                 for n in 0..<min(185, Int(w * h / 2850)) {
                     let x = w * CGFloat((n * 719 + 43) % 997) / 997
                     let y = h * CGFloat((n * n * 59 + n * 113 + 79) % 991) / 1990
                     let d: CGFloat = n.isMultiple(of: 7) ? 2 : 1
-                    let alpha = (1 - sun) * (0.22 + 0.13 * Double(n % 5))
+                    let alpha = (1 - sun) * brightness * (0.22 + 0.13 * Double(n % 5))
                     canvas.fill(Path(ellipseIn: .init(x: x, y: y, width: d, height: d)), with: .color(.white.opacity(alpha)))
                 }
             }

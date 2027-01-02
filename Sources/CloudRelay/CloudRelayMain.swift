@@ -9,6 +9,17 @@ import Darwin
 @main
 struct CloudRelayMain {
     static func main() async {
+        // Independent one-shot invocation. Never create a replica, open
+        // CloudKit or put coordinates into arguments, files or logs.
+        if CommandLine.arguments.dropFirst().elementsEqual(["--diary-weather"]) {
+            do {
+                guard let data = try FileHandle.standardInput.read(upToCount: 1024) else { return }
+                let query = try JSONDecoder().decode(DiaryWeather.Query.self, from: data)
+                let result = try await DiaryWeather.request(query)
+                try FileHandle.standardOutput.write(contentsOf: JSONEncoder().encode(result))
+            } catch { exit(1) }
+            return
+        }
         guard CommandLine.arguments.count == 2,
               let writer = UUID(uuidString: CommandLine.arguments[1]) else { return }
         let directory = URL.applicationSupportDirectory.appendingPathComponent(NevenStorage.folder, isDirectory: true)

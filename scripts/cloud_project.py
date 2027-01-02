@@ -44,6 +44,8 @@ def verify_mobile(app, team):
                               ent.get('com.apple.developer.icloud-container-environment') != 'Production' or
                               not ent.get('aps-environment')):
             raise RuntimeError('手机端正式 CloudKit 权限缺失')
+        if bool(ent.get('com.apple.developer.weatherkit')) != (ident == main):
+            raise RuntimeError('WeatherKit 应仅授权给手机主应用')
         if ident.endswith('.watchkitapp') and info.get('WKCompanionAppBundleIdentifier') != main:
             raise RuntimeError('手表未配对到新应用')
         actual.add(ident)
@@ -59,7 +61,7 @@ def build(platform, root, team, trial, phone, *, public_trial=False):
         raise ValueError("The cloud helper requires a provisioned Mac")
     name = 'CloudRelay' if relay else 'Pilot'
     config = 'Release' if relay else 'Debug'
-    sources = SOURCES + (['Sources/CloudRelay/CloudRelayMain.swift'] if relay else ['Tests/CloudTrialApp.swift'])
+    sources = SOURCES + (['Sources/CloudRelay/CloudRelayMain.swift', 'Sources/Shared/DiaryWeather.swift'] if relay else ['Tests/CloudTrialApp.swift'])
     mac = platform == 'mac'
     work = root / platform
     work.mkdir(parents=True, exist_ok=True)
@@ -77,6 +79,8 @@ def build(platform, root, team, trial, phone, *, public_trial=False):
     ent = {'com.apple.developer.icloud-container-identifiers': [container],
            'com.apple.developer.icloud-services': ['CloudKit'],
            'com.apple.developer.icloud-container-environment': 'Production' if relay else 'Development'}
+    if relay:
+        ent['com.apple.developer.weatherkit'] = True
     if mac and not relay:
         ent.update({'com.apple.security.app-sandbox': True, 'com.apple.security.network.client': True})
     push = not (mac and public_trial)
@@ -129,6 +133,8 @@ def build(platform, root, team, trial, phone, *, public_trial=False):
                  productType='com.apple.product-type.application')
     group = obj('PBXGroup', children=refs + [app], sourceTree='<group>')
     capabilities = {'com.apple.iCloud': {'enabled': '1'}}
+    if relay:
+        capabilities['com.apple.WeatherKit'] = {'enabled': '1'}
     if push:
         capabilities['com.apple.Push'] = {'enabled': '1'}
     project = obj('PBXProject', mainGroup=group, targets=[target], projectDirPath='', projectRoot='',
