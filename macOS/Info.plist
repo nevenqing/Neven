@@ -42,9 +42,9 @@
 	<key>CFBundlePackageType</key>
 	<string>APPL</string>
 	<key>CFBundleShortVersionString</key>
-	<string>0.3.254</string>
+	<string>0.3.255</string>
 	<key>CFBundleVersion</key>
-	<string>262</string>
+	<string>263</string>
 	<key>NSPhotoLibraryUsageDescription</key>
 	<string>在日记中按拍摄时间展示你允许访问的照片。照片只在本机展示。</string>
 	<key>CFBundleURLTypes</key>

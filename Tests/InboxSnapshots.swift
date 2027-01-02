@@ -1324,6 +1324,19 @@ enum InboxSnapshots {
 
     static func checkSettingsIcons() {
         precondition(WorkspaceSetup.Page.allCases.count == 10)
+        for provider in CaptureModelProvider.available where provider != .compatible {
+            let mark = provider.icon().frame(width: 18, height: 18).foregroundStyle(Color.gray)
+            let render = ImageRenderer(content: mark)
+            render.scale = 3
+            let bitmap = NSBitmapImageRep(cgImage: render.cgImage!)
+            let original = (0..<bitmap.pixelsWide).contains { x in
+                (0..<bitmap.pixelsHigh).contains { y in
+                    guard let pixel = bitmap.colorAt(x: x, y: y), pixel.alphaComponent > 0.9 else { return false }
+                    return pixel.blueComponent > pixel.redComponent + 0.3
+                }
+            }
+            precondition(original, "Missing original model artwork: " + provider.name)
+        }
         for brand in [ChatSourceBrand.wechat, .feishu] {
             let source = JournalSource(rawValue: brand.rawValue)
             precondition(source.sidebarIcon == .brand(brand))
@@ -1612,6 +1625,11 @@ enum InboxSnapshots {
         window.contentView = reopened
         try await Task.sleep(for: .milliseconds(400))
         precondition(table(in: reopened)?.selectedRow == selected)
+        let connection = NSHostingView(rootView: CaptureModelEditor(provider: .deepSeek) {}
+            .defaultAppStorage(prefs).background(Color(nsColor: .windowBackgroundColor)))
+        window.contentView = connection
+        try await Task.sleep(for: .milliseconds(350))
+        try writeSnapshot(connection, name: "settings-provider")
         precondition(!settingsSchedule.enabled && store.records.isEmpty)
         print("PASS empty settings, ten pages including privacy, disabled schedule and two-way sync verification")
     }

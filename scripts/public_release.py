@@ -35,7 +35,8 @@ TARGETS = {
     "SuishouWatchWidget": (".watchkitapp.widgets", "WatchWidget"),
 }
 EXCLUDED = {"BracketModular.watchface", "GestureShortcuts.plist"}
-PRIVATE_ASSETS = {"FlowLark.imageset", "FlowWeChat.imageset", "Lark.icns", "WeChat.icns"}
+PRIVATE_ASSETS = {"ProviderDeepSeek.imageset", "ProviderQwen.imageset", "ProviderGLM.imageset",
+                  "FlowLark.imageset", "FlowWeChat.imageset", "Lark.icns", "WeChat.icns"}
 PROJECT = Path("iOS/SuishouJi.xcodeproj")
 CONFIG = Path("iOS/PublicRelease.plist")
 # Local launch plan only. The build never updates storefront availability.

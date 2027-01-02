@@ -58,13 +58,14 @@ def check_mobile_build(app):
                 not template["signedShortcut"].startswith(b"AEA1")):
             raise RuntimeError(f"{title}模板与本次应用的快捷指令不匹配")
 
-    check_mobile_assets(app)
+    check_mobile_assets(app, personal=True)
 
 
-def check_mobile_assets(app):
+def check_mobile_assets(app, *, personal=False):
     """Both channels share artwork, but signed automation templates are channel-specific."""
     watch = app / "Watch/SuishouWatch.app"
-    targets = [(app, MODULES), (app / "PlugIns/SuishouShare.appex", MODULES),
+    brand_icons = {"ProviderDeepSeek", "ProviderQwen", "ProviderGLM", "FlowLark", "FlowWeChat"} if personal else set()
+    targets = [(app, MODULES | brand_icons), (app / "PlugIns/SuishouShare.appex", MODULES),
                (app / "PlugIns/SuishouToday.appex", {"NevenTaskSelected"}),
                (watch, MODULES), (watch / "PlugIns/SuishouWatchWidget.appex", WATCH)]
     for target, required in targets:

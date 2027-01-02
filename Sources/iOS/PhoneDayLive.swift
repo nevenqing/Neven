@@ -987,10 +987,16 @@ struct DaySpeechMenu: View {
                 } label: { (!high && !live ? NevenActionIcon.check : .phone).label("标准 · 本机转写") }
                 Button {
                     if !live || high { proposal = Proposal(config: config, high: false) }
-                } label: { (live && !high ? NevenActionIcon.check : .cloud).label("标准 · DeepSeek 实时校正") }
+                } label: {
+                    if live && !high { NevenActionIcon.check.label("标准 · DeepSeek 实时校正") }
+                    else { config.provider.menuLabel("标准 · DeepSeek 实时校正") }
+                }
                 Button {
                     if !high { proposal = Proposal(config: config, high: true) }
-                } label: { (high ? NevenActionIcon.check : .cloud).label("高精度 · DeepSeek 整段转写") }
+                } label: {
+                    if high { NevenActionIcon.check.label("高精度 · DeepSeek 整段转写") }
+                    else { config.provider.menuLabel("高精度 · DeepSeek 整段转写") }
+                }
                 if let liveSession, liveSession.cloudFailed {
                     Divider()
                     Button("重试实时校正") { liveSession.retryCloud() }
@@ -1000,6 +1006,9 @@ struct DaySpeechMenu: View {
                     if inSettings {
                         Text("全天记录").foregroundStyle(.primary)
                         Spacer()
+                    }
+                    if inSettings && (live || high) {
+                        config.provider.icon(18).frame(width: 18, height: 18).accessibilityHidden(true)
                     }
                     Text(title)
                     NevenActionIcon.down.image(14)

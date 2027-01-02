@@ -296,7 +296,8 @@ struct PhoneSettingsView: View {
                     CaptureModelSettingsView()
                 } label: {
                     item("模型与用途", "智能分类、提取任务和语音转写") {
-                        NevenActionIcon.adjust.image(22)
+                        (model.activeProvider?.icon() ?? NevenActionIcon.adjust.image(22))
+                            .frame(width: 22, height: 22)
                     } status: {
                         SettingStateLabel(model.summary)
                     }

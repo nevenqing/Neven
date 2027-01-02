@@ -445,7 +445,10 @@ private struct JournalProcessingSettings: View {
                         if live { schedule.revokeJournalAccess() }
                     }
                 })) {
-                    Text("使用 \(service.provider.name) 整理日记")
+                    HStack(spacing: 6) {
+                        service.provider.icon(16).frame(width: 16, height: 16).accessibilityHidden(true)
+                        Text("使用 \(service.provider.name) 整理日记")
+                    }
                     Text(authorized ? service.model : "本机摘录")
                         .lineLimit(1).truncationMode(.middle).foregroundStyle(.secondary)
                 }

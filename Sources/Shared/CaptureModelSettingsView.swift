@@ -1,18 +1,63 @@
 import SwiftUI
 
+extension CaptureModelProvider {
+    // Use the configured endpoint identity, never infer a brand from a user-entered model ID.
+    private var markName: String? {
+        switch self {
+        case .deepSeek: "ProviderDeepSeek"
+        case .qwen: "ProviderQwen"
+        case .glm: "ProviderGLM"
+        case .compatible: nil
+        }
+    }
+
+    // Native menu items need an intrinsic point size. A SwiftUI frame alone can be ignored.
+    @MainActor private static let marks: [Self: Image] = {
+        var result: [Self: Image] = [:]
+        let side = CGFloat(NevenActionIcon.menuSide)
+        for provider in available {
+            guard let name = provider.markName else { continue }
+            #if os(macOS)
+            guard let url = Bundle.main.url(forResource: name, withExtension: "png", subdirectory: "Brand"),
+                  let icon = NSImage(contentsOf: url) else { continue }
+            icon.size = NSSize(width: side, height: side)
+            result[provider] = Image(nsImage: icon).renderingMode(.original)
+            #else
+            guard let source = UIImage(named: name)?.cgImage else { continue }
+            let icon = UIImage(cgImage: source, scale: CGFloat(source.width) / side, orientation: .up)
+            result[provider] = Image(uiImage: icon.withRenderingMode(.alwaysOriginal)).renderingMode(.original)
+            #endif
+        }
+        return result
+    }()
+
+    @MainActor func icon(_ size: Int = NevenActionIcon.side) -> Image {
+        if let mark = Self.marks[self] { return mark.resizable() }
+        return NevenActionIcon.cloud.image(size)
+    }
+
+    @MainActor func menuLabel(_ title: String) -> some View {
+        Label { Text(title) } icon: { Self.marks[self] ?? NevenActionIcon.cloud.image(NevenActionIcon.menuSide) }
+    }
+}
+
 @MainActor
 struct CaptureModelSettingStatus: DynamicProperty {
     @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
     @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
     @AppStorage(CaptureModelPreferences.lastIssueKey) private var issue = ""
 
+    var activeProvider: CaptureModelProvider? {
+        guard !provider.isEmpty, let config = CaptureModelPreferences.config, config.provider.rawValue == provider,
+              (config.approvalID?.uuidString ?? "") == approval else { return nil }
+        return config.provider
+    }
+
     var summary: SettingStatus {
         guard !provider.isEmpty else { return .init("本机智能", tone: .choice) }
-        guard let config = CaptureModelPreferences.config, config.provider.rawValue == provider,
-              (config.approvalID?.uuidString ?? "") == approval else {
+        guard let name = activeProvider?.name else {
             return .init("本机智能 · 需验证", tone: .attention)
         }
-        let name = config.provider.name
         if !issue.isEmpty { return .init(name + " · 需检查", tone: .attention) }
         if approval.isEmpty { return .init(name + " · 仅整理", tone: .attention) }
         return .init(name, tone: .choice)
@@ -92,7 +137,7 @@ struct CaptureModelSettingsView: View {
         return HStack(spacing: 8) {
             Button { resume(config) } label: {
                 option(provider.name, symbol: .cloud, selected: current,
-                       detail: current ? model + " · 检查连接" : hint + " · " + model)
+                       detail: current ? model + " · 检查连接" : hint + " · " + model, provider: provider)
             }
             .buttonStyle(.plain)
             .accessibilityIdentifier("model-use-" + provider.rawValue)
@@ -256,9 +301,10 @@ struct CaptureModelSettingsView: View {
     }
 
     private func option(_ name: String, symbol: NevenActionIcon, selected: Bool, detail: String,
-                        opensEditor: Bool = false) -> some View {
+                        opensEditor: Bool = false, provider: CaptureModelProvider? = nil) -> some View {
         HStack(spacing: 12) {
-            symbol.image()
+            (provider?.icon() ?? symbol.image())
+                .frame(width: CGFloat(NevenActionIcon.side), height: CGFloat(NevenActionIcon.side))
                 .frame(width: 36, height: 36)
                 .foregroundStyle(selected ? PhonePalette.accent : PhonePalette.icon)
                 .background(selected ? PhonePalette.selection : PhonePalette.canvas, in: RoundedRectangle(cornerRadius: 10))
@@ -290,9 +336,10 @@ struct CaptureModelSettingsView: View {
 
     #else
     private func option(_ name: String, symbol: NevenActionIcon, selected: Bool, detail: String,
-                        opensEditor: Bool = false) -> some View {
+                        opensEditor: Bool = false, provider: CaptureModelProvider? = nil) -> some View {
         HStack(spacing: 10) {
-            symbol.image()
+            (provider?.icon() ?? symbol.image())
+                .frame(width: CGFloat(NevenActionIcon.side), height: CGFloat(NevenActionIcon.side))
                 .foregroundStyle(selected ? Color.accentColor : .secondary)
                 .frame(width: 30, height: 30)
                 .background((selected ? Color.accentColor : .secondary).opacity(0.11),
@@ -364,7 +411,7 @@ struct PhoneTranscriptionSettings: View {
 }
 #endif
 
-private struct CaptureModelEditor: View {
+struct CaptureModelEditor: View {
     let dismissEditor: () -> Void
     @State private var original: CaptureModelConfig?
     @State private var draft: CaptureModelConfig
@@ -512,13 +559,28 @@ private struct CaptureModelEditor: View {
         return "使用你的密钥直连 \(host)，仅发送测试指令，不发送个人记录。服务商可能收费。"
     }
     #else
-    private var providerPicker: some View {
-        Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
+    @ViewBuilder private var providerPicker: some View {
+        let choices = Picker("服务商", selection: Binding(get: { draft.provider }, set: chooseProvider)) {
             ForEach(CaptureModelProvider.available) { provider in
-                Text(provider.name).tag(provider)
+                provider.menuLabel(provider.name).tag(provider)
             }
         }
+        #if os(iOS)
+        Menu {
+            choices.pickerStyle(.inline)
+        } label: {
+            HStack(spacing: 8) {
+                Text("服务商").foregroundStyle(.primary)
+                Spacer(minLength: 8)
+                draft.provider.icon(20).frame(width: 20, height: 20).accessibilityHidden(true)
+                Text(draft.provider.name)
+                NevenActionIcon.selector.image(14).foregroundStyle(.secondary)
+            }.contentShape(Rectangle())
+        }
         .accessibilityIdentifier("modelProvider")
+        #else
+        choices.labelStyle(.titleAndIcon).accessibilityIdentifier("modelProvider")
+        #endif
     }
     #endif
 

@@ -70,6 +70,10 @@ cp "$project_dir/ThirdParty/markdown-it/markdown-it.min.js" "$project_dir/macOS/
 cp "$project_dir/ThirdParty/markdown-it/LICENSE" "$app/Contents/Resources/markdown-it-LICENSE.txt"
 
 if [[ "$profile" != --public-cn ]]; then
+    cp "$project_dir/ThirdParty/LobeIcons/LobeIcons-LICENSE.txt" "$app/Contents/Resources/"
+    for mark in ProviderDeepSeek ProviderQwen ProviderGLM; do
+        cp "$project_dir/iOS/Assets.xcassets/$mark.imageset/mark.png" "$app/Contents/Resources/Brand/$mark.png"
+    done
     mkdir -p "$app/Contents/Resources/ContextFlow"
     cp "$project_dir"/macOS/ContextFlow/*.icns "$app/Contents/Resources/ContextFlow/"
 fi

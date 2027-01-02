@@ -8,7 +8,8 @@ import tempfile
 
 REMOTE = "https://github.com/nevenqing/Neven.git"
 ROOT_FILES = {".gitignore", "README.md", "docs/release.md", "docs/wechat-diary.md", "docs/public-release.md",
-              "docs/beta-privacy.md", "docs/beta-support.md", "ThirdParty/Omi/Omi-LICENSE.txt"}
+              "docs/beta-privacy.md", "docs/beta-support.md", "ThirdParty/Omi/Omi-LICENSE.txt",
+              "ThirdParty/LobeIcons/LobeIcons-LICENSE.txt"}
 SUFFIXES = {
     "Sources": ".swift .h .c .m .mm .modulemap .js .strings .xcstrings",
     "Tests": ".swift .py .js .zsh .sh .h .c",

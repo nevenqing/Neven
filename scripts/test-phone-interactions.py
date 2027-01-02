@@ -48,7 +48,8 @@ fixture_inputs += [Path("InboxSnapshots.app/MarkdownDocument.js"), Path("InboxSn
 
 # Use the production module images in native menus, just like the screenshot fixture.
 shutil.copytree("iOS/NevenSymbols.xcassets", base / "NevenSymbols.xcassets", dirs_exist_ok=True)
-for brand in ("FlowWeChat.imageset", "FlowLark.imageset"):
+for brand in ("FlowWeChat.imageset", "FlowLark.imageset",
+              "ProviderDeepSeek.imageset", "ProviderQwen.imageset", "ProviderGLM.imageset"):
     shutil.copytree(Path("iOS/Assets.xcassets") / brand, base / "NevenSymbols.xcassets" / brand, dirs_exist_ok=True)
 fixture_inputs.append(Path("NevenSymbols.xcassets"))
 

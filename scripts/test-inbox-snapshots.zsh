@@ -28,6 +28,9 @@ sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = f
 mkdir -p "$work/Brand" "$work/ContextFlow"
 cp macOS/ContextFlow/*.icns "$work/ContextFlow/"
 cp macOS/Brand/*.png "$work/Brand/"
+for mark in ProviderDeepSeek ProviderQwen ProviderGLM; do
+    cp "iOS/Assets.xcassets/$mark.imageset/mark.png" "$work/Brand/$mark.png"
+done
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 5 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \
     Sources/Shared/*.swift Sources/iOS/PhoneLiveSpeech.swift Sources/ContextFlow/*.swift "$work"/*.swift Tests/InboxSnapshots.swift -o "$work/check"
