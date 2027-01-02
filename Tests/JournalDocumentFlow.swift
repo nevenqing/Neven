@@ -41,8 +41,8 @@ struct JournalDocumentFlowTest {
         store.importWeChat([refreshed])
         store.importWeChat([refreshed])
         let reopened = JournalDocumentStore(directory: root).days[day]!
-        precondition(reopened.items.count == 2 && reopened.items.first?.title == "我改过的标题")
-        precondition(reopened.pending.count == 1 && reopened.pending.first?.title == "反馈")
+        precondition(reopened.items.count == 3 && reopened.items.first?.title == "我改过的标题")
+        precondition(reopened.pending.isEmpty && reopened.items.last?.title == "反馈")
         precondition(!JournalInput.validDay("2026-02-30"))
 
         let wechat = JournalInput.wechat("""
@@ -73,6 +73,7 @@ struct JournalDocumentFlowTest {
         var pendingFeishu = feishu[0]
         pendingFeishu.minuteOfDay = nil
         edited.incorporate([pendingFeishu])
+        precondition(edited.pending.isEmpty && edited.items == [pendingFeishu])
         edited.incorporate([feishu[0]], verifiedFeishu: true)
         edited.incorporate([feishu[0]], verifiedFeishu: true)
         precondition(edited.pending.isEmpty && edited.items.count == 1 && edited.items[0].timeLabel == "08:10")
@@ -87,7 +88,43 @@ struct JournalDocumentFlowTest {
         precondition(simple.map(\.sentence) == ["晚上和家人商量出游。", "确认了试用安排。"])
         precondition(simple.last?.timeLabel == "09:30")
         print("通过：来源合并、手动编辑保护、跨分类的时间顺序、同一时刻与无时间的稳定顺序、旧日记兼容。")
+        try checkChatSupplements(root: root.appendingPathComponent("Supplements"))
         try checkInlineEntry(root: root.appendingPathComponent("Inline"))
+    }
+
+    @MainActor
+    private static func checkChatSupplements(root: URL) throws {
+        let day = "2026-12-11"
+        let manual = JournalItem(section: .life, text: "自己写的。", minuteOfDay: 660)
+        func entry(_ source: String, _ text: String, _ minute: Int) -> JournalItem {
+            let e = JournalEvidence(source: .init(rawValue: source), title: "", text: text, links: [])
+            return JournalItem(section: .life, text: text, evidence: [e], minuteOfDay: minute)
+        }
+        let wechat = entry("微信", "约好去公园。", 626)
+        let feishu = entry("飞书", "讨论了交付时间。", 662)
+        let visit = entry("地点停留", "在公园停留。", 720)
+        let calendar = entry("飞书日历", "日历安排「例会」", 780)
+        let removed = entry("微信", "已删除。", 800)
+        var duplicate = wechat
+        duplicate.id = UUID()
+        var old = JournalDay(items: [manual], pending: [wechat, feishu, visit, calendar, removed, duplicate], manuallyEdited: true)
+        old.removedIDs = [removed.id]
+        let file = root.appendingPathComponent(day + ".json")
+        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
+        let bytes = try JSONEncoder().encode(old)
+        try bytes.write(to: file)
+        let store = JournalDocumentStore(directory: root)
+        let page = store.days[day]!
+        precondition(JournalItem.chronological(page.timelineItems) == [wechat, manual, feishu])
+        precondition(page.pending == [visit, calendar] && page.manuallyEdited)
+        let unchanged = try Data(contentsOf: file)
+        precondition(unchanged == bytes)
+        precondition(store.removeEntry(wechat.id, day: day, receipt: UUID()))
+        let reopened = JournalDocumentStore(directory: root)
+        reopened.update(day) { $0.incorporate([duplicate, wechat, feishu, removed]) }
+        precondition(reopened.days[day]?.items == [manual, feishu])
+        precondition(reopened.days[day]?.pending == [visit, calendar])
+        print("PASS legacy chat supplements, source boundaries, offline removal and restart")
     }
 
     @MainActor

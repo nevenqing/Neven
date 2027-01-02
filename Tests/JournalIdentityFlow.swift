@@ -59,7 +59,7 @@ struct JournalIdentityFlowTest {
         precondition(day == edited)
         let late = planned("wechat-3", .wechat, ["f"])
         day.incorporate([late, late])
-        precondition(day.pending == [late])
+        precondition(day.pending.isEmpty && day.items == edited.items + [late])
         var newLate = planned("wechat-3", .wechat, ["f", "h"], "补充了交付日期。")
         newLate.minuteOfDay = 720
         newLate.section = .life
@@ -67,8 +67,8 @@ struct JournalIdentityFlowTest {
         var expectedLate = late
         expectedLate.evidence = newLate.evidence
         expectedLate.text = newLate.text
-        precondition(day.pending == [expectedLate] && day.items == edited.items)
-        day.pending.removeAll()
+        precondition(day.pending.isEmpty && day.items == edited.items + [expectedLate])
+        day.removeEntry(late.id)
         day = try JSONDecoder().decode(JournalDay.self, from: JSONEncoder().encode(day))
         day.incorporate([separate, late, newLate, planned("wechat-3", .wechat, ["f", "h", "j"])])
         precondition(day.pending.isEmpty && day.items == edited.items)

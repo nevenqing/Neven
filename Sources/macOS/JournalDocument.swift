@@ -59,6 +59,11 @@ struct JournalEvidence: Codable, Equatable {
 
     var sentence: String { journalSentence(text: text, title: title) }
 
+    // Some older Feishu imports also carried calendar-only rows.
+    var isChat: Bool {
+        source == .wechat || (source == .feishu && signal?.kind != .schedule && context != "仅日程安排")
+    }
+
     var key: String {
         if let eventID { return "event:" + eventID }
         let input = [source.rawValue, title, text].joined(separator: "\n")
@@ -184,12 +189,31 @@ struct JournalDay: Codable, Equatable {
         // not force unrelated future imports for the day into review.
     }
 
+    // Treat old chat supplements like the former “加入日记” action, without
+    // rewriting files on launch. The next normal save persists the new layout.
+    mutating func includePendingChats() {
+        guard pending.contains(where: { $0.evidence.contains(where: \.isChat) }) else { return }
+        var ids = Set(items.map(\.id) + (otherRecords ?? []).map(\.id))
+        var keys = Set((items + (otherRecords ?? [])).flatMap { $0.evidence.map(\.key) })
+        pending.removeAll { item in
+            guard item.evidence.contains(where: \.isChat) else { return false }
+            let evidence = item.evidence.map(\.key)
+            seenEvidence.formUnion(evidence)
+            if removedIDs?.contains(item.id) != true, ids.insert(item.id).inserted,
+               !keys.isSuperset(of: evidence) {
+                items.append(item)
+                keys.formUnion(evidence)
+            }
+            return true
+        }
+    }
+
     mutating func incorporate(_ incoming: [JournalItem], verifiedFeishu: Bool = false) {
         incorporateSignals(incoming.filter { $0.evidence.first?.signal != nil }, verifiedFeishu: verifiedFeishu)
         for item in incoming {
             guard let evidence = item.evidence.first, evidence.signal == nil else { continue }
             let key = evidence.key
-            let needsReview = manuallyEdited && !(verifiedFeishu && item.timeLabel != nil)
+            let needsReview = manuallyEdited && !evidence.isChat && !(verifiedFeishu && item.timeLabel != nil)
             if let eventID = evidence.eventID {
                 // Late evidence can extend a published or pending event in
                 // place. Never overwrite a user's wording or move the event.
@@ -440,8 +464,11 @@ final class JournalDocumentStore: ObservableObject {
         for file in (try? FileManager.default.contentsOfDirectory(at: self.directory, includingPropertiesForKeys: nil)) ?? [] {
             let day = file.deletingPathExtension().lastPathComponent
             guard file.pathExtension == "json", JournalInput.validDay(day) else { continue }
-            do { days[day] = try JSONDecoder().decode(JournalDay.self, from: Data(contentsOf: file)) }
-            catch { unreadableDays.insert(day) }
+            do {
+                var page = try JSONDecoder().decode(JournalDay.self, from: Data(contentsOf: file))
+                page.includePendingChats()
+                days[day] = page
+            } catch { unreadableDays.insert(day) }
         }
     }
 

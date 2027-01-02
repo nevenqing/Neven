@@ -2123,6 +2123,12 @@ enum InboxSnapshots {
                 JournalItem(section: .work, text: "明天先不说按钮在哪儿，看看大家能不能自己找到原话。", minuteOfDay: DiaryActivity.minute(.now))
             ]
         }
+        let chatDay = DiaryBrowser.key(.now)
+        let chatTime = DiaryDayIndex.clock(max(0, DiaryActivity.minute(.now) - 5))
+        let chat = WeChatJournalEntry(day: chatDay, text: "【生活】\(chatTime)｜散步｜和朋友约好周末沿河散步。", updatedAt: .now)
+        reloaded.importWeChat([chat, chat])
+        precondition(reloaded.days[chatDay]?.pending.isEmpty == true)
+        precondition(reloaded.days[chatDay]?.timelineItems.filter { $0.text == "和朋友约好周末沿河散步。" }.count == 1)
         for (n, sentence) in [(1,"和团队敲定了下周的发布计划。"), (2,"修改了阅读清单的分组方式。"),
                               (4,"整理了本周的客户访谈记录。"), (11,"讨论了手表录音的交互细节。"), (44,"确定了秋季出行路线。")] {
             reloaded.edit(DiaryBrowser.key(dueOffset(n))) { page in
