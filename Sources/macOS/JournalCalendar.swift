@@ -14,7 +14,7 @@ struct JournalCalendarPlan: Sendable {
 }
 
 extension JournalDay {
-    mutating func addCalendarPlans(_ plans: [JournalCalendarPlan], day: String, live: Bool = false, replacing: Bool = false) {
+    mutating func addCalendarPlans(_ plans: [JournalCalendarPlan], day: String, replacing: Bool = false) {
         // Replace only unchanged generated plans. Deleted IDs remain tombstones
         // and manually revised sentences are never discarded.
         if replacing {
@@ -46,7 +46,8 @@ extension JournalDay {
                                            eventID: key, eventMinute: minute, localOnly: true)
             let item = JournalItem(id: JournalItem.plannedID(key), section: plan.work ? .work : .life,
                                    text: text, evidence: [evidence], minuteOfDay: minute)
-            if manuallyEdited && !live { pending.append(item) } else { items.append(item) }
+            guard removedIDs?.contains(item.id) != true else { continue }
+            items.append(item)
         }
     }
 

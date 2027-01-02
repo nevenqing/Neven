@@ -88,12 +88,12 @@ struct JournalDocumentFlowTest {
         precondition(simple.map(\.sentence) == ["晚上和家人商量出游。", "确认了试用安排。"])
         precondition(simple.last?.timeLabel == "09:30")
         print("通过：来源合并、手动编辑保护、跨分类的时间顺序、同一时刻与无时间的稳定顺序、旧日记兼容。")
-        try checkChatSupplements(root: root.appendingPathComponent("Supplements"))
+        try checkAutomaticSupplements(root: root.appendingPathComponent("Supplements"))
         try checkInlineEntry(root: root.appendingPathComponent("Inline"))
     }
 
     @MainActor
-    private static func checkChatSupplements(root: URL) throws {
+    private static func checkAutomaticSupplements(root: URL) throws {
         let day = "2026-12-11"
         let manual = JournalItem(section: .life, text: "自己写的。", minuteOfDay: 660)
         func entry(_ source: String, _ text: String, _ minute: Int) -> JournalItem {
@@ -104,10 +104,12 @@ struct JournalDocumentFlowTest {
         let feishu = entry("飞书", "讨论了交付时间。", 662)
         let visit = entry("地点停留", "在公园停留。", 720)
         let calendar = entry("飞书日历", "日历安排「例会」", 780)
+        let again = entry("地点停留", "在公园停留。", 800)
+        let apple = entry("苹果日历", "日历安排「例会」", 840)
         let removed = entry("微信", "已删除。", 800)
         var duplicate = wechat
         duplicate.id = UUID()
-        var old = JournalDay(items: [manual], pending: [wechat, feishu, visit, calendar, removed, duplicate], manuallyEdited: true)
+        var old = JournalDay(items: [manual], pending: [wechat, feishu, visit, calendar, removed, duplicate, again, visit, apple], manuallyEdited: true)
         old.removedIDs = [removed.id]
         let file = root.appendingPathComponent(day + ".json")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
@@ -115,16 +117,18 @@ struct JournalDocumentFlowTest {
         try bytes.write(to: file)
         let store = JournalDocumentStore(directory: root)
         let page = store.days[day]!
-        precondition(JournalItem.chronological(page.timelineItems) == [wechat, manual, feishu])
-        precondition(page.pending == [visit, calendar] && page.manuallyEdited)
+        precondition(JournalItem.chronological(page.timelineItems) == [wechat, manual, feishu, visit, calendar, again, apple])
+        precondition(page.pending.isEmpty && page.manuallyEdited)
         let unchanged = try Data(contentsOf: file)
         precondition(unchanged == bytes)
         precondition(store.removeEntry(wechat.id, day: day, receipt: UUID()))
+        precondition(store.removeEntry(visit.id, day: day))
+        precondition(store.removeEntry(calendar.id, day: day))
         let reopened = JournalDocumentStore(directory: root)
         reopened.update(day) { $0.incorporate([duplicate, wechat, feishu, removed]) }
-        precondition(reopened.days[day]?.items == [manual, feishu])
-        precondition(reopened.days[day]?.pending == [visit, calendar])
-        print("PASS legacy chat supplements, source boundaries, offline removal and restart")
+        precondition(reopened.days[day]?.items == [manual, feishu, again, apple])
+        precondition(reopened.days[day]?.pending.isEmpty == true)
+        print("PASS legacy chat, visits and calendar supplements, source boundaries, offline removal and restart")
     }
 
     @MainActor

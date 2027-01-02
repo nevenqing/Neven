@@ -164,7 +164,7 @@ extension JournalDay {
                 } else if removedIDs?.contains(item.id) == true {
                     // A phone deletion may have arrived before this source did.
                     continue
-                } else if manuallyEdited && !e.isChat && !(verifiedFeishu && e.eventMinute != nil), let addition = e.component {
+                } else if manuallyEdited && !e.joinsTimeline && !(verifiedFeishu && e.eventMinute != nil), let addition = e.component {
                     pending.append(addition)
                     continue
                 }

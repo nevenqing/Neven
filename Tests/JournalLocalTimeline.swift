@@ -81,14 +81,16 @@ struct JournalLocalTimelineTest {
         precondition(books.map(\.id) == ["primary", "team@calendar"])
         let plans = try await reader.plans(date, choice: both)
         var page = JournalDay(manuallyEdited: true)
-        page.addCalendarPlans(plans, day: day, live: true, replacing: true)
+        page.addCalendarPlans(plans, day: day)
+        page.addCalendarPlans(plans, day: day)
+        precondition(page.pending.isEmpty)
         precondition(page.items.count == 3 && page.items.filter { $0.timeLabel == "10:00" }.count == 2)
         precondition(page.items.allSatisfy { $0.evidence.first?.source.rawValue == "飞书日历" })
         page.items[0].text = "自己写的内容"
         page.items.removeLast()
-        page.addCalendarPlans(plans, day: day, live: true, replacing: true)
+        page.addCalendarPlans(plans, day: day, replacing: true)
         precondition(page.items.count == 2)
-        page.addCalendarPlans([], day: day, live: true, replacing: true)
+        page.addCalendarPlans([], day: day, replacing: true)
         precondition(page.items.map(\.text) == ["自己写的内容"])
         let folder = dir.appendingPathComponent("pair")
         let mac = CaptureFolderExchange(folder: folder, localDirectory: dir.appendingPathComponent("mac"), deviceID: UUID())
@@ -326,7 +328,7 @@ struct JournalLocalTimelineTest {
         precondition(removalStore.setDisplay(preference.display!, day: day, receipt: UUID()))
         precondition(removalStore.days[day]?.displayChoices?[matchedID]?.mode == .show)
         precondition(removalStore.removeEntry(matchedID, day: day))
-        removalStore.update(day) { $0.addCalendarPlans(plans + [later], day: day, live: true, replacing: true) }
+        removalStore.update(day) { $0.addCalendarPlans(plans + [later], day: day, replacing: true) }
         let reloadedPage = JournalDocumentStore(directory: removalDir).days[day]!
         precondition(reloadedPage.timelineItems.count == repeatTitle.timelineItems.count - 1)
         precondition(reloadedPage.timelineItems.contains { $0.minuteOfDay == 960 && $0.sentence.contains("交付文档") })
@@ -355,6 +357,25 @@ struct JournalLocalTimelineTest {
         precondition(visit(.distantFuture) == nil && visit(arrival.addingTimeInterval(300)) == nil)
         precondition(visit(arrival.addingTimeInterval(7200), since: arrival.addingTimeInterval(1)) == nil)
         let stop = visit(arrival.addingTimeInterval(7200))!
+        do {
+            let folder = dir.appendingPathComponent("edited-visits")
+            let edited = JournalDocumentStore(directory: folder)
+            let original = JournalItem(section: .life, text: "自己写的日记")
+            edited.edit(day) { $0.items.append(original) }
+            func deliver(_ store: JournalDocumentStore) {
+                precondition(store.acceptMobileEntry(stop.id, day: day, section: stop.section,
+                    minute: stop.minute, text: stop.sentence, source: stop.source, visit: stop.visit))
+            }
+            deliver(edited)
+            deliver(edited)
+            let saved = JournalDocumentStore(directory: folder)
+            let page = saved.days[day]!
+            precondition(page.items.count == 2 && page.items.first == original && page.pending.isEmpty)
+            precondition(page.items.last?.id == stop.id && page.items.last?.visit == stop.visit)
+            precondition(saved.removeEntry(stop.id, day: day))
+            deliver(saved)
+            precondition(saved.days[day]?.items == [original])
+        }
         precondition(stop.day == day && stop.minute == 1380 && stop.line.sources == ["地点停留"])
         for _ in 0..<2 {
             precondition(combined.acceptMobileEntry(stop.id, day: stop.day, section: stop.section,

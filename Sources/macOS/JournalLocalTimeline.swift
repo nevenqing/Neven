@@ -107,7 +107,7 @@ extension JournalDocumentStore {
                 if page.manuallyEdited && !live { page.pending.append(item) }
                 else { page.items.append(item) }
             }
-            if enabled.contains(.calendar) { page.addCalendarPlans(plans, day: day, live: live, replacing: replaceCalendar) }
+            if enabled.contains(.calendar) { page.addCalendarPlans(plans, day: day, replacing: replaceCalendar) }
         }
         if unsavedDays.contains(day) { save(day) }
         guard !unsavedDays.contains(day) else { throw IdeaSortFailure("本机日记保存失败。") }

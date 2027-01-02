@@ -59,9 +59,13 @@ struct JournalEvidence: Codable, Equatable {
 
     var sentence: String { journalSentence(text: text, title: title) }
 
-    // Some older Feishu imports also carried calendar-only rows.
-    var isChat: Bool {
-        source == .wechat || (source == .feishu && signal?.kind != .schedule && context != "仅日程安排")
+    // Includes schedules carried by older Feishu chat imports.
+    var joinsTimeline: Bool {
+        if source == .wechat || source == .feishu { return true }
+        switch DiaryActivity(rawValue: source.rawValue) {
+        case .visit, .calendar, .feishuCalendar: return true
+        default: return false
+        }
     }
 
     var key: String {
@@ -189,20 +193,28 @@ struct JournalDay: Codable, Equatable {
         // not force unrelated future imports for the day into review.
     }
 
-    // Treat old chat supplements like the former “加入日记” action, without
-    // rewriting files on launch. The next normal save persists the new layout.
-    mutating func includePendingChats() {
-        guard pending.contains(where: { $0.evidence.contains(where: \.isChat) }) else { return }
-        var ids = Set(items.map(\.id) + (otherRecords ?? []).map(\.id))
-        var keys = Set((items + (otherRecords ?? [])).flatMap { $0.evidence.map(\.key) })
+    // Preserve source IDs and edits when opening older pages. Persist on
+    // the next normal save rather than rewriting historical files at launch.
+    mutating func includeAutomaticSupplements() {
+        guard !pending.isEmpty else { return }
+        let current = items + (otherRecords ?? [])
+        var ids = Set(current.map(\.id))
+        var keys = Set(current.flatMap { $0.evidence.map(\.key) })
         pending.removeAll { item in
-            guard item.evidence.contains(where: \.isChat) else { return false }
-            let evidence = item.evidence.map(\.key)
-            seenEvidence.formUnion(evidence)
-            if removedIDs?.contains(item.id) != true, ids.insert(item.id).inserted,
-               !keys.isSuperset(of: evidence) {
-                items.append(item)
+            guard item.visit != nil || item.evidence.contains(where: \.joinsTimeline) else { return false }
+            // Visits are identified by arrival time. Two visits can have the
+            // same place, duration and sentence. Calendars use the slot ID.
+            let activity = item.evidence.first.flatMap { DiaryActivity(rawValue: $0.source.rawValue) }
+            if activity == .calendar || activity == .feishuCalendar {
+                if let key = item.evidence.first?.eventID { seenEvidence.insert(key) }
+            } else if activity != .visit && item.visit == nil {
+                let evidence = item.evidence.map(\.key)
+                seenEvidence.formUnion(evidence)
+                guard !keys.isSuperset(of: evidence) else { return true }
                 keys.formUnion(evidence)
+            }
+            if removedIDs?.contains(item.id) != true, ids.insert(item.id).inserted {
+                items.append(item)
             }
             return true
         }
@@ -213,7 +225,7 @@ struct JournalDay: Codable, Equatable {
         for item in incoming {
             guard let evidence = item.evidence.first, evidence.signal == nil else { continue }
             let key = evidence.key
-            let needsReview = manuallyEdited && !evidence.isChat && !(verifiedFeishu && item.timeLabel != nil)
+            let needsReview = manuallyEdited && !evidence.joinsTimeline && !(verifiedFeishu && item.timeLabel != nil)
             if let eventID = evidence.eventID {
                 // Late evidence can extend a published or pending event in
                 // place. Never overwrite a user's wording or move the event.
@@ -466,7 +478,7 @@ final class JournalDocumentStore: ObservableObject {
             guard file.pathExtension == "json", JournalInput.validDay(day) else { continue }
             do {
                 var page = try JSONDecoder().decode(JournalDay.self, from: Data(contentsOf: file))
-                page.includePendingChats()
+                page.includeAutomaticSupplements()
                 days[day] = page
             } catch { unreadableDays.insert(day) }
         }
@@ -664,7 +676,7 @@ final class JournalDocumentStore: ObservableObject {
                     item.evidence = [.init(source: .init(rawValue: source), title: ambient ? "Apple Watch" : "iPhone",
                                            text: text, links: [], context: ambient ? "手表录音片段 · 大致时间，未区分说话人" : "iPhone · 大致位置",
                                            eventMinute: minute, localOnly: true)]
-                    if page.manuallyEdited {
+                    if page.manuallyEdited && ambient {
                         page.pending.append(item)
                         return
                     }
