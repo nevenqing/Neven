@@ -152,7 +152,7 @@ enum WorkspaceIntelligenceFlow {
         precondition(WorkspaceSetup.selection("permissions") == (config.allowsPersonalConnections ? .permissions : .capture))
         precondition(WorkspaceSetup.selection("tasks") == .capture)
         precondition(WorkspaceSetup.Group.allCases.map(\.rawValue) == ["主动收集", "自动收集", "智能服务", "数据与偏好"])
-        precondition(WorkspaceSetup.Page.allCases == [.capture, .phone, .watch, .sources, .schedule, .ai, .sync, .permissions, .general])
+        precondition(WorkspaceSetup.Page.allCases == [.capture, .phone, .watch, .sources, .schedule, .ai, .sync, .permissions, .privacy, .general])
         precondition(WorkspaceSetup.selection(nil) == .capture)
         precondition(WorkspaceSetup.selection("explore") == .capture)
         for page in pages { precondition(WorkspaceSetup.selection(page.rawValue) == page) }

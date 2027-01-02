@@ -18,16 +18,16 @@ enum WorkspaceSetup {
             case .automatic: [.sources, .schedule]
             case .intelligence: [.ai]
             #if BRACKET_PUBLIC_CN || NEVEN_STANDALONE
-            case .preferences: [.sync, .general]
+            case .preferences: [.sync, .privacy, .general]
             #else
-            case .preferences: [.sync, .permissions, .general]
+            case .preferences: [.sync, .permissions, .privacy, .general]
             #endif
             }
         }
     }
 
     enum Page: String, CaseIterable, Identifiable, Hashable {
-        case capture, phone, watch, sources, schedule, ai, sync, permissions, general
+        case capture, phone, watch, sources, schedule, ai, sync, permissions, privacy, general
 
         var id: Self { self }
 
@@ -41,6 +41,7 @@ enum WorkspaceSetup {
             case .ai: "模型与用途"
             case .sync: "iCloud 同步"
             case .permissions: "应用访问"
+            case .privacy: "隐私与数据"
             case .general: "通用"
             }
         }
@@ -51,7 +52,7 @@ enum WorkspaceSetup {
             case .watch: "在配对的 iPhone 上点侧栏头像 → 设置 → Apple Watch。"
             case .schedule: "每天在这台 Mac 上整理前一天的记录。"
             case .permissions: "按应用管理哪些记录和背景资料可以被访问。"
-            case .capture, .sources, .ai, .sync, .general: ""
+            case .capture, .sources, .ai, .sync, .privacy, .general: ""
             }
         }
     }

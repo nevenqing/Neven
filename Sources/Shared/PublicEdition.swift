@@ -29,7 +29,6 @@ enum PublicEdition {
     static let watchScheme = "bracketlist-watch"
     static let macScheme = "bracketlist-mac"
     static let folder = "BracketList"
-    static let linkPreviewsKey = "bracket.public.allowLinkPreviews"
     static let externalAI = Bundle.main.object(forInfoDictionaryKey: "BracketExternalAI") as? Bool == true
     static let modelService = base + ".capture-model.v1"
 }

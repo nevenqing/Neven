@@ -583,6 +583,9 @@ import UIKit
     verify("phoneDiarySourcesConnect")
     verify("phonePhotosSource")
     verify("phoneVisitSource")
+    verify("phoneCalendarSource")
+    XCTAssertLessThan(node("phonePhotosSource").frame.minY, node("phoneVisitSource").frame.minY)
+    XCTAssertLessThan(node("phoneVisitSource").frame.minY, node("phoneCalendarSource").frame.minY)
     settingsShot("Connectors")
     leaveSettingsPage("连接器")
     touch("phoneMacCapture")
@@ -615,6 +618,9 @@ import UIKit
     touch("captureModelSettings")
     verify("modelAPIKey")
     settingsShot("Connect model")
+    XCTAssertFalse(node("modelID").exists)
+    touch("高级设置")
+    verify("modelID")
     touch("取消")
     verify("model-local")
     leaveSettingsPage("智能服务")
@@ -2393,6 +2399,8 @@ import UIKit
 
   func testDiarySources() {
     start("journalDetail")
+    verify("日记分类")
+    settingsShot("DiaryTimeline")
     touch("日记分类")
     touch("工作")
     // Wait for the moving navigation button to return from the drawer.
@@ -3026,8 +3034,29 @@ import UIKit
     verify("phonePlayVideo")
   }
 
+  func testPrivacySettings() {
+    start("emptyGuide")
+    touch("welcomeExplore")
+    if !node("phonePrivacySettings").isHittable { app.swipeUp() }
+    touch("phonePrivacySettings")
+    XCTAssertTrue(app.navigationBars["隐私与数据"].waitForExistence(timeout: 5))
+    settingsShot("Privacy")
+    let previews = app.switches["publicLinkPreviews"].firstMatch
+    if !previews.isHittable { app.swipeUp() }
+    XCTAssertTrue(previews.waitForExistence(timeout: 4))
+    XCTAssertEqual(previews.value as? String, "0")
+    previews.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+    XCTAssertEqual(previews.value as? String, "1")
+    previews.coordinate(withNormalizedOffset: CGVector(dx: 0.90, dy: 0.5)).tap()
+    XCTAssertEqual(previews.value as? String, "0")
+    leaveSettingsPage("隐私与数据")
+  }
+
   func testWeb() {
     start("web")
+    verify("publicPreviewOnce")
+    XCTAssertFalse(node("Fixture article").exists)
+    touch("publicPreviewOnce")
     verify("Fixture article")
     touch("phoneExpandWeb")
     verify("Fixture article")
@@ -3038,6 +3067,7 @@ import UIKit
 
   func testWebFailure() {
     start("webError")
+    touch("publicPreviewOnce")
     verify("网页暂时无法预览")
     touch("重试")
     verify("网页暂时无法预览")

@@ -66,7 +66,7 @@ struct JournalConnectionSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
         } label: {
             HStack {
-                NevenActionIcon.plane.label("飞书")
+                ChatSourceBrand.feishu.label(size: 19)
                 Spacer()
                 SettingStateLabel(feishuSummary)
             }
@@ -106,7 +106,7 @@ struct JournalConnectionSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
         } label: {
             HStack {
-                NevenActionIcon.messages.label("微信")
+                ChatSourceBrand.wechat.label(size: 19)
                 Spacer()
                 SettingStateLabel(wechatSummary)
             }

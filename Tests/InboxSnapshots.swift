@@ -1323,7 +1323,21 @@ enum InboxSnapshots {
     }
 
     static func checkSettingsIcons() {
-        precondition(WorkspaceSetup.Page.allCases.count == 9)
+        precondition(WorkspaceSetup.Page.allCases.count == 10)
+        for brand in [ChatSourceBrand.wechat, .feishu] {
+            let source = JournalSource(rawValue: brand.rawValue)
+            precondition(source.sidebarIcon == .brand(brand))
+            let render = ImageRenderer(content: brand.glyph(18).foregroundStyle(Color.gray))
+            render.scale = 3
+            let bitmap = NSBitmapImageRep(cgImage: render.cgImage!)
+            let colorful = (0..<bitmap.pixelsWide).contains { x in
+                (0..<bitmap.pixelsHigh).contains { y in
+                    guard let pixel = bitmap.colorAt(x: x, y: y), pixel.alphaComponent > 0.9 else { return false }
+                    return max(pixel.blueComponent, pixel.greenComponent) > pixel.redComponent + 0.3
+                }
+            }
+            precondition(colorful, "Missing original source artwork: " + brand.rawValue)
+        }
         for page in WorkspaceSetup.Page.allCases {
             for selected in [false, true] {
                 let icon = WorkspaceSettingIcon(page: page)
@@ -1599,7 +1613,7 @@ enum InboxSnapshots {
         try await Task.sleep(for: .milliseconds(400))
         precondition(table(in: reopened)?.selectedRow == selected)
         precondition(!settingsSchedule.enabled && store.records.isEmpty)
-        print("PASS empty settings, nine pages, disabled schedule and two-way sync verification")
+        print("PASS empty settings, ten pages including privacy, disabled schedule and two-way sync verification")
     }
 
     static func verifyRecall() async throws {

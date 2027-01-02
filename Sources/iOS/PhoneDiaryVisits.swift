@@ -249,6 +249,7 @@ struct PhoneDiarySources: View {
                 }
             } label: { NevenActionIcon.calendar.label("日历", size: 22) }
                 .pickerStyle(.menu).disabled(askingCalendar)
+                .accessibilityIdentifier("phoneCalendarSource")
             if choice.provider == .feishu {
                 DisclosureGroup("选择日历 · 已选 " + String(choice.ids.count), isExpanded: $expanded) {
                     ForEach(sync.browseCatalog?.calendarBooks ?? [.primary]) { book in
@@ -265,6 +266,8 @@ struct PhoneDiarySources: View {
                     Button("允许访问日历") { requestCalendar() }.disabled(askingCalendar)
                 }
             }
+        } header: {
+            Text("日程来源")
         } footer: {
             switch choice.provider {
             case .feishu:
@@ -272,7 +275,11 @@ struct PhoneDiarySources: View {
             case .apple:
                 Text("显示本机日程和 Mac 同步的苹果日历安排，重复日程只显示一次。")
             case .off:
+                #if BRACKET_PUBLIC_CN
                 Text("已关闭日历，保留往日记录。")
+                #else
+                Text("可选苹果日历或飞书日历。关闭后保留往日记录。")
+                #endif
             }
         }
     }
@@ -312,11 +319,11 @@ struct PhoneDiarySources: View {
             DisclosureGroup {
                 Text("在 Mac 上连接飞书并授权读取。启用自动日记后，可以整理相关消息和日程。")
                     .font(.callout).foregroundStyle(.secondary)
-            } label: { NevenActionIcon.messages.label("飞书", size: 22) }
+            } label: { ChatSourceBrand.feishu.label(size: 22) }
             DisclosureGroup {
                 Text("在 Mac 上选择已有的微信聊天来源，核对能读取的日期，再加入自动日记。")
                     .font(.callout).foregroundStyle(.secondary)
-            } label: { NevenActionIcon.message.label("微信", size: 22) }
+            } label: { ChatSourceBrand.wechat.label(size: 22) }
         } header: {
             Text("在 Mac 上设置")
         } footer: {
@@ -328,7 +335,6 @@ struct PhoneDiarySources: View {
     var body: some View {
         List {
             photos
-            calendarSource
             Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
                     NevenActionIcon.location.label("位置记录", size: 22)
@@ -365,6 +371,7 @@ struct PhoneDiarySources: View {
                     }
                 }
             }
+            calendarSource
             #if !BRACKET_PUBLIC_CN
             macSources
             #endif

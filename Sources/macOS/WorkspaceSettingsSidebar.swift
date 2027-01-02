@@ -10,6 +10,7 @@ struct WorkspaceSettingsSidebar: View {
     @ObservedObject var sync: CaptureFolderSync
     let followsSystemAppearance: Bool
     private var status = WorkspaceSettingsStatus()
+    @AppStorage(LinkPreviewPolicy.key) private var automaticPreview = false
 
     var body: some View {
         List(selection: Binding<WorkspaceSetup.Page?>(get: { page }, set: { if let value = $0 { page = value } })) {
@@ -20,10 +21,8 @@ struct WorkspaceSettingsSidebar: View {
                         let detail = summary(for: item)
                         HStack(spacing: 10) {
                             WorkspaceSettingIcon(page: item)
-                                .foregroundStyle(.white)
-                                .frame(width: 26, height: 26)
-                                .background(selected ? Color.white.opacity(0.22) : item.tint,
-                                            in: RoundedRectangle(cornerRadius: 7))
+                                .foregroundStyle(selected ? Color.white : SuishouTheme.muted)
+                                .frame(width: 22, height: 26)
                             VStack(alignment: .leading, spacing: 2) {
                                 Text(item.title).font(.system(size: 13, weight: selected ? .semibold : .medium))
                                     .foregroundStyle(selected ? Color.white : SuishouTheme.ink)
@@ -70,6 +69,7 @@ struct WorkspaceSettingsSidebar: View {
         case .watch: return .init("表盘 · 双指录音")
         case .sources: return status.sources
         case .permissions: return status.permissions
+        case .privacy: return .init(automaticPreview ? "自动预览网页" : "按需预览网页")
         case .schedule: return status.diary
         }
     }
@@ -98,7 +98,7 @@ struct WorkspaceSettingsStatus: DynamicProperty {
         if schedule.sources.usesWeChat && schedule.enabled && schedule.localUpdateProblem != nil {
             return .init("微信更新待检查", tone: .attention)
         }
-        return .init(schedule.allowsChatSources ? "日历 · 飞书 · 微信" : "日历 · 照片 · 位置")
+        return .init(schedule.allowsChatSources ? "飞书 · 微信 · 日历" : "照片 · 位置 · 日历")
     }
 
     var diary: SettingStatus {
@@ -107,22 +107,6 @@ struct WorkspaceSettingsStatus: DynamicProperty {
         if !schedule.supportsBackgroundLaunch { return .init("需保持运行", tone: .attention) }
         if schedule.sources.usesWeChat && schedule.localUpdateProblem != nil { return .init("微信更新待检查", tone: .attention) }
         return .init(String(format: "每天 %02d:%02d · 已开启", schedule.minuteOfDay / 60, schedule.minuteOfDay % 60), tone: .ok)
-    }
-}
-
-private extension WorkspaceSetup.Page {
-    var tint: Color {
-        switch self {
-        case .general: .gray
-        case .capture: .orange
-        case .sync: .cyan
-        case .ai: .indigo
-        case .phone: .blue
-        case .watch: .pink
-        case .sources: .teal
-        case .permissions: .purple
-        case .schedule: .green
-        }
     }
 }
 
@@ -140,7 +124,8 @@ struct WorkspaceSettingIcon: View {
             case .phone: NevenActionIcon.phone.image()
             case .watch: NevenActionIcon.watch.image()
             case .sources: NevenActionIcon.sources.image()
-            case .permissions: NevenActionIcon.lock.image()
+            case .permissions: NevenActionIcon.link.image()
+            case .privacy: NevenActionIcon.lock.image()
             case .schedule: NevenModule.diary.glyph(18)
             }
         }

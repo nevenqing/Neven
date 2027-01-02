@@ -547,16 +547,6 @@ private struct CaptureModelEditor: View {
             #endif
             if draft.provider == .compatible {
                 endpointFields
-            } else {
-                DisclosureGroup(isExpanded: $advanced) {
-                    modelField
-                    if draft.model != draft.provider.defaultModel {
-                        Button("恢复默认模型") { draft.model = draft.provider.defaultModel }
-                    }
-                } label: {
-                    LabeledContent("模型", value: draft.model.isEmpty ? "请填写模型名称" : draft.model)
-                        .lineLimit(1).truncationMode(.middle)
-                }
             }
         } header: {
             #if BRACKET_PUBLIC_CN
@@ -571,7 +561,7 @@ private struct CaptureModelEditor: View {
             case .qwen:
                 Text("适用于阿里云百炼北京地域。其他地域请选择自定义兼容接口。")
             default:
-                Text("已预选常用模型，点模型名称可以修改。")
+                EmptyView()
             }
         }
     }
@@ -584,6 +574,7 @@ private struct CaptureModelEditor: View {
                 .submitLabel(.done)
                 .onSubmit { focused = nil }
                 .accessibilityIdentifier("modelAPIKey")
+            advancedModel
             DisclosureGroup("如何获取 API Key？", isExpanded: $showGuide) {
                 Text("登录服务商控制台，开通 API 并确认额度。在密钥管理中新建密钥，复制后粘贴到上方。")
                     .font(.callout).foregroundStyle(.secondary)
@@ -690,18 +681,7 @@ private struct CaptureModelEditor: View {
                 .privacySensitive()
                 .focused($focused, equals: .key)
                 .accessibilityIdentifier("modelAPIKey")
-            if draft.provider != .compatible {
-                DisclosureGroup(isExpanded: $advanced) {
-                    modelField
-                    if draft.model != draft.provider.defaultModel {
-                        Button("恢复默认模型") { draft.model = draft.provider.defaultModel }
-                            .buttonStyle(.borderless)
-                    }
-                } label: {
-                        LabeledContent("高级设置 · 模型", value: draft.model.isEmpty ? "请填写模型名称" : draft.model)
-                        .lineLimit(1).truncationMode(.middle)
-                }
-            }
+            advancedModel
             if showGuide {
                 Text("在服务商控制台开通模型并确认额度，创建 API Key，复制到这里。请勿分享密钥。")
                     .font(.callout).fixedSize(horizontal: false, vertical: true)
@@ -728,6 +708,27 @@ private struct CaptureModelEditor: View {
     }
 
     #endif
+
+    @ViewBuilder private var advancedModel: some View {
+        if draft.provider != .compatible {
+            DisclosureGroup(isExpanded: $advanced) {
+                Text("API Key 用于验证身份。默认使用 \(draft.provider.defaultModel)，仅在需要其他模型时填写该服务商支持的模型 ID。")
+                    .font(.footnote).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
+                modelField
+                if draft.model != draft.provider.defaultModel {
+                    Button("恢复默认模型") { draft.model = draft.provider.defaultModel }
+                        .buttonStyle(.borderless)
+                }
+            } label: {
+                if draft.model == draft.provider.defaultModel {
+                    Text("高级设置")
+                } else {
+                    LabeledContent("高级设置", value: draft.model.isEmpty ? "请填写模型 ID" : draft.model)
+                        .lineLimit(1).truncationMode(.middle)
+                }
+            }
+        }
+    }
 
     private func providerLink(_ url: URL) -> some View {
         Link(destination: url) {

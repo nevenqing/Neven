@@ -11,9 +11,6 @@ struct WorkspaceSettings: View {
     @AppStorage(WorkspaceSetup.selectionKey) private var selectedPage = WorkspaceSetup.Page.capture.rawValue
     private var page: WorkspaceSetup.Page { WorkspaceSetup.selection(selectedPage) }
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showHint = false
-    #if BRACKET_PUBLIC_CN
-    @State private var showingPrivacy = false
-    #endif
 
     var body: some View {
         HStack(spacing: 0) {
@@ -44,6 +41,8 @@ struct WorkspaceSettings: View {
 
     @ViewBuilder private var content: some View {
         switch page {
+        case .privacy:
+            PublicPrivacy().accessibilityIdentifier("macPrivacySettings")
         case .general:
             Form {
                 Section {
@@ -54,20 +53,6 @@ struct WorkspaceSettings: View {
                 }
                 Section("关于") {
                     LabeledContent("括号清单", value: "Mac 版")
-                    #if BRACKET_PUBLIC_CN
-                    Button("隐私与数据…") { showingPrivacy = true }
-                        .accessibilityIdentifier("macPrivacySettings")
-                        .sheet(isPresented: $showingPrivacy) {
-                            VStack(spacing: 0) {
-                                HStack {
-                                    Text("隐私与数据").font(.title2.bold())
-                                    Spacer()
-                                    Button("完成") { showingPrivacy = false }.keyboardShortcut(.defaultAction)
-                                }.padding()
-                                PublicPrivacy()
-                            }.frame(width: 520, height: 490)
-                        }
-                    #endif
                     if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                         LabeledContent("版本", value: version).textSelection(.enabled)
                     }

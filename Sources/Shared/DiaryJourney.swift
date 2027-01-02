@@ -226,6 +226,7 @@ struct DiaryRail: View {
 extension DiaryActivity {
     var sidebarIcon: SidebarIcon {
         switch self {
+        case .feishuCalendar: .brand(.feishu)
         case .createdTask: .action(.boxEmpty)
         case .task: .action(.boxDone)
         default: .activity(symbol)
@@ -235,6 +236,16 @@ extension DiaryActivity {
 
 struct DiaryMarker: View {
     let symbol: String
+    var sources: [String] = []
+
+    init(symbol: String, sources: [String] = []) {
+        self.symbol = symbol
+        self.sources = sources
+    }
+
+    init(sources: [String]) {
+        self.init(symbol: Self.symbol(for: sources), sources: sources)
+    }
 
     static func symbol(for sources: [String]) -> String {
         // The primary observation owns the marker even if it also has a calendar reference.
@@ -250,8 +261,21 @@ struct DiaryMarker: View {
     }
 
     var body: some View {
-        SidebarIcon.activity(symbol).glyph(17, selected: false)
-            .foregroundStyle(.tint)
+        let brands = Set(sources.compactMap(ChatSourceBrand.init(rawValue:)))
+        Group {
+            if brands.count == 2 {
+                ZStack {
+                    ChatSourceBrand.wechat.glyph(14).offset(x: -4, y: -3)
+                    ChatSourceBrand.feishu.glyph(14).offset(x: 4, y: 3)
+                }
+            } else if let brand = brands.first {
+                brand.glyph(18)
+            } else if symbol == DiaryActivity.feishuCalendar.symbol && sources.contains(DiaryActivity.feishuCalendar.rawValue) {
+                ChatSourceBrand.feishu.glyph(18)
+            } else {
+                SidebarIcon.activity(symbol).glyph(17, selected: false).foregroundStyle(.tint)
+            }
+        }
             .frame(width: 20, height: 20)
             .accessibilityHidden(true)
     }
@@ -638,7 +662,10 @@ struct DiaryJourneyView<Rows: View>: View {
                     }
                     Group {
                         if let marker = sourceMarker?(moment.id) { marker }
-                        else { DiaryMarker(symbol: moment.markerSymbol) }
+                        else {
+                            DiaryMarker(symbol: moment.markerSymbol, sources: moment.stop == nil && moment.images.isEmpty
+                                ? moment.event?.anchor.sources ?? [] : [])
+                        }
                     }.frame(width: 38, height: 28).opacity(upcoming ? 0.72 : 1)
                     VStack(alignment: .leading, spacing: 4) {
                         if typeSize.isAccessibilitySize, let time = moment.time {
@@ -977,8 +1004,8 @@ struct DiarySourcePicker<Row: View>: View {
 
     private func icon(for id: String) -> SidebarIcon {
         switch id {
-        case "微信": .action(.messages)
-        case "飞书": .action(.plane)
+        case "微信": .brand(.wechat)
+        case "飞书": .brand(.feishu)
         default: DiaryActivity(rawValue: id)?.sidebarIcon ?? .action(.compose)
         }
     }

@@ -75,8 +75,12 @@ enum RemoteCollectionGuide {
     static var phoneSources: some View {
         Section {
             method(.photo, "照片", "照片和截图仅在 iPhone 的「这一天」显示。")
-            method(.calendar, "日历", "在手机上选择要显示的日历。日程代表计划。")
             method(.location, "位置记录", "允许后台定位后记录停留地点，可选择是否开启足迹地图。")
+            #if BRACKET_PUBLIC_CN
+            method(.calendar, "日历", "在 iPhone 上选择要显示的日历。日程代表计划。")
+            #else
+            method(.calendar, "日历", "选择苹果日历或飞书日历。飞书日程由 Mac 读取后同步。")
+            #endif
         } header: {
             Text("iPhone")
         } footer: {

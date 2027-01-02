@@ -99,11 +99,57 @@ extension String {
     }
 }
 
+/// Third-party source marks keep the original artwork even inside tinted rows.
+enum ChatSourceBrand: String, Hashable {
+    case wechat = "微信"
+    case feishu = "飞书"
+
+    #if os(macOS)
+    @MainActor private static let assets: [Self: NSImage] = {
+        var images = [Self: NSImage]()
+        for (brand, name) in [(Self.wechat, "WeChat"), (.feishu, "Lark")] {
+            if let url = Bundle.main.url(forResource: name, withExtension: "icns", subdirectory: "ContextFlow") {
+                images[brand] = NSImage(contentsOf: url)
+            }
+        }
+        return images
+    }()
+    #endif
+
+    @MainActor @ViewBuilder func glyph(_ side: CGFloat) -> some View {
+        Group {
+            #if os(macOS)
+            if let image = Self.assets[self] {
+                Image(nsImage: image).renderingMode(.original).resizable().scaledToFit()
+            } else {
+                fallback(side)
+            }
+            #else
+            if let image = UIImage(named: self == .wechat ? "FlowWeChat" : "FlowLark") {
+                Image(uiImage: image).renderingMode(.original).resizable().scaledToFit()
+            } else {
+                fallback(side)
+            }
+            #endif
+        }
+        .frame(width: side, height: side)
+        .accessibilityHidden(true)
+    }
+
+    @MainActor private func fallback(_ side: CGFloat) -> some View {
+        (self == .wechat ? NevenActionIcon.messages : .plane).image(Int(side.rounded()))
+    }
+
+    @MainActor func label(size: CGFloat) -> some View {
+        Label { Text(rawValue) } icon: { glyph(size) }
+    }
+}
+
 /// Match the module art's 24-point grid, round strokes and two-point safe edge.
 enum SidebarIcon: Hashable {
     case module(NevenModule), today, yesterday, sunrise, week(forward: Bool), month, undated
     case completed, overdue, tray, folder, web, photo, file
-    case action(NevenActionIcon), symbol(String)
+    case action(NevenActionIcon), symbol(String), brand(ChatSourceBrand)
 
     /// A category keeps the same silhouette in the sidebar, picker and editor.
     static func topic(_ symbol: String) -> SidebarIcon {
@@ -135,6 +181,8 @@ enum SidebarIcon: Hashable {
     @MainActor @ViewBuilder
     func glyph(_ side: CGFloat, selected: Bool) -> some View {
         switch self {
+        case .brand(let brand):
+            brand.glyph(side)
         case .module(let module):
             module.glyph(side, selected: selected)
         case .action(let icon):
@@ -211,7 +259,7 @@ enum SidebarIcon: Hashable {
             }
             let circle = Path(ellipseIn: CGRect(x: 3, y: 3, width: 18, height: 18))
             switch self {
-            case .module, .action, .symbol: break
+            case .module, .action, .symbol, .brand: break
             case .today, .week, .month, .undated:
                 outline(box())
                 line(.init(x: 4, y: 7.5), .init(x: 20, y: 7.5))

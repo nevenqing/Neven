@@ -145,7 +145,7 @@ struct JournalItemRow: View {
                 if !compact {
                     time.frame(width: 38, alignment: .trailing).padding(.trailing, 10)
                 }
-                DiaryMarker(symbol: DiaryMarker.symbol(for: entry.sources))
+                DiaryMarker(sources: entry.sources)
                     .padding(.trailing, 10)
             }
             if compact && !embedded {
@@ -394,8 +394,8 @@ extension JournalSource {
     /// without the original chat app installed.
     var sidebarIcon: SidebarIcon {
         switch self {
-        case .wechat: .action(.messages)
-        case .feishu: .action(.plane)
+        case .wechat: .brand(.wechat)
+        case .feishu: .brand(.feishu)
         default: DiaryActivity(rawValue: rawValue)?.sidebarIcon ?? .action(.link)
         }
     }
@@ -414,28 +414,13 @@ struct JournalSourceIcon: View {
         return ([DiaryBrowser.sourceLabel(source.rawValue)] + details).filter { !$0.isEmpty && seen.insert($0).inserted }.joined(separator: " · ")
     }
 
-    private static let wechat = appIcon("com.tencent.xinWeChat")
-    private static let feishu = appIcon("com.electron.lark") ?? appIcon("com.bytedance.ee.lark")
-
-    private static func appIcon(_ bundleID: String) -> NSImage? {
-        guard let app = NSWorkspace.shared.urlForApplication(withBundleIdentifier: bundleID) else { return nil }
-        return NSWorkspace.shared.icon(forFile: app.path)
-    }
-
     var body: some View {
         let title = self.title
-        let icon = source == .wechat ? Self.wechat : source == .feishu ? Self.feishu : nil
-        Group {
-            if let icon {
-                Image(nsImage: icon).resizable().scaledToFit()
-            } else {
-                source.sidebarIcon.glyph(15, selected: false)
-                    .foregroundStyle(source == .wechat ? Color.green : SuishouTheme.workspaceUpcoming)
-            }
-        }
-        .frame(width: 15, height: 15)
-        .help(title)
-        .accessibilityLabel(title)
+        source.sidebarIcon.glyph(15, selected: false)
+            .foregroundStyle(SuishouTheme.workspaceUpcoming)
+            .frame(width: 15, height: 15)
+            .help(title)
+            .accessibilityLabel(title)
     }
 }
 

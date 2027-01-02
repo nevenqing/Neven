@@ -329,7 +329,8 @@ struct DiaryClockStage: View {
         let title = [previous ? "上一条" : nil, recorded, point.source, place].compactMap { $0 }.joined(separator: " · ")
         return VStack(alignment: .leading, spacing: 8) {
             HStack(spacing: 6) {
-                DiaryMarker(symbol: point.photo != nil ? "photo" : DiaryMarker.symbol(for: point.line?.sources ?? []))
+                if point.photo != nil { DiaryMarker(symbol: "photo") }
+                else { DiaryMarker(sources: point.line?.sources ?? []) }
                 Text(title).font(.footnote.weight(.medium)).monospacedDigit().lineLimit(2)
                     .foregroundStyle(.secondary)
                 Spacer(minLength: 0)

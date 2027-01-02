@@ -105,12 +105,12 @@ struct JournalAutomationSettings: View {
 
     private var connectors: some View {
         Section {
-            JournalCalendarSettings()
             if schedule.allowsChatSources {
                 JournalConnectionSettings(pending: pending, wechat: $wechat, feishu: $feishu) {
                     resetConsent()
                 }
             }
+            JournalCalendarSettings()
             HStack {
                 if !checked {
                     SettingStateLabel(checkTitle + "昨天的资料", tone: .attention)
@@ -152,8 +152,8 @@ struct JournalAutomationSettings: View {
             if schedule.allowsChatSources {
                 Picker("聊天来源", selection: Binding(get: { choice }, set: { choose($0) })) {
                     Text("不添加").tag(WeChatJournalSchedule.Sources.local)
-                    Text("微信").tag(WeChatJournalSchedule.Sources.wechat)
-                    Text("飞书").tag(WeChatJournalSchedule.Sources.feishu)
+                    ChatSourceBrand.wechat.label(size: 16).tag(WeChatJournalSchedule.Sources.wechat)
+                    ChatSourceBrand.feishu.label(size: 16).tag(WeChatJournalSchedule.Sources.feishu)
                     Text("微信和飞书").tag(WeChatJournalSchedule.Sources.both)
                 }
                 .pickerStyle(.menu)

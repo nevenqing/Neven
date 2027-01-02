@@ -324,7 +324,6 @@ struct PhoneSettingsView: View {
                         else { SettingStateLabel(today.mode.rawValue, tone: .choice) }
                     }
                 }.accessibilityIdentifier("phoneIslandSettings")
-                #if BRACKET_PUBLIC_CN
                 NavigationLink {
                     PublicPrivacy()
                 } label: {
@@ -332,7 +331,6 @@ struct PhoneSettingsView: View {
                         NevenActionIcon.lock.image(22)
                     } status: { EmptyView() }
                 }.accessibilityIdentifier("phonePrivacySettings")
-                #endif
             } header: {
                 Text("数据与偏好")
             } footer: {
@@ -354,9 +352,9 @@ struct PhoneSettingsView: View {
 
     private var connectorSummary: String {
         #if BRACKET_PUBLIC_CN
-        "照片、日历和位置记录"
+        "照片、位置记录和日历"
         #else
-        "照片、日历、位置记录、微信和飞书"
+        "照片、位置记录、日历、飞书和微信"
         #endif
     }
 

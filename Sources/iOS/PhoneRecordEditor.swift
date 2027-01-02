@@ -336,10 +336,8 @@ struct PhoneRecordView: View {
     @State private var feedback: PhoneSaveFeedback?
     @State private var undoAttachmentUntil: Date?
     @State private var pageTitle: String?
-    #if BRACKET_PUBLIC_CN
-    @AppStorage(PublicEdition.linkPreviewsKey) private var automaticPreview = false
+    @AppStorage(LinkPreviewPolicy.key) private var automaticPreview = false
     @State private var previewRequest: URL?
-    #endif
     @State private var previousFocus: Field?
     @State private var isSaving = false
     @FocusState private var titleFocused: Bool
@@ -370,7 +368,9 @@ struct PhoneRecordView: View {
                     .onReceive(PhoneTodayActivity.shared.$trackedID.removeDuplicates()) { clockID = $0 }
                     .background { if !isSaving && activeCompletion == nil { editorNotice(record)?.delivery } }
                     .safeAreaInset(edge: .bottom, spacing: 0) { footer(record).disabled(isSaving) }
-                    .onChange(of: record.phonePreviewURL) { _, _ in pageTitle = nil }
+                    .onChange(of: record.phonePreviewURL) { _, _ in pageTitle = nil; previewRequest = nil }
+                .onChange(of: record.id) { _, _ in previewRequest = nil }
+                .onChange(of: automaticPreview) { _, _ in previewRequest = nil }
                     .simultaneousGesture(draftBackSwipe, including: editing && !managingAttachments ? .all : .none)
             } else {
                 ContentUnavailableView { NevenActionIcon.tray.label("这条记录已移除", size: 42) }
@@ -582,7 +582,6 @@ struct PhoneRecordView: View {
                         }
                     }
                     if let link = record.phonePreviewURL {
-                        #if BRACKET_PUBLIC_CN
                         if isPreviewURL(link) {
                             if automaticPreview || previewRequest == link {
                                 article(link, record, geometry)
@@ -599,9 +598,6 @@ struct PhoneRecordView: View {
                                 .foregroundStyle(PhonePalette.accent)
                             }
                         }
-                        #else
-                        article(link, record, geometry)
-                        #endif
                     }
                 }
                 .frame(maxWidth: .infinity, alignment: .leading)

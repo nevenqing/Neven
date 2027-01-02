@@ -45,6 +45,7 @@
 		A100000000000000000000E1 /* CaptureModelService.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E1 /* CaptureModelService.swift */; };
 		A100000000000000000000E2 /* CaptureModelPreferences.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E2 /* CaptureModelPreferences.swift */; };
 		A100000000000000000000E3 /* CaptureModelSettingsView.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E3 /* CaptureModelSettingsView.swift */; };
+		A100000000000000000000ED /* PublicPrivacy.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000ED /* PublicPrivacy.swift */; };
 		A100000000000000000000E4 /* NoteEnrichment.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E4 /* NoteEnrichment.swift */; };
 		A100000000000000000000E5 /* ModelOrganization.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000000E5 /* ModelOrganization.swift */; };
 		A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */ = {isa = PBXBuildFile; fileRef = A200000000000000000B7A00 /* FilingBoardLayout.swift */; };
@@ -166,6 +167,7 @@
 		A200000000000000000000E1 /* CaptureModelService.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModelService.swift; sourceTree = "<group>"; };
 		A200000000000000000000E2 /* CaptureModelPreferences.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModelPreferences.swift; sourceTree = "<group>"; };
 		A200000000000000000000E3 /* CaptureModelSettingsView.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = CaptureModelSettingsView.swift; sourceTree = "<group>"; };
+		A200000000000000000000ED /* PublicPrivacy.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = PublicPrivacy.swift; sourceTree = "<group>"; };
 		A200000000000000000000E4 /* NoteEnrichment.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = NoteEnrichment.swift; sourceTree = "<group>"; };
 		A200000000000000000000E5 /* ModelOrganization.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = ModelOrganization.swift; sourceTree = "<group>"; };
 		A200000000000000000B7A00 /* FilingBoardLayout.swift */ = {isa = PBXFileReference; lastKnownFileType = sourcecode.swift; path = FilingBoardLayout.swift; sourceTree = "<group>"; };
@@ -436,6 +438,7 @@
 				A200000000000000000000E1 /* CaptureModelService.swift */,
 				A200000000000000000000E2 /* CaptureModelPreferences.swift */,
 				A200000000000000000000E3 /* CaptureModelSettingsView.swift */,
+				A200000000000000000000ED /* PublicPrivacy.swift */,
 				A200000000000000000000E4 /* NoteEnrichment.swift */,
 				A200000000000000000000E5 /* ModelOrganization.swift */,
 				A200000000000000000B7A00 /* FilingBoardLayout.swift */,
@@ -757,6 +760,7 @@
 				A100000000000000000000E1 /* CaptureModelService.swift in Sources */,
 				A100000000000000000000E2 /* CaptureModelPreferences.swift in Sources */,
 				A100000000000000000000E3 /* CaptureModelSettingsView.swift in Sources */,
+				A100000000000000000000ED /* PublicPrivacy.swift in Sources */,
 				A100000000000000000000E4 /* NoteEnrichment.swift in Sources */,
 				A100000000000000000000E5 /* ModelOrganization.swift in Sources */,
 				A100000000000000000B7A00 /* FilingBoardLayout.swift in Sources */,

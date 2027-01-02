@@ -25,7 +25,8 @@ sed -i '' -e 's/WeChatJournalSchedule.shared/InboxSnapshots.settingsSchedule/g' 
 sed -i '' 's/detected = AIInstallations.scan()/detected = AIInstallations()/' "$work/WorkspaceConnectionSettings.swift"
 cp Tests/AIResponseFixture.swift "$work/"
 sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = false/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
-mkdir -p "$work/Brand"
+mkdir -p "$work/Brand" "$work/ContextFlow"
+cp macOS/ContextFlow/*.icns "$work/ContextFlow/"
 cp macOS/Brand/*.png "$work/Brand/"
 xcrun --sdk macosx swiftc -swift-version 5 -parse-as-library -j 5 -target "$(uname -m)-apple-macosx14.0" \
     -module-cache-path build/ModuleCache -I Sources/FlomoArchive \

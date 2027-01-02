@@ -135,9 +135,7 @@ actor CollectionPreviewCache {
         let file = cacheFile(for: url)
         if let bytes = try? Data(contentsOf: file), let saved = try? JSONDecoder().decode(SharePreview.self, from: bytes),
            saved.url == url { return saved }
-        #if BRACKET_PUBLIC_CN
-        guard UserDefaults.standard.bool(forKey: PublicEdition.linkPreviewsKey) else { return nil }
-        #endif
+        guard LinkPreviewPolicy.automatic else { return nil }
         if let until = retryAfter[url], until > Date() { return nil }
 
         let task = Task { await fetch(url) }

@@ -112,10 +112,8 @@ struct InboxDetailPane: View {
     @State private var editingLink = false
     @State private var linkAddress = ""
     @State private var loadedPageTitles: [URL: String] = [:]
-    #if BRACKET_PUBLIC_CN
-    @AppStorage(PublicEdition.linkPreviewsKey) private var automaticPreview = false
+    @AppStorage(LinkPreviewPolicy.key) private var automaticPreview = false
     @State private var previewRequest: URL?
-    #endif
     @State private var editingWebRemark = false
     @State private var bodyFocused = false
     @FocusState private var titleFocused: Bool
@@ -255,6 +253,9 @@ struct InboxDetailPane: View {
             editorVisible = true
             detailSession.register(ownerID, recordID: record.id, flush: flush)
         }
+        .onChange(of: webPreviewURL) { _, _ in previewRequest = nil }
+        .onChange(of: record.id) { _, _ in previewRequest = nil }
+        .onChange(of: automaticPreview) { _, _ in previewRequest = nil }
         .onChange(of: record) { _, updated in
             guard updated.id == draft.id, updated != lastSavedRecord else { return }
             if editingTitle && title != heading { applyTitle(normalizeInput: false) }
@@ -392,14 +393,9 @@ struct InboxDetailPane: View {
 
     private func detailContent(viewport: CGSize) -> some View {
         let audio = IdeaAudio(record: draft)
-        #if BRACKET_PUBLIC_CN
         let previewURL = (automaticPreview || previewRequest == webPreviewURL) ? webPreviewURL : nil
         let requestPreview: (() -> Void)? = previewURL == nil && webPreviewURL != nil
             ? { previewRequest = webPreviewURL } : nil
-        #else
-        let previewURL = webPreviewURL
-        let requestPreview: (() -> Void)? = nil
-        #endif
         let compactRemark = previewURL != nil && !editingWebRemark
             && draft.noteBody.trimmingCharacters(in: .whitespacesAndNewlines).isEmpty
         let editorMinimum: CGFloat

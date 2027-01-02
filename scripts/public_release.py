@@ -40,7 +40,7 @@ PROJECT = Path("iOS/SuishouJi.xcodeproj")
 CONFIG = Path("iOS/PublicRelease.plist")
 # Local launch plan only. The build never updates storefront availability.
 STOREFRONTS = {"CHN": "中国大陆"}
-PUBLIC_SOURCES = ["PublicEdition.swift", "PublicPrivacy.swift"]
+PUBLIC_SOURCES = ["PublicEdition.swift"]  # PublicPrivacy is already in both phone editions.
 # During a dry run, include only these new paths in addition to tracked files.
 EXTRA = {CONFIG, Path("macOS/PrivacyInfo.xcprivacy"), Path("macOS/Public.entitlements"),
          *(Path("Sources/Shared", name) for name in PUBLIC_SOURCES),
@@ -200,7 +200,7 @@ def prepare_project(root, config):
                 resources["files"].remove(item)
                 del objects[item]
         attach(resources, f"Privacy/{label}/PrivacyInfo.xcprivacy", "text.xml")
-        for source in PUBLIC_SOURCES if name == PHONE_NAME else PUBLIC_SOURCES[:1]:
+        for source in PUBLIC_SOURCES:
             attach(phases["PBXSourcesBuildPhase"], "../Sources/Shared/" + source, "sourcecode.swift")
     require(removed == EXCLUDED, "个人专属快捷指令或表盘资源已变，请复查。")
     write(path, project)

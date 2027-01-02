@@ -42,7 +42,7 @@ private final class PublicPreviewFixture: URLProtocol, @unchecked Sendable {
         precondition(PublicEdition.modelService == "com.neven.bracketlist.capture-model.v1")
         precondition(NevenStorage.folder == "BracketList")
         precondition(WorkspaceSetup.selection("tasks") == .capture)
-        precondition(WorkspaceSetup.Group.allCases.flatMap(\.pages) == [.capture, .phone, .watch, .sources, .schedule, .ai, .sync, .general])
+        precondition(WorkspaceSetup.Group.allCases.flatMap(\.pages) == [.capture, .phone, .watch, .sources, .schedule, .ai, .sync, .privacy, .general])
 
         let original = personal.appendingPathComponent("captures.json")
         let originalStore = CaptureStore(fileURL: original)
@@ -98,7 +98,7 @@ private final class PublicPreviewFixture: URLProtocol, @unchecked Sendable {
         let config = URLSessionConfiguration.ephemeral
         config.protocolClasses = [PublicPreviewFixture.self]
         for (allowed, expectedRequests) in [(false, 0), (true, 1), (false, 1)] {
-            defaults.setVolatileDomain([PublicEdition.linkPreviewsKey: allowed], forName: domain)
+            defaults.setVolatileDomain([LinkPreviewPolicy.key: allowed], forName: domain)
             let preview = await SharePreview.fetch(url, configuration: config)
             precondition(PublicPreviewFixture.requests == expectedRequests)
             precondition(preview?.title == (allowed ? "Preview fixture" : nil))

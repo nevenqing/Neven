@@ -4896,7 +4896,7 @@ private struct PhoneDiaryPreview: View {
                     if !embedded {
                         Text(line.time ?? "").font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             .frame(width: 46, alignment: .leading).padding(.top, 2)
-                        DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources))
+                        DiaryMarker(sources: line.sources)
                     }
                     VStack(alignment: .leading, spacing: 5) {
                         Text(line.sentence).font(.callout).lineSpacing(3).textSelection(.enabled)
@@ -5634,7 +5634,7 @@ private struct PhoneDiary: View {
                             Text(line.time ?? "").font(.footnote.monospacedDigit())
                                 .foregroundStyle(RecordTimeColor.metadata).lineLimit(1).minimumScaleFactor(0.8)
                                 .frame(width: 46, alignment: .trailing).padding(.top, 3)
-                            DiaryMarker(symbol: DiaryMarker.symbol(for: line.sources)).padding(.top, 1)
+                            DiaryMarker(sources: line.sources).padding(.top, 1)
                         }
                         let suggestedID = lens != .day && line.suggestedTask == true ? DayRecordingDigest.taskID(line.id) : nil
                         let handled = suggestedID.map { store.hasProcessed($0) } ?? false
