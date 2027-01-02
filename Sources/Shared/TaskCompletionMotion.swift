@@ -3,6 +3,24 @@ import SwiftUI
 import UIKit
 #endif
 
+/// Physical swipe directions are independent of the UI writing direction.
+/// Distance commits a slow pull. A deliberate flick needs both travel and
+/// velocity. Pulling back toward the center always gets a chance to cancel.
+enum TaskReviewSwipe {
+    enum Outcome { case skip, complete, cancel }
+    static func progress(_ dx: CGFloat, width: CGFloat) -> CGFloat {
+        min(1, abs(dx) / (max(1, width) * 0.27))
+    }
+
+    static func release(_ dx: CGFloat, speed: CGFloat, width: CGFloat) -> Outcome {
+        guard width > 0, dx != 0 else { return .cancel }
+        if speed * dx < 0 && abs(speed) > 350 { return .cancel }
+        let flick = abs(dx) >= width * 0.16 && abs(speed) > 700 && speed * dx > 0
+        guard progress(dx, width: width) >= 1 || flick else { return .cancel }
+        return dx > 0 ? .complete : .skip
+    }
+}
+
 /// Only grouping uses the pre-completion state. Details, sync and undo always
 /// read from CaptureStore, even while the checkmark is still being drawn.
 struct TaskCompletionPlacement: Equatable {

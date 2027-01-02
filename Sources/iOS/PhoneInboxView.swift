@@ -431,6 +431,8 @@ struct PhoneInboxView: View {
     private var collectionLayout = CollectionLayout()
     @State private var planAnchor: String?
     @State private var planDay = Date()
+    @StateObject private var reviewRound = PhoneReviewRound()
+    private var inlineAdd: Bool { showingPlan || (taskLayout == .review && browseMode == .review) }
     private var showingPlan: Bool { (taskLayout == .week || taskLayout == .month) && page == .task && !searching }
 
     // Opening a board header temporarily drills into a normal list without
@@ -586,7 +588,7 @@ struct PhoneInboxView: View {
             // on a replaced stack, which interrupts the in-flight indicator.
             if showsModuleBar && !showingMemo {
                 VStack(spacing: 0) {
-                    if page != .journal && !searching && !showingPlan {
+                    if page != .journal && !searching && !inlineAdd {
                         addButton
                             .padding(.trailing, 20)
                             .frame(maxWidth: .infinity, alignment: .trailing)
@@ -599,7 +601,7 @@ struct PhoneInboxView: View {
                     HStack(spacing: 0) {
                         moduleBar
                             .allowsHitTesting(heldVoice == nil)
-                        if showingPlan {
+                        if inlineAdd {
                             // Keep voice capture available without covering Sunday's drop zone or the backlog.
                             addButton
                                 .padding(.trailing, 16)
@@ -614,14 +616,14 @@ struct PhoneInboxView: View {
             if showsModuleBar && !showingMemo && creation == nil && !searching && !showingPhoneVoice,
                let receipt = voiceReceipt {
                 voiceConfirmation(receipt)
-                    .padding(.bottom, showingPlan ? 82 : 90)
-                    .padding(.horizontal, 14).padding(.trailing, showingPlan ? 0 : 68)
+                    .padding(.bottom, inlineAdd ? 82 : 90)
+                    .padding(.horizontal, 14).padding(.trailing, inlineAdd ? 0 : 68)
                     .transition(reduceMotion ? .identity : .opacity.combined(with: .offset(y: 6)))
             } else if showsModuleBar && canRouteToday && heldVoice == nil && (page == .task || searching) {
                 // Share the reserved space next to the plus. Don't shift the list on completion.
                 completionToast
-                    .padding(.horizontal, 14).padding(.trailing, showingPlan || searching ? 0 : 68)
-                    .padding(.bottom, showingPlan || searching ? 72 : 90)
+                    .padding(.horizontal, 14).padding(.trailing, inlineAdd || searching ? 0 : 68)
+                    .padding(.bottom, inlineAdd || searching ? 72 : 90)
             }
 
             if let id = UUID(uuidString: editorID) {
@@ -997,7 +999,9 @@ struct PhoneInboxView: View {
     private var browseMode: BrowseMode {
         guard !searching, boardDetail == nil else { return .list }
         switch page {
-        case .task: return taskLayout == .categories && scope.isImportedHistory ? .list : taskLayout
+        case .task:
+            if taskLayout == .review && (scope.isImportedHistory || scope.completionHistory || newWorkspace) { return .list }
+            return taskLayout == .categories && scope.isImportedHistory ? .list : taskLayout
         case .idea: return noteCategories ? .categories : noteCards ? .cards : .list
         case .collection: return collectionLayout[scope.item?.smart]
         default: return .list
@@ -1007,7 +1011,10 @@ struct PhoneInboxView: View {
     @ViewBuilder private func viewControls(_ scope: PhoneBrowseScope, mode: BrowseMode) -> some View {
         switch page {
         case .task:
-            BrowseSwitcher(modes: scope.isImportedHistory ? [.list, .week, .month] : [.list, .week, .month, .categories],
+            let modes: [BrowseMode] = scope.isImportedHistory ? [.list, .week, .month]
+                : scope.completionHistory || newWorkspace ? [.list, .week, .month, .categories]
+                : [.list, .review, .week, .month, .categories]
+            BrowseSwitcher(modes: modes,
                            current: mode) { selectLayout($0, in: scope) }
         case .idea:
             BrowseSwitcher(modes: [.list, .cards, .categories], current: mode) { selectLayout($0, in: scope) }
@@ -1122,11 +1129,19 @@ struct PhoneInboxView: View {
             let mode = browseMode
             let tiles = mode == .cards || mode == .gallery
             let records = listCache.list(store.records, revision: store.recordsRevision, scope: scope, terms: terms,
-                                         placement: completionMotion.placement)
+                                         placement: mode == .review ? TaskCompletionPlacement() : completionMotion.placement)
             let memoryKey = searching ? "search/" + searchType.rawValue : scope.key + "/" + (scope.time?.rawValue ?? "") + (tiles ? "/tiles" : "")
             ZStack(alignment: .top) {
                 if !searching, mode == .list, newWorkspace, scope.item?.smart == .taskAll, scope.time == nil {
                     firstCapture
+                } else if mode == .review {
+                    PhoneTaskDeck(store: store, round: reviewRound, scope: memoryKey,
+                                  records: records.boardRecords, now: now, calendar: calendar,
+                                  topic: { records.topic(for: $0)?.name ?? (scope.item?.smart == nil ? scope.item?.name : nil) },
+                                  open: { openRecord($0, memoryKey: memoryKey) },
+                                  schedule: { rowAction = .schedule($0) },
+                                  list: { taskLayout = .list })
+                        .id(memoryKey)
                 } else if showingPlan {
                     taskPlan
                 } else if mode == .categories, let category = scope.page.category {
@@ -1591,7 +1606,7 @@ struct PhoneInboxView: View {
 
     private var footer: some View {
         VStack(spacing: 0) {
-            if !searchFocused && !searching && !showingPlan {
+            if !searchFocused && !searching && !inlineAdd {
                 // Reserve scroll clearance without anchoring the actual plus
                 // to a navigation stack's keyboard-adjusted safe area.
                 Color.clear.frame(height: 78).allowsHitTesting(false).accessibilityHidden(true)
@@ -1720,7 +1735,7 @@ struct PhoneInboxView: View {
     }
 
     private var moduleBar: some View {
-        PhoneModuleBar(order: $moduleOrder, selection: page, showFirstNames: newWorkspace) { tab in
+        PhoneModuleBar(order: $moduleOrder, selection: page) { tab in
             if searching { clearSearch() }
             selectPage(tab)
         }
@@ -2189,7 +2204,6 @@ private struct PhoneModuleBar: View {
     @Binding var order: String
     let selection: PhonePage
     var showsTitle = false
-    var showFirstNames = false
     let select: (PhonePage) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @Environment(\.accessibilityReduceTransparency) private var reduceTransparency
@@ -2206,14 +2220,14 @@ private struct PhoneModuleBar: View {
             .accessibilityHidden(true).allowsHitTesting(false)
     }
 
-    var body: some View {
+    private var drawerTabs: some View {
         WorkspaceModuleList(axis: .horizontal, spacing: Self.gap, order: $order, defaults: PhonePage.primaryIDs) { id in
             if let tab = PhonePage(rawValue: id) {
-                PhonePageTab(page: tab, selected: selection == tab, showsTitle: showsTitle || showFirstNames) {
+                PhonePageTab(page: tab, selected: selection == tab) {
                     if tab != selection { selectionTaps &+= 1 }
                     select(tab)
                 }
-                .accessibilityIdentifier((showsTitle ? "phoneDrawerTab-" : "phoneTab-") + id)
+                .accessibilityIdentifier("phoneDrawerTab-" + id)
             }
         }
         // Only the controls animate. Never animate list diffs, scroll restoration
@@ -2236,9 +2250,24 @@ private struct PhoneModuleBar: View {
                 .accessibilityHidden(true)
             }
         }
+    }
+
+    var body: some View {
+        Group {
+            if showsTitle {
+                drawerTabs
+            } else {
+                PhoneSlidingTabs(tabs: WorkspaceModuleOrder.resolve(order, defaults: PhonePage.primaryIDs)
+                    .compactMap(PhonePage.init(rawValue:)), selection: selection) { tab in
+                        if selection != tab { selectionTaps &+= 1 }
+                        select(tab)
+                    }
+                    .frame(height: Self.targetHeight)
+            }
+        }
         .sensoryFeedback(.selection, trigger: selectionTaps)
         .padding(Self.inset)
-        .frame(maxWidth: 276)
+        .frame(maxWidth: showsTitle ? 276 : 300)
         .background {
             if reduceTransparency {
                 Capsule().fill(PhonePalette.surface).overlay { Capsule().strokeBorder(PhonePalette.line) }
@@ -2256,6 +2285,78 @@ private struct PhoneModuleBar: View {
         }
         .padding(.horizontal, 16)
         .frame(maxWidth: .infinity)
+    }
+}
+
+// Keep gesture state in the bar. A scrub never walks through the intervening
+// screens, pushes navigation, or changes the order edited in the drawer.
+private struct PhoneSlidingTabs: View {
+    let tabs: [PhonePage]
+    let selection: PhonePage
+    let select: (PhonePage) -> Void
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.accessibilityReduceTransparency) private var solid
+    @Environment(\.layoutDirection) private var direction
+    @GestureState private var touch: DragGesture.Value?
+
+    var body: some View {
+        GeometryReader { proxy in
+            let step = proxy.size.width / CGFloat(max(1, tabs.count))
+            let active = tabs.firstIndex(of: selection)
+            let position = touch.map { location($0, step: step) } ?? CGFloat(active ?? 0)
+            let hover = Int(position.rounded())
+            let lifted = touch != nil && !reduced
+            let spring: Animation? = reduced ? nil : .spring(duration: 0.32, bounce: 0.14)
+            HStack(spacing: 0) {
+                ForEach(Array(tabs.enumerated()), id: \.element) { index, tab in
+                    let focus = max(0, 1 - abs(position - CGFloat(index)))
+                    PhoneTabLabel(page: tab, selected: hover == index && (active != nil || touch != nil))
+                        .scaleEffect(lifted ? 1 + 0.10 * focus : 1)
+                        .offset(y: lifted ? -2 * focus : 0)
+                        .frame(width: step)
+                        .accessibilityElement(children: .ignore)
+                        .accessibilityLabel(tab.title)
+                        .accessibilityAddTraits(selection == tab ? [.isSelected, .isButton] : .isButton)
+                        .accessibilityIdentifier("phoneTab-" + tab.rawValue)
+                        .accessibilityAction { select(tab) }
+                        .accessibilityShowsLargeContentViewer { tab.label(tab.title) }
+                }
+            }
+            .background(alignment: .leading) {
+                if active != nil || touch != nil {
+                    let stretch = min(1, abs(touch?.velocity.width ?? 0) / 900)
+                    Capsule().fill(PhonePalette.tabSelection.opacity(lifted && !solid ? 0.38 : 1))
+                        .background { Color.clear.phoneEditorChrome(Capsule()).opacity(lifted && !solid ? 1 : 0) }
+                        .overlay {
+                            Capsule().strokeBorder(.white.opacity(lifted && !solid ? 0.62 : 0), lineWidth: 0.8)
+                        }
+                        .frame(width: max(0, step - 1))
+                        .scaleEffect(x: lifted ? 1.10 + 0.10 * stretch : 1, y: lifted ? 1.14 - 0.04 * stretch : 1)
+                        .shadow(color: .black.opacity(lifted ? 0.13 : 0), radius: 7, y: 3)
+                        .offset(x: position * step * (direction == .rightToLeft ? -1 : 1), y: lifted ? -2 : 0)
+                        .allowsHitTesting(false).accessibilityHidden(true)
+                }
+            }
+            .animation(spring, value: touch != nil)
+            .animation(spring, value: selection)
+            .contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0, coordinateSpace: .local)
+                .updating($touch) { event, value, _ in value = event }
+                .onEnded { event in
+                    guard event.location.y > -48, event.location.y < proxy.size.height + 48 else { return }
+                    let index = Int(location(event, step: step).rounded())
+                    if tabs.indices.contains(index) { select(tabs[index]) }
+                })
+        }
+    }
+
+    private func location(_ event: DragGesture.Value, step: CGFloat) -> CGFloat {
+        let end = CGFloat(max(0, tabs.count - 1))
+        let x = event.location.x / max(1, step) - 0.5
+        let raw = direction == .rightToLeft ? end - x : x
+        let clamped = min(end, max(0, raw))
+        if reduced || abs(event.translation.width) < 4 { return clamped.rounded() }
+        return clamped + 0.12 * tanh(raw - clamped)
     }
 }
 
@@ -2282,36 +2383,40 @@ private struct PhoneTabPressStyle: PrimitiveButtonStyle {
 private struct PhonePageTab: View {
     let page: PhonePage
     let selected: Bool
-    let showsTitle: Bool
     let action: () -> Void
 
     var body: some View {
-        Button(action: action) {
-            VStack(spacing: 3) {
-                Group {
-                    if let module = page.module {
-                        module.glyph(26, selected: selected)
-                    } else {
-                        NevenActionIcon.tray.image(22)
-                    }
-                }
-                .frame(height: 26)
-                .accessibilityHidden(true)
-                if showsTitle {
-                    Text(page.title)
-                        .font(.caption2.weight(selected ? .semibold : .regular))
-                        .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
-                        .lineLimit(1)
+        Button(action: action) { PhoneTabLabel(page: page, selected: selected) }
+            .buttonStyle(PhoneTabPressStyle())
+            .accessibilityLabel(page.title)
+            .accessibilityAddTraits(selected ? .isSelected : [])
+            .accessibilityShowsLargeContentViewer { page.label(page.title) }
+    }
+}
+
+private struct PhoneTabLabel: View {
+    let page: PhonePage
+    let selected: Bool
+
+    var body: some View {
+        VStack(spacing: 2) {
+            Group {
+                if let module = page.module {
+                    module.glyph(25, selected: selected)
+                } else {
+                    NevenActionIcon.tray.image(22)
                 }
             }
-            .frame(maxWidth: .infinity, minHeight: PhoneModuleBar.targetHeight)
-            .contentShape(Rectangle())
-            .foregroundStyle(selected ? PhonePalette.ink : PhonePalette.icon)
+            .frame(height: 25)
+            .accessibilityHidden(true)
+            Text(page.title)
+                .font(.caption2.weight(selected ? .semibold : .regular))
+                .dynamicTypeSize(...DynamicTypeSize.xxxLarge)
+                .lineLimit(1)
         }
-        .buttonStyle(PhoneTabPressStyle())
-        .accessibilityLabel(page.title)
-        .accessibilityAddTraits(selected ? .isSelected : [])
-        .accessibilityShowsLargeContentViewer { page.label(page.title) }
+        .frame(maxWidth: .infinity, minHeight: PhoneModuleBar.targetHeight)
+        .contentShape(Rectangle())
+        .foregroundStyle(selected ? PhonePalette.ink : PhonePalette.icon)
     }
 }
 
@@ -3798,6 +3903,8 @@ enum PhonePalette {
     static let secondaryText = adaptive(light: 0x62635f, dark: 0xc4c4c0)
     static let tertiaryText = adaptive(light: 0x70716d, dark: 0xaaa9a6)
     static let checkOutline = adaptive(light: 0x94958f, dark: 0x949595)
+    static let reviewDone = adaptive(light: 0x087a5a, dark: 0x63d5a5)
+    static let reviewLater = adaptive(light: 0x965a08, dark: 0xffbf6c)
     static let tabSelection = adaptive(light: 0xebeae6, dark: 0x3a3a3b)
 
     private static func adaptive(light: UInt32, dark: UInt32) -> Color {
@@ -3809,7 +3916,7 @@ enum PhonePalette {
     }
 }
 
-private extension Capture {
+extension Capture {
     var phoneListDate: Date? {
         guard category == .task, archivedTaskStatus == nil else { return nil }
         return completed ? taskCompletedAt ?? dueDate : dueDate

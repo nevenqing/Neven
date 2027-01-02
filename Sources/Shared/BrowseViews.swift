@@ -79,7 +79,7 @@ func calendarText(_ day: Date, format: Date.FormatString) -> String {
 
 enum BrowseMode: String, Hashable {
     case list = "列表", week = "周计划", month = "月历", cards = "卡片", gallery = "画廊", timeline = "时间线"
-    case categories = "分类"
+    case categories = "分类", review = "逐条处理"
 
     var icon: NevenActionIcon {
         switch self {
@@ -90,6 +90,7 @@ enum BrowseMode: String, Hashable {
         case .gallery: .photo
         case .timeline: .clock
         case .categories: .folder
+        case .review: .stack
         }
     }
 }

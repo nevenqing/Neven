@@ -14,7 +14,7 @@ import UIKit
   func node(_ id: String) -> XCUIElement {
     // The entire trailing toolbar inherits the first child's ID on some iOS
     // versions. Tapping its midpoint would open the view menu instead of classification.
-    if id == "phoneContextInsight" { return app.buttons[id].firstMatch }
+    if id == "phoneContextInsight" || id == "phoneBrowseMenu" { return app.buttons[id].firstMatch }
     return app.descendants(matching: .any)[id].firstMatch
   }
   func touch(_ id: String, file: StaticString = #filePath, line: UInt = #line) {
@@ -90,6 +90,85 @@ import UIKit
     app.typeText(text)
     verifyEntryText(text)
   }
+  func testSlidingTabs() {
+    start("journalTabs")
+    let first = node("phoneTab-idea")
+    let last = node("phoneTab-journal")
+    let middle = CGVector(dx: 0.5, dy: 0.5)
+    verify("phoneTab-journal")
+    last.coordinate(withNormalizedOffset: middle).press(forDuration: 0.42,
+        thenDragTo: first.coordinate(withNormalizedOffset: middle), withVelocity: .slow, thenHoldForDuration: 0.12)
+    XCTAssertTrue(first.wait(for: \.isSelected, toEqual: true, timeout: 4))
+    XCTAssertLessThan(first.frame.midX, last.frame.midX)
+    first.coordinate(withNormalizedOffset: middle).press(forDuration: 0.06,
+        thenDragTo: last.coordinate(withNormalizedOffset: middle), withVelocity: .fast, thenHoldForDuration: 0)
+    XCTAssertTrue(last.wait(for: \.isSelected, toEqual: true, timeout: 4))
+  }
+
+  func testReviewLarge() {
+    app.launchEnvironment["SNAPSHOT_STYLE"] = "dark"
+    start("large")
+    switchBrowse("逐条处理")
+    verify("reviewDetail")
+    settingsShot("review-large")
+    XCTAssertTrue(node("reviewDone").isHittable && node("reviewLater").isHittable, app.debugDescription)
+    XCTAssertLessThan(node("reviewDone").frame.maxY, node("phoneTab-task").frame.minY)
+    touch("reviewDate")
+    verify("明天")
+  }
+
+  func testReviewDetail() {
+    start("today")
+    switchBrowse("逐条处理")
+    let title = node("reviewDetail").label
+    touch("reviewLater")
+    touch("phoneTab-idea")
+    touch("phoneTab-task")
+    verify("reviewUndo")
+    touch("reviewUndo")
+    XCTAssertEqual(node("reviewDetail").label, title)
+    touch("reviewDetail")
+    verify("phoneEditTaskDate")
+  }
+
+  func testReviewDeck() {
+    start("today")
+    switchBrowse("逐条处理")
+    verify("reviewDetail")
+    settingsShot("review-start")
+    let body = node("reviewDetail")
+    let original = body.label
+    XCTAssertTrue(original.contains("整理周末徒步"), app.debugDescription)
+    let start = body.coordinate(withNormalizedOffset: CGVector(dx: 0.5, dy: 0.5))
+    start.press(forDuration: 0.1, thenDragTo: start.withOffset(CGVector(dx: 34, dy: 0)),
+                withVelocity: .slow, thenHoldForDuration: 0.15)
+    XCTAssertEqual(body.label, original)
+    XCTAssertFalse(node("reviewUndo").exists)
+    body.swipeLeft()
+    verify("reviewUndo")
+    settingsShot("review-skip")
+    let second = "给阳台的迷迭香浇水"
+    XCTAssertTrue(body.wait(for: \.label, toEqual: second, timeout: 3), app.debugDescription)
+    body.swipeRight()
+    XCTAssertTrue(body.wait(for: \.label, toEqual: "准备生日礼物", timeout: 3), app.debugDescription)
+    settingsShot("review-done")
+    touch("reviewUndo")
+    XCTAssertEqual(body.label, second)
+    touch("reviewUndo")
+    XCTAssertEqual(body.label, original)
+    touch("reviewLater")
+    touch("reviewLater")
+    touch("reviewDone")
+    verify("reviewSummary")
+    settingsShot("review-summary")
+    touch("reviewUndo")
+    verify("reviewDetail")
+    touch("reviewLater")
+    touch("reviewAgain")
+    XCTAssertEqual(body.label, original)
+    switchBrowse("列表")
+  }
+
   func testModuleContinuity() {
     start("journalTabs")
     let tabs = ["idea", "collection", "task", "journal"]

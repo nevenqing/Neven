@@ -616,9 +616,9 @@ final class CaptureStore: ObservableObject {
     private var deletionHistory: [DeletionBatch] = []
     private var undoTimeout: Task<Void, Never>?
     private var completionUndoTimeout: Task<Void, Never>?
-    private struct CompletionAction {
+    struct CompletionAction {
         let notice: TaskCompletionUndo
-        let revision: Date
+        fileprivate let revision: Date
     }
     // One transient stack per burst of checkmarks. Never retain task bodies.
     private var completionHistory: [CompletionAction] = []
@@ -1171,6 +1171,29 @@ final class CaptureStore: ObservableObject {
             _ = reopenTask(at: index, removingSuccessor: task.recurringTaskSuccessorID, requireUntouched: false)
             return
         }
+        guard let action = completeTask(at: index, now: now), offerUndo else { return }
+        completionHistory.append(action)
+        offerLatestCompletion()
+    }
+
+    // A round owns its undo tokens independently of the short-lived list toast.
+    // Never toggle an already completed or changed task after an interactive drag.
+    func completeForReview(_ id: UUID, revision: Date) -> CompletionAction? {
+        guard let index = document.records.firstIndex(where: { $0.id == id }) else { return nil }
+        let record = document.records[index]
+        guard record.updatedAt == revision, record.kind == .task,
+              record.archivedTaskStatus == nil, !record.completed else { return nil }
+        return completeTask(at: index, now: Date())
+    }
+
+    func undoReviewedCompletion(_ action: CompletionAction) -> Bool {
+        guard canOfferCompletionUndo(action),
+              let index = document.records.firstIndex(where: { $0.id == action.notice.taskID }) else { return false }
+        return reopenTask(at: index, removingSuccessor: action.notice.successorID, requireUntouched: true)
+    }
+
+    private func completeTask(at index: Int, now: Date) -> CompletionAction? {
+        let task = document.records[index]
         var next = document
         let stamp = timestamp(after: task.updatedAt)
         next.records[index].completed = true
@@ -1181,10 +1204,9 @@ final class CaptureStore: ObservableObject {
             next.records[index].recurringTaskSuccessorID = successor.id
             next.records.append(successor)
         }
-        guard commit(next), offerUndo else { return }
-        let notice = TaskCompletionUndo(taskID: id, completedAt: now, offeredAt: Date(), successorID: successor?.id)
-        completionHistory.append(CompletionAction(notice: notice, revision: stamp))
-        offerLatestCompletion()
+        guard commit(next) else { return nil }
+        let notice = TaskCompletionUndo(taskID: task.id, completedAt: now, offeredAt: Date(), successorID: successor?.id)
+        return CompletionAction(notice: notice, revision: stamp)
     }
 
     private func offerLatestCompletion() {

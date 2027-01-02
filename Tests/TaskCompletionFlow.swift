@@ -7,6 +7,36 @@ struct TaskCompletionFlow {
         defer { try? FileManager.default.removeItem(at: temp) }
         let file = temp.appendingPathComponent("captures.json")
         let store = CaptureStore(fileURL: file)
+        for width: CGFloat in [272, 355, 520] {
+            for sign: CGFloat in [-1, 1] {
+                let end: TaskReviewSwipe.Outcome = sign > 0 ? .complete : .skip
+                let dx = width * sign
+                precondition(TaskReviewSwipe.release(dx * 0.27, speed: 0, width: width) == end)
+                precondition(TaskReviewSwipe.release(dx * 0.26, speed: 0, width: width) == .cancel)
+                precondition(TaskReviewSwipe.release(dx * 0.10, speed: 1400 * sign, width: width) == .cancel)
+                precondition(TaskReviewSwipe.release(dx * 0.18, speed: 870 * sign, width: width) == end)
+                precondition(TaskReviewSwipe.release(dx * 0.34, speed: -510 * sign, width: width) == .cancel)
+                precondition(TaskReviewSwipe.release(0, speed: -1600 * sign, width: width) == .cancel)
+            }
+        }
+        print("PASS card threshold, flick, short drag and reversing on three widths")
+        let deck = CaptureStore(fileURL: temp.appendingPathComponent("deck.json"))
+        let a = deck.add("处理报告", kindOverride: .task)!
+        let b = deck.add("明天 9:00 浇水", kindOverride: .task, taskRecurrence: .init(frequency: .daily))!
+        let one = deck.completeForReview(a.id, revision: a.updatedAt)!
+        precondition(deck.completeForReview(a.id, revision: a.updatedAt) == nil)
+        let two = deck.completeForReview(b.id, revision: b.updatedAt)!
+        precondition(deck.undoCompletion == nil && deck.records.count == 3)
+        precondition(deck.undoReviewedCompletion(two) && deck.undoReviewedCompletion(one))
+        precondition(deck.records.count == 2 && deck.records.allSatisfy { !$0.completed })
+        precondition(!deck.undoReviewedCompletion(two) && deck.completeForReview(b.id, revision: b.updatedAt) == nil)
+        let current = deck.records.first { $0.id == b.id }!
+        let three = deck.completeForReview(b.id, revision: current.updatedAt)!
+        let child = deck.records.first { $0.id == three.notice.successorID }!
+        precondition(deck.applySchedule(.init(date: child.dueDate, precision: .time, reminderMinutes: 15),
+                                        for: child.id, replacing: TaskSchedule(child)))
+        precondition(!deck.undoReviewedCompletion(three) && deck.records.count == 3)
+        print("PASS review stack, stale gestures and protected recurrence edits")
         let motion = TaskCompletionMotion()
         let check = CaptureStore(fileURL: temp.appendingPathComponent("reminders.json"))
         let tomorrow = Calendar.current.date(byAdding: .day, value: 1, to: .now)!
