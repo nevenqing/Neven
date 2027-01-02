@@ -50,8 +50,9 @@ extension JournalDay {
         }
     }
 
-    // Join only a uniquely matching, timed title. Keep the underlying entries separate
-    // so regrouping a chat can neither discard calendar evidence nor send it to a model.
+    // Only a recorded completion can consume a matching plan here. Keep chats
+    // and recordings separate until the shared clock has passed the start time.
+    // Creating a task or saving a note never establishes that a meeting happened.
     var timelineItems: [JournalItem] {
         let calendarIDs = [DiaryActivity.calendar.rawValue, DiaryActivity.feishuCalendar.rawValue]
         let plans = items.filter { calendarIDs.contains($0.evidence.first?.source.rawValue ?? "") }
@@ -63,8 +64,9 @@ extension JournalDay {
                   evidence.title.count >= 4, let minute = plan.minuteOfDay else { continue }
             let matches = result.indices.filter { i in
                 let entry = result[i]
-                guard let time = entry.minuteOfDay, abs(time - minute) <= 15,
-                      !entry.evidence.isEmpty, !entry.evidence.contains(where: { calendarIDs.contains($0.source.rawValue) }) else { return false }
+                guard let time = entry.minuteOfDay, (0...15).contains(time - minute),
+                      entry.evidence.contains(where: { $0.source.rawValue == DiaryActivity.task.rawValue }),
+                      !entry.evidence.contains(where: { calendarIDs.contains($0.source.rawValue) }) else { return false }
                 return entry.sentence.localizedCaseInsensitiveContains(evidence.title)
             }
             guard matches.count == 1, let index = matches.first else { continue }

@@ -336,6 +336,16 @@ struct PhoneInboxSnapshots: App {
                     .init(id: UUID(), time: "09:35", section: "生活", sentence: "收藏「截图 · 2026年12月30日 17:39」", sources: ["收藏"], supplemental: false)
                 ]
             }
+            if scene == "journalNow" {
+                let now = DiaryActivity.minute(.now)
+                func time(_ delta: Int) -> String { DiaryDayIndex.clock(min(1439, max(0, now + delta))) }
+                catalog.diary?[DiaryBrowser.key(.now)] = [
+                    .init(id: UUID(), time: time(30), section: "工作", sentence: "日历安排「产品评审」", sources: ["飞书日历"], supplemental: false),
+                    .init(id: UUID(), time: time(85), section: "生活", sentence: "日历安排「去河边散步」", sources: ["苹果日历"], supplemental: false),
+                    .init(id: UUID(), time: time(-50), section: "工作", sentence: "日历安排「项目复盘」", sources: ["飞书日历"], supplemental: false),
+                    .init(id: UUID(), time: time(-6), section: "工作", sentence: "和设计师讨论了日记的阅读体验。", sources: ["微信"], supplemental: false)
+                ]
+            }
             if scene == "journalSingle" {
                 catalog.diary?[DiaryBrowser.key(.now)] = [
                     .init(id: UUID(), time: "00:00", section: "生活", sentence: "路过一棵开花的树。", sources: [], supplemental: false)

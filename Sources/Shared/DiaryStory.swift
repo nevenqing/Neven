@@ -128,8 +128,20 @@ struct DiaryStory {
         sources.count == 1 && (DiaryLens.isCapture(sources) || sources.first == DiaryActivity.ambient.rawValue)
     }
 
+    static func calendarOnly(_ sources: [String]) -> Bool {
+        !sources.isEmpty && sources.allSatisfy {
+            $0 == DiaryActivity.calendar.rawValue || $0 == DiaryActivity.feishuCalendar.rawValue
+        }
+    }
+
+    static func calendarTitle(_ text: String) -> String {
+        guard text.hasPrefix("日历安排「"), text.hasSuffix("」"), text.count > 6 else { return text }
+        return String(text.dropFirst(5).dropLast())
+    }
+
     static func body(_ line: Line) -> String {
         let text = line.sentence.trimmingCharacters(in: .whitespacesAndNewlines)
+        if calendarOnly(line.sources) { return calendarTitle(text) }
         for prefix in ["记下笔记「","用手表记录「","收藏「","完成任务「","新建任务「"] where text.hasPrefix(prefix) && text.hasSuffix("」") {
             return String(text.dropFirst(prefix.count).dropLast())
         }
@@ -274,6 +286,8 @@ extension DiaryStory {
         var event: Event?
         var images = [DiaryPhoto]()
         var place: String?
+        var isPlan: Bool { event.map { DiaryStory.calendarOnly($0.anchor.sources) } ?? false }
+        var linkedPlan: Line?
     }
 
     func moments(in journey: DiaryJourney, photos: [DiaryPhoto]) -> [Moment] {
@@ -334,8 +348,7 @@ struct DiaryDayIndex {
         let photo: DiaryPhoto?
         let page: UUID
         var plan: Bool {
-            guard let sources = line?.sources, !sources.isEmpty else { return false }
-            return sources.allSatisfy { $0 == DiaryActivity.calendar.rawValue || $0 == DiaryActivity.feishuCalendar.rawValue }
+            line.map { DiaryStory.calendarOnly($0.sources) } ?? false
         }
         var source: String {
             if photo != nil { return photo?.screenshot == true ? "截屏" : "照片" }
@@ -412,11 +425,17 @@ struct DiaryDayIndex {
         marks = Set(points.map(\.minute)).sorted()
     }
 
-    func timeline(until minute: Int) -> [DiaryStory.Moment] {
+    struct Timeline {
+        let upcoming: [DiaryStory.Moment] // nearest first, including simultaneous plans
+        let history: [DiaryStory.Moment]
+    }
+
+    func timeline(until minute: Int) -> Timeline {
         var timed = [DiaryStory.Moment](), upcoming = [DiaryStory.Moment](), other = [DiaryStory.Moment]()
         for page in pages {
             if let exact = DiaryJourney.minute(page.time), exact > minute, page.stop == nil {
-                upcoming.append(page)
+                if page.isPlan { upcoming.append(page) }
+                else { other.append(page) }
             } else if page.stop != nil || DiaryLight.reading(page.time) != nil {
                 timed.append(page)
             } else {
@@ -432,7 +451,35 @@ struct DiaryDayIndex {
            DiaryLandmark(timed[0])?.period == DiaryLandmark(timed[newest])?.period {
             timed.insert(timed.remove(at: newest), at: 0)
         }
-        return timed + upcoming + other
+        // A phone may contribute local calendar entries after the Mac digest.
+        // Match only actual, uniquely identified observations. Proximity or
+        // presence at a location cannot establish attendance.
+        var matching = [Int: [Int]]()
+        for p in timed.indices where timed[p].isPlan {
+            guard let plan = timed[p].event, plan.references.isEmpty,
+                  let at = DiaryJourney.minute(plan.anchor.time) else { continue }
+            let title = DiaryStory.body(plan.anchor)
+            guard title != plan.anchor.sentence, title.count >= 4 else { continue }
+            let hits = timed.indices.filter { i in
+                guard !timed[i].isPlan, let event = timed[i].event else { return false }
+                return event.members.contains { row in
+                    guard let time = DiaryJourney.minute(row.time), abs(time - at) <= 15, time <= minute,
+                          row.suggestedTask != true,
+                          row.sources == [DiaryActivity.ambient.rawValue] || DiaryLens.includesChat(row.sources),
+                          !row.sources.contains(DiaryActivity.feishuCalendar.rawValue),
+                          !row.sources.contains(DiaryActivity.calendar.rawValue) else { return false }
+                    return row.sentence.localizedCaseInsensitiveContains(title)
+                }
+            }
+            if hits.count == 1 { matching[hits[0], default: []].append(p) }
+        }
+        var folded = Set<UUID>()
+        for (i, plans) in matching where plans.count == 1 {
+            let plan = timed[plans[0]]
+            timed[i].linkedPlan = plan.event?.anchor
+            folded.insert(plan.id)
+        }
+        return Timeline(upcoming: upcoming, history: timed.filter { !folded.contains($0.id) } + other)
     }
 
     func page(for point: Point) -> DiaryStory.Moment? { pagePositions[point.page].map { pages[$0] } }

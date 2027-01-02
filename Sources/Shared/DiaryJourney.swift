@@ -415,6 +415,9 @@ struct DiaryJourneyView<Rows: View>: View {
     @Environment(\.dynamicTypeSize) private var typeSize
     @State private var photoStart: UUID?
     @State private var showMap = false
+    @State private var showPlans = false
+    @State private var planToReveal: UUID?
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
     @State private var expanded = Set<UUID>()
     @State private var reveal: DiaryRevelation?
     @State private var projection = DiaryProjection()
@@ -425,22 +428,35 @@ struct DiaryJourneyView<Rows: View>: View {
         DiaryPhotoAccess(day: photoDay, examples: examples) { photos in
             let story = projection.prepare(journey, matchingLines, independent: context != nil)
             if let context {
-                paper(context, story: story, index: projection.index(journey, story: story, photos: photos.filter { !$0.screenshot }),
-                      screens: photos.filter(\.screenshot))
+                let index = projection.index(journey, story: story, photos: photos.filter { !$0.screenshot })
+                let screens = photos.filter(\.screenshot)
+                if context.current {
+                    TimelineView(.everyMinute) { tick in
+                        paper(context, story: story, index: index, screens: screens, minute: DiaryActivity.minute(tick.date))
+                    }
+                } else {
+                    paper(context, story: story, index: index, screens: screens, minute: 1439)
+                }
             } else {
                 presentation(story, photos: photos)
             }
         }
     }
 
-    private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex, screens: [DiaryPhoto]) -> some View {
-        // Order days and their contents in the same direction. Keep entries
-        // without a reliable time below the timed rail. An upcoming appointment
-        // remains accessible but cannot become the first "just happened" item.
-        let moments = index.timeline(until: context.current ? DiaryActivity.minute(.now) : 1439)
+    private func paper(_ context: DiaryDayContext, story: DiaryStory, index: DiaryDayIndex,
+                       screens: [DiaryPhoto], minute: Int) -> some View {
+        let page = index.timeline(until: minute)
+        let route: (UUID) -> Void = { id in
+            if !showPlans && page.upcoming.dropFirst().contains(where: { $0.id == id }) {
+                showPlans = true
+                planToReveal = id
+            } else {
+                showOriginal(page.history.first(where: { $0.linkedPlan?.id == id })?.id ?? id)
+            }
+        }
         return VStack(alignment: .leading, spacing: 0) {
-            DiaryClockStage(context: context, index: index, jump: showOriginal, showChat: showChat)
-            if moments.isEmpty, let emptyHint {
+            DiaryClockStage(context: context, index: index, minuteNow: minute, jump: route, showChat: showChat)
+            if page.history.isEmpty, page.upcoming.isEmpty, let emptyHint {
                 Text(emptyHint).font(.callout).foregroundStyle(.secondary)
                     .padding(.vertical, 10).diaryPaper()
             }
@@ -450,12 +466,25 @@ struct DiaryJourneyView<Rows: View>: View {
                     if showMap { JourneyMap(stops: journey.stops, jump: jump) }
                 }.diaryPaper().padding(.bottom, 12)
             }
-            timeline(moments, index: index).diaryPaper()
+            if context.current {
+                nowBoundary(page.upcoming, minute: minute)
+                    .onChange(of: context.reset) { _, reset in
+                        if reset != nil { showPlans = false; planToReveal = nil }
+                    }
+                    .task(id: planToReveal) {
+                        guard let id = planToReveal else { return }
+                        await Task.yield()
+                        guard !Task.isCancelled, showPlans else { return }
+                        showOriginal(id)
+                        planToReveal = nil
+                    }
+            }
+            timeline(page.history, index: index).diaryPaper()
                 .modifier(DiaryFramePresentation(
                     showing: Binding(get: { photoStart != nil }, set: { if !$0 { photoStart = nil } }),
                     context: context, index: index, start: photoStart, still: true
                 ) { point in
-                    if index.inChat(point) { showChat() } else { showOriginal(point.page) }
+                    if index.inChat(point) { showChat() } else { route(point.page) }
                 })
             if !story.ideas.isEmpty {
                 ideas(story).diaryPaper().padding(.top, 6)
@@ -467,6 +496,44 @@ struct DiaryJourneyView<Rows: View>: View {
                 }.diaryPaper().padding(.top, 6)
             }
         }.frame(maxWidth: .infinity)
+    }
+
+    private func nowBoundary(_ plans: [DiaryStory.Moment], minute: Int) -> some View {
+        let light = DiaryLight.at(minute).tintPaper(dark: dimmed, contrast: contrast == .increased)
+        let shown = showPlans ? Array(plans.reversed()) : Array(plans.prefix(1))
+        return VStack(alignment: .leading, spacing: 0) {
+            if !plans.isEmpty {
+                VStack(alignment: .leading, spacing: 0) {
+                    HStack(spacing: 8) {
+                        Text("接下来").font(.subheadline.weight(.semibold))
+                            .accessibilityAddTraits(.isHeader)
+                        Spacer(minLength: 6)
+                        if plans.count > 1 {
+                            Button {
+                                withAnimation(reduceMotion ? nil : .easeInOut(duration: 0.18)) { showPlans.toggle() }
+                            } label: {
+                                HStack(spacing: 5) {
+                                    Text(showPlans ? "收起" : "另有 \(plans.count - 1) 项")
+                                    NevenActionIcon.down.image(12).rotationEffect(.degrees(showPlans ? 180 : 0))
+                                }
+                                .font(.footnote.weight(.medium))
+                                .frame(minWidth: 44, minHeight: NevenActionIcon.target)
+                                .contentShape(Rectangle())
+                            }
+                            .buttonStyle(.plain).foregroundStyle(.tint)
+                            .accessibilityIdentifier("diaryUpcoming")
+                            .accessibilityValue(showPlans ? "已展开" : "已收起")
+                            .accessibilityHint("今天还有 \(plans.count) 项日程")
+                        }
+                    }.frame(minHeight: 32)
+                    timeline(shown, upcoming: true)
+                }
+                .padding(.horizontal, 12).padding(.top, 3)
+                .background(light.accent.opacity(dimmed ? 0.10 : 0.055), in: RoundedRectangle(cornerRadius: 14))
+                .padding(.horizontal, -12)
+            }
+            DiaryNowRule(minute: minute, timed: !plans.isEmpty)
+        }.diaryPaper().diaryLight(light)
     }
 
     private func showOriginal(_ id: UUID) {
@@ -550,20 +617,29 @@ struct DiaryJourneyView<Rows: View>: View {
         }
     }
 
-    private func timeline(_ moments: [DiaryStory.Moment], index: DiaryDayIndex? = nil) -> some View {
+    private func timeline(_ moments: [DiaryStory.Moment], index: DiaryDayIndex? = nil, upcoming: Bool = false) -> some View {
         return VStack(alignment: .leading, spacing: 0) {
             ForEach(moments) { moment in
+                let scheduled = moment.isPlan && !upcoming && index != nil
                 HStack(alignment: .top, spacing: 0) {
                     if !typeSize.isAccessibilitySize {
-                        Text(moment.time ?? "").font(.footnote.monospacedDigit())
-                            .foregroundStyle(RecordTimeColor.metadata)
-                            .lineLimit(1).minimumScaleFactor(0.75)
-                            .frame(width: 45, height: 28, alignment: .trailing)
+                        VStack(alignment: .trailing, spacing: 0) {
+                            if moment.time != nil || !scheduled {
+                                Text(moment.time ?? "").font(.footnote.monospacedDigit())
+                                    .foregroundStyle(RecordTimeColor.metadata)
+                                    .frame(height: 28)
+                            }
+                            if scheduled {
+                                planCaption(moment).frame(minHeight: moment.time == nil ? 28 : 0)
+                            }
+                        }
+                        .lineLimit(1).minimumScaleFactor(0.75)
+                        .frame(width: 45, alignment: .trailing)
                     }
                     Group {
                         if let marker = sourceMarker?(moment.id) { marker }
                         else { DiaryMarker(symbol: moment.markerSymbol) }
-                    }.frame(width: 38, height: 28)
+                    }.frame(width: 38, height: 28).opacity(upcoming ? 0.72 : 1)
                     VStack(alignment: .leading, spacing: 4) {
                         if typeSize.isAccessibilitySize, let time = moment.time {
                             Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
@@ -571,7 +647,8 @@ struct DiaryJourneyView<Rows: View>: View {
                         if let stop = moment.stop {
                             stopHeader(stop, count: moment.recordings)
                         } else if let event = moment.event {
-                            if let place = moment.place {
+                            if scheduled && typeSize.isAccessibilitySize { planCaption(moment) }
+                            if let place = moment.place, !upcoming {
                                 NevenActionIcon.location.label("同期停留 · " + place)
                                     .font(.caption).foregroundStyle(RecordTimeColor.metadata)
                             }
@@ -579,6 +656,13 @@ struct DiaryJourneyView<Rows: View>: View {
                                 DiaryEventView(event: event, reveal: reveal, expanded: { jump(moment.id) }) { rows($0, false) }
                             } else {
                                 rows(event.members, true)
+                                    .opacity(upcoming && contrast != .increased ? 0.85 : 1)
+                            }
+                            if let plan = moment.linkedPlan {
+                                DiaryRecordFold(title: "相关日程 · " + (plan.time ?? "") + " " + DiaryStory.body(plan),
+                                                identifier: "diaryRelatedPlan") {
+                                    rows([plan], false)
+                                }
                             }
                             if !event.references.isEmpty {
                                 DiaryRecordFold(title: event.referenceLabel, identifier: "diaryRelated") {
@@ -600,16 +684,33 @@ struct DiaryJourneyView<Rows: View>: View {
                             }
                         }
                     }.frame(maxWidth: .infinity, alignment: .leading)
-                        .padding(.bottom, 18).padding(.leading, 4)
+                        .padding(.bottom, upcoming ? 9 : 18).padding(.leading, 4)
                 }
                 .background(alignment: .topLeading) {
-                    DiaryRail(first: moment.id == moments.first?.id, last: moment.id == moments.last?.id, center: 14)
-                        .padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
+                    Group {
+                        if upcoming {
+                            GeometryReader { box in
+                                Path { line in
+                                    line.move(to: CGPoint(x: 0.5, y: 27))
+                                    line.addLine(to: CGPoint(x: 0.5, y: max(27, box.size.height)))
+                                }.stroke(.tint.opacity(0.48), style: StrokeStyle(lineWidth: 1, lineCap: .round, dash: [2, 4]))
+                            }
+                            .frame(width: 1).accessibilityHidden(true)
+                        } else {
+                            DiaryRail(first: moment.id == moments.first?.id, last: moment.id == moments.last?.id, center: 14)
+                        }
+                    }.padding(.leading, typeSize.isAccessibilitySize ? 18.5 : 63.5)
                 }
                 .modifier(DiaryTimelineMark(item: moment, index: index, dark: dimmed, contrast: contrast == .increased))
                 .id(moment.id)
             }
         }
+    }
+
+    private func planCaption(_ moment: DiaryStory.Moment) -> some View {
+        Text(moment.time == nil ? "全天计划" : "原计划")
+            .font(.caption.weight(.medium)).foregroundStyle(RecordTimeColor.metadata)
+            .accessibilityIdentifier("diaryPlanLabel")
     }
 
     @ViewBuilder private func stopHeader(_ stop: DiaryJourney.Stop, count: Int) -> some View {
@@ -642,6 +743,43 @@ struct DiaryJourneyView<Rows: View>: View {
     @ViewBuilder private func details(_ stop: DiaryJourney.Stop, count: Int) -> some View {
         Text(stop.start < 0 || typeSize.isAccessibilitySize ? stop.interval : "停留至 " + stop.interval.suffix(5)).monospacedDigit()
         if count > 0 { NevenActionIcon.waveform.label("\(count) 条录音摘录") }
+    }
+}
+
+private struct DiaryNowRule: View {
+    let minute: Int
+    let timed: Bool
+    @Environment(\.accessibilityReduceMotion) private var reduced
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        let clock = DiaryDayIndex.clock(minute)
+        HStack(spacing: 10) {
+            rule
+            HStack(spacing: 6) {
+                Circle().fill(.tint).frame(width: 6, height: 6)
+                    .background(Circle().fill(.tint.opacity(0.13)).padding(-4))
+                    .padding(.trailing, 3)
+                if timed {
+                    Text(clock).monospacedDigit()
+                        .contentTransition(.numericText(countsDown: false))
+                        .animation(reduced ? nil : .easeOut(duration: 0.2), value: minute)
+                }
+                Text("此刻")
+            }
+            .font(.footnote.weight(.semibold)).foregroundStyle(.tint).fixedSize(horizontal: true, vertical: false)
+            rule.rotationEffect(.degrees(180))
+        }
+        .padding(.vertical, timed ? 15 : 10)
+        .accessibilityElement(children: .ignore)
+        .accessibilityLabel("此刻，" + clock)
+        .accessibilityIdentifier("diaryNowRule")
+    }
+
+    private var rule: some View {
+        LinearGradient(colors: [.clear, Color.accentColor.opacity(contrast == .increased ? 0.86 : 0.46)],
+                       startPoint: .leading, endPoint: .trailing)
+            .frame(height: 1)
     }
 }
 

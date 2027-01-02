@@ -89,6 +89,7 @@ struct DiaryFramePresentation: ViewModifier {
 struct DiaryClockStage: View {
     let context: DiaryDayContext
     let index: DiaryDayIndex
+    let minuteNow: Int
     let jump: (UUID) -> Void
     let showChat: () -> Void
 
@@ -108,9 +109,7 @@ struct DiaryClockStage: View {
     var body: some View {
         Group {
             if context.current {
-                TimelineView(.everyMinute) { tick in
-                    stage(now: DiaryActivity.minute(tick.date))
-                }
+                stage(now: minuteNow)
             } else if !index.points.isEmpty && (openClock ?? context.positions.clocks.contains(context.day)) {
                 stage(now: nil)
             } else {
@@ -180,7 +179,7 @@ struct DiaryClockStage: View {
                 if held == nil { context.live }
                 if let point, held != nil {
                     focused(point, minute: minute)
-                } else if point == nil, let first = index.points.first {
+                } else if point == nil, let first = index.points.first, held != nil || !first.plan {
                     VStack(alignment: .leading, spacing: 6) {
                         Text("这个时间之前还没有记录").font(.body).foregroundStyle(.secondary)
                         Button {
@@ -211,9 +210,27 @@ struct DiaryClockStage: View {
         let layout = stacked ? AnyLayout(VStackLayout(alignment: .leading, spacing: 4))
             : AnyLayout(HStackLayout(spacing: 8))
         return layout {
-            Text(context.title).font(compact ? .headline : .subheadline.weight(.medium))
-                .lineLimit(stacked ? nil : 1).minimumScaleFactor(0.75)
-                .accessibilityAddTraits(.isHeader).accessibilityIdentifier("diarySection-" + context.day)
+            Group {
+                if context.current {
+                    Text(context.title).font(.subheadline.weight(.medium))
+                } else if let date = DiaryBrowser.date(context.day) {
+                    let calendar = DiaryBrowser.calendar
+                    let day = calendar.dateComponents([.year, .month, .day, .weekday], from: date)
+                    let yesterday = calendar.date(byAdding: .day, value: 1, to: date).map(DiaryBrowser.key) == context.today
+                    let short = "\(day.month ?? 1)月\(day.day ?? 1)日"
+                    let weekday = "星期" + ["日","一","二","三","四","五","六"][(day.weekday ?? 1) - 1]
+                    let year = context.today.prefix(4) == context.day.prefix(4) ? "" : "\(day.year ?? 0)年"
+                    VStack(alignment: .leading, spacing: 3) {
+                        Text(yesterday ? "昨天" : short)
+                            .font(.title3.weight(.semibold))
+                        Text((yesterday ? year + short + "  " : (year.isEmpty ? "" : year + " · ")) + weekday)
+                            .font(.footnote).foregroundStyle(RecordTimeColor.metadata)
+                    }
+                }
+            }
+            .lineLimit(stacked ? nil : 2).minimumScaleFactor(0.84)
+            .accessibilityElement(children: .ignore).accessibilityLabel(context.title)
+            .accessibilityAddTraits(.isHeader).accessibilityIdentifier("diarySection-" + context.day)
             if !stacked { Spacer(minLength: 0) }
             if !index.points.isEmpty { dayActions(point, compact: compact) }
         }.frame(maxWidth: .infinity, alignment: .leading)
@@ -282,9 +299,7 @@ struct DiaryClockStage: View {
                                     .font(.subheadline.weight(.medium)).lineLimit(2)
                             }.frame(minHeight: NevenActionIcon.target).contentShape(Rectangle())
                         }.buttonStyle(.plain).accessibilityIdentifier("diaryNow-" + context.day)
-                    } else if context.current {
-                        Text("此刻").font(.subheadline.weight(.medium))
-                    } else if !index.points.isEmpty {
+                    } else if !context.current && !index.points.isEmpty {
                         Text("最后一条").font(.subheadline.weight(.medium))
                     }
                     if let place, held == nil {

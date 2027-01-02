@@ -297,6 +297,17 @@ struct JournalLocalTimelineTest {
         precondition(merged.items.count == 8 && merged.timelineItems.count == 7)
         precondition(merged.timelineItems.contains { $0.text == "日历安排「郊游」" && $0.minuteOfDay == nil })
         precondition(merged.timelineItems.contains { $0.text == "完成任务「交付文档」" && $0.evidence.count == 2 })
+        do {
+            var journal = JournalDay()
+            journal.addCalendarPlans([appointment], day: day)
+            for activity in [DiaryActivity.createdTask, .note, .bookmark, .ambient] {
+                let body = "交付文档"
+                let source = JournalEvidence(source: .init(rawValue: activity.rawValue), title: body, text: body, links: [])
+                journal.items.append(JournalItem(section: .work, text: body, evidence: [source], minuteOfDay: 718))
+                precondition(journal.timelineItems.count == journal.items.count)
+                journal.items.removeLast()
+            }
+        }
         var repeatTitle = merged
         let later = JournalCalendarPlan(title: "交付文档", start: date.addingTimeInterval(16 * 3600), allDay: false, work: true)
         repeatTitle.addCalendarPlans([later], day: day)
@@ -460,6 +471,44 @@ struct JournalLocalTimelineTest {
         func item(_ time: String?, _ source: String, _ text: String) -> Line {
             Line(id: UUID(), time: time, section: "工作", sentence: text, sources: [source], supplemental: false)
         }
+        do {
+            let early = item("10:00", "飞书日历", "日历安排「青竹试点评审」")
+            let sameTime = item("10:00", "苹果日历", "日历安排「清泉沟通会」")
+            let later = item("11:00", "苹果日历", "日历安排「看展」")
+            let fact = item("09:59", "全天记录", "和团队讨论了青竹试点评审的结果。")
+            let untimed = item(nil, "飞书日历", "日历安排「整个工作日」")
+            let day = DiaryJourney(lines: [early, sameTime, later, fact, untimed], foldChats: false)
+            let index = DiaryDayIndex(day, story: DiaryStory(day, independent: true), photos: [])
+            let before = index.timeline(until: 599)
+            precondition(before.upcoming.count == 3 && before.upcoming.last?.id == later.id)
+            precondition(Set(before.upcoming.prefix(2).map(\.id)) == [early.id, sameTime.id])
+            precondition(before.history.map(\.id) == [fact.id, untimed.id])
+            let after = index.timeline(until: 600)
+            precondition(after.upcoming.map(\.id) == [later.id])
+            precondition(after.history.first(where: { $0.id == fact.id })?.linkedPlan == early)
+            precondition(Set(after.history.map(\.id)) == [fact.id, sameTime.id, untimed.id])
+            precondition(index.timeline(until: 1439).upcoming.isEmpty && index.pages.count == 5)
+            let second = item("10:02", "微信", "收到了青竹试点评审的结果。")
+            let duplicate = item("10:03", "苹果日历", "日历安排「青竹试点评审」")
+            for rows in [[fact, early, second], [early, fact, duplicate]] {
+                let ambiguous = DiaryJourney(lines: rows, foldChats: false)
+                let view = DiaryDayIndex(ambiguous, story: DiaryStory(ambiguous, independent: true), photos: [])
+                let history = view.timeline(until: 605).history
+                precondition(history.count == 3 && history.allSatisfy { $0.linkedPlan == nil })
+            }
+            var crossing = DiaryCrossing()
+            precondition(!crossing.tick("a", at: 0))
+            crossing.begin("a")
+            precondition(!crossing.tick("a", at: 1) && crossing.tick("b", at: 1.1))
+            precondition(!crossing.tick("c", at: 1.2))
+            crossing.begin("b")
+            precondition(!crossing.tick("a", at: 1.3))
+            crossing.begin("a")
+            crossing.end()
+            precondition(!crossing.tick("b", at: 3))
+            crossing.begin("a")
+            precondition(crossing.tick("b", at: 4))
+        }
         let brief = item("10:01", "苹果日历", "青竹试点周会")
         let flight = item("10:01", "飞书日历", "青竹试点周会")
         let scheduled = DiaryJourney(lines: [decoded, flight])
@@ -549,7 +598,7 @@ struct JournalLocalTimelineTest {
         let all = DiaryJourney(lines: input, foldChats: false)
         let timeline = DiaryDayIndex(all, story: DiaryStory(all, independent: true), photos: [
             .init(id: "photo", minute: 610), .init(id: "private", minute: 720, screenshot: true)])
-        let items = timeline.timeline(until: 630)
+        let items = timeline.timeline(until: 630).history
         precondition(items.first?.time == "10:28" && items.contains { $0.id == message.id })
         precondition(!items.contains { $0.id == todo.id || $0.id == bookmark.id })
         precondition(!timeline.points.map(\.id).contains(todo.id))

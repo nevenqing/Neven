@@ -279,6 +279,7 @@ final class DiaryTimeGuide: ObservableObject {
 struct DiaryTimeMenu: View {
     @ObservedObject var guide: DiaryTimeGuide
     let day: String
+    var iconOnly = false
 
     var body: some View {
         let page = guide.reading
@@ -294,11 +295,13 @@ struct DiaryTimeMenu: View {
                 icon.label(title, size: 15).labelStyle(.titleAndIcon)
                 #else
                 ViewThatFits(in: .horizontal) {
-                    HStack(spacing: 4) {
-                        icon.image(16)
-                        Text(title).font(.subheadline.weight(.medium))
-                        NevenActionIcon.down.image(10)
-                    }.fixedSize()
+                    if !iconOnly {
+                        HStack(spacing: 4) {
+                            icon.image(16)
+                            Text(title).font(.subheadline.weight(.medium))
+                            NevenActionIcon.down.image(10)
+                        }.fixedSize()
+                    }
                     icon.image(17)
                 }
                 .frame(minWidth: NevenActionIcon.target, minHeight: NevenActionIcon.target)

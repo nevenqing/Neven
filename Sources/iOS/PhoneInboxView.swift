@@ -5623,12 +5623,14 @@ private struct PhoneDiary: View {
                             Text("\(date.month ?? 1)月\(date.day ?? 1)日").fixedSize()
                             Text("\(date.month ?? 1)/\(date.day ?? 1)").lineLimit(1).minimumScaleFactor(0.75)
                         }.font(.subheadline.weight(.semibold))
+                        .diaryDateTransition(selected)
                         (weekVisible ? NevenActionIcon.up : .down).image(11)
                     }.frame(minHeight: 44).contentShape(Rectangle())
                 }.buttonStyle(.plain).accessibilityLabel(DiaryBrowser.title(selected))
                     .accessibilityHint(weekVisible ? "收起周历" : "展开周历")
                     .accessibilityIdentifier("diaryDate")
                     .accessibilityValue(selected)
+                    .layoutPriority(1)
             } else {
                 ViewThatFits(in: .horizontal) {
                     Text(calendarTitle(selected)).fixedSize()
@@ -5639,15 +5641,19 @@ private struct PhoneDiary: View {
             }
             if showToday {
                 Button(action: resetToday) {
-                    Text("今天").font(.callout.weight(.medium)).lineLimit(1)
+                    Text(immersive ? (weekVisible && !typeSize.isAccessibilitySize ? "回到此刻" : "此刻") : "今天")
+                        .font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.78)
                         .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                 }
-                .tint(PhonePalette.accent).fixedSize()
+                .tint(PhonePalette.accent)
+                .accessibilityLabel(immersive ? "回到此刻" : "今天")
                 .accessibilityIdentifier("diaryToday")
             }
             if immersive && !calendarMode && !weekVisible && !searching && dayPanel == nil && !typeSize.isAccessibilitySize {
-                DiaryTimeMenu(guide: reading.positions.guide, day: selected)
-                    .buttonStyle(.plain).foregroundStyle(.primary).padding(.leading, 5)
+                DiaryTimeMenu(guide: reading.positions.guide, day: selected, iconOnly: showToday)
+                    .buttonStyle(.plain).foregroundStyle(.primary)
+                    .frame(width: showToday ? NevenActionIcon.target : nil)
+                    .padding(.leading, showToday ? 0 : 5)
             }
         }
     }
@@ -5775,7 +5781,8 @@ private struct PhoneDiary: View {
                             if !embedded && stacked, let time = line.time {
                                 Text(time).font(.footnote.monospacedDigit()).foregroundStyle(RecordTimeColor.metadata)
                             }
-                            Text(line.sentence).font(immersive && embedded ? .body : .callout)
+                            Text(embedded && DiaryStory.calendarOnly(line.sources) ? DiaryStory.body(line) : line.sentence)
+                                .font(immersive && embedded ? .body : .callout)
                                 .lineSpacing(4).textSelection(.enabled)
                                 .fixedSize(horizontal: false, vertical: true)
                             let uploading = sync.pendingDiary.contains { $0.id == line.id }

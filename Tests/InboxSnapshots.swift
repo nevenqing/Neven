@@ -2106,6 +2106,15 @@ enum InboxSnapshots {
         print("PASS diary digest, timeline order, calendar boundaries and phone contribution idempotence after deletion")
         reloaded.edit(DiaryBrowser.key(.now)) { page in
             page.items = [
+                JournalItem(section: .work, text: "日历安排「产品体验评审」",
+                            evidence: [.init(source: .init(rawValue: "飞书日历"), title: "", text: "日历安排「产品体验评审」", links: [])],
+                            minuteOfDay: min(1439, DiaryActivity.minute(.now) + 35)),
+                JournalItem(section: .life, text: "日历安排「去河边散步」",
+                            evidence: [.init(source: .init(rawValue: "苹果日历"), title: "", text: "日历安排「去河边散步」", links: [])],
+                            minuteOfDay: min(1439, DiaryActivity.minute(.now) + 90)),
+                JournalItem(section: .work, text: "日历安排「项目复盘」",
+                            evidence: [.init(source: .init(rawValue: "飞书日历"), title: "", text: "日历安排「项目复盘」", links: [])],
+                            minuteOfDay: max(0, DiaryActivity.minute(.now) - 55)),
                 JournalItem(section: .life, text: "窗台的薄荷终于发芽了。", minuteOfDay: 0),
                 JournalItem(section: .life, text: "收藏「窗台的薄荷养护指南」",
                             evidence: [.init(source: .init(rawValue: "收藏"), title: "", text: "收藏「窗台的薄荷养护指南」", links: [])], minuteOfDay: 2),

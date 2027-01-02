@@ -135,7 +135,9 @@ struct JournalItemRow: View {
 
     private var markerX: CGFloat { compact ? 10 : 58 }
     private let markerY: CGFloat = 24
-    private var sentence: String { entry.sentence }
+    private var sentence: String {
+        embedded && DiaryStory.calendarOnly(entry.sources) ? DiaryStory.calendarTitle(entry.sentence) : entry.sentence
+    }
 
     var body: some View {
         HStack(alignment: .top, spacing: 0) {

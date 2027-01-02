@@ -446,13 +446,16 @@ struct WeChatJournalView: View {
             } label: {
                 HStack(spacing: 7) {
                     Text(showsCalendar ? "返回日记" : DiaryBrowser.title(dayKey))
+                        .diaryDateTransition(dayKey)
                         .font(.system(size: 15, weight: .semibold))
                         .lineLimit(1).minimumScaleFactor(0.8)
                     (showsCalendar ? NevenActionIcon.up : .down).image(12).foregroundStyle(.secondary)
                 }.frame(minHeight: 28).contentShape(Rectangle())
             }.help(showsCalendar ? "返回日记" : "打开月历").accessibilityIdentifier("diaryCalendar")
             if dayKey != today {
-                Button("今天", action: returnToday).foregroundStyle(SuishouTheme.accent).fixedSize()
+                Button(allowsEmpty && !showsCalendar ? "回到此刻" : "今天", action: returnToday)
+                    .foregroundStyle(SuishouTheme.accent).fixedSize()
+                    .accessibilityIdentifier("diaryToday")
             }
             if !compact && allowsEmpty && !showsSearch && !showsCalendar {
                 DiaryTimeMenu(guide: reading.positions.guide, day: dayKey)

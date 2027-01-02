@@ -469,6 +469,56 @@ struct DiaryReading {
     }
 }
 
+// A small transition on the date only. Never animate the lazy stack's offset.
+private struct DiaryDateTransition: ViewModifier {
+    let day: String
+    @Environment(\.accessibilityReduceMotion) private var reduceMotion
+
+    func body(content: Content) -> some View {
+        let number = Double(day.filter(\.isNumber)) ?? 0
+        content.contentTransition(reduceMotion ? .identity : .numericText(value: number))
+            .animation(reduceMotion ? nil : .easeOut(duration: 0.18), value: day)
+    }
+}
+
+extension View {
+    func diaryDateTransition(_ day: String) -> some View {
+        modifier(DiaryDateTransition(day: day))
+    }
+}
+
+// Crossings cannot cause a scroll request. A flick through several dates
+// gets at most one tick; a calendar selection or a bounce gets none.
+struct DiaryCrossing {
+    private var origin: String?
+    private var lastTick: TimeInterval = -.infinity
+
+    mutating func begin(_ day: String) { origin = day.isEmpty ? nil : day }
+    mutating func end() { origin = nil }
+    mutating func tick(_ day: String, at now: TimeInterval) -> Bool {
+        guard let origin, day != origin else { return false }
+        self.origin = nil
+        guard now - lastTick >= 0.55 else { return false }
+        lastTick = now
+        return true
+    }
+}
+
+private struct DiaryPageBreak: View {
+    @Environment(\.colorSchemeContrast) private var contrast
+
+    var body: some View {
+        // This gap lies outside both sheets. Their edge lights interpolate
+        // across it even when the last and first moments use opposite inks.
+        ZStack {
+            Color.clear
+            Rectangle().fill(.white.opacity(contrast == .increased ? 0.52 : 0.24)).frame(height: 1).offset(y: 1)
+            Rectangle().fill(.black.opacity(contrast == .increased ? 0.45 : 0.16)).frame(height: 1)
+        }
+        .frame(height: 36).allowsHitTesting(false).accessibilityHidden(true)
+    }
+}
+
 private struct DiaryTopDay: PreferenceKey {
     struct Candidate: Equatable {
         let day: String
@@ -527,6 +577,8 @@ struct DiaryStream<Detail: View, Recap: View>: View {
     @State private var topDay: String?
     @State private var moving = false
     #if os(iOS)
+    @State private var crossing = DiaryCrossing()
+    @State private var tick = 0
     private let endPadding: CGFloat = 80
     #else
     private let endPadding: CGFloat = 16
@@ -556,7 +608,7 @@ struct DiaryStream<Detail: View, Recap: View>: View {
             #else
             let bottom = bounds.size.height - endPadding - bounds.safeAreaInsets.bottom
             #endif
-            let readingLine = immersive ? min(126, max(40, bottom * 0.23)) : 40
+            let readingLine = immersive ? min(72, max(36, bottom * 0.12)) : 40
             ScrollViewReader { proxy in
                 ScrollView {
                     LazyVStack(alignment: .leading, spacing: 0) {
@@ -586,7 +638,10 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                             .padding(.horizontal, immersive ? 0 : (bounds.size.width < 500 ? 16 : 28))
                             .frame(maxWidth: .infinity)
                             .diaryLeaf(immersive, day: day)
-                            .padding(.bottom, immersive && day != days.last ? 24 : 0)
+                            .background(alignment: .bottom) {
+                                if immersive && day != days.last { DiaryPageBreak().offset(y: 36) }
+                            }
+                            .padding(.bottom, immersive && day != days.last ? 36 : 0)
                             .environment(\.diaryPrevious, immersive ? previousAction(day) : nil)
                             .background {
                                 GeometryReader { box in
@@ -603,6 +658,10 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                 .modifier(DiaryScrollActivity { active in
                     guard active != moving else { return }
                     moving = active
+                    #if os(iOS)
+                    if active && immersive && navigating == nil { crossing.begin(reading.selected) }
+                    else { crossing.end() }
+                    #endif
                     if active {
                         navigating = nil
                         if let topDay, days.contains(topDay), topDay != reading.selected { reading.follow(topDay) }
@@ -617,6 +676,17 @@ struct DiaryStream<Detail: View, Recap: View>: View {
                         proxy.scrollTo(DiaryLandmark.Target(id: id), anchor: .top)
                     }
                 }
+                #if os(iOS)
+                .sensoryFeedback(.selection, trigger: tick)
+                .task(id: topDay) {
+                    guard immersive, moving, !reduceMotion, let day = topDay else { return }
+                    // Reject transient dates crossed during a fast fling.
+                    do { try await Task.sleep(for: .milliseconds(100)) } catch { return }
+                    guard navigating == nil, reading.selected == day, topDay == day,
+                          crossing.tick(day, at: ProcessInfo.processInfo.systemUptime) else { return }
+                    tick &+= 1
+                }
+                #endif
                 .accessibilityIdentifier("journalTimeline")
                 .onDisappear {
                     if moving { moving = false; scrolling(false) }

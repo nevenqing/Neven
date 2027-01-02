@@ -2579,6 +2579,51 @@ import UIKit
     XCTAssertFalse(node("diaryLiveCard").exists)
   }
 
+  func testDiaryNow() throws {
+    let clock = Calendar(identifier: .gregorian)
+    let local = clock.dateComponents(in: TimeZone(identifier: "Asia/Shanghai")!, from: Date())
+    try XCTSkipIf(local.hour == 23 && (local.minute ?? 0) >= 58, "临近午夜，没有第二个可用的分钟")
+    start("journalNow")
+    verify("diaryNowRule")
+    verify("diaryUpcoming")
+    verify("diaryPlanLabel")
+    let more = node("diaryUpcoming")
+    let walk = app.descendants(matching: .any).matching(NSPredicate(format: "label CONTAINS %@", "去河边散步")).firstMatch
+    XCTAssertEqual(more.value as? String, "已收起")
+    XCTAssertFalse(walk.exists)
+    func capture(_ name: String) {
+      let shot = XCTAttachment(screenshot: XCUIScreen.main.screenshot())
+      shot.name = name
+      shot.lifetime = .keepAlways
+      add(shot)
+    }
+    capture("Now")
+    touch("diaryUpcoming")
+    XCTAssertTrue(walk.waitForExistence(timeout: 3))
+    XCTAssertEqual(more.value as? String, "已展开")
+    capture("Expanded")
+    touch("diaryUpcoming")
+    XCTAssertEqual(more.value as? String, "已收起")
+    let day = try XCTUnwrap(node("diaryDate").value as? String)
+    let stream = node("journalTimeline")
+    for _ in 0..<3 where !node("diaryToday").exists {
+      stream.coordinate(withNormalizedOffset: .init(dx: 0.54, dy: 0.78))
+        .press(forDuration: 0.06, thenDragTo: stream.coordinate(withNormalizedOffset: .init(dx: 0.54, dy: 0.13)),
+               withVelocity: .slow, thenHoldForDuration: 0.12)
+      Thread.sleep(forTimeInterval: 0.25)
+      capture("Crossing")
+    }
+    verify("diaryToday")
+    XCTAssertNotEqual(node("diaryDate").value as? String, day)
+    XCTAssertLessThanOrEqual(node("diaryDate").frame.maxX, node("diaryToday").frame.minX + 1)
+    if node("diaryPeriod").exists {
+      XCTAssertLessThanOrEqual(node("diaryToday").frame.maxX, node("diaryPeriod").frame.minX + 1)
+    }
+    touch("diaryToday")
+    XCTAssertEqual(node("diaryDate").value as? String, day)
+    XCTAssertTrue(node("diaryNowRule").wait(for: \.isHittable, toEqual: true, timeout: 3))
+  }
+
   func testDiaryReview() {
     start("journalReview")
     func text(_ part: String) -> XCUIElement {
