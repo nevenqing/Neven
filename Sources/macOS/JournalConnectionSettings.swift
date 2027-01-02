@@ -1,9 +1,10 @@
 import SwiftUI
 
-/// Connection and verification controls live with their selected daily sources.
+/// Both connectors are visible before a daily plan is enabled. A successful
+/// probe only verifies a source. The user still chooses what to include.
 @MainActor
 struct JournalConnectionSettings: View {
-    let selection: WeChatJournalSchedule.Sources
+    let pending: WeChatJournalSchedule.Sources
     @Binding var wechat: JournalSourceProbe?
     @Binding var feishu: JournalSourceProbe?
     let changed: () -> Void
@@ -29,8 +30,8 @@ struct JournalConnectionSettings: View {
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
 
     var body: some View {
-        if selection.usesFeishu { feishuSection }
-        if selection.usesWeChat { wechatSection }
+        feishuSection
+        wechatSection
     }
 
     private var feishuSummary: SettingStatus {
@@ -65,13 +66,13 @@ struct JournalConnectionSettings: View {
                 .font(.caption).foregroundStyle(.secondary)
         } label: {
             HStack {
-                Text("飞书")
+                NevenActionIcon.plane.label("飞书")
                 Spacer()
                 SettingStateLabel(feishuSummary)
             }
         }
         .accessibilityIdentifier("journalFeishuDetails")
-        .onAppear { showFeishu = !schedule.enabled || !schedule.sources.usesFeishu }
+        .onAppear { showFeishu = pending.usesFeishu }
         .onChange(of: calendarChoice) { _, _ in invalidateFeishu() }
         .onChange(of: canCheckFeishu) { _, usable in
             if !usable { invalidateFeishu() }
@@ -105,7 +106,7 @@ struct JournalConnectionSettings: View {
                 .fixedSize(horizontal: false, vertical: true)
         } label: {
             HStack {
-                Text("微信")
+                NevenActionIcon.messages.label("微信")
                 Spacer()
                 SettingStateLabel(wechatSummary)
             }
@@ -113,7 +114,7 @@ struct JournalConnectionSettings: View {
         .accessibilityIdentifier("journalWeChatDetails")
         .onAppear {
             refresh()
-            showWeChat = !schedule.enabled || !schedule.sources.usesWeChat
+            showWeChat = pending.usesWeChat
         }
         .onChange(of: schedule.sources) { _, _ in refresh() }
         .onChange(of: schedule.localUpdateProblem) { _, _ in refresh() }

@@ -73,7 +73,7 @@ for style in "${styles[@]}"; do
         case "$scene" in
             (categoryNotes|categoryTasks|categoryCollections|backTapDemo|backTapTested) ;;
             (journalDaylight) ;;
-            (journal|journalClock|journalSingle|journalLarge|journalPhotos|journalExample|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|chat|filing|recap|priority|knowledge|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|contextSearch|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
+            (journal|journalClock|journalSingle|journalLarge|journalPhotos|journalExample|journalCalendar|journalDetail|journalChat|journalRecords|journalDrawer|journalFilter|journalComposer|filing|today|tasks|notes|collection|drawer|profile|profileLarge|new|quickNote|quickTask|quickCollection|detail|memo|bookmarkDetail|schedule|large|search|contextSearch|hold|holdLarge|holdDemo|tabDemo|completeDemo|emptyTask|emptyNote|emptyCollection|tip) ;;
             (*) echo "Unknown scene $scene"; exit 1;;
         esac
         if [[ "$scene" == backTapDemo || "$scene" == holdDemo || "$scene" == tabDemo || "$scene" == completeDemo ]]; then

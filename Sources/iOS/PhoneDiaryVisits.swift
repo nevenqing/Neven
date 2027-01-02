@@ -173,6 +173,35 @@ enum PhoneDiaryCalendar {
     }
 }
 
+struct PhoneAutomaticDiary: View {
+    @ObservedObject var sync: CaptureFolderSync
+
+    var body: some View {
+        List {
+            Section {
+                Text("在 Mac 版括号清单点头像 → 设置 → 自动日记，打开定时生成，选择时间和要使用的记录。")
+                Text("让 Mac 到时保持唤醒并运行括号清单。生成后，在 iPhone「日记」查看前一天的内容。")
+            } header: {
+                Text("在 Mac 上开启")
+            }
+            Section {
+                NavigationLink {
+                    CaptureSyncSettings(sync: sync).phonePage
+                } label: {
+                    LabeledContent("iCloud 同步") { SettingStateLabel(sync.settingsStatus) }
+                }.accessibilityIdentifier("phoneDiarySync")
+                NavigationLink("查看连接器") { PhoneDiarySources(sync: sync) }
+            } footer: {
+                Text("同步只负责传递记录。生成时间和自动日记的开关在 Mac 上管理。")
+            }
+        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(16)
+        .scrollContentBackground(.hidden).background(PhonePalette.canvas)
+        .navigationTitle("自动日记").navigationBarTitleDisplayMode(.inline)
+    }
+}
+
 struct PhoneDiarySources: View {
     @ObservedObject var sync: CaptureFolderSync
     @ObservedObject private var visits = PhoneDiaryVisits.shared
@@ -186,7 +215,6 @@ struct PhoneDiarySources: View {
     @AppStorage("diary.showPhoneCalendar") private var calendarEnabled = false
     @State private var calendarAccess = EKEventStore.authorizationStatus(for: .event)
     @State private var askingCalendar = false
-    @State private var showingSync = false
 
     @State private var expanded = false
     private var choice: DiaryCalendarChoice {
@@ -265,46 +293,51 @@ struct PhoneDiarySources: View {
             })) {
                 NevenActionIcon.photo.label("照片", size: 22)
             }.disabled(requesting || permission == .denied || permission == .restricted)
+            .accessibilityIdentifier("phonePhotosSource")
             if permission == .denied || permission == .restricted || permission == .limited {
                 Text(permission == .limited ? "仅可查看你选择的照片" : "未获得照片访问权限")
                     .foregroundStyle(.secondary)
                 Button("打开系统设置") { openURL(URL(string: UIApplication.openSettingsURLString)!) }
             }
+        } header: {
+            Text("iPhone")
         } footer: {
             Text("在「这一天」中按拍摄时间显示照片和截图。仅在此设备显示，不写入日记或发给 AI。")
         }
     }
 
-    private var automaticDiary: some View {
+    #if !BRACKET_PUBLIC_CN
+    private var macSources: some View {
         Section {
-            if sync.folderName == nil {
-                Button { showingSync = true } label: {
-                    NevenActionIcon.cloud.label("连接 Mac", size: 22)
-                }
-                .accessibilityIdentifier("phoneDiarySourcesConnect")
-            } else {
-                LabeledContent("iCloud 同步") { SettingStateLabel(sync.settingsStatus) }
-            }
+            DisclosureGroup {
+                Text("在 Mac 上连接飞书并授权读取。启用自动日记后，可以整理相关消息和日程。")
+                    .font(.callout).foregroundStyle(.secondary)
+            } label: { NevenActionIcon.messages.label("飞书", size: 22) }
+            DisclosureGroup {
+                Text("在 Mac 上选择已有的微信聊天来源，核对能读取的日期，再加入自动日记。")
+                    .font(.callout).foregroundStyle(.secondary)
+            } label: { NevenActionIcon.message.label("微信", size: 22) }
         } header: {
-            Text("在 Mac 上开启自动日记")
+            Text("在 Mac 上设置")
         } footer: {
-            #if BRACKET_PUBLIC_CN
-            Text("可以直接在 iPhone 写日记。如需每天自动回顾笔记、任务、收藏和手表录音，请在 Mac「设置 → 自动日记」中开启，并保持应用运行。")
-            #else
-            Text("在 Mac 点头像 → 设置 → 自动日记，可用笔记、任务、收藏和手表录音生成日记，也可加入微信和飞书。")
-            #endif
+            Text("打开 Mac 版括号清单，点头像 → 设置 → 连接器。")
         }
     }
+    #endif
 
     var body: some View {
-        Form {
-            automaticDiary
+        List {
             photos
             calendarSource
             Section {
                 Toggle(isOn: Binding(get: { visits.enabled }, set: visits.setEnabled)) {
-                    NevenActionIcon.location.label("定位服务", size: 22)
+                    NevenActionIcon.location.label("位置记录", size: 22)
                 }.disabled(sync.folderName == nil && !visits.enabled)
+                .accessibilityIdentifier("phoneVisitSource")
+                if sync.folderName == nil {
+                    NavigationLink("设置 iCloud 同步") { CaptureSyncSettings(sync: sync).phonePage }
+                        .accessibilityIdentifier("phoneDiarySourcesConnect")
+                }
                 if visits.enabled {
                     if visits.authorization == .authorizedAlways {
                         NevenActionIcon.done.label("已开启，离开后由系统提供停留记录", size: 22)
@@ -324,7 +357,7 @@ struct PhoneDiarySources: View {
                 }
             } footer: {
                 if sync.folderName == nil && !visits.enabled {
-                    Text("停留地点需要先连接 Mac。")
+                    Text("记录停留地点需要先开启同步。")
                 } else {
                     Text("记录开启后系统识别到的 10 分钟以上停留。通过苹果服务获取大致地名，默认只同步时间、时长与地名。不持续跟踪路线，系统可能延迟或漏报。关闭后保留已写入的日记。")
                     if visits.enabled {
@@ -332,6 +365,9 @@ struct PhoneDiarySources: View {
                     }
                 }
             }
+            #if !BRACKET_PUBLIC_CN
+            macSources
+            #endif
         }
         .onChange(of: phase, initial: true) { _, value in
             if value == .active {
@@ -339,10 +375,10 @@ struct PhoneDiarySources: View {
                 calendarAccess = EKEventStore.authorizationStatus(for: .event)
             }
         }
-        .navigationTitle("自动日记").navigationBarTitleDisplayMode(.inline)
-        .sheet(isPresented: $showingSync) {
-            CaptureSyncSettings(sync: sync).phoneSheet(isPresented: $showingSync)
-        }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(16)
+        .scrollContentBackground(.hidden).background(PhonePalette.canvas)
+        .navigationTitle("连接器").navigationBarTitleDisplayMode(.inline)
     }
 
     private var recent: String? {

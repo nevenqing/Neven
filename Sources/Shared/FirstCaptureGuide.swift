@@ -15,7 +15,6 @@ extension CaptureCategory {
 struct FirstCaptureGuide: View {
     static let finishedKey = "workspace.firstCapture.finished"
     let create: (CaptureCategory) -> Void
-    let ask: () -> Void
     let explore: () -> Void
 
     #if os(macOS)
@@ -44,9 +43,6 @@ struct FirstCaptureGuide: View {
                         action: { create(category) }) {
                         category.moduleGlyph.glyph(20).foregroundStyle(.tint)
                     }
-                }
-                row(name: "试问 AI", hint: "看看怎样从记录里找答案", id: "ai", action: ask) {
-                    AIEyeGlyph(size: 23)
                 }
             }
             .padding(6)

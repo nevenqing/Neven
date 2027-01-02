@@ -8,10 +8,6 @@ struct ContextInsightView: View {
 
     @Environment(\.dismiss) private var dismiss
     @State private var analysis: InsightAnalysis?
-    @State private var summary: String?
-    @State private var summaryService: String?
-    @State private var summaryFailed = false
-    @State private var synthesizing = false
     @State private var eyeCompletion: String?
     @State private var plan = FilingBoardPlan()
     @State private var confirming = false
@@ -25,34 +21,25 @@ struct ContextInsightView: View {
     @State private var taskSuggestions = [Int: [FilingTask]]()
     @State private var dateSuggestions = [Int: FilingDate]()
     private var showingBoard: Bool {
-        request.mode == .organize && !finished && organizationJob == nil && analysis?.input.entries.isEmpty == false
+        !finished && organizationJob == nil && analysis?.input.entries.isEmpty == false
     }
 
     private var receipt: FilingReceipt? {
-        guard request.mode == .organize, let category = request.category else { return nil }
-        return store.filingReceipts[category]
+        store.filingReceipts[request.category]
     }
     private var canvas: Color {
         #if os(iOS)
         Color(uiColor: .systemGroupedBackground)
         #else
-        request.mode == .organize ? SuishouTheme.sidebar : Color(nsColor: .windowBackgroundColor)
+        SuishouTheme.sidebar
         #endif
     }
-    private var surface: Color {
-        #if os(iOS)
-        Color(uiColor: .secondarySystemGroupedBackground)
-        #else
-        Color(nsColor: .controlBackgroundColor)
-        #endif
-    }
-
     var body: some View {
         VStack(spacing: 0) {
             HStack(spacing: 10) {
-                AIEyes(size: 22, thinking: analysis == nil || synthesizing || organizationJob != nil, completion: eyeCompletion)
+                AIEyes(size: 22, thinking: analysis == nil || organizationJob != nil, completion: eyeCompletion)
                 VStack(alignment: .leading, spacing: 3) {
-                    Text(request.mode.rawValue).font(.headline)
+                    Text("智能分类").font(.headline)
                     if showingBoard {
                         #if os(macOS)
                         Text("拖动记录调整分类，点按查看原文").font(.subheadline).foregroundStyle(.secondary)
@@ -77,7 +64,8 @@ struct ContextInsightView: View {
                 }
             }.padding(.horizontal, 18).padding(.vertical, 12)
             Divider()
-            if showingBoard, let analysis, let category = request.category {
+            if showingBoard, let analysis {
+                let category = request.category
                 if let message {
                     Text(message).font(.footnote).foregroundStyle(.secondary).padding(.horizontal, 18).padding(.top, 8)
                 }
@@ -109,8 +97,8 @@ struct ContextInsightView: View {
                             Button("返回列表") { dismiss(); onReturnToList?() }.buttonStyle(.borderedProminent)
                         } else if analysis.input.entries.isEmpty {
                             VStack(spacing: 12) {
-                                (request.mode == .organize ? NevenActionIcon.tray : .documentSearch).image(34)
-                                Text(request.mode == .organize ? "这里还没有内容" : "当前范围内没有可分析的记录")
+                                NevenActionIcon.tray.image(34)
+                                Text("这里还没有内容")
                             }.foregroundStyle(.secondary).frame(maxWidth: .infinity).padding(.vertical, 60)
                         } else if let organizationJob {
                             HStack(spacing: 10) {
@@ -119,8 +107,6 @@ struct ContextInsightView: View {
                                 Spacer()
                                 Button("先用本机结果") { organizationJob.cancel() }.buttonStyle(.borderless)
                             }.padding(.vertical, 14)
-                        } else {
-                            report(analysis)
                         }
                     }.padding(18)
                 }
@@ -159,7 +145,7 @@ struct ContextInsightView: View {
         }
         .background(canvas)
         #if os(macOS)
-        .frame(width: request.mode == .organize ? 780 : 500, height: request.mode == .organize ? 570 : 550)
+        .frame(width: 780, height: 570)
         .tint(SuishouTheme.accent)
         #else
         .presentationDetents([.large])
@@ -228,32 +214,26 @@ struct ContextInsightView: View {
 
     private func load() async {
         guard analysis == nil else { return }
-        // A journal recap may span days outside the automation grant.
-        // Never use the workspace authorization for journal material.
-        let connection = request.category == nil ? nil : CaptureModelPreferences.config
-        let service = request.category == nil || connection?.approvalID == nil ? nil : connection
+        let category = request.category
+        let connection = CaptureModelPreferences.config
         let catalog = sync.insightCatalog
-        let examples = request.mode == .organize ? store.records : []
+        let examples = store.records
         let input = request
         #if NEVEN_PHONE
         let progress = PhoneLiveSession(.insights)
         let count = request.records.count
-        let label = request.mode == .organize ? "正在整理 \(count) 条内容" :
-                    request.category == nil ? "正在回顾日记" : "正在分析 \(count) 条内容"
-        progress.beginWork(label)
+        progress.beginWork("正在整理 \(count) 条内容")
         defer { progress.cancel() }
         #endif
         let (local, voiceTasks, dates) = await Task.detached(priority: .userInitiated) {
             let result = InsightAnalysis.build(input, catalog: catalog, examples: examples)
             var phrases = [Int: [FilingTask]]()
             var dates = [Int: FilingDate]()
-            if input.mode == .organize {
-                for choice in result.output.choices where choice.duplicate < 0 && !choice.isSample {
-                    guard let record = result.records[choice.entry] else { continue }
-                    if let proposed = FilingDate(record) { dates[choice.entry] = proposed }
-                    let tasks = ModelOrganization.voiceTasks(record)
-                    if !tasks.isEmpty { phrases[choice.entry] = tasks }
-                }
+            for choice in result.output.choices where choice.duplicate < 0 && !choice.isSample {
+                guard let record = result.records[choice.entry] else { continue }
+                if let proposed = FilingDate(record) { dates[choice.entry] = proposed }
+                let tasks = ModelOrganization.voiceTasks(record)
+                if !tasks.isEmpty { phrases[choice.entry] = tasks }
             }
             return (result, phrases, dates)
         }.value
@@ -265,41 +245,20 @@ struct ContextInsightView: View {
             let fresh = tasks.filter { !store.hasProcessed($0.nextID(deleted: store.wasDeleted)) }
             if !fresh.isEmpty { taskSuggestions[index] = fresh }
         }
-        if request.mode == .organize, let category = request.category {
-            let items = catalog.sections[category.rawValue]?.flatMap(\.items) ?? []
-            plan = FilingBoardPlan(result, items: items)
-        }
+        let items = catalog.sections[category.rawValue]?.flatMap(\.items) ?? []
+        plan = FilingBoardPlan(result, items: items)
         analysis = result
-        if let prompt = InsightSynthesis.prompt(result) {
-            synthesizing = true
-            if let service, service == CaptureModelPreferences.workspaceConfig {
-                do {
-                    let text = try await CaptureModelService.complete(service, system: InsightSynthesis.instructions, prompt: prompt)
-                    guard !Task.isCancelled else { return }
-                    if service == CaptureModelPreferences.workspaceConfig {
-                        summary = text
-                        summaryService = service.recipientName
-                    }
-                } catch {
-                    guard !Task.isCancelled else { return }
-                    summaryFailed = true
-                }
-            }
-            if summary == nil { summary = await InsightSynthesis.localSummary(prompt) }
-            guard !Task.isCancelled else { return }
-            synthesizing = false
-        }
         if !Task.isCancelled && !result.input.entries.isEmpty { eyeCompletion = request.id.uuidString }
         #if NEVEN_PHONE
         if !Task.isCancelled {
             let count = plan.decisions.count
-            progress.finish(request.mode == .organize ? "有 \(count) 条建议待查看" : "分析已就绪")
+            progress.finish("有 \(count) 条建议待查看")
         }
         #endif
     }
 
     private func organize(_ local: InsightAnalysis, using connection: CaptureModelConfig?) async -> InsightAnalysis {
-        guard local.input.mode == .organize, !local.input.entries.isEmpty,
+        guard !local.input.entries.isEmpty,
               let config = connection, config == CaptureModelPreferences.config else { return local }
         let classify = CaptureModelPreferences.classify
         let extract = CaptureModelPreferences.extract
@@ -334,49 +293,6 @@ struct ContextInsightView: View {
                 message = "\(name) · " + detail + "已使用本机建议。"
             }
             return local
-        }
-    }
-
-    @ViewBuilder private func report(_ result: InsightAnalysis) -> some View {
-        Text("已分析 \(result.input.entries.count) 条 · " + (request.mode == .priority ? "仅建议，不修改任务" : "按当前范围提取要点"))
-            .font(.footnote).foregroundStyle(.secondary)
-        if let summary, !summary.isEmpty {
-            VStack(alignment: .leading, spacing: 8) {
-                Text((summaryService ?? "本机智能") + " · 摘要").font(.caption).foregroundStyle(Color.accentColor)
-                AIResponseMarkdown(summary).equatable()
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(15)
-                .background(Color.accentColor.opacity(0.07), in: RoundedRectangle(cornerRadius: 14))
-        } else if synthesizing {
-            ProgressView("正在生成摘要…").controlSize(.small)
-        }
-        ForEach(Array(result.output.sections.enumerated()), id: \.offset) { index, section in
-            let references = section.references.compactMap { id in
-                result.input.entries.indices.contains(id) ? result.input.entries[id] : nil
-            }
-            VStack(alignment: .leading, spacing: 9) {
-                HStack(alignment: .firstTextBaseline) {
-                    if request.mode == .priority {
-                        Text(String(index + 1)).font(.headline.monospacedDigit()).foregroundStyle(Color.accentColor)
-                    }
-                    Text(section.heading).font(.headline).textSelection(.enabled)
-                }
-                Text(section.detail).font(.body).lineSpacing(4).textSelection(.enabled)
-                if !references.isEmpty {
-                    Button {
-                        sources = InsightSourceList(title: section.heading, entries: references)
-                    } label: {
-                        NevenActionIcon.documentSearch.label("查看 \(references.count) 条依据").font(.footnote)
-                    }.buttonStyle(.borderless)
-                }
-            }.frame(maxWidth: .infinity, alignment: .leading).padding(15).background(surface, in: RoundedRectangle(cornerRadius: 14))
-        }
-        if !synthesizing {
-            if let summaryService {
-                Text("仅向 \(summaryService) 发送了本机提取的摘要片段。").font(.caption).foregroundStyle(.secondary)
-            } else {
-                NevenActionIcon.lock.label(summaryFailed ? "API 摘要未完成，已显示本机分析。" : "本机分析 · 根据原文和日期提取")
-                    .font(.caption).foregroundStyle(.secondary)
-            }
         }
     }
 
@@ -536,7 +452,8 @@ struct ContextInsightView: View {
     }
 
     private func apply(_ result: InsightAnalysis) {
-        guard let category = request.category, !finished else { return }
+        guard !finished else { return }
+        let category = request.category
         let snapshot = Dictionary(uniqueKeysWithValues: result.records.values.map { ($0.id, $0) })
         var actions = [UUID: FilingDecision]()
         for (id, action) in plan.decisions {

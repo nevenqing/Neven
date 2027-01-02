@@ -228,56 +228,24 @@ struct PhoneSettingsView: View {
     @ObservedObject var today: PhoneTodayActivity
     private var model = CaptureModelSettingStatus()
     @AppStorage(BackTapGesture.swapKey) private var swapped = false
+    @AppStorage(BackTapGesture.trialKey) private var tested = false
 
     var body: some View {
         List {
-            Section("收集与整理") {
+            Section("主动收集") {
                 NavigationLink {
                     BackTapGuide()
                 } label: {
-                    item("快速收集", "轻点背面两下存入\(BackTapGesture.double.label(swapped: swapped))，三下存入\(BackTapGesture.triple.label(swapped: swapped))") {
-                        NevenActionIcon.sources.image(22)
-                    } status: { EmptyView() }
+                    item("iPhone", "轻点背面两下存\(BackTapGesture.double.label(swapped: swapped))，三下存\(BackTapGesture.triple.label(swapped: swapped))") {
+                        NevenActionIcon.phone.image(22)
+                    } status: {
+                        SettingStateLabel(tested ? "已测试" : "未测试", tone: tested ? .ok : .quiet)
+                    }
                 }.accessibilityIdentifier("phoneCaptureSettings")
-                NavigationLink {
-                    CaptureModelSettingsView()
-                } label: {
-                    item("智能助手", "向记录提问、推荐分类和提取任务") {
-                        AIEyeGlyph(size: 22)
-                    } status: {
-                        SettingStateLabel(model.summary)
-                    }
-                }.accessibilityIdentifier("phoneCaptureModelSettings")
-                NavigationLink {
-                    PhoneDiarySources(sync: sync)
-                } label: {
-                    item("自动日记", "由 Mac 定时生成，在这里选择手机来源") {
-                        NevenModule.diary.glyph(22)
-                    } status: {
-                        // A sync folder alone cannot tell us whether the Mac schedule is on.
-                        if sync.folderName == nil {
-                            SettingStateLabel("未连接 Mac", tone: .quiet)
-                        } else if sync.browseCatalog?.diary?.values.contains(where: { !$0.isEmpty }) == true {
-                            SettingStateLabel("已收到日记", tone: .ok)
-                        } else {
-                            SettingStateLabel("未收到日记", tone: .quiet)
-                        }
-                    }
-                }.accessibilityIdentifier("phoneDiarySources")
-            }.listRowBackground(PhonePalette.surface)
-
-            Section("设备与连接") {
-                NavigationLink {
-                    CaptureSyncSettings(sync: sync).phonePage
-                } label: {
-                    item("iCloud 同步", "在 iPhone 和 Mac 之间同步记录") {
-                        NevenActionIcon.cloud.image(22)
-                    } status: { SettingStateLabel(sync.settingsStatus) }
-                }.accessibilityIdentifier("phoneSync")
                 NavigationLink {
                     PhoneWatchVoiceList(inbox: watch)
                 } label: {
-                    item("手表录音", "设置录音手势，查看转写结果") {
+                    item("Apple Watch", "专属表盘、双指录音和转写") {
                         NevenActionIcon.watch.image(22)
                     } status: {
                         if watch.isProcessing {
@@ -289,13 +257,65 @@ struct PhoneSettingsView: View {
                         }
                     }
                 }.accessibilityIdentifier("phoneWatchVoice")
+                NavigationLink {
+                    MacCaptureOverview()
+                } label: {
+                    item("Mac", "快速记录、划词、截屏和剪贴板") {
+                        NevenActionIcon.desktop.image(22)
+                    } status: { EmptyView() }
+                }.accessibilityIdentifier("phoneMacCapture")
             }.listRowBackground(PhonePalette.surface)
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+
+            Section("自动收集") {
+                NavigationLink {
+                    PhoneDiarySources(sync: sync)
+                } label: {
+                    item("连接器", connectorSummary) {
+                        NevenActionIcon.sources.image(22)
+                    } status: { EmptyView() }
+                }.accessibilityIdentifier("phoneDiarySources")
+                NavigationLink {
+                    PhoneAutomaticDiary(sync: sync)
+                } label: {
+                    item("自动日记", "由 Mac 定时生成") {
+                        NevenModule.diary.glyph(22)
+                    } status: {
+                        if sync.folderName == nil {
+                            SettingStateLabel("未同步", tone: .quiet)
+                        } else if sync.browseCatalog?.diary?.values.contains(where: { !$0.isEmpty }) == true {
+                            SettingStateLabel("已收到日记", tone: .ok)
+                        }
+                    }
+                }.accessibilityIdentifier("phoneAutomaticDiary")
+            }.listRowBackground(PhonePalette.surface)
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
+
+            Section("智能服务") {
+                NavigationLink {
+                    CaptureModelSettingsView()
+                } label: {
+                    item("模型与用途", "智能分类、提取任务和语音转写") {
+                        NevenActionIcon.adjust.image(22)
+                    } status: {
+                        SettingStateLabel(model.summary)
+                    }
+                }.accessibilityIdentifier("phoneCaptureModelSettings")
+            }.listRowBackground(PhonePalette.surface)
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
 
             Section {
                 NavigationLink {
+                    CaptureSyncSettings(sync: sync).phonePage
+                } label: {
+                    item("iCloud 同步", "同步 iPhone 和 Mac 的记录") {
+                        NevenActionIcon.cloud.image(22)
+                    } status: { SettingStateLabel(sync.settingsStatus) }
+                }.accessibilityIdentifier("phoneSync")
+                NavigationLink {
                     PhoneTodaySettings(activity: today, records: store.records)
                 } label: {
-                    item("今日灵动岛", "在灵动岛和锁屏上查看今天的待办") {
+                    item("今日灵动岛", "在灵动岛和锁屏查看今日待办") {
                         NevenActionIcon.island.image(22)
                     } status: {
                         if today.mode == .off { SettingStateLabel("已关闭", tone: .quiet) }
@@ -314,15 +334,17 @@ struct PhoneSettingsView: View {
                 }.accessibilityIdentifier("phonePrivacySettings")
                 #endif
             } header: {
-                Text("偏好")
+                Text("数据与偏好")
             } footer: {
                 if let version = Bundle.main.object(forInfoDictionaryKey: "CFBundleShortVersionString") as? String {
                     Text("括号清单 · iPhone 版 " + version).textSelection(.enabled)
                 }
             }.listRowBackground(PhonePalette.surface)
+            .listRowInsets(EdgeInsets(top: 7, leading: 16, bottom: 7, trailing: 16))
         }
         .listStyle(.insetGrouped)
-        .listSectionSpacing(16)
+        .listSectionSpacing(10)
+        .contentMargins(.top, 10, for: .scrollContent)
         .scrollContentBackground(.hidden)
         .background(PhonePalette.canvas)
         .navigationTitle("设置")
@@ -330,11 +352,19 @@ struct PhoneSettingsView: View {
         .tint(PhonePalette.accent)
     }
 
+    private var connectorSummary: String {
+        #if BRACKET_PUBLIC_CN
+        "照片、日历和位置记录"
+        #else
+        "照片、日历、位置记录、微信和飞书"
+        #endif
+    }
+
     private func item(_ title: String, _ detail: String,
                       @ViewBuilder icon: () -> some View, @ViewBuilder status: () -> some View) -> some View {
         HStack(spacing: 12) {
             icon().frame(width: 24, height: 24).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
-            VStack(alignment: .leading, spacing: 4) {
+            VStack(alignment: .leading, spacing: 3) {
                 ViewThatFits(in: .horizontal) {
                     HStack {
                         Text(title).fixedSize()
@@ -350,6 +380,37 @@ struct PhoneSettingsView: View {
                 Text(detail).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
             }
             .fixedSize(horizontal: false, vertical: true)
+        }
+        .frame(minHeight: 44)
+        .accessibilityElement(children: .combine)
+    }
+}
+
+private struct MacCaptureOverview: View {
+    var body: some View {
+        List {
+            Section {
+                method(.shortcuts, "快速记录", "在任意应用中用快捷键打开输入框，选择存为笔记、任务或收藏。")
+                method(.quote, "划词存入", "选中文字后用快捷键带入快速记录，确认后再保存。")
+                method(.screenshot, "截屏与录屏", "圈选屏幕内容，再选择保存位置。")
+                method(.clipboard, "剪贴板历史", "开启后，在 Mac 找回复制过的内容。")
+            } header: {
+                Text("在 Mac 上设置")
+            } footer: {
+                Text("打开 Mac 版括号清单，点头像 → 设置 → 主动收集 → Mac。快捷键和访问权限在 Mac 上管理。")
+            }.listRowBackground(PhonePalette.surface)
+        }
+        .scrollContentBackground(.hidden).background(PhonePalette.canvas)
+        .navigationTitle("Mac").navigationBarTitleDisplayMode(.inline)
+    }
+
+    private func method(_ icon: NevenActionIcon, _ title: String, _ detail: String) -> some View {
+        HStack(alignment: .top, spacing: 12) {
+            icon.image(21).frame(width: 24).foregroundStyle(PhonePalette.icon).accessibilityHidden(true)
+            VStack(alignment: .leading, spacing: 4) {
+                Text(title).font(.body.weight(.medium))
+                Text(detail).font(.footnote).foregroundStyle(PhonePalette.secondaryText)
+            }
         }
         .padding(.vertical, 5)
         .accessibilityElement(children: .combine)

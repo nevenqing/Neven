@@ -905,34 +905,6 @@ enum InboxSnapshots {
         print("PASS local date filters, daylight saving transitions and month/year grouping")
     }
 
-    // Exercise the production sheet and handoff with a local protocol fixture.
-    // The snapshot build injects this offline client in every InboxView.
-    static var dragClient: CodexTaskHandoff!
-    static var dragOpens: [URL] = []
-    static let dragSuite = "Neven.DropTests." + UUID().uuidString
-
-    static func checkDropRanking(_ choices: [CodexDestination]) {
-        precondition(choices.count == 4)
-        let ranked = CodexDropHistory.ranked([choices[0]] + choices, prior: choices[3])
-        precondition(ranked == [choices[3], choices[0], choices[1], choices[2]])
-        print("PASS Codex topic binding, recent successful use, four distinct destinations")
-    }
-
-    static func prepareDrop(_ topic: String) async throws {
-        let root = temp.appendingPathComponent("drop")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let defaults = UserDefaults(suiteName: dragSuite)!
-        let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("Tests/CodexTaskProtocol.py")
-        let client = CodexTaskClient(executable: URL(fileURLWithPath: "/usr/bin/python3"),
-            arguments: ["-B", script.path], environment: ["NEVEN_TEST_DIR": root.path,
-                "HOME": root.path, "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin"])
-        let choices = try await Task.detached { try client.choices(search: "") }.value
-        checkDropRanking(choices)
-        defaults.set(try JSONEncoder().encode([topic: choices[0]]), forKey: "tasks.codex.destinations.v1")
-        dragClient = CodexTaskHandoff(defaults: defaults, client: client) { dragOpens.append($0); return true }
-    }
-
     static func dragEvents(in window: NSWindow, modifiers: NSEvent.ModifierFlags = []) -> (NSEvent.EventType, CGPoint) async throws -> Void {
         { kind, point in
             let event = NSEvent.mouseEvent(with: kind, location: point, modifierFlags: modifiers,
@@ -952,11 +924,15 @@ enum InboxSnapshots {
         let topic = models.addTopic("旅行", to: section, in: category)!
         let record = store.add("出行计划", kindOverride: category.kind(for: "出行计划"),
                                formattedBody: ("出行计划", "地图与行程"))!
+        let suite = "Neven.FilingTests." + UUID().uuidString
+        let preferences = UserDefaults(suiteName: suite)!
+        defer { preferences.removePersistentDomain(forName: suite) }
+        let sync = CaptureFolderSync(store: store, preferences: preferences, localBrowseCatalog: { models.browseCatalog })
         let session = InboxDetailSession()
         let view = InboxView(store: store, quickCapture: QuickCaptureController(store: store, classifications: models),
                              classifications: models, audioTranscription: AutomaticAudioTranscription(store: store, detailSession: session),
                              detailSession: session, clipboardStore: clipboard, openClipboardHistory: {},
-                             weekRequest: .constant(nil), inboxRequest: .constant(nil), module: category.rawValue,
+                             weekRequest: .constant(nil), inboxRequest: .constant(nil), folderSync: sync, module: category.rawValue,
                              selections: [category: filter.rawValue])
         // Measure the actual topic: bookmarks also have a media-type section.
         final class Target {
@@ -984,6 +960,7 @@ enum InboxSnapshots {
             try writeSnapshot(host, name: "missing-unfiled-" + category.rawValue)
             throw CocoaError(.validationMissingMandatoryProperty)
         }
+        try await inspectFilingLauncher(window, category: category, store: store, models: models)
         precondition(models.effectiveSelection(in: category, selection: filter.rawValue) == filter.rawValue)
         precondition(models.counts(for: [record], in: category)[filter.rawValue] == nil)
         precondition(!models.deleteItem(filter.rawValue, in: category))
@@ -1042,7 +1019,7 @@ enum InboxSnapshots {
         for _ in 0..<100 where models.topicID(for: record) == nil { try await Task.sleep(for: .milliseconds(40)) }
         precondition(InboxClassificationStore(directory: root).topicID(for: record) == topic)
         precondition(!models.includes(record, in: category, selection: filter.rawValue))
-        precondition(store.records == [record] && dragClient.request == nil)
+        precondition(store.records == [record])
         print("PASS AppKit left drag, cancellation, smart filter rejection and persistent filing", category.rawValue)
 
         if category == .idea {
@@ -1115,18 +1092,13 @@ enum InboxSnapshots {
         }
     }
 
-    final class DropRows {
-        var frames: [CodexDestination: CGRect] = [:]
-    }
-
-    static func inspectLauncherPointer(_ window: NSWindow, center: CGPoint) async throws {
+    static func inspectLauncherPointer(_ window: NSWindow) async throws -> CGPoint {
         let offset = LauncherPointer.offset(fromCenter:)
         precondition(offset(.zero) == .zero && offset(CGPoint(x: 120, y: 0)) == .zero)
         let near = offset(CGPoint(x: -42, y: 0))
         let approaching = offset(CGPoint(x: -88, y: 0))
         precondition(abs(near.width + 1.2) < 0.001 && near.height == 0 && approaching.width > near.width && approaching.width < 0)
         precondition(offset(CGPoint(x: 0, y: -40)).height == -1)
-        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
         func findSensor(_ view: NSView) -> LauncherPointer.Sensor? {
             if let sensor = view as? LauncherPointer.Sensor { return sensor }
             for subview in view.subviews {
@@ -1138,7 +1110,8 @@ enum InboxSnapshots {
             preconditionFailure("Missing pointer tracking area")
         }
         let frame = sensor.convert(sensor.bounds, to: nil)
-        precondition(abs(frame.midX - center.x) <= 1 && abs(frame.midY - center.y) <= 1)
+        let center = CGPoint(x: frame.midX, y: frame.midY)
+        precondition(host.bounds.contains(center))
         precondition(sensor.trackingAreas.contains { $0.rect == sensor.bounds && $0.options.contains(.mouseMoved) })
         precondition(sensor.hitTest(.init(x: 80, y: 120)) == nil)
         let event = NSEvent.mouseEvent(with: .mouseMoved, location: .init(x: center.x - 42, y: center.y),
@@ -1151,197 +1124,36 @@ enum InboxSnapshots {
         try await Task.sleep(for: .milliseconds(350))
         try writeSnapshot(host, name: "launcher-rest")
         print("PASS nearby pointer, non-intercepting launcher and return to center")
+        return center
     }
 
-    static func inspectDrop(_ window: NSWindow, store: CaptureStore, models: InboxClassificationStore, rows: DropRows) async throws {
-        let host = window.contentView!
-        let root = temp.appendingPathComponent("drop")
-        let record = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
-        let topic = models.topicID(for: record)
-        let initial = store.records
-        let task = CGPoint(x: 405, y: 620 - 160)
-        let star = CGPoint(x: 1015, y: 77)
-        try await inspectLauncherPointer(window, center: star)
-        let outside = CGPoint(x: 684, y: 210)
+    // Verify the single-click launcher on real, local fixtures. The former
+    // launcher could open a conversation instead of the filing preview.
+    static func inspectFilingLauncher(_ window: NSWindow, category: CaptureCategory,
+                                      store: CaptureStore, models: InboxClassificationStore) async throws {
+        guard !NSWorkspace.shared.accessibilityDisplayShouldReduceMotion else { return }
+        precondition(CaptureModelPreferences.config == nil, "Snapshot fixtures must not use a model connection")
+        let before = store.records
+        let initialTopics = before.map { models.topicID(for: $0) }
+        let center = try await inspectLauncherPointer(window)
         let mouse = dragEvents(in: window)
-        func snapshot(_ name: String) async throws {
-            try await Task.sleep(for: .milliseconds(380))
-            try writeSnapshot(host, name: "codex-" + name)
-        }
-        // A click opens an idle conversation; the same control must still
-        // accept a task drag after closing it. No agent or model is contacted.
-        try await mouse(.leftMouseDown, star)
-        try await mouse(.leftMouseUp, star)
-        try await snapshot("chat")
-        // The list launcher now opens RecallPanel as a sheet. Exercise its
-        // actual close control, not the old floating workspace panel.
+        try await mouse(.leftMouseDown, center)
+        try await mouse(.leftMouseUp, center)
+        for _ in 0..<50 where window.attachedSheet == nil { try await Task.sleep(for: .milliseconds(40)) }
         guard let sheet = window.attachedSheet, let content = sheet.contentView else {
-            preconditionFailure("Missing scoped conversation")
+            throw CocoaError(.validationMissingMandatoryProperty)
         }
-        precondition(dragClient.request == nil)
-        try writeSnapshot(content, name: "task-list-conversation")
+        try await Task.sleep(for: .milliseconds(420))
+        precondition(content.bounds.width >= 770)
+        try writeSnapshot(content, name: "smart-filing-" + category.rawValue)
+        precondition(store.records == before && before.map { models.topicID(for: $0) } == initialTopics)
+        let cancel = CGPoint(x: 32, y: 27)
         let click = dragEvents(in: sheet)
-        let close = CGPoint(x: content.bounds.width - 40, y: content.bounds.height - 30)
-        try await click(.leftMouseDown, close)
-        try await click(.leftMouseUp, close)
-        for _ in 0..<30 where window.attachedSheet != nil {
-            try await Task.sleep(for: .milliseconds(50))
-        }
-        precondition(window.attachedSheet == nil && dragClient.request == nil)
-        try await Task.sleep(for: .milliseconds(280))
-        try await mouse(.leftMouseDown, task)
-        try await mouse(.leftMouseDragged, outside)
-        try await snapshot("drag")
-        try await mouse(.leftMouseDragged, star)
-        try await mouse(.leftMouseDragged, outside)
-        try await mouse(.leftMouseUp, outside)
-        precondition(dragClient.request == nil)
-        try await mouse(.leftMouseDown, task)
-        try await mouse(.leftMouseDragged, star)
-        for _ in 0..<100 where rows.frames.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
-        // A release over a different row than the one that lit up must not send.
-        let ordered = rows.frames.values.sorted { $0.midY < $1.midY }
-        guard ordered.count == 4 else { throw CocoaError(.validationMissingMandatoryProperty) }
-        let from = CGPoint(x: ordered[0].midX, y: host.bounds.height - ordered[0].midY)
-        let to = CGPoint(x: ordered[1].midX, y: host.bounds.height - ordered[1].midY)
-        try await mouse(.leftMouseDragged, from)
-        try await mouse(.leftMouseUp, to)
-        precondition(dragClient.request == nil)
-        try await mouse(.leftMouseDown, task)
-        try await mouse(.leftMouseDragged, star)
-        guard let source = host.hitTest(host.superview?.convert(task, from: nil) ?? task) as? InboxRecordDragSurface.Surface else {
-            print("FAIL expected task drag surface")
-            throw CocoaError(.validationMissingMandatoryProperty)
-        }
-        source.cancelOperation(nil)
-        try await mouse(.leftMouseUp, star)
-        precondition(dragClient.request == nil)
-        try await mouse(.leftMouseDown, task)
-        try await mouse(.leftMouseDragged, outside)
-        // Keep the same drag alive from the launcher to a non-default conversation.
-        let pill = CGPoint(x: 903, y: 83)
-        try await mouse(.leftMouseDragged, pill)
-        for _ in 0..<100 where rows.frames.count < 4 { try await Task.sleep(for: .milliseconds(40)) }
-        try await snapshot("conversations")
-        let targets = rows.frames.sorted { $0.value.midY < $1.value.midY }
-        guard targets.count == 4, targets[1].key.title == "移动端输入与交互" else {
-            print("FAIL expected four Codex conversations", targets.map { $0.key.title })
-            throw CocoaError(.validationMissingMandatoryProperty)
-        }
-        let (destination, row) = targets[1]
-        let point = CGPoint(x: row.midX, y: host.bounds.height - row.midY)
-        try await mouse(.leftMouseDragged, point)
-        try await snapshot("target")
-        precondition(dragClient.request == nil)
-        try await mouse(.leftMouseUp, point)
-        // The drop commits after the detail editor has flushed its pending writes.
-        for _ in 0..<80 where dragClient.draft == nil {
-            try await Task.sleep(for: .milliseconds(25))
-        }
-        precondition(dragClient.draft?.destination == destination)
-        let message = dragClient.draft!.prompt
-        precondition(message.contains(record.taskDisplayTitle) && message.contains(record.taskMarkdown!))
-        guard case .files(let urls) = record.attachment else { preconditionFailure("Missing fixture attachments") }
-        precondition(urls.count == 2 && urls.allSatisfy { message.contains($0.path) })
-        precondition(dragClient.preview(record, classifications: models)?.prior == targets[0].key)
-        precondition(!FileManager.default.fileExists(atPath: root.appendingPathComponent("deliveries.jsonl").path))
-        precondition(store.records == initial && models.topicID(for: record) == topic)
-        // The fixture shares its handoff with subsequent snapshot windows.
-        dragClient.discardDraft()
-        precondition(dragClient.draft == nil)
-        print("PASS drag to editable draft with attachments")
-    }
-
-    // Never contact a real Codex process or launch the desktop app from snapshots.
-    static func codexHandoff() async throws {
-        let root = temp.appendingPathComponent("codex")
-        try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
-        let suite = "Neven.CodexTests." + UUID().uuidString
-        let defaults = UserDefaults(suiteName: suite)!
-        defer { defaults.removePersistentDomain(forName: suite) }
-        let script = URL(fileURLWithPath: FileManager.default.currentDirectoryPath)
-            .appendingPathComponent("Tests/CodexTaskProtocol.py")
-        let client = CodexTaskClient(executable: URL(fileURLWithPath: "/usr/bin/python3"),
-            arguments: ["-B", script.path], environment: ["NEVEN_TEST_DIR": root.path,
-                "HOME": root.path, "CODEX_HOME": root.path, "PATH": "/usr/bin:/bin"])
-        var opened = [URL]()
-        func newHandoff() -> CodexTaskHandoff {
-            CodexTaskHandoff(defaults: defaults, client: client) { opened.append($0); return true }
-        }
-        let store = CaptureStore(fileURL: root.appendingPathComponent("captures.json"))
-        let models = InboxClassificationStore(directory: root)
-        let first = store.add("检查任务列表的滚动性能", kindOverride: .task)!
-        let topic = models.addTopic("产品研发", to: "task.topics", in: .task, assigning: first)!
-        let handoff = newHandoff()
-        var closed = first
-        closed.completed = true
-        precondition(handoff.preview(closed, classifications: models) == nil)
-        let initial = handoff.preview(first, classifications: models)!
-        precondition(initial.directDestination == nil)
-        precondition(handoff.drop(initial, store: store, classifications: models))
-        let request = handoff.request!
-        precondition(request.topic == topic && request.prior == nil)
-        let sheet = CodexDestinationSheet(request: request, client: client, forget: { handoff.forget(request) }) {
-            handoff.confirm(request, store: store, classifications: models, destination: $0, files: $1, remember: $2)
-        }
-        let host = NSHostingView(rootView: sheet.background(Color(nsColor: .windowBackgroundColor))
-            .environment(\.colorScheme, .light))
-        let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
-                              styleMask: .borderless, backing: .buffered, defer: false)
-        window.isReleasedWhenClosed = false
-        window.contentView = host
-        window.setFrameOrigin(.init(x: -15000, y: -15000))
-        window.orderBack(nil)
-        defer { window.close() }
-        let choices = try await Task.detached { try client.choices(search: "") }.value
-        precondition(choices.count == 1 && choices[0].title == "任务测试")
-        let target = choices[0]
-        try await Task.sleep(for: .milliseconds(650))
-        func click(_ x: CGFloat, _ y: CGFloat) async throws {
-            for kind in [NSEvent.EventType.leftMouseDown, .leftMouseUp] {
-                let event = NSEvent.mouseEvent(with: kind, location: .init(x: x, y: y), modifierFlags: [],
-                    timestamp: ProcessInfo.processInfo.systemUptime, windowNumber: window.windowNumber,
-                    context: nil, eventNumber: 1, clickCount: 1, pressure: kind == .leftMouseDown ? 1 : 0)!
-                window.sendEvent(event)
-                try await Task.sleep(for: .milliseconds(60))
-            }
-        }
-        try await click(58, host.bounds.height - 177)
-        try writeSnapshot(host, name: "codex-destination")
-        func confirm(_ sender: CodexTaskHandoff, _ action: CodexTaskRequest, _ destination: CodexDestination) {
-            sender.confirm(action, store: store, classifications: models, destination: destination, files: [], remember: true)
-        }
-        func waitUntil(_ done: () -> Bool) async throws {
-            let limit = ContinuousClock.now + .seconds(6)
-            while !done() {
-                guard ContinuousClock.now < limit else { throw CocoaError(.validationMissingMandatoryProperty) }
-                try await Task.sleep(for: .milliseconds(25))
-            }
-        }
-        try await click(host.bounds.width - 55, 34)
-        precondition(handoff.request == nil)
-        precondition(handoff.draft?.destination == target && opened.isEmpty)
-        let restored = newHandoff()
-
-        // One unavailable file must block the entire drop, even when another file is ready.
-        let paths = ["检查表.md", "报告.txt"].map { root.appendingPathComponent($0) }
-        try "测试".write(to: paths[0], atomically: true, encoding: .utf8)
-        let missing = store.add("核对文件", kindOverride: .task, attachment: .files(paths))!
-        let drop = restored.preview(missing, classifications: models)!
-        precondition(restored.drop(drop, into: target, store: store, classifications: models))
-        try await waitUntil { restored.errorMessage != nil }
-        precondition(restored.draft == nil && restored.request == nil)
-
-        // Dropping on the launcher opens the full picker. Confirmation without
-        // explicitly checking any files still carries all of them.
-        restored.errorMessage = nil
-        try "测试".write(to: paths[1], atomically: true, encoding: .utf8)
-        let retry = restored.preview(missing, classifications: models)!
-        precondition(restored.drop(retry, into: nil, store: store, classifications: models))
-        confirm(restored, restored.request!, target)
-        precondition(paths.allSatisfy { restored.draft!.prompt.contains($0.path) })
-        precondition(opened.isEmpty)
-        print("PASS missing file blocks incomplete draft")
+        try await click(.leftMouseDown, cancel)
+        try await click(.leftMouseUp, cancel)
+        for _ in 0..<60 where window.attachedSheet != nil { try await Task.sleep(for: .milliseconds(40)) }
+        precondition(window.attachedSheet == nil && store.records == before)
+        print("PASS direct filing preview, no changes on cancel", category.rawValue)
     }
 
     static func mobileSidebar() async throws {
@@ -1511,7 +1323,7 @@ enum InboxSnapshots {
     }
 
     static func checkSettingsIcons() {
-        precondition(WorkspaceSetup.Page.allCases.count == 6)
+        precondition(WorkspaceSetup.Page.allCases.count == 9)
         for page in WorkspaceSetup.Page.allCases {
             for selected in [false, true] {
                 let icon = WorkspaceSettingIcon(page: page)
@@ -1533,7 +1345,7 @@ enum InboxSnapshots {
                              bounds.minY > 0 && bounds.maxX < 54 && bounds.maxY < 54, page.rawValue)
             }
         }
-        print("PASS seven settings sidebar glyphs inherit row colors without clipping")
+        print("PASS settings sidebar glyphs inherit row colors without clipping")
     }
 
     static func checkActionIcons() {
@@ -1568,8 +1380,7 @@ enum InboxSnapshots {
     }
 
     static func aiConnectionPreview() async throws {
-        let detected = AIInstallations(codex: temp, workBuddy: temp, buddyCommand: .init(tool: temp), doubao: temp)
-        let view = WorkspaceConnectionSettings(detected: .constant(detected), login: .constant(.installed))
+        let view = WorkspaceConnectionSettings()
             .frame(width: 534, height: 462)
         let host = NSHostingView(rootView: view)
         let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
@@ -1581,56 +1392,6 @@ enum InboxSnapshots {
         defer { window.close() }
         try await Task.sleep(for: .milliseconds(250))
         try writeSnapshot(host, name: "ai-connections")
-    }
-
-    static func verifyConversation() async throws {
-        AIResponseFixture.verify()
-        let mock = WorkspaceAIChat.markdownFixture()
-        let panel = WorkspaceAIPanel(chat: mock, scope: .all, scopeTitle: nil, module: .module(.idea),
-            sections: [], currentRecord: nil, currentList: .all, noteSelection: nil, selectScope: { _ in },
-            expanded: .constant(false), availableHeight: 600, preview: nil, launchPreview: {},
-            close: {}, send: { _ in }, apply: {}, previewCleanup: {}, applyCleanup: {}, undoCleanup: {}, openReference: { _ in })
-        for dark in [false, true] {
-            let host = NSHostingView(rootView: panel.frame(width: 424).padding(14)
-                .background(SuishouTheme.paper).environment(\.colorScheme, dark ? .dark : .light))
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize),
-                                  styleMask: .borderless, backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            window.contentView = host
-            window.setFrameOrigin(.init(x: -15000, y: -15000))
-            window.orderBack(nil)
-            defer { window.close() }
-            try await Task.sleep(for: .milliseconds(250))
-            try writeSnapshot(host, name: dark ? "ai-reply-dark" : "ai-reply-light")
-            precondition(mock.messages.first?.answer == AIResponseFixture.sample)
-        }
-        let sessions = ContextConversations()
-        let chat = sessions.session("idea")
-        let note = Capture(id: UUID(), text: "讨论产品设计", kind: .thought, link: nil, createdAt: Date(),
-                           dueDate: nil, completed: false, updatedAt: Date())
-        let other = Capture(id: UUID(), text: "不在本次范围内", kind: .task, link: nil, createdAt: Date(),
-                            dueDate: nil, completed: false, updatedAt: Date())
-        var resolutions = 0
-        func page() -> ContextInsightRequest {
-            resolutions += 1
-            return .init(title: "全部笔记", category: .idea, filter: .ideaAll, records: [note, other])
-        }
-        chat.draft = "  "
-        chat.send(scope: page, catalog: { .init() })
-        precondition(resolutions == 0 && chat.pending == nil)
-        chat.draft = "没有发送的草稿"
-        precondition(sessions.session("task").draft.isEmpty && sessions.session("idea") === chat)
-        let query = "有多少条笔记？"
-        chat.send(query, scope: page, catalog: { .init() })
-        chat.send(query, scope: page, catalog: { .init() })
-        for _ in 0..<100 where chat.pending != nil { try await Task.sleep(for: .milliseconds(20)) }
-        precondition(resolutions == 1 && chat.draft == "没有发送的草稿" && chat.turns.count == 1)
-        precondition(chat.turns[0].answer.contains("1 条") && Set(chat.turns[0].revisions.keys) == [note.id])
-        let material = ConversationMaterial(page(), catalog: .init(), question: "总结")
-        let text = material.prompt("总结", prior: "", local: false)
-        precondition(text.contains(note.text) && !text.contains(other.text))
-        print("PASS conversation idle, scope isolation, no duplicate submission, local count and draft preservation")
     }
 
     private static func checkCategoryMoves(_ fixtures: [Capture]) {
@@ -1666,7 +1427,6 @@ enum InboxSnapshots {
         resetLayout()
         UserDefaults.standard.removeObject(forKey: FirstCaptureGuide.finishedKey)
         defer { UserDefaults.standard.removeObject(forKey: FirstCaptureGuide.finishedKey) }
-        try await prepareDrop("onboarding")
         let root = temp.appendingPathComponent("empty")
         try FileManager.default.createDirectory(at: root, withIntermediateDirectories: true)
         let store = CaptureStore(fileURL: root.appendingPathComponent("records.json"))
@@ -1697,7 +1457,7 @@ enum InboxSnapshots {
                 try await Task.sleep(for: .milliseconds(40))
             }
         }
-        try await click(815, 251)
+        try await click(815, 294)
         for _ in 0..<60 where !(window.firstResponder is NSTextView) { try await Task.sleep(for: .milliseconds(30)) }
         try writeSnapshot(host, name: "welcome-editor")
         guard let editor = window.firstResponder as? NSTextView, editor.delegate is CaptureTextEditor.Coordinator else {
@@ -1839,7 +1599,7 @@ enum InboxSnapshots {
         try await Task.sleep(for: .milliseconds(400))
         precondition(table(in: reopened)?.selectedRow == selected)
         precondition(!settingsSchedule.enabled && store.records.isEmpty)
-        print("PASS empty settings, six pages, disabled schedule and two-way sync verification")
+        print("PASS empty settings, nine pages, disabled schedule and two-way sync verification")
     }
 
     static func verifyRecall() async throws {
@@ -1856,16 +1616,6 @@ enum InboxSnapshots {
         let sources = data.sources()
         precondition(Set(sources.map(\.kind)).count == 4 && sources.count == 4)
         precondition(sources.allSatisfy(data.stillContains))
-        let chat = RecallConversation()
-        var calls = [String]()
-        chat.ask("还有几项任务没完成", service: .device, scope: .all, corpus: { data }) { calls.append($0 ?? "error") }
-        chat.cancel()
-        chat.ask("有多少条记录", service: .device, scope: .all, corpus: { data }) { calls.append($0 ?? "error") }
-        for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(calls.count == 1 && calls[0].contains("4 条") && chat.turns.count == 1)
-        chat.ask("有多少条记录", service: .device, scope: .kind(.diary), corpus: { data }) { calls.append($0 ?? "error") }
-        for _ in 0..<200 where chat.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
-        precondition(calls.count == 2 && calls[1].contains("1 条"))
         let earlier = Calendar.current.date(byAdding: .day, value: -2, to: date)!
         let later = Calendar.current.date(byAdding: .day, value: 1, to: date)!
         func task(_ title: String, _ deadline: Date?, _ created: Date, done: Bool = false) -> Capture {
@@ -1889,49 +1639,9 @@ enum InboxSnapshots {
             let found = RecallSearch(query, sources: rows, previous: [], now: date)
             precondition(Set(found.evidence.map(\.id)) == expected && found.total == expected.count, query)
         }
-        let dialogue = RecallConversation()
-        func ask(_ question: String, _ count: Int, scope: RecallScope = .all) async throws {
-            let before = dialogue.turns.count
-            dialogue.ask(question, service: .device, scope: scope, corpus: { sample }) { _ in }
-            for _ in 0..<200 where dialogue.pending != nil { try await Task.sleep(for: .milliseconds(10)) }
-            precondition(dialogue.turns.count == before + 1 && dialogue.turns.last!.answer.contains("\(count) 条"), question)
-        }
-        try await ask("还有几项任务没完成？", 5)
-        try await ask("其中有几项没有日期？", 2)
-        try await ask("那有日期的呢？", 3)
-        try await ask("明天呢？", 1)
-        try await ask("那后天呢？", 0)
-        try await ask("那今天呢？", 2)
-        try await ask("今天有几条日记？", 1, scope: .kind(.diary))
-        try await ask("那明天呢？", 1)
-        try await ask("「花市」相关的笔记和收藏有几条？", 2)
-        try await ask("其中有几条？", 1, scope: .kind(.bookmark))
-        dialogue.ask("明天有几项任务？", service: .device, scope: .all, corpus: { sample }) { _ in preconditionFailure("已打断") }
-        dialogue.interrupt()
-        try await ask("不对，我问的是今天", 2)
-        precondition(dialogue.turns.count == 11)
         precondition(sample.sources(scope: .page).count == tasks.count)
         precondition(sample.sources(scope: .selection).map(\.id) == [todo.id])
-        try await ask("这里有多少条记录？", tasks.count, scope: .page)
-        try await ask("有多少条记录？", 1, scope: .selection)
-        try await ask("全部记录有多少条？", tasks.count + 3)
-        print("PASS current list, selected record, return to all without leaking prior answers")
-        print("PASS seven list filters, continuous follow-ups, scope switching, corrections while thinking")
-        for dark in [false, true] {
-            let panel = RecallPanel(launch: .init(voice: false), corpus: { data }, open: { _ in }, close: {}, pageTools: {})
-            let host = NSHostingView(rootView: panel.frame(width: 520, height: 570).environment(\.colorScheme, dark ? .dark : .light))
-            let window = NSWindow(contentRect: NSRect(origin: .zero, size: host.fittingSize), styleMask: .borderless,
-                                  backing: .buffered, defer: false)
-            window.isReleasedWhenClosed = false
-            window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
-            window.contentView = host
-            window.setFrameOrigin(.init(x: -15000, y: -15000))
-            window.orderBack(nil)
-            defer { window.close() }
-            try await Task.sleep(for: .milliseconds(250))
-            try writeSnapshot(host, name: dark ? "recall-dark" : "recall-light")
-        }
-        print("PASS four sources, pending diary dedup, cancelled questions, local counts, scope and conversation snapshots")
+        print("PASS four search sources, pending diary deduplication, seven filters and selection scope")
     }
 
     static func lunarSnapshots() async throws {
@@ -1997,7 +1707,7 @@ enum InboxSnapshots {
         }
         if ProcessInfo.processInfo.environment["RECALL_ONLY"] == "1" {
             try await verifyRecall()
-            try await verifyConversation()
+            AIResponseFixture.verify()
             return
         }
         try await convertedImageDetails()
@@ -2010,13 +1720,12 @@ enum InboxSnapshots {
         try await inspectSettings()
         if ProcessInfo.processInfo.environment["SETTINGS_ONLY"] == "1" { return }
         try await verifyRecall()
-        try await verifyConversation()
+        AIResponseFixture.verify()
         try await aiConnectionPreview()
         checkSettingsIcons()
         checkActionIcons()
         checkAIEyes()
         try await mobileSidebar()
-        try await codexHandoff()
         calendarFilters()
         try await inspectBrowsePanel()
         try await inlineDrafts()
@@ -2030,7 +1739,6 @@ enum InboxSnapshots {
         try await inspectFirstCapture(clipboard: clipboard)
         try intake(clipboard, board: board)
         await clipboardNote()
-        try await WorkspaceAIChat.verifyActions(in: temp.appendingPathComponent("assistant"), clipboard: clipboard)
         let detail = InboxDetailSession()
         let quick = QuickCaptureController(store: store, classifications: models)
         let audio = AutomaticAudioTranscription(store: store, detailSession: detail)
@@ -2062,8 +1770,6 @@ enum InboxSnapshots {
         print("PASS reschedule keeps time and cadence, clear removes recurrence")
         let firstNote = store.add("随想", kindOverride: .thought, formattedBody: ("随想", "春日出行计划"))!
         let dragRecord = store.records.first { $0.taskMarkdown?.contains("核对布局") == true }!
-        defer { UserDefaults(suiteName: dragSuite)?.removePersistentDomain(forName: dragSuite) }
-        try await prepareDrop(models.topicID(for: dragRecord)!)
         try await inspectFiling(.ideaUnsorted, clipboard: clipboard)
         try await inspectFiling(.taskUnsorted, clipboard: clipboard)
         try await inspectFiling(.collectionUnsorted, clipboard: clipboard)
@@ -2149,7 +1855,7 @@ enum InboxSnapshots {
             }
         }
         let cases: [(String, Int, Bool, Capture?)] = [
-            ("light",1050,false,nil),("codex",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
+            ("light",1050,false,nil),("dark",1050,true,nil),("narrow",630,false,nil),
             ("compact-detail",720,false,nil),("notes",1000,true,note),
             ("notes-narrow",490,false,firstNote),("collection",1000,false,bookmark),
             ("cards",1050,false,note),("gallery",1050,true,bookmark),("week",1050,false,nil),("month",1050,false,nil),
@@ -2180,14 +1886,11 @@ enum InboxSnapshots {
                                  audioTranscription: audio, detailSession: detail, clipboardStore: clipboard,
                                  openClipboardHistory: {}, weekRequest: .constant(nil),
                                  inboxRequest: .constant(name.hasPrefix("category-") ? nil : record.map { InboxNavigationRequest(target: .record($0.id)) }),
-                                 folderSync: name == "codex" ? CaptureFolderSync(store: store, preferences: UserDefaults(suiteName: dragSuite)!) : nil,
                                  onDockModuleChange: { dockModule = $0 },
                                  module: name.hasPrefix("journal") ? "journal" : (record?.category ?? .task).rawValue,
                                  selections: name == "today" ? [.task: InboxSmartFilter.taskToday.rawValue] :
                                     (name == "undated" ? [.task: InboxSmartFilter.taskUndated.rawValue] : [:]))
-            let dropRows = DropRows()
-            let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light)
-                .onPreferenceChange(CodexDropRows.self) { dropRows.frames = $0 })
+            let host = NSHostingView(rootView: view.environment(\.colorScheme, dark ? .dark : .light))
             window.appearance = NSAppearance(named: dark ? .darkAqua : .aqua)
             window.contentView = host
             window.setContentSize(frame.size)
@@ -2209,7 +1912,6 @@ enum InboxSnapshots {
             } else {
                 try writeSnapshot(host, name: name)
             }
-            if name == "codex" { try await inspectDrop(window, store: store, models: models, rows: dropRows) }
             if name == "journal" {
                 func findTimeline(_ view: NSView) -> NSScrollView? {
                     if let scroll = view as? NSScrollView, scroll.bounds.width > 320,

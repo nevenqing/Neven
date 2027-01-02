@@ -11,8 +11,6 @@ struct WorkspaceSettings: View {
     @AppStorage(WorkspaceSetup.selectionKey) private var selectedPage = WorkspaceSetup.Page.capture.rawValue
     private var page: WorkspaceSetup.Page { WorkspaceSetup.selection(selectedPage) }
     @AppStorage(WorkspaceConfiguration.setupHintKey) private var showHint = false
-    @State private var detected = AIInstallations()
-    @State private var login = CodexCLI.Login.notInstalled
     #if BRACKET_PUBLIC_CN
     @State private var showingPrivacy = false
     #endif
@@ -21,7 +19,7 @@ struct WorkspaceSettings: View {
         HStack(spacing: 0) {
             WorkspaceSettingsSidebar(page: Binding(get: { page }, set: { selectedPage = $0.rawValue }),
                                      quick: quick, clipboard: clipboard, selection: selection, sync: sync,
-                                     followsSystemAppearance: followsSystemAppearance, detected: detected)
+                                     followsSystemAppearance: followsSystemAppearance)
             Divider()
             VStack(spacing: 0) {
                 Text(page.title)
@@ -38,23 +36,10 @@ struct WorkspaceSettings: View {
                 content.frame(maxWidth: .infinity, maxHeight: .infinity)
             }
         }
-        .frame(width: 762, height: 574)
+        .frame(width: 762, height: 600)
         .onAppear {
             if showHint { showHint = false }
-            detectApplications()
         }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in
-            detectApplications()
-        }
-    }
-
-    private func detectApplications() {
-        guard WorkspaceConfiguration.current.allowsPersonalConnections else { return }
-        let tools = AIInstallations.scan()
-        if tools.codex != detected.codex || login == .notConfirmed {
-            login = tools.codex == nil ? .notInstalled : .installed
-        }
-        detected = tools
     }
 
     @ViewBuilder private var content: some View {
@@ -94,10 +79,16 @@ struct WorkspaceSettings: View {
             CaptureSyncSettings(sync: sync)
         case .ai:
             CaptureModelSettingsView()
-        case .tasks:
-            WorkspaceConnectionSettings(detected: $detected, login: $login)
-        case .schedule:
-            JournalAutomationSettings()
+        case .phone:
+            RemoteCollectionGuide.phone
+        case .watch:
+            RemoteCollectionGuide.watch
+        case .permissions:
+            WorkspaceConnectionSettings()
+        case .sources, .schedule:
+            // Share the unsaved source choice, checks and consent while navigating
+            // between the daily plan and its connectors. No implicit changes.
+            JournalAutomationSettings(showSources: page == .sources)
         }
     }
 }

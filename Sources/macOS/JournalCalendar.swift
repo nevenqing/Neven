@@ -126,7 +126,7 @@ enum JournalCalendarReader {
 }
 
 @MainActor
-struct DiaryActivitySettings: View {
+struct JournalCalendarSettings: View {
     @ObservedObject private var calendars = DiaryCalendarCoordinator.shared
     @State private var expanded = false
     private var enabled: Bool { calendars.choice.provider == .apple }
@@ -136,7 +136,6 @@ struct DiaryActivitySettings: View {
     @State private var state = EKEventStore.authorizationStatus(for: .event)
     @State private var requesting = false
     @State private var message = ""
-    @State private var busy = false
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
 
     private func refresh() {
@@ -221,11 +220,24 @@ struct DiaryActivitySettings: View {
 
     var body: some View {
         VStack(alignment: .leading, spacing: 10) {
-            Self.captureSwitches
             calendarMenu
-            LabeledContent {
-                Text("在 iPhone 头像 → 设置 → 自动日记中开启停留和足迹地图").foregroundStyle(.secondary)
-            } label: { NevenActionIcon.location.label("定位服务") }
+            if !message.isEmpty { Text(message).foregroundStyle(.secondary) }
+        }
+        .onAppear { refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
+        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in refresh() }
+    }
+}
+
+@MainActor
+struct DiaryActivitySettings: View {
+    @ObservedObject private var schedule = WeChatJournalSchedule.shared
+    @State private var busy = false
+    @State private var message = ""
+
+    var body: some View {
+        VStack(alignment: .leading, spacing: 10) {
+            Self.captureSwitches
             HStack {
                 Button(busy ? "正在补充…" : "补充昨天的记录") {
                     busy = true
@@ -244,9 +256,6 @@ struct DiaryActivitySettings: View {
                 .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
         }
         .toggleStyle(.switch)
-        .onAppear { refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: NSApplication.didBecomeActiveNotification)) { _ in refresh() }
-        .onReceive(NotificationCenter.default.publisher(for: .EKEventStoreChanged)) { _ in refresh() }
     }
 
     static var captureSwitches: some View {

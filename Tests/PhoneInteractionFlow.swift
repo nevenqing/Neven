@@ -13,7 +13,7 @@ import UIKit
   }
   func node(_ id: String) -> XCUIElement {
     // The entire trailing toolbar inherits the first child's ID on some iOS
-    // versions. Tapping its midpoint would open the view menu instead of AI.
+    // versions. Tapping its midpoint would open the view menu instead of classification.
     if id == "phoneContextInsight" { return app.buttons[id].firstMatch }
     return app.descendants(matching: .any)[id].firstMatch
   }
@@ -232,87 +232,41 @@ import UIKit
     verify("phoneDrawerTab-idea")
     XCTAssertLessThan(node("phoneDrawerTab-idea").frame.midX, node("phoneDrawerTab-task").frame.midX)
   }
-  func testRecallDetailContext() {
+  func testEditorToolbar() {
     for scene in ["detail", "memo", "bookmarkDetail"] {
       start(scene)
-      // The note editor overlays its own navigation bar above the list.
-      let menu = scene == "memo" ? "phoneMemoClassify" : "phoneDetailMore"
-      let ai = app.navigationBars.containing(.button, identifier: menu).buttons["phoneContextInsight"].firstMatch
-      // Wait for the editor's first layout, not a moving navigation-bar proxy.
       let editor = scene == "memo" ? "phoneMemoInput" : "phoneEditTitle"
-      XCTAssertTrue(node(editor).waitForExistence(timeout: 8))
-      XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 5), app.debugDescription)
-      ai.tap()
-      XCTAssertTrue(node("recallInput").waitForExistence(timeout: 8), app.debugDescription)
-      XCTAssertEqual(node("recallScope").label, "当前记录")
-      XCTAssertFalse(node("recallStop").exists)
-      touch("帮我总结一下这条记录")
-      let receipt = row(containing: "参考原文")
-      XCTAssertTrue(receipt.waitForExistence(timeout: 12), app.debugDescription)
-      XCTAssertTrue(receipt.label.contains("（1）"), receipt.label)
-      receipt.tap()
-      verify("recallSource-0")
-      XCTAssertFalse(node("recallSource-1").exists)
-      touch("关闭对话")
-      verify(menu)
+      verify(editor)
+      verify(scene == "memo" ? "phoneMemoClassify" : "phoneDetailMore")
+      XCTAssertFalse(node("phoneContextInsight").exists)
       app.terminate()
     }
   }
-  func testRecallEntry() {
-    start("tasks")
-    touch("phoneBrowseCategories")
-    touch("phoneCategory-task.all")
-    XCTAssertTrue(app.navigationBars["全部待办"].waitForExistence(timeout: 4))
-    // Wait until the drawer and toolbar have finished sliding back.
-    let ai = node("phoneContextInsight")
-    XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 4))
-    Thread.sleep(forTimeInterval: 0.55)
-    ai.tap()
-    verify("recallMic")
-    verify("recallInput")
-    touch("还有哪些任务没完成？")
-    let receipts = row(containing: "参考原文")
-    XCTAssertTrue(receipts.waitForExistence(timeout: 10), app.debugDescription)
-    receipts.tap()
-    verify("recallSource-0")
-    touch("recallSource-0")
-    verify("recallPreviewOpen")
-    touch("recallPreviewBack")
-    verify("recallInput")
-    verify("recallSource-0")
-    verify("关闭对话")
-    touch("recallPageTools")
-    verify("contextChatPreview")
-    touch("askAll")
-    verify("recallInput")
-    touch("关闭对话")
-    XCTAssertTrue(ai.wait(for: \.isHittable, toEqual: true, timeout: 4))
-    ai.press(forDuration: 0.65)
-    touch("recallStop")
-    verify("recallInput")
-    touch("关闭对话")
-    verify("phoneNewRecord")
-  }
 
-  func testRecallScopeContinuity() {
-    start("tasks")
-    touch("phoneContextInsight")
-    touch("还有哪些任务没完成？")
-    let sources = row(containing: "参考原文")
-    XCTAssertTrue(sources.waitForExistence(timeout: 10))
-    touch("recallMic")
-    verify("recallStop")
-    touch("recallScope")
-    let diaries = app.buttons.matching(NSPredicate(format: "label == %@ AND identifier != %@", "日记", "phoneTab-journal")).firstMatch
-    XCTAssertTrue(diaries.wait(for: \.isHittable, toEqual: true, timeout: 4))
-    diaries.tap()
-    XCTAssertTrue(node("recallScope").wait(for: \.label, toEqual: "日记", timeout: 4))
-    verify("recallStop")
-    touch("recallStop")
-    verify("recallInput")
-    XCTAssertTrue(sources.exists, "Changing scope and input method must preserve the answer")
-    touch("关闭对话")
-    verify("phoneNewRecord")
+  func testFilingEntry() {
+    start("categoryFlow")
+    for (module, title) in [("idea", "花市随想"), ("task", "预约周末的展览"), ("collection", "色彩与版式")] {
+      if module != "idea" { touch("phoneTab-" + module) }
+      XCTAssertTrue(node("phoneTab-" + module).wait(for: \.isSelected, toEqual: true, timeout: 4))
+      XCTAssertTrue(node("phoneContextInsight").waitForNonExistence(timeout: 4))
+      chooseTitleCategory("待分类", module + ".unsorted")
+      verifyRow(title)
+      let action = node("phoneContextInsight")
+      XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 4))
+      XCTAssertEqual(action.label, "智能分类")
+      action.tap()
+      verify("filingConfirm")
+      XCTAssertFalse(node("recallInput").exists)
+      XCTAssertFalse(node("contextChatPreview").exists)
+      touch("取消")
+      XCTAssertTrue(node("filingConfirm").waitForNonExistence(timeout: 4))
+      verifyRow(title)
+      touch("phoneSearch")
+      verify("phoneSearchInput")
+      XCTAssertFalse(node("phoneContextInsight").exists)
+      touch("phoneSearch")
+      XCTAssertTrue(action.wait(for: \.isHittable, toEqual: true, timeout: 4))
+    }
   }
 
   func testBasic() {
@@ -324,8 +278,7 @@ import UIKit
     XCTAssertTrue(tab.wait(for: \.isHittable, toEqual: true, timeout: 4))
     tab.tap()
     XCTAssertTrue(app.navigationBars["全部笔记"].waitForExistence(timeout: 4))
-    touch("phoneContextInsight")
-    touch("关闭")
+    XCTAssertFalse(node("phoneContextInsight").exists)
     touch("phoneNewRecord")
     verify("phoneSaveNewRecord")
     XCTAssertFalse(node("phoneMemoClassify").exists)
@@ -338,23 +291,12 @@ import UIKit
     touch("phoneBrowseCategories")
     touch("phoneCategory-task.today")
     XCTAssertTrue(app.navigationBars["今天"].waitForExistence(timeout: 4))
-    let star = node("phoneContextInsight")
-    XCTAssertTrue(star.wait(for: \.label, toEqual: "打开 括号清单 AI 对话", timeout: 2))
-    let hint = XCTAttachment(screenshot: app.screenshot())
-    hint.name = "island-inline-hint"
-    hint.lifetime = .keepAlways
-    add(hint)
-    Thread.sleep(forTimeInterval: 2.5)
-    XCTAssertEqual(star.label, "打开 括号清单 AI 对话")
-    // Cover the old hint's delayed presentation as well as the initial frame.
+    XCTAssertFalse(node("phoneContextInsight").exists)
     let overlays = app.descendants(matching: .any).matching(
       NSPredicate(format: "identifier == 'phoneIslandHint' OR identifier == 'phoneIslandAction'")).firstMatch
-    XCTAssertFalse(overlays.waitForExistence(timeout: 1.5))
-    touch("phoneContextInsight")
-    verify("今日优先级")
-    verify("已分析 3 条 · 仅建议，不修改任务")
-    touch("关闭")
-    XCTAssertTrue(app.navigationBars["今天"].waitForExistence(timeout: 4))
+    XCTAssertFalse(overlays.waitForExistence(timeout: 3))
+    XCTAssertFalse(node("phoneContextInsight").exists)
+    verify("phoneSearch")
   }
 
   func testIslandTodaySettings() {
@@ -362,6 +304,8 @@ import UIKit
     touch("phoneBrowseCategories")
     touch("phoneProfile")
     touch("phoneSettings")
+    verify("phoneCaptureSettings")
+    if !node("phoneIslandSettings").isHittable { app.swipeUp() }
     touch("phoneIslandSettings")
     let settings = app.navigationBars["今日灵动岛"]
     XCTAssertTrue(settings.waitForExistence(timeout: 4))
@@ -378,7 +322,7 @@ import UIKit
       touch("phoneTab-" + page)
       XCTAssertTrue(node("phoneTab-" + page).wait(for: \.isSelected, toEqual: true, timeout: 4))
       verify(page == "journal" ? "phoneDiarySearch" : "phoneSearch")
-      verify("phoneContextInsight")
+      XCTAssertFalse(node("phoneContextInsight").exists)
       XCTAssertFalse(node("phoneMore").exists)
       XCTAssertFalse(app.navigationBars.buttons["更多操作"].exists)
     }
@@ -389,7 +333,7 @@ import UIKit
     verify("全部类型")
     touch("phoneProfile")
     touch("phoneSettings")
-    for (id, title) in [("phoneSync", "iCloud 同步"), ("phoneWatchVoice", "手表录音")] {
+    for (id, title) in [("phoneSync", "iCloud 同步"), ("phoneWatchVoice", "Apple Watch")] {
       touch(id)
       leaveSettingsPage(title)
     }
@@ -412,9 +356,8 @@ import UIKit
     touch("phoneSettings")
     touch("phoneCaptureSettings")
     verify("phoneBackTap")
-    XCTAssertTrue(app.navigationBars["快速收集"].exists)
-    XCTAssertFalse(app.staticTexts["写字或说话"].exists)
-    XCTAssertFalse(app.staticTexts["截图与系统分享"].exists)
+    XCTAssertTrue(app.navigationBars["iPhone"].exists)
+    XCTAssertLessThan(node("backTap-double").frame.minY, node("backTapTry").frame.minY)
     settingsShot("Quick collect preview")
     verify("doubleInstallShortcut")
     verify("tripleInstallShortcut")
@@ -468,7 +411,13 @@ import UIKit
     }
     verify("watchMethod-fingers")
     shot("watch-guide")
-    for (method, title) in [("fingers","双指互点录音"), ("face","专属表盘"), ("siri","Siri 录音")] {
+    XCTAssertFalse(node("watchMethod-siri").exists)
+    verify("dayLiveService")
+    touch("watchSpeechModel")
+    verify("model-local")
+    verify("dayLiveService")
+    leaveSettingsPage("智能服务")
+    for (method, title) in [("fingers","双指互点录音"), ("face","推荐表盘")] {
       touch("watchMethod-" + method)
       verify("watchTry")
       if method == "fingers" {
@@ -497,7 +446,7 @@ import UIKit
     touch("phoneProfile")
     touch("phoneSettings")
     touch("phoneWatchVoice")
-    XCTAssertTrue(app.navigationBars["手表录音"].waitForExistence(timeout: 4))
+    XCTAssertTrue(app.navigationBars["Apple Watch"].waitForExistence(timeout: 4))
     let pending = app.descendants(matching: .any).matching(
       NSPredicate(format: "label CONTAINS %@", "转写超时")).firstMatch
     XCTAssertTrue(pending.waitForExistence(timeout: 4), app.debugDescription)
@@ -551,25 +500,12 @@ import UIKit
     verify("phoneSync")
     shot("First settings")
     touch("closeFirstExplore")
-    touch("welcome-ai")
-    touch("contextChatExample")
-    verify("contextChatExampleAnswer")
-    shot("Example")
-    touch("关闭对话")
+    XCTAssertFalse(node("welcome-ai").exists)
     touch("welcome-idea")
     typeInEntry("Launch memo 57")
     touch("phoneSaveNewRecord")
     verifyRow("Launch memo 57")
-    touch("phoneContextInsight")
-    touch("recallPageTools")
-    XCTAssertFalse(node("contextChatExample").exists)
-    let question = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", "Launch memo 57")).firstMatch
-    XCTAssertTrue(question.waitForExistence(timeout: 4), app.debugDescription)
-    question.tap()
-    verify("本机查阅")
-    verify("参考摘录（1）")
-    shot("Answer")
-    touch("关闭对话")
+    XCTAssertFalse(node("phoneContextInsight").exists)
     touch("phoneTab-task")
     XCTAssertFalse(node("welcome-idea").exists)
     touch("phoneSearch")
@@ -598,6 +534,26 @@ import UIKit
     add(image)
   }
 
+  func testLargeSettings() {
+    continueAfterFailure = false
+    app.launchEnvironment["SNAPSHOT_SCENE"] = "emptyGuide"
+    app.launchArguments = ["-AppleLanguages", "(zh-Hans)", "-AppleLocale", "zh_CN",
+                           "-UIPreferredContentSizeCategoryName", "UICTContentSizeCategoryAccessibilityM"]
+    app.launch()
+    touch("welcomeExplore")
+    verify("phoneCaptureSettings")
+    settingsShot("Settings large")
+    for _ in 0..<4 {
+      if node("phoneIslandSettings").isHittable { break }
+      app.swipeUp()
+    }
+    settingsShot("Preferences large")
+    touch("phoneIslandSettings")
+    leaveSettingsPage("今日灵动岛")
+    touch("closeFirstExplore")
+    verify("welcome-idea")
+  }
+
   func testSettingsFromProfile() {
     start("emptyGuide")
     touch("phoneBrowseCategories")
@@ -614,14 +570,29 @@ import UIKit
     verify("phoneSync")
     verify("phoneWatchVoice")
     settingsShot("Settings")
+    let ordered = ["phoneCaptureSettings", "phoneWatchVoice", "phoneMacCapture", "phoneDiarySources",
+                   "phoneAutomaticDiary", "phoneCaptureModelSettings", "phoneSync"]
+    for (a, b) in zip(ordered, ordered.dropFirst()) {
+      XCTAssertLessThan(node(a).frame.minY, node(b).frame.minY, "Unexpected order of settings \(a), \(b)")
+    }
     touch("phoneCaptureSettings")
     verify("phoneBackTap")
     settingsShot("Quick capture")
-    leaveSettingsPage("快速收集")
+    leaveSettingsPage("iPhone")
     touch("phoneDiarySources")
     verify("phoneDiarySourcesConnect")
-    settingsShot("Diary")
+    verify("phonePhotosSource")
+    verify("phoneVisitSource")
+    settingsShot("Connectors")
+    leaveSettingsPage("连接器")
+    touch("phoneMacCapture")
+    settingsShot("Mac capture")
+    leaveSettingsPage("Mac")
+    touch("phoneAutomaticDiary")
+    verify("phoneDiarySync")
+    settingsShot("Automatic diary")
     leaveSettingsPage("自动日记")
+    if !node("phoneSync").isHittable { app.swipeUp() }
     touch("phoneSync")
     verify("chooseSyncFolder")
     settingsShot("Sync")
@@ -635,18 +606,18 @@ import UIKit
     start("emptyGuide")
     touch("welcomeExplore")
     touch("phoneCaptureModelSettings")
-    verify("modelLocalDemo")
+    verify("model-local")
+    verify("dayLiveService")
+    verify("singleSpeechService")
+    XCTAssertFalse(node("modelLocalDemo").exists)
+    XCTAssertFalse(node("watchSpeechModel").exists)
     settingsShot("Local intelligence")
-    touch("modelLocalDemo")
-    verify("modelLocalDemoAnswer")
-    XCTAssertEqual(node("modelLocalDemoAnswer").label, "还有 1 项未完成 · 给绿植浇水")
-    settingsShot("Local demo")
     touch("captureModelSettings")
     verify("modelAPIKey")
     settingsShot("Connect model")
     touch("取消")
-    verify("modelLocalDemo")
-    leaveSettingsPage("智能助手")
+    verify("model-local")
+    leaveSettingsPage("智能服务")
     touch("closeFirstExplore")
     verify("welcome-idea")
   }
@@ -897,7 +868,7 @@ import UIKit
     start("filteredProject")
     verifyFilteredTitle("阅读清单", "无日期")
     verifyBrowse("列表")
-    XCTAssertTrue(node("phoneContextInsight").isHittable)
+    XCTAssertFalse(node("phoneContextInsight").exists)
     switchBrowse("月度")
     switchBrowse("列表")
     touch("phoneSearch")
@@ -975,26 +946,20 @@ import UIKit
 
   func testDualFilters() {
     start("categoryDual")
-    // The canned counting questions run against the real scope without sending data to a provider.
-    func verifyScope(_ title: String, _ question: String, _ count: Int, file: StaticString = #filePath, line: UInt = #line) {
+    // Check the visible list count for the intersection, without opening a second view.
+    func verifyScope(_ title: String, _ group: String, _ count: Int, file: StaticString = #filePath, line: UInt = #line) {
       XCTAssertTrue(app.navigationBars[title].waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
-      touch("phoneContextInsight")
-      XCTAssertTrue(node("recallScope").wait(for: \.label, toEqual: title, timeout: 5), file: file, line: line)
-      touch("recallPageTools")
-      verify("contextChatPreview")
-      let suggestion = app.buttons.matching(NSPredicate(format: "label CONTAINS %@", question)).firstMatch
-      XCTAssertTrue(suggestion.waitForExistence(timeout: 4), app.debugDescription, file: file, line: line)
-      suggestion.tap()
-      let response = app.staticTexts.matching(NSPredicate(format: "label CONTAINS %@", "当前范围内有 \(count) 条符合条件的记录。")).firstMatch
-      XCTAssertTrue(response.waitForExistence(timeout: 5), app.debugDescription, file: file, line: line)
-      touch("关闭对话")
+      let header = node("phoneGroup-" + group)
+      XCTAssertTrue(header.waitForExistence(timeout: 4), file: file, line: line)
+      XCTAssertEqual(header.value as? String, "\(count) 条，已展开", file: file, line: line)
+      XCTAssertFalse(node("phoneContextInsight").exists, file: file, line: line)
       XCTAssertTrue(node("phoneFilterTitle").wait(for: \.isHittable, toEqual: true, timeout: 4))
     }
     chooseFilters("phoneTime-idea.today", "phoneProject-design", capture: "notes")
     verifyRow("设计走查")
     XCTAssertFalse(row(containing: "收集灵感的方式").exists)
     XCTAssertFalse(row(containing: "徒步路线与海拔").exists)
-    verifyScope("今天 · 产品与设计", "有多少条笔记？", 3)
+    verifyScope("今天 · 产品与设计", "今天", 3)
     // Tapping the selected topic clears just that row. The time survives until explicitly cleared.
     chooseFilters("phoneProject-design")
     verifyRow("徒步路线与海拔")
@@ -1010,7 +975,7 @@ import UIKit
     verifyRow("产品评审记录")
     XCTAssertFalse(row(containing: "归还借阅的书").exists)
     XCTAssertFalse(row(containing: "和设计师确认").exists)
-    verifyScope("明天 · 👨🏻‍💻 工作", "有多少任务未完成？", 1)
+    verifyScope("明天 · 👨🏻‍💻 工作", "tomorrow", 1)
     chooseFilters("phoneProject-reading")
     verifyRow("归还借阅的书")
     XCTAssertFalse(row(containing: "设计心理学").exists)
@@ -1023,7 +988,7 @@ import UIKit
     verifyRow("杭州的秋天")
     XCTAssertFalse(row(containing: "昨天的公园").exists)
     XCTAssertFalse(row(containing: "图标设计手册").exists)
-    verifyScope("今天 · 去过的地方", "有多少条收藏？", 2)
+    verifyScope("今天 · 去过的地方", "今天", 2)
     chooseFilters("phoneProject-all")
     verifyRow("图标设计手册")
     XCTAssertFalse(row(containing: "昨天的公园").exists)
@@ -2099,10 +2064,8 @@ import UIKit
     touch("回到今天")
     touch("日记分类")
     touch("工作")
-    touch("phoneContextInsight")
-    verify("contextChatPreview")
-    verify("全部日记 · 工作")
-    touch("关闭对话")
+    verify("清除筛选")
+    XCTAssertFalse(node("phoneContextInsight").exists)
     touch("补记日记")
     verify("phoneSaveNewRecord")
     tapOutsideEntry()
@@ -2447,21 +2410,17 @@ import UIKit
     add(shot)
     touch("diarySource-飞书")
     XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
-    touch("phoneContextInsight")
-    verify("全部日记 · 工作 · 飞书")
-    touch("关闭对话")
-    XCTAssertTrue(node("关闭对话").waitForNonExistence(timeout: 4))
+    verify("工作 · 飞书")
+    XCTAssertFalse(node("phoneContextInsight").exists)
     touch("日记分类")
     touch("diarySource-主动记录")
     XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
-    touch("phoneContextInsight")
-    verify("全部日记 · 工作 · 主动记录")
-    touch("关闭对话")
-    XCTAssertTrue(node("关闭对话").waitForNonExistence(timeout: 4))
+    verify("工作 · 主动记录")
     touch("日记分类")
     touch("diarySource-all")
-    touch("phoneContextInsight")
-    verify("全部日记 · 工作")
+    XCTAssertTrue(node("diarySource-all").waitForNonExistence(timeout: 4))
+    verify("工作")
+    verify("清除筛选")
   }
 
   func testDiaryTask() {

@@ -316,7 +316,6 @@ struct PhoneRecordView: View {
     @ObservedObject var store: CaptureStore
     @ObservedObject var folderSync: CaptureFolderSync
     let completionMotion: TaskCompletionMotion
-    let askAbout: (UUID, Bool) -> Void
     @Environment(\.accessibilityReduceMotion) private var reduceCompletionMotion
     var onSaved: (Capture, Bool) -> Void = { _, _ in }
     var onJournalLink: (String) -> Void = { _ in }
@@ -510,12 +509,6 @@ struct PhoneRecordView: View {
             }
         }
         if let dayPanel { ToolbarItem(placement: .topBarLeading) { DayCapsuleButton(link: dayPanel) } }
-        if !managingAttachments && record.archivedTaskStatus == nil {
-            ToolbarItem(placement: .topBarTrailing) {
-                PhoneInsightButton(talk: { askAboutRecord(true) }) { askAboutRecord(false) }
-                    .disabled(isSaving || attachments.isImporting)
-            }
-        }
         ToolbarItem(placement: .primaryAction) {
             if managingAttachments {
                 Button("保存") { saveChanges() }
@@ -561,14 +554,6 @@ struct PhoneRecordView: View {
                 .disabled(isSaving || attachments.isImporting)
                 .accessibilityIdentifier("phoneDetailMore")
             }
-        }
-    }
-
-    private func askAboutRecord(_ voice: Bool) {
-        if editing {
-            saveChanges { askAbout(id, voice) }
-        } else {
-            askAbout(id, voice)
         }
     }
 

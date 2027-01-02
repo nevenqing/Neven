@@ -18,7 +18,7 @@ plutil -create xml1 "$app/Info.plist"
 plutil -insert CFBundleExecutable -string Probe "$app/Info.plist"
 plutil -insert BracketExternalAI -bool true "$app/Info.plist"
 "$base[@]" Sources/Shared/{CaptureModelService,CaptureModelPreferences,ModelOrganization}.swift \
-    Sources/macOS/{WorkspaceIntelligence,WorkspaceAI,WorkspaceModel,JournalModelAccess,LocalWorkspaceAnswer}.swift \
+    Sources/macOS/{WorkspaceIntelligence,WorkspaceModel,JournalModelAccess}.swift \
     Tests/PublicModelConnectionTests.swift -o "$app/MacOS/Probe"
 "$app/MacOS/Probe"
 "$base[@]" Tests/CloudReplicaTests.swift -o "$work/replica"

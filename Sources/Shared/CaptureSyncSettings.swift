@@ -64,12 +64,9 @@ struct CaptureSyncSettings: View {
             if let name = sync.folderName { connection(name) } else { setup }
             #endif
             #if os(macOS)
-            Section("Apple Watch") {
-                DisclosureGroup("手表录音如何同步？") {
-                    Text("在配对的手表上打开括号清单并允许使用麦克风，也可以从表盘开始录音。离线录音会在重新连接后传给 iPhone。")
-                    Text("转写需要 iOS 26 或更高版本和中文语音资源。要在后台接收录音，请允许括号清单在后台刷新。")
-                    Text("在 iPhone 点侧栏头像 → 设置 → 手表录音，查看转写进度。转写结果会作为笔记或任务同步到 Mac。")
-                }
+            Section {
+                Button("在 Apple Watch 上录音与同步") { WorkspaceSetup.open(.watch) }
+                    .buttonStyle(.link)
             }
             #endif
         }

@@ -83,9 +83,6 @@ private extension Capture {
     var inboxRowIdentity: InboxRecordRowIdentity {
         .init(id: id, category: category, archive: category == .task ? archivedTaskStatus : nil)
     }
-
-    var canHandOffTask: Bool { category == .task && !completed && archivedTaskStatus == nil }
-    var canHandOffRecord: Bool { category != .task || canHandOffTask }
 }
 
 // Per window. Hovering, resizing and dragging must not rescan the library.
@@ -282,13 +279,6 @@ struct InboxView: View {
     @StateObject private var rowHighlights = InboxRowHighlights()
     @StateObject private var listCache = InboxListCache()
     @StateObject private var completionMotion = TaskCompletionMotion()
-    @StateObject private var codexTasks = CodexTaskHandoff()
-    @AppStorage(AITaskTarget.key) private var taskTarget = AITaskTarget.codex.rawValue
-    @AppStorage(CaptureModelPreferences.providerKey) private var contentService = ""
-    @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var taskConnection = true
-    @AppStorage(CaptureModelPreferences.approvalIDKey) private var modelApproval = ""
-
-    private var canOpenChat: Bool { WorkspaceIntelligence.provider != nil }
     @StateObject private var journalDocuments = JournalDocumentStore.shared
     @State private var journalDay = ""
     @State private var journalMatch: UUID?
@@ -322,19 +312,10 @@ struct InboxView: View {
     @State private var boardUndo: (() -> Void)?
     @State private var planAnchor: String?
     @State private var taskListSelection: UUID?
-    @State private var showingAI = false
-    @State private var recall: RecallLaunch?
-    @State private var expandedAI = false
-    @State private var aiScope: WorkspaceAIScope = .all
-    @State private var followsDefaultAIScope = true
-    @State private var aiChats: [WorkspaceAIScope: WorkspaceAIChat] = [:]
     @AppStorage("browse.tasks.period") private var calendarPeriod: TaskCalendarPeriod = .month
     @State private var calendarDay = Date()
     @State private var recordListRevision = 0
     @State private var recordDrag: RecordDrag?
-    @State private var aiAnchor = CGRect.zero
-    @State private var draftFrame = CGRect.zero
-    @State private var threadRows: [CodexDestination: CGRect] = [:]
     @State private var recordDropAreas: [String: InboxRecordDropArea] = [:]
     @State private var recordReorderAreas: [UUID: InboxRecordReorderArea] = [:]
     @State private var deletionError: String?
@@ -401,15 +382,11 @@ struct InboxView: View {
         let selectedNotes: Set<UUID>
         let group: Int
         let pointer = RecordDragPointer()
-        let request: CodexTaskRequest?
-        var offersAI = false
-        var lookup: Task<[CodexDestination]?, Never>?
-        var choosingThread = false
         var target: DragTarget = .none
     }
 
     private enum DragTarget: Equatable {
-        case none, codex, currentDraft, thread(CodexDestination), topic(String), insertion(InboxRecordInsertion)
+        case none, topic(String), insertion(InboxRecordInsertion)
     }
 
     private var selectedCategory: CaptureCategory? { CaptureCategory(rawValue: module) }
@@ -596,23 +573,23 @@ struct InboxView: View {
         GeometryReader { geometry in
             workspace(width: geometry.size.width)
                 .overlay(alignment: .bottomTrailing) {
-                    if !showingJournal && (usesListInsight || canOpenChat || recordDrag?.offersAI == true || codexTasks.draft != nil) {
-                        aiControl(size: geometry.size)
+                    if let filter = filingFilter {
+                        MacFilingButton(selected: activeNoteSelection.count > 1) { previewFiling(filter) }
+                            .padding(.trailing, 14)
+                            .padding(.bottom, selectedRecord == nil ? 16 : 56)
                     }
                 }
                 .overlay(alignment: .topLeading) {
-                    if let drag = recordDrag, !drag.choosingThread {
+                    if let drag = recordDrag {
                         RecordDragPreview(pointer: drag.pointer, category: drag.category, title: drag.title,
                                           workspace: geometry.frame(in: .global),
-                                          folder: highlightedTopic.flatMap { recordDropAreas[$0]?.frame },
-                                          landing: drag.offersAI ? MacInsightLauncher.landingFrame(at: aiAnchor) : .zero,
-                                          targeted: drag.target == .codex)
+                                          folder: highlightedTopic.flatMap { recordDropAreas[$0]?.frame })
                     }
                 }
                 .onPreferenceChange(InboxRecordDropAreas.self) { areas in
                     recordDropAreas = areas
                     // Hover expansion and edge scrolling can move rows under a stationary mouse.
-                    if var drag = recordDrag, !drag.choosingThread {
+                    if var drag = recordDrag {
                         let next = target(for: drag, at: drag.pointer.point)
                         if next != drag.target {
                             drag.target = next
@@ -636,7 +613,7 @@ struct InboxView: View {
         .ignoresSafeArea(.container, edges: .top)
         .background {
             if !showingJournal {
-                InboxDeletionShortcut(undo: undoLastChange, handOffTask: handOffSelectedTask)
+                InboxDeletionShortcut(undo: undoLastChange)
                     .frame(width: 0, height: 0)
             }
         }
@@ -654,16 +631,6 @@ struct InboxView: View {
         }
         .onChange(of: module) { _, _ in
             filtersOpen = false
-            followsDefaultAIScope = true
-            if showingAI { selectAIScope(defaultAIScope) }
-        }
-        .onChange(of: defaultAIScope) { _, scope in
-            if showingAI && followsDefaultAIScope { selectAIScope(scope) }
-        }
-        .onChange(of: currentAIListScope) { _, scope in
-            if showingAI, !followsDefaultAIScope, case .list = aiScope {
-                selectAIScope(scope)
-            }
         }
         .onChange(of: scrollSection) { _, _ in
             recordDrag = nil
@@ -805,20 +772,6 @@ struct InboxView: View {
     var body: some View {
         workspaceWithSelection
         .onChange(of: dockModule, initial: true) { _, value in onDockModuleChange?(value) }
-        .onChange(of: taskConnection ? taskTarget : "", initial: true) { _, value in
-            if recordDrag?.request != nil {
-                recordDrag?.lookup?.cancel()
-                recordDrag = nil
-                threadRows = [:]
-            }
-            codexTasks.select(AITaskTarget(rawValue: value))
-        }
-        .onChange(of: [contentService, modelApproval]) { _, _ in
-            aiChats.values.forEach { $0.cancel() }
-            recall = nil
-            showingAI = false
-        }
-        .codexTaskHandoff(codexTasks, store: store, classifications: classifications, bottomInset: aiBottomInset)
         .disabled(showingContextFlow)
         .accessibilityHidden(showingContextFlow)
         .overlay {
@@ -837,15 +790,6 @@ struct InboxView: View {
                 .frame(maxWidth: .infinity, maxHeight: .infinity)
                 .background(Color(nsColor: .windowBackgroundColor).ignoresSafeArea())
             }
-        }
-        .background {
-            Button("连续语音对话") { openRecall(true, global: true) }
-                .keyboardShortcut("j", modifiers: [.command, .shift])
-                .frame(width: 0, height: 0).clipped().accessibilityHidden(true)
-        }
-        .sheet(item: $recall) { start in
-            RecallPanel(launch: start, corpus: { recallCorpus(start) }, open: openRecallSource, close: { recall = nil },
-                        pageTools: showingJournal ? nil : { recall = nil; toggleAI() })
         }
         .sheet(item: $insightRequest, onDismiss: reconcileInsightSelection) { request in
             if let folderSync {
@@ -983,10 +927,9 @@ struct InboxView: View {
                                      formattedBody: (title, draft.markdown), topicID: category, origin: .journalTask)?.id
                 }, undoTask: { store.delete($0) }, selectedDayKey: $journalDay, sourceFilter: $journalSourceFilter,
                    categoryFilter: $journalCategoryFilter,
-                   presentInsight: { insightRequest = $0 }, createRequest: journalCreateRequest,
+                   createRequest: journalCreateRequest,
                    draftDirectory: store.localDirectory, initialMatch: journalMatch,
-                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch,
-                   askRecords: { voice in openRecall(voice, global: !voice) })
+                   initialSearch: journalSearchQuery, searchEverywhere: toggleGlobalSearch)
                     .onDisappear { journalMatch = nil; journalSearchQuery = nil }
                     .padding(.top, 12).background(SuishouTheme.paper)
             } else if let category = selectedCategory, category == .idea || showingBoard {
@@ -1372,7 +1315,7 @@ struct InboxView: View {
                 }
                 .buttonStyle(.plain)
                 .overlay {
-                    if record.category != .task || record.canHandOffTask {
+                    if record.category != .task || (!record.completed && record.archivedTaskStatus == nil) {
                         dragSurface(record, title: preview.title, group: 0)
                     }
                 }
@@ -1628,7 +1571,7 @@ struct InboxView: View {
                                     webpageTitle: record.link.flatMap { cachedLinkTitles[$0] },
                                     audioTranscriptionStatus: audioTranscription.status(for: record),
                                     retryAudioTranscription: { audioTranscription.retry(record.id) },
-                                    handOffTask: handOffAction(record), close: close)
+                                    close: close)
                 }
             }
             .environmentObject(detailSession)
@@ -2098,21 +2041,6 @@ struct InboxView: View {
     }
 
     private func target(for drag: RecordDrag, at point: CGPoint) -> DragTarget {
-        if drag.choosingThread {
-            // Never let a gap, header or loading row fall through to a list
-            // reorder or send to the task's previously bound conversation.
-            if let row = threadRows.first(where: { $0.value.contains(point) }) {
-                return .thread(row.key)
-            }
-            let panel = CodexThreadPanel.frame(at: aiAnchor, count: threadRows.count)
-            if panel.contains(point), point.y >= panel.maxY - CodexThreadPanel.footer {
-                if drag.request?.target == .workBuddy { return .thread(BuddyDesktop.newChat) }
-                return point.x < panel.midX ? .thread(CodexDestination(threadID: nil, title: "新建对话", directory: "")) : .codex
-            }
-            return .none
-        }
-        if drag.offersAI, codexTasks.draft != nil, !draftFrame.isEmpty, draftFrame.contains(point) { return .currentDraft }
-        if drag.offersAI, MacInsightLauncher.accepts(point, at: aiAnchor) { return .codex }
         if let topic = InboxRecordDropAreas.target(at: point, category: drag.category, in: recordDropAreas) {
             return .topic(topic)
         }
@@ -2128,47 +2056,18 @@ struct InboxView: View {
     private func dragSurface(_ record: Capture, title: @autoclosure @escaping () -> String, group: Int) -> some View {
         GeometryReader { geometry in
             InboxRecordDragSurface(origin: geometry.frame(in: .global).origin,
-                                   activate: { activateRecord(record, modifiers: $0) }, drag: { start, point, first in
+                                   activate: { activateRecord(record, modifiers: $0) }, drag: { _, point, first in
                 if first {
-                    let request = codexTasks.preview(record, classifications: classifications)
                     let selection = record.category == .idea ? activeNoteSelection : []
                     let batch = selection.count > 1 && selection.contains(record.id) ? selection : []
                     recordDrag = RecordDrag(id: record.id, category: record.category,
                                             title: batch.isEmpty ? title() : "\(batch.count) 条笔记",
-                                            selectedNotes: batch, group: group, request: request)
+                                            selectedNotes: batch, group: group)
                 }
                 guard var drag = recordDrag, drag.id == record.id else { return }
                 drag.pointer.point = point
-                // In a single column, a vertical reorder can cross the expanded
-                // pill. Require a deliberate move right or entry into the AI button.
-                if drag.request != nil && (!compact || point.x - start.x > 24 || aiAnchor.contains(point)) {
-                    drag.offersAI = true
-                }
-                if drag.offersAI, let request = drag.request, (request.target == .workBuddy || request.target == .codex), !aiAnchor.isEmpty {
-                    let near = MacInsightLauncher.landingFrame(at: aiAnchor).insetBy(dx: -10, dy: 0)
-                    // Begin the local metadata query on approach, not on every
-                    // classification drag. Keep the same ordering until mouse-up.
-                    if request.target == .workBuddy, drag.lookup == nil {
-                        drag.lookup = Task.detached(priority: .userInitiated) {
-                            guard let items = BuddyDesktop.recent() else { return nil }
-                            return BuddyDesktop.ranked(items, topic: request.topic, category: request.categoryName, title: request.record.taskDisplayTitle)
-                        }
-                    } else if let client = codexTasks.client, drag.lookup == nil, near.contains(point) ||
-                        (point.x > start.x + 30 && near.insetBy(dx: -155, dy: -160).contains(point)) {
-                        drag.lookup = Task.detached(priority: .userInitiated) { [client,
-                                prior = request.prior] in
-                            guard !Task.isCancelled, let choices = try? client.choices(search: "") else { return nil }
-                            return CodexDropHistory.ranked(choices, prior: prior)
-                        }
-                    }
-                    let region = CodexThreadPanel.frame(at: aiAnchor, count: CodexDropHistory.limit)
-                    drag.choosingThread = near.contains(point) ||
-                        (drag.choosingThread && region.insetBy(dx: -14, dy: -14).contains(point))
-                }
-                if drag.choosingThread != recordDrag?.choosingThread { threadRows = [:] }
                 let next = target(for: drag, at: point)
-                guard next != drag.target || drag.offersAI != recordDrag?.offersAI ||
-                      drag.choosingThread != recordDrag?.choosingThread || drag.lookup != recordDrag?.lookup else { return }
+                guard next != drag.target else { return }
                 drag.target = next
                 recordDrag = drag
             }, finish: { finishRecordDrag(record.id, at: $0) })
@@ -2178,25 +2077,10 @@ struct InboxView: View {
 
     private func finishRecordDrag(_ id: UUID, at point: CGPoint?) {
         guard let drag = recordDrag, drag.id == id else { return }
-        drag.lookup?.cancel()
-        defer { threadRows = [:] }
         recordDrag = nil
         guard let point else { return }
         let final = target(for: drag, at: point)
         switch final {
-        case .codex, .thread, .currentDraft:
-            guard drag.target == final, let request = drag.request else { return }
-            let destination: CodexDestination?
-            if case .thread(let item) = final { destination = item }
-            else if final == .currentDraft { destination = codexTasks.draft?.destination }
-            else { destination = nil }
-            detailSession.flushRecord(id) { saved in
-                guard saved else { return }
-                showingAI = false
-                if !codexTasks.drop(request, into: destination, store: store, classifications: classifications, additional: drag.selectedNotes) {
-                    workspaceWarning = "内容或目标已变化，请稍后重新拖动。"
-                }
-            }
         case .topic(let topic):
             if drag.selectedNotes.isEmpty {
                 moveDraggedRecord(id, to: topic, in: drag.category)
@@ -2209,92 +2093,29 @@ struct InboxView: View {
         }
     }
 
-    private var aiModuleScope: WorkspaceAIScope {
-        if let selectedCategory { return .module(selectedCategory) }
-        return showingTrash ? .trash : .all
+    // Only offer filing inside the visible uncategorized list. Keep the entry
+    // available after filing the last row so the user can still undo that batch.
+    private var filingFilter: InboxSmartFilter? {
+        guard folderSync != nil, !searchAll, !showingCalendar, !showingBoard,
+              let filter = selection.flatMap(InboxSmartFilter.init(rawValue:)),
+              filter.isUnsorted, filter.category == selectedCategory,
+              !filtered.isEmpty || store.filingReceipts[filter.category] != nil else { return nil }
+        return filter
     }
 
-    private var currentAIListScope: WorkspaceAIScope {
-        if showingTrash { return .trash }
-        return .list(searchAll ? nil : selectedCategory, classificationID: searchAll ? nil : selection,
-                     query: searchTerms.joined(separator: " "), time: activeTime?.title)
-    }
-
-    private var aiNoteSelection: WorkspaceAIScope? {
-        let ids = activeNoteSelection
-        return ids.count > 1 ? .noteSelection(ids) : nil
-    }
-
-    private var defaultAIScope: WorkspaceAIScope { aiNoteSelection ?? currentAIListScope }
-
-    private func aiList(for scope: WorkspaceAIScope) -> [Capture]? {
-        if case .list = scope { return scope == currentAIListScope ? filtered : nil }
-        return []
-    }
-
-    private func selectAIScope(_ scope: WorkspaceAIScope, carryDraft: Bool = false) {
-        guard scope != aiScope || aiChats[scope] == nil else { return }
-        let next = aiChats[scope] ?? WorkspaceAIChat(scope: scope)
-        if carryDraft, next.input.isEmpty, let previous = aiChats[aiScope], previous.progress == nil {
-            next.input = previous.input
-            previous.input = ""
-        }
-        aiChats[scope] = next
-        aiScope = scope
-    }
-
-    private func aiScopeTitle(for scope: WorkspaceAIScope) -> String? {
-        if case let .selected(category, id) = scope {
-            guard let record = store.records.first(where: { $0.id == id && $0.category == category }) else { return nil }
-            return category.label + " / " + previewText(record)
-        }
-        guard let title = scope.title(in: classifications) else { return nil }
-        switch scope {
-        case .list, .noteSelection:
-            guard let list = aiList(for: scope),
-                  let records = scope.records(from: store.records, list: list, in: classifications) else { return nil }
-            return title + " · \(records.count) 条"
-        default:
-            return title
-        }
-    }
-
-    private var insightFilter: InboxSmartFilter? {
-        let base = selection.flatMap(InboxSmartFilter.init(rawValue:))
-        if base?.isUnsorted == true { return base }
-        return activeTime ?? base
-    }
-
-    private var usesListInsight: Bool {
-        folderSync != nil && selectedCategory != nil && !searchAll && !showingCalendar
-    }
-
-    private func previewDescriptor(for scope: WorkspaceAIScope) -> ContextInsightRequest? {
-        guard folderSync != nil, let category = scope.category else { return nil }
-        let filter: InboxSmartFilter?
-        switch scope {
-        case .list:
-            guard usesListInsight, scope == currentAIListScope else { return nil }
-            filter = insightFilter
-        case .noteSelection:
-            filter = insightFilter
-        case .classification(_, let id):
-            filter = InboxSmartFilter(rawValue: id)
-        case .module, .section:
-            filter = nil
-        default: return nil
-        }
-        guard let title = scope.title(in: classifications) else { return nil }
-        return .init(title: title, category: category, filter: filter, records: [])
-    }
-
-    private func launchInsight(for scope: WorkspaceAIScope) {
+    private func previewFiling(_ filter: InboxSmartFilter) {
+        let selected = activeNoteSelection
+        let scope = scrollSection
         detailSession.leave {
-            guard scope == aiScope, let descriptor = previewDescriptor(for: scope),
-                  let category = descriptor.category, let list = aiList(for: scope),
-                  let records = scope.records(from: store.records, list: list, in: classifications) else { return }
-            insightRequest = ContextInsightRequest(title: descriptor.title, category: category, filter: descriptor.filter,
-                                                   records: descriptor.filter == .taskAll ? records.filter { !$0.completed } : records)
+            guard filingFilter == filter, scope == scrollSection else { return }
+            let subset = selected.count > 1
+            let records = subset ? filtered.filter { selected.contains($0.id) } : filtered
+            guard !subset || records.count == selected.count else {
+                workspaceWarning = "选中的笔记已变化，请重新选择。"
+                return
+            }
+            insightRequest = ContextInsightRequest(title: subset ? "所选笔记" : listHeading,
+                                                   category: filter.category, filter: filter, records: records)
         }
     }
 
@@ -2302,193 +2123,6 @@ struct InboxView: View {
         guard !showingJournal, !showingTrash, let selectedID,
               !resultIDs.contains(selectedID) else { return }
         chooseFirst()
-    }
-
-    private var recallPageKey: String {
-        showingJournal ? "journal/" + journalDay : scrollSection + "/" + search
-    }
-
-    private func recallCorpus(_ start: RecallLaunch) -> RecallCorpus {
-        let catalog = folderSync?.insightCatalog ?? classifications.browseCatalog
-        let focus: RecallFocus
-        if showingTrash || start.pageKey != recallPageKey {
-            // A changed or deleted classification must not silently widen a question.
-            focus = .init()
-        } else if showingJournal {
-            let lines = catalog.diary?[journalDay] ?? []
-            focus = .init(title: "日记 " + journalDay, ids: Set(lines.map(\.id)), kind: .diary)
-        } else {
-            let pendingOnly = !searchAll && insightFilter == .taskAll
-            let ids = Set(filtered.lazy.filter { !pendingOnly || !$0.completed }.map(\.id))
-            focus = .init(title: listHeading, ids: ids, selectedID: start.selectedID.flatMap { ids.contains($0) ? $0 : nil },
-                          kind: start.kind)
-        }
-        return RecallCorpus(store: store, catalog: catalog, pending: [], focus: focus)
-    }
-
-    private func primaryAI() {
-        // Preserve direct access to empty-state examples, filing and private tools.
-        if showingTrash || filtered.isEmpty || insightFilter?.isUnsorted == true || aiNoteSelection != nil {
-            toggleAI()
-        } else {
-            openRecall(false)
-        }
-    }
-
-    private func openRecall(_ voice: Bool, global: Bool = false) {
-        guard recall == nil, recordDrag == nil else { return }
-        detailSession.leave {
-            showingAI = false
-            // A wide list automatically selects its first row. That alone
-            // should never limit a category question to one record.
-            let id = showingJournal || showingTrash ? nil : selectedRecord?.id
-            let detail = id != nil && (compact || showingBoard || showingCalendar)
-            let page = showingJournal ? "日记 " + journalDay : listHeading
-            let kind: RecallSource.Kind? = showingJournal ? .diary : searchAll ? nil : selectedCategory.map(RecallSource.Kind.init)
-            let hasPage = !showingTrash && (showingJournal || searching || (!searchAll && selectedCategory != nil))
-            let initial: RecallScope = global || !hasPage
-                ? .all : detail ? .selection : .page
-            recall = RecallLaunch(voice: voice, selectedID: id, pageTitle: hasPage ? page : nil,
-                                  pageKey: recallPageKey, kind: kind, initialScope: initial)
-        }
-    }
-
-    private func openRecallSource(_ source: RecallSource) {
-        recall = nil
-        if source.kind == .diary {
-            NotificationCenter.default.post(name: .openJournalDay, object: source.day, userInfo: ["match": source.id])
-        } else {
-            handleNavigation(.init(target: .record(source.id)))
-        }
-    }
-
-    private func toggleAI() {
-        guard canOpenChat else { return }
-        if !showingAI {
-            followsDefaultAIScope = true
-            selectAIScope(defaultAIScope)
-        }
-        withAnimation(reduceWorkspaceMotion ? nil : .easeOut(duration: 0.16)) { showingAI.toggle() }
-    }
-
-    private var aiBottomInset: CGFloat { selectedRecord == nil ? (showingCalendar ? 12 : 16) : 56 }
-
-    @ViewBuilder
-    private var threadPanel: some View {
-        if let drag = recordDrag, drag.choosingThread, let request = drag.request, let lookup = drag.lookup {
-            let selected: CodexDestination? = {
-                if case .thread(let item) = drag.target { return item }
-                return nil
-            }()
-            CodexThreadPanel(request: request, lookup: lookup, selected: selected, overMore: drag.target == .codex)
-                .onPreferenceChange(CodexDropRows.self) { frames in
-                    guard recordDrag?.request?.id == request.id, recordDrag?.choosingThread == true else { return }
-                    threadRows = frames
-                }
-                .id(request.id)
-                .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.91, anchor: .bottomTrailing).combined(with: .opacity))
-        }
-    }
-
-    private func aiControl(size: CGSize) -> some View {
-        let offer = recordDrag?.offersAI == true ? recordDrag?.request.map(CodexDropLabel.init) : nil
-        let showChat = showingAI && offer == nil && codexTasks.request == nil
-        return ZStack(alignment: .bottomTrailing) {
-            if showingAI, let chat = aiChats[aiScope] {
-                let activeScope = aiScope
-                let activeModule = aiModuleScope
-                let sections = activeModule.category.map { classifications.sections(in: $0) } ?? []
-                let currentRecord = selectedRecord.flatMap { record -> WorkspaceAIScope? in
-                    guard !showingTrash, activeModule.category.map({ $0 == record.category }) != false else { return nil }
-                    return .selected(record.category, record.id)
-                }
-                WorkspaceAIPanel(chat: chat, scope: activeScope, scopeTitle: aiScopeTitle(for: activeScope),
-                                 module: activeModule, sections: sections, currentRecord: currentRecord,
-                                 currentList: currentAIListScope, noteSelection: aiNoteSelection,
-                                 selectScope: { scope in
-                    followsDefaultAIScope = scope == defaultAIScope
-                    selectAIScope(scope, carryDraft: true)
-                },
-                                 expanded: $expandedAI, availableHeight: max(240, size.height - 52),
-                                 preview: previewDescriptor(for: activeScope),
-                                 suggestionRecords: {
-                    aiList(for: activeScope).flatMap {
-                        activeScope.records(from: store.records, list: $0, in: classifications)
-                    } ?? []
-                }, auxiliaryCount: activeScope == .clipboard ? clipboardStore.entries.count :
-                    activeScope == .trash ? store.recentlyDeleted.count : nil,
-                                 launchPreview: { launchInsight(for: activeScope) },
-                                 close: { showingAI = false }, send: { shortcut in
-                    detailSession.leave {
-                        guard activeScope == aiScope, let list = aiList(for: activeScope) else { return }
-                        chat.send(store: store, classifications: classifications, clipboard: clipboardStore, list: list, shortcut: shortcut)
-                    }
-                }, apply: {
-                    detailSession.leave {
-                        chat.apply(store: store, classifications: classifications, clipboard: clipboardStore)
-                    }
-                }, previewCleanup: {
-                    detailSession.leave { chat.previewCleanup(store: store, classifications: classifications) }
-                }, applyCleanup: {
-                    detailSession.leave { chat.applyCleanup(store: store, classifications: classifications) }
-                }, undoCleanup: {
-                    detailSession.leave { chat.undoCleanup(store: store, classifications: classifications) }
-                }, openReference: openAIReference, askAll: { openRecall(false, global: true) })
-                .frame(width: min(expandedAI ? 680 : 424, max(280, size.width - Self.railWidth - 28)))
-                .animation(reduceWorkspaceMotion ? nil : .easeInOut(duration: 0.18), value: expandedAI)
-                .transition(reduceWorkspaceMotion ? .opacity : .scale(scale: 0.96, anchor: .bottomTrailing).combined(with: .opacity))
-                .id(activeScope)
-                .opacity(showChat ? 1 : 0)
-                .allowsHitTesting(showChat)
-                .accessibilityHidden(!showChat)
-            }
-            if codexTasks.draft != nil && !showChat && recordDrag?.choosingThread != true && codexTasks.request == nil {
-                AgentDraftPanel(handoff: codexTasks)
-                    .overlay {
-                        if recordDrag?.target == .currentDraft {
-                            RoundedRectangle(cornerRadius: 18).fill(Color.accentColor.opacity(0.09))
-                                .strokeBorder(Color.accentColor, lineWidth: 2)
-                                .allowsHitTesting(false)
-                        }
-                    }
-                    .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { draftFrame = $0 }
-                    .onDisappear { draftFrame = .zero }
-                    .padding(.bottom, aiBottomInset + 48)
-                    .transition(.opacity.combined(with: .move(edge: .bottom)))
-            }
-            MacInsightLauncher(hint: codexTasks.isEnabled ? "拖入笔记、任务或收藏，编辑后再发送" : "打开 括号清单 AI 对话",
-                               action: primaryAI, drop: offer, targeted: recordDrag?.target == .codex,
-                               chat: showChat ? nil : aiChats[defaultAIScope],
-                               followsPointer: !showChat && recordDrag == nil, talk: { openRecall(true) })
-                .onGeometryChange(for: CGRect.self) { $0.frame(in: .global) } action: { aiAnchor = $0 }
-                .opacity(showChat || recordDrag?.choosingThread == true ? 0 : 1)
-                .allowsHitTesting(!showChat)
-                .accessibilityHidden(showChat)
-                .overlay(alignment: .bottomTrailing) { threadPanel }
-                .animation(reduceWorkspaceMotion ? nil : .spring(duration: 0.2, bounce: 0.08),
-                           value: recordDrag?.choosingThread == true)
-                .padding(.bottom, aiBottomInset - 12)
-        }
-        .padding(.trailing, 14)
-        .padding(.bottom, 12)
-    }
-
-    private func openAIReference(_ item: WorkspaceAIItem) {
-        detailSession.leave {
-            showingAI = false
-            if item.category == "clipboard" {
-                openClipboardHistory()
-            } else if let record = store.records.first(where: { $0.id == item.id }) {
-                endSearch()
-                boardVisit = nil
-                module = record.category.rawValue
-                selections[record.category] = InboxClassificationStore.allRecordsID
-                if showingCalendar { taskView = .list }
-                selectedID = record.id
-            } else if let deletion = store.recentlyDeleted.first(where: { $0.id == item.id }) {
-                trashDetail = deletion
-            }
-        }
     }
 
     private var listHeading: String {
@@ -3093,7 +2727,7 @@ struct InboxView: View {
                     selections[category] = InboxSmartFilter.initial(for: category).rawValue
                     timeByScope[recordOrderScope] = nil
                     beginInline()
-                }, ask: toggleAI, explore: openCaptureSettings)
+                }, explore: openCaptureSettings)
                 .tint(SuishouTheme.accent)
                 .padding(.horizontal, 16)
                 .padding(.vertical, 24)
@@ -3396,78 +3030,28 @@ struct InboxView: View {
         record.listSummary(title: title, audioDate: audio?.recordedAt)
     }
 
-    private func handOffSelectedTask() -> Bool {
-        guard !showingContextFlow, !showingJournal, !showingTrash, !showingCalendar, !showingAI,
-              !categoriesOpen, !filtersOpen, inlineScope == nil, insightRequest == nil, recordDrag == nil,
-              detailSession.feedback.target == nil,
-              let id = searching ? (selectedResult ?? selectedID) : selectedID,
-              resultIDs.contains(id), let record = listIndex.record(id),
-              let send = handOffAction(record) else { return false }
-        send(false)
-        return true
-    }
-
-    private func handOffAction(_ record: Capture) -> ((Bool) -> Void)? {
-        guard record.canHandOffTask, let target = codexTasks.target else { return nil }
-        return { configure in
-            prepareAgentDraft(record, target: target, configure: configure)
-        }
-    }
-
-    // A tracked menu can outlive its row or the current editor. Use only the
-    // committed version of that same record, and recheck the chosen destination.
-    private func withHandoffRecord(_ record: Capture, perform: @escaping (Capture) -> Void) {
+    private func copyRecord(_ record: Capture) {
+        // A menu can outlive its row. Copy the latest committed revision only.
         detailSession.flushRecord(record.id) { [id = record.id, category = record.category] saved in
             guard saved else { return }
             guard let latest = store.records.first(where: { $0.id == id }),
-                  latest.category == category, latest.canHandOffRecord else {
+                  latest.category == category else {
                 workspaceWarning = "记录状态已变化，请重新选择。"
                 return
             }
-            perform(latest)
-        }
-    }
-
-    private func prepareAgentDraft(_ record: Capture, target: AITaskTarget, configure: Bool) {
-        withHandoffRecord(record) { latest in
-            guard codexTasks.target == target, AITaskTarget.selected() == target else { return }
-            codexTasks.send(latest, classifications: classifications, configure: configure)
-            if codexTasks.request != nil || codexTasks.draft != nil { showingAI = false }
-        }
-    }
-
-    private func agentMenu(_ record: Capture) -> RecordMenuAction {
-        var options: [RecordMenuAction] = []
-        if let target = codexTasks.target {
-            options.append(RecordMenuAction("加入 \(target.name) 草稿", image: NevenActionIcon.compose.template(16)) {
-                prepareAgentDraft(record, target: target, configure: false)
-            })
-            if target == .codex, record.canHandOffTask {
-                options.append(RecordMenuAction("Codex 选项…", image: NevenActionIcon.adjust.template(16)) {
-                    prepareAgentDraft(record, target: target, configure: true)
-                })
+            guard TaskClipboard.write(latest, to: .general) else {
+                workspaceWarning = "未能复制，请确认记录中有文字。"
+                return
             }
+            ClipboardPasteFeedback.play()
         }
-        options.append(RecordMenuAction("复制纯文本", image: NevenActionIcon.copy.template(16)) {
-            withHandoffRecord(record) { latest in
-                guard TaskClipboard.write(latest, to: .general) else {
-                    workspaceWarning = "未能复制，请确认记录中有文字。"
-                    return
-                }
-                ClipboardPasteFeedback.play()
-            }
-        })
-        if codexTasks.target == nil, WorkspaceConfiguration.current.allowsPersonalConnections {
-            options.append(RecordMenuAction("连接智能体…", image: NevenActionIcon.settings.template(16)) {
-                UserDefaults.standard.set(WorkspaceSetup.Page.tasks.rawValue, forKey: WorkspaceSetup.selectionKey)
-                openSettings()
-            })
-        }
-        return RecordMenuAction("交给智能体", icon: .terminal, children: options)
     }
 
     private func recordMenuActions(_ record: Capture) -> [RecordMenuAction] {
-        let actions = record.canHandOffRecord ? [agentMenu(record)] : []
+        var actions: [RecordMenuAction] = []
+        if record.category != .task || (!record.completed && record.archivedTaskStatus == nil) {
+            actions.append(RecordMenuAction("复制纯文本", image: NevenActionIcon.copy.template(16)) { copyRecord(record) })
+        }
         return actions + [classifications.recordMenu(for: record),
          RecordMenuAction("更改类型", icon: .grid, children: CaptureCategory.filingDestinations.map { category in
              RecordMenuAction(category.label, image: category.moduleGlyph.menuImage()) {

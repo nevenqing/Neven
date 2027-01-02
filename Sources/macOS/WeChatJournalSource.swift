@@ -131,12 +131,12 @@ enum WeChatJournalSource {
             }
             if WeChatSubscription.disconnected(in: .standard) { throw WeChatSubscription.Issue.disabled }
             if exportIsPreferred {
-                guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「设置 → 自动日记」重新选择。") }
+                guard let selected = customFolderURL else { throw JournalSourceError("无法访问所选导出文件夹，请在「设置 → 连接器 → 微信」重新选择。") }
                 return try readExport(day: day, folder: selected)
             }
             if WeChatJournalDatabaseSettings.hasSelectedSource {
                 guard let databaseFolder = WeChatJournalDatabaseSettings.sourceURL else {
-                    throw JournalSourceError("无法访问所选微信数据库目录，请在「设置 → 自动日记」重新选择。")
+                    throw JournalSourceError("无法访问所选微信数据库目录，请在「设置 → 连接器 → 微信」重新选择。")
                 }
                 let access = databaseFolder.startAccessingSecurityScopedResource()
                 defer { if access { databaseFolder.stopAccessingSecurityScopedResource() } }
@@ -149,7 +149,7 @@ enum WeChatJournalSource {
                 }
             }
             guard !UserDefaults.standard.bool(forKey: WorkspaceConfiguration.confirmJournalSourceKey) else {
-                throw JournalSourceError("请先在「设置 → 自动日记」确认微信来源。")
+                throw JournalSourceError("请先在「设置 → 连接器 → 微信」确认来源。")
             }
             return try readAutomatic(day: day, home: home, live: live)
         }

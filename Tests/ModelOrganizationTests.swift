@@ -95,7 +95,7 @@ enum ModelOrganizationTests {
         let dates = [existing.id: FilingDate(existing)!]
         let input = ContextInsightRequest(title: "待分类", category: .task, filter: .taskUnsorted, records: [existing, scheduled])
         let model = InsightAnalysis.build(input, catalog: catalog, examples: [])
-        precondition(model.input.mode == .organize && model.output.choices.allSatisfy { !$0.actionable && $0.duplicate < 0 })
+        precondition(model.input.entries.count == 2 && model.output.choices.allSatisfy { !$0.actionable && $0.duplicate < 0 })
         let unchanged = store.records
         let suggestions = try await ModelOrganization.preview(model, classify: true, extract: true) { system, prompt in
             precondition(prompt.contains("采购花盆") && !prompt.contains("secret") && system.contains("tasks 必须为空数组"))

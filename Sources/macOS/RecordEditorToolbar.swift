@@ -71,7 +71,6 @@ struct RecordEditorToolbar<Metadata: View>: View {
     var editing = false
     var busy = false
     var originalInput: String? = nil
-    var handOffTask: ((_ configure: Bool) -> Void)? = nil
     let format: (TaskMarkdownEditingSession.Format) -> Void
     let attach: () -> Void
     let convert: (CaptureCategory) -> Void
@@ -156,15 +155,6 @@ struct RecordEditorToolbar<Metadata: View>: View {
 
     private var moreMenu: some View {
         Menu {
-            if category == .task, let handOffTask, let target = AITaskTarget.selected() {
-                NevenActionIcon.terminal.button(target.action) { handOffTask(false) }
-                    .accessibilityIdentifier("recordEditorCodex")
-                if target == .codex {
-                    NevenActionIcon.adjust.button("Codex 选项…") { handOffTask(true) }
-                        .accessibilityIdentifier("recordEditorCodexOptions")
-                }
-                Divider()
-            }
             if let originalInput {
                 Button {
                     NSPasteboard.general.clearContents()

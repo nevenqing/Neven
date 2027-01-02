@@ -112,7 +112,7 @@ struct VoiceTaskReview: View {
             if phase != .active { persist() }
         }
         .onDisappear { persist() }
-        .alert("用 \(approval?.provider.name ?? "AI 服务") 整理语音任务？",
+        .alert("用 \(approval?.provider.name ?? "智能服务") 整理语音任务？",
                isPresented: Binding(get: { approval != nil }, set: { if !$0 { approval = nil } }),
                presenting: approval) { config in
             Button("仅本机", role: .cancel) {}
@@ -255,7 +255,7 @@ struct VoiceTaskReview: View {
                                 (cloud ? NevenActionIcon.check : .cloud).label("使用 " + service.provider.name)
                             }.disabled(plan.edited || busy)
                         }
-                        NevenActionIcon.settings.button("智能助手设置") { settings = true }
+                        NevenActionIcon.settings.button("智能服务") { settings = true }
                     } label: {
                         HStack(spacing: 5) {
                             if busy { ProgressView().controlSize(.small) }

@@ -1,68 +1,73 @@
 import Foundation
 
-/// Each preference has one home. A deep link only changes the selected page.
+/// The public and personal editions use the same destinations except for
+/// local third-party authorizations, which only exist in the personal edition.
 enum WorkspaceSetup {
     static let selectionKey = "neven.settings.lastPage"
 
     enum Group: String, CaseIterable, Identifiable {
-        case capture = "收集与整理"
-        case devices = "设备与连接"
-        case preferences = "偏好"
+        case capture = "主动收集"
+        case automatic = "自动收集"
+        case intelligence = "智能服务"
+        case preferences = "数据与偏好"
 
         var id: Self { self }
         var pages: [Page] {
             switch self {
-            case .capture: [.capture, .ai, .schedule]
-            #if BRACKET_PUBLIC_CN
-            case .devices: [.sync]
+            case .capture: [.capture, .phone, .watch]
+            case .automatic: [.sources, .schedule]
+            case .intelligence: [.ai]
+            #if BRACKET_PUBLIC_CN || NEVEN_STANDALONE
+            case .preferences: [.sync, .general]
             #else
-            case .devices: [.sync, .tasks]
+            case .preferences: [.sync, .permissions, .general]
             #endif
-            case .preferences: [.general]
             }
         }
     }
 
     enum Page: String, CaseIterable, Identifiable, Hashable {
-        case capture, ai, schedule, sync, tasks, general
+        case capture, phone, watch, sources, schedule, ai, sync, permissions, general
 
         var id: Self { self }
 
         var title: String {
             switch self {
-            case .capture: "快速收集"
-            case .ai: "智能助手"
+            case .capture: "Mac"
+            case .phone: "iPhone"
+            case .watch: "Apple Watch"
+            case .sources: "连接器"
             case .schedule: "自动日记"
+            case .ai: "模型与用途"
             case .sync: "iCloud 同步"
-            case .tasks: "外部应用"
+            case .permissions: "应用访问"
             case .general: "通用"
             }
         }
 
         var purpose: String {
             switch self {
-            #if BRACKET_PUBLIC_CN
-            case .schedule: "用这台 Mac 上的记录回顾昨天。"
-            #else
-            case .schedule: "每天回顾昨天的记录。按需加入微信和飞书。"
-            #endif
-            case .tasks: "把笔记、任务和收藏放进其他应用，编辑后再发送。"
-            case .capture, .ai, .sync, .general: ""
+            case .phone: "在 iPhone 上点侧栏头像 → 设置 → iPhone。"
+            case .watch: "在配对的 iPhone 上点侧栏头像 → 设置 → Apple Watch。"
+            case .schedule: "每天在这台 Mac 上整理前一天的记录。"
+            case .permissions: "按应用管理哪些记录和背景资料可以被访问。"
+            case .capture, .sources, .ai, .sync, .general: ""
             }
         }
     }
 
-    /// Older installations could leave the retired Explore page selected.
+    /// Unsupported pages, including the former task handoff, fall back to Mac.
     static func selection(_ value: String?) -> Page {
-        #if BRACKET_PUBLIC_CN
-        let page = value.flatMap(Page.init(rawValue:)) ?? .capture
-        return page == .tasks ? .capture : page
-        #else
-        value.flatMap(Page.init(rawValue:)) ?? .capture
-        #endif
+        guard let value, let page = Page(rawValue: value),
+              Group.allCases.contains(where: { $0.pages.contains(page) }) else { return .capture }
+        return page
+    }
+
+    static func open(_ page: Page, in defaults: UserDefaults = .standard) {
+        defaults.set(page.rawValue, forKey: selectionKey)
     }
 
     static func openJournal(in defaults: UserDefaults = .standard) {
-        defaults.set(Page.schedule.rawValue, forKey: selectionKey)
+        open(.schedule, in: defaults)
     }
 }

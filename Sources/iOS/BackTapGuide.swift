@@ -202,15 +202,22 @@ struct BackTapGuide: View {
                     ShortcutHelp()
                 }.font(.subheadline).foregroundStyle(.secondary)
             }.listRowBackground(PhonePalette.surface)
+            Section("直接使用") {
+                NevenActionIcon.add.label("轻点加号，输入文字")
+                NevenActionIcon.microphone.label("按住加号说话，松手保存")
+                NevenActionIcon.share.label("截屏或打开网页，分享至括号清单")
+            }
+            .font(.subheadline).foregroundStyle(PhonePalette.secondaryText)
+            .listRowBackground(PhonePalette.surface)
         }
         .listStyle(.insetGrouped)
         .contentMargins(.top, 12, for: .scrollContent)
         .listSectionSpacing(14)
-        .navigationTitle("快速收集").navigationBarTitleDisplayMode(.inline)
+        .navigationTitle("iPhone").navigationBarTitleDisplayMode(.inline)
         .scrollContentBackground(.hidden).background(PhonePalette.canvas)
         .safeAreaInset(edge: .bottom) {
             Button { testing = true } label: {
-                Text(tested ? "重新测试" : "试一试").frame(maxWidth: .infinity, minHeight: 34)
+                Text(tested ? "重新测试轻点背面" : "测试轻点背面").frame(maxWidth: .infinity, minHeight: 34)
             }
             .buttonStyle(.borderedProminent).buttonBorderShape(.capsule)
             .font(.headline).tint(PhonePalette.action)

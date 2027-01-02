@@ -177,20 +177,13 @@ private struct PhoneBrowseScope: Equatable {
     }
 
     func insightRequest(records: [Capture], terms: [String]) -> ContextInsightRequest? {
-        guard let category = page.category else { return nil }
-        let selected = item
-        let smart = selected?.smart
-        let unfiled = smart?.isUnsorted == true
-        let filter = unfiled ? smart : time ?? smart
+        guard let category = page.category, let selected = item,
+              let smart = selected.smart, smart.isUnsorted, searchCategory == nil else { return nil }
         let dates = dates
-        let eligible = records.lazy.filter {
-            $0.archivedTaskStatus == nil && (smart != .taskAll || !$0.completed)
-                && matches($0, in: selected, dates: dates) && matchesSearch($0, terms: terms)
+        let scoped = records.filter {
+            $0.archivedTaskStatus == nil && matches($0, in: selected, dates: dates) && matchesSearch($0, terms: terms)
         }
-        let scoped = Array(eligible)
-        let name = title + (terms.isEmpty ? "" : " · 搜索结果")
-        // Rank only the selected overdue items, never the entire Today list.
-        return ContextInsightRequest(title: name, category: category, filter: filter, records: scoped)
+        return ContextInsightRequest(title: title, category: category, filter: smart, records: scoped)
     }
 
     func matches(_ record: Capture, in selected: InboxClassificationItem?, dates: InboxSmartFilter.DateRanges) -> Bool {
@@ -515,13 +508,6 @@ struct PhoneInboxView: View {
     @State private var sidebarAddition: PhoneSidebarAddition?
     @State private var newSectionID: String?
     @State private var insight: ContextInsightRequest?
-    @State private var recall: RecallLaunch?
-    @State private var recallDestination: RecallSource?
-    @State private var conversations = ContextConversations()
-    @State private var chatScope: PhoneBrowseScope?
-    @State private var chatTerms: [String] = []
-    @State private var chatHeight: PresentationDetent = .medium
-    @State private var chatPreview: ContextInsightRequest?
     @State private var voiceRequest: PhoneVoiceRequest?
     @State private var heldVoice: PhoneVoiceRequest?
     private var showingPhoneVoice: Bool { voiceRequest != nil || heldVoice != nil || finishingVoice != nil }
@@ -645,8 +631,7 @@ struct PhoneInboxView: View {
                     closeMemo()
                 }, remember: { editorID = $0.uuidString }, onSaved: { saved, message in
                     showSaved(saved, message: message, locate: saved.id != id)
-                },
-                              askAbout: openRecordAI)
+                })
                     .transition(reduceMotion ? .identity : .move(edge: .trailing))
                     .zIndex(1)
             }
@@ -739,7 +724,7 @@ struct PhoneInboxView: View {
             if let id = pendingClockID { path = [id]; pendingClockID = nil }
         }
         .onChange(of: store.filingReceipts.mapValues(\.id)) { old, receipts in
-            guard let category = insight?.category, insight?.mode == .organize, old[category] != receipts[category] else { return }
+            guard let category = insight?.category, old[category] != receipts[category] else { return }
             filingNotice = store.filingReceipts[category]
         }
         .task(id: insight == nil ? filingNotice?.id : nil) {
@@ -782,15 +767,10 @@ struct PhoneInboxView: View {
             }
         }
         .onChange(of: path) { _, ids in lastDetail = ids.last?.uuidString ?? "" }
-        .sheet(item: $insight, onDismiss: endChat) { request in
-            if let start = recall {
-                RecallPanel(launch: start, corpus: { recallCorpus(request, selectedID: start.selectedID) },
-                            open: { source in recallDestination = source; insight = nil },
-                            close: { insight = nil }, pageTools: start.selectedID == nil ? { recall = nil } : nil)
+        .sheet(item: $insight) { request in
+            ContextInsightView(request: request, sync: folderSync, store: store)
                 .tint(PhonePalette.accent)
-            } else {
-                conversationSheet(request)
-            }
+                .presentationDetents([.large])
         }
         .sheet(item: $rowAction) { action in
             if let record = store.records.first(where: { $0.id == action.id }) {
@@ -1001,13 +981,7 @@ struct PhoneInboxView: View {
     @ViewBuilder private func navigation(width: CGFloat) -> some View {
         if page == .journal && !searching {
             PhoneDiary(sync: folderSync, store: store, live: watchVoice.dayLive, linkedDay: $linkedJournalDay, linkedMatch: $linkedJournalMatch, now: now,
-                       showInsight: { request, voice in
-                           guard insight == nil else { return }
-                           chatScope = nil
-                           chatTerms = []
-                           recall = voice ? RecallLaunch(voice: true, pageTitle: request.title, kind: .diary, initialScope: .page) : nil
-                           insight = request
-                       }, viewRecord: { id in
+                       viewRecord: { id in
                 viewSavedRecord(id)
                 feedback = nil
                 path = [id]
@@ -1133,7 +1107,7 @@ struct PhoneInboxView: View {
                 guard let tab = PhonePage(rawValue: category.rawValue) else { return }
                 selectPage(tab)
                 creation = EntryRequest(scope: scope)
-            }, ask: { openConversation(scope, terms: []) }, explore: { showingFirstSettings = true })
+            }, explore: { showingFirstSettings = true })
             .padding(.horizontal, 18).padding(.top, 22)
             .tint(PhonePalette.accent)
         }
@@ -1245,18 +1219,19 @@ struct PhoneInboxView: View {
                 ToolbarItem(placement: .topBarTrailing) {
                     HStack(spacing: NevenActionIcon.spacing) {
                         if !searching && page.category != nil {
-                            PhoneInsightButton(talk: {
-                                guard insight == nil else { return }
-                                recall = RecallLaunch(voice: true, pageTitle: heading.title,
-                                                      kind: heading.page.category.map(RecallSource.Kind.init), initialScope: .page)
-                                openConversation(heading, terms: terms)
-                            }) {
-                                guard insight == nil else { return }
-                                if heading.item?.smart?.isUnsorted != true && !store.records.isEmpty {
-                                    recall = RecallLaunch(voice: false, pageTitle: heading.title,
-                                                          kind: heading.page.category.map(RecallSource.Kind.init), initialScope: .page)
+                            if heading.item?.smart?.isUnsorted == true {
+                                Button {
+                                    guard insight == nil else { return }
+                                    insight = heading.insightRequest(records: store.records, terms: terms)
+                                } label: {
+                                    AIEyeGlyph(size: 22)
+                                        .frame(width: NevenActionIcon.target, height: NevenActionIcon.target)
+                                        .contentShape(Rectangle())
                                 }
-                                openConversation(heading, terms: terms)
+                                .tint(PhonePalette.accent)
+                                .accessibilityLabel("智能分类")
+                                .accessibilityHint("先预览分类建议，确认后再整理")
+                                .accessibilityIdentifier("phoneContextInsight")
                             }
                             viewControls(scope, mode: mode).tint(PhonePalette.ink)
                         }
@@ -1273,7 +1248,7 @@ struct PhoneInboxView: View {
             }
             .navigationDestination(for: UUID.self) { id in
                 PhoneRecordView(id: id, now: now, store: store, folderSync: folderSync, completionMotion: completionMotion,
-                                askAbout: openRecordAI, onSaved: { saved, dateChanged in
+                                onSaved: { saved, dateChanged in
                     recordEdited(saved, dateChanged, locate: dateChanged || saved.id != id)
                 }, onJournalLink: { day in
                     path.removeAll()
@@ -1557,80 +1532,6 @@ struct PhoneInboxView: View {
         clearSearch()
         page = tab
         groupVisibility = memory.visibility[scope.key] ?? [:]
-    }
-
-    private func openRecordAI(_ id: UUID, voice: Bool) {
-        guard insight == nil, let current = store.records.first(where: { $0.id == id && $0.archivedTaskStatus == nil }) else { return }
-        chatScope = nil
-        chatTerms = []
-        recall = RecallLaunch(voice: voice, selectedID: id, kind: .init(current.category), initialScope: .selection)
-        insight = ContextInsightRequest(title: current.category.label, category: current.category, filter: nil, records: [current])
-    }
-
-    private func recallCorpus(_ page: ContextInsightRequest, selectedID: UUID?) -> RecallCorpus {
-        var liveScope = chatScope
-        liveScope?.catalog = folderSync.browseCatalog
-        let context = liveScope?.insightRequest(records: store.records, terms: chatTerms) ?? page
-        let ids = Set(context.records.map(\.id) + context.days.values.flatMap { $0.map(\.id) })
-        // If a topic vanished during sync, the normal list falls back to the
-        // module. Never let that fallback expand an already-open conversation.
-        let samePage = liveScope?.item?.id == chatScope?.item?.id
-        return RecallCorpus(store: store, catalog: folderSync.insightCatalog, pending: folderSync.pendingDiary,
-                            focus: .init(title: page.title, ids: samePage ? ids : [], selectedID: selectedID,
-                                         kind: page.category.map(RecallSource.Kind.init) ?? .diary))
-    }
-
-    private func endChat() {
-        chatPreview = nil
-        chatHeight = .medium
-        let original = recall?.selectedID
-        recall = nil
-        guard let source = recallDestination else { return }
-        recallDestination = nil
-        if let original {
-            guard source.id != original else { return }
-            if showingMemo { closeMemo() }
-            path.removeAll()
-        }
-        clearSearch()
-        if source.kind == .diary {
-            linkedJournalMatch = source.id
-            linkedJournalDay = source.day
-            selectPage(.journal)
-        } else {
-            viewSavedRecord(source.id)
-            openRecord(source.id, memoryKey: scope.key)
-        }
-    }
-
-    private func openConversation(_ scope: PhoneBrowseScope, terms: [String]) {
-        searchFocused = false
-        chatScope = scope
-        chatTerms = terms
-        insight = scope.insightRequest(records: [], terms: terms)
-    }
-
-    private func conversationSheet(_ request: ContextInsightRequest) -> some View {
-        let selection = chatScope
-        let terms = chatTerms
-        let key = [selection?.key ?? "journal", selection?.time?.rawValue ?? "", request.title,
-                   terms.joined(separator: " ")].joined(separator: "\u{1f}")
-        return ContextConversationView(page: request, chat: conversations.session(key), resolve: {
-            selection?.insightRequest(records: store.records, terms: terms) ?? request
-        }, catalog: { folderSync.insightCatalog }, preview: { chatPreview = $0 },
-           close: { insight = nil }, expand: { chatHeight = .large },
-           askAll: { recall = RecallLaunch(voice: false, pageTitle: request.title,
-                                           kind: request.category.map(RecallSource.Kind.init) ?? .diary) })
-            .padding(.top, 8)
-            .tint(PhonePalette.accent)
-            .presentationDragIndicator(.visible)
-            .presentationBackground(PhonePalette.surface)
-            .presentationDetents([.medium, .large], selection: $chatHeight)
-            .sheet(item: $chatPreview) { preview in
-                ContextInsightView(request: preview, sync: folderSync, store: store,
-                                   onReturnToList: { insight = nil })
-                    .presentationDetents([.large])
-            }
     }
 
     @ViewBuilder
@@ -3972,15 +3873,11 @@ struct PhoneWatchVoiceList: View {
     var body: some View {
         List {
             WatchRecordingEntries(inbox: inbox)
+            PhoneTranscriptionSettings(fromWatch: true)
             Section {
-                DisclosureGroup("全天记录") {
-                    Text("征得在场人同意后，在手表录音页轻点「全天记录」并确认。双指互点两下记任务或笔记，再互点两下保存。全天记录会继续，可随时暂停或结束。")
-                    #if BRACKET_PUBLIC_CN
-                    Text("由 iPhone 在本机转写。需要 iOS 26 或更高版本和中文语音资源。在日记「这一天」中筛选「全天记录」可查看摘录。")
-                    #else
-                    Text("默认在 iPhone 转写。可在「智能助手」选择高精度模式，授权 DeepSeek 转写新的完整分段。在日记「这一天」中筛选「全天记录」查看本机摘录。连接 Mac 后会合并已有摘录。")
-                    #endif
-                    Text("日记仅同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频，不保留整段对话。")
+                DisclosureGroup("如何使用全天记录？") {
+                    Text("征得在场人同意后，在手表轻点「全天记录」并确认。随时可暂停或结束。期间仍可用双指互点单独记一条。")
+                    Text("在日记「这一天」中筛选「全天记录」查看摘录。只同步提取的短句，时间取自片段开头，无法区分说话人。处理成功后清理音频。")
                 }.font(.callout)
             }
             if inbox.pendingItems.isEmpty {
@@ -4025,9 +3922,12 @@ struct PhoneWatchVoiceList: View {
                 }
             }
         }
+        .listStyle(.insetGrouped)
+        .listSectionSpacing(16)
+        .scrollContentBackground(.hidden).background(PhonePalette.canvas)
         .onAppear { inbox.checkLink() }
         .onChange(of: scenePhase) { _, phase in if phase == .active { inbox.checkLink() } }
-        .navigationTitle("手表录音")
+        .navigationTitle("Apple Watch")
         .navigationBarTitleDisplayMode(.inline)
         .tint(PhonePalette.accent)
         .alert("删除这段手表录音？", isPresented: Binding(
@@ -4855,30 +4755,6 @@ private struct PhoneNewEntry: View {
     }
 }
 
-struct PhoneInsightButton: View {
-    let talk: (() -> Void)?
-    let action: () -> Void
-    @Environment(\.isEnabled) private var enabled
-    var body: some View {
-        // A toolbar item must remain a native Button. Presentation is guarded
-        // by the current sheet, so a hold cannot replace itself on finger-up.
-        Button(action: action) {
-            AIEyeGlyph(size: 22)
-                .frame(width: NevenActionIcon.target, height: NevenActionIcon.target)
-                .contentShape(Rectangle())
-        }
-            .tint(PhonePalette.accent)
-            .simultaneousGesture(LongPressGesture(minimumDuration: 0.42, maximumDistance: 12).onEnded { _ in
-                guard enabled else { return }
-                talk?()
-            })
-            .accessibilityAction(named: "开始连续语音对话") { (talk ?? action)() }
-            .accessibilityLabel("打开 括号清单 AI 对话")
-            .accessibilityHint("长按开始连续语音对话")
-            .accessibilityIdentifier("phoneContextInsight")
-    }
-}
-
 private struct PhoneDiaryFilters: View {
     @Binding var category: String
     @Binding var source: String
@@ -5198,7 +5074,6 @@ private struct PhoneDiary: View {
     @Binding var linkedMatch: UUID?
     @State private var focusedMatch: UUID?
     let now: Date
-    let showInsight: (ContextInsightRequest, Bool) -> Void
     let viewRecord: (UUID) -> Void
     @State private var taskDraft: JournalTaskDraft?
     @State private var addedTask: PhoneSaveFeedback?
@@ -5278,12 +5153,6 @@ private struct PhoneDiary: View {
 
     private func add(_ day: String) {
         adding = day
-    }
-
-    private func review(_ keys: [String], _ days: [String: [DiaryBrowser.Line]], title: String, voice: Bool = false) {
-        var included: [String: [DiaryBrowser.Line]] = [:]
-        for day in keys { included[day] = days[day] }
-        showInsight(.init(title: ([title] + filters).joined(separator: " · "), days: included), voice)
     }
 
     var body: some View {
@@ -5401,7 +5270,6 @@ private struct PhoneDiary: View {
     private func browser(keys: [String], days: [String: [DiaryBrowser.Line]], visible: [String], allowsEmpty: Bool) -> some View {
         let selected = reading.selected.isEmpty ? (visible.first ?? DiaryBrowser.key(now)) : reading.selected
         let marked = Set(keys)
-        let reviewDay = range == .all && searchText.isEmpty && filters.isEmpty
         let lit = allowsEmpty && !calendarMode && !searching
         return VStack(spacing: 0) {
             if searching {
@@ -5521,13 +5389,6 @@ private struct PhoneDiary: View {
                         PhoneIslandNotice.saved(addedTask, view: { viewRecord(addedTask.recordID) }).menu
                     } label: { NevenModule.task.label("已添加的任务") }
                     .accessibilityIdentifier("phoneJournalTaskMenu")
-                } else {
-                    PhoneInsightButton(talk: {
-                        review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue, voice: true)
-                    }) {
-                        review(reviewDay ? [selected] : keys, days, title: reviewDay ? selected : range.rawValue)
-                    }.modifier(PhoneDiaryControl(edge: reading.positions.top, active: lit))
-                    .disabled(reviewDay ? days[selected]?.isEmpty != false : keys.isEmpty)
                 }
                 if !searching && !allowsEmpty {
                     BrowseSwitcher(modes: [.timeline, .month], current: calendarMode ? .month : .timeline) { next in

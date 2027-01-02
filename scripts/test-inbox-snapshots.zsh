@@ -10,13 +10,11 @@ sed '/^@main$/d' Sources/macOS/SuishouMacApp.swift > "$work/SuishouMacApp.swift"
 sed -e 's/WeChatJournalStore.shared/WeChatJournalStore(directory: InboxSnapshots.temp)/g' \
     -e 's/JournalDocumentStore.shared/JournalDocumentStore(directory: InboxSnapshots.temp)/g' \
     -e 's/@SceneStorage("inbox.workspace.module") private var module =/@State var module =/' \
-    -e 's/@StateObject private var codexTasks = CodexTaskHandoff()/@StateObject private var codexTasks = InboxSnapshots.dragClient!/' \
     -e 's/@State private var selections: /@State var selections: /' \
     -e '/^        \.onChange(of: module) /i\
         .onChange(of: searchAll ? "search" : (showingCalendar ? "calendar" : (showingBoard ? "board" : module)), initial: true) { _, state in InboxSnapshots.state = state }
 ' \
     Sources/macOS/InboxView.swift > "$work/InboxView.swift"
-grep -q 'codexTasks = InboxSnapshots.dragClient!' "$work/InboxView.swift"
 sources=(Sources/macOS/*.swift)
 sources=("${(@)sources:#*/SuishouMacApp.swift}")
 sources=("${(@)sources:#*/InboxView.swift}")
@@ -24,8 +22,8 @@ cp "${sources[@]}" "$work/"
 sed -i '' -e 's/WeChatJournalSchedule.shared/InboxSnapshots.settingsSchedule/g' \
     -e 's/JournalDocumentStore.shared/InboxSnapshots.settingsDocuments/g' \
     "$work/JournalScheduleSettings.swift" "$work/JournalConnectionSettings.swift" "$work/WorkspaceSettingsSidebar.swift"
-sed -i '' 's/let tools = AIInstallations.scan()/let tools = AIInstallations()/' "$work/WorkspaceSettings.swift"
-cat Tests/WorkspaceActionFlow.swift Tests/AIResponseFixture.swift >> "$work/WorkspaceAIChat.swift"
+sed -i '' 's/detected = AIInstallations.scan()/detected = AIInstallations()/' "$work/WorkspaceConnectionSettings.swift"
+cp Tests/AIResponseFixture.swift "$work/"
 sed -i '' 's/@SceneStorage("journal.filtersVisible") private var showFilters = false/@State private var showFilters = UserDefaults.standard.bool(forKey: "snapshot.diarySidebar")/' "$work/WeChatJournalView.swift"
 mkdir -p "$work/Brand"
 cp macOS/Brand/*.png "$work/Brand/"

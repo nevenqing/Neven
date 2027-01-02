@@ -1,18 +1,13 @@
 import Foundation
 import NaturalLanguage
 
-/// Offline, extractive fallback. References always use the input ID, not the sorted position.
+/// Offline category suggestions. Entry IDs refer to the original selection.
 enum LocalInsights {
     static func analyze(_ input: InsightInput, classifyingTasks: Bool = false) -> InsightOutput {
-        guard !input.entries.isEmpty else { return .init(sections: [], choices: []) }
-        if input.mode == .priority { return .init(sections: priorities(input.entries), choices: []) }
+        guard !input.entries.isEmpty else { return .init(choices: []) }
         let tokenizer = NLTokenizer(unit: .word)
         let docs = input.entries.map { Document($0, tokenizer) }
-        if input.mode == .organize {
-            return .init(sections: [], choices: organize(docs, input.topics, tokenizer, classifyingTasks: classifyingTasks))
-        }
-        let sections = input.mode == .knowledge ? connections(docs) : recap(docs)
-        return .init(sections: sections, choices: [])
+        return .init(choices: organize(docs, input.topics, tokenizer, classifyingTasks: classifyingTasks))
     }
 
     private static let ignored = Set("""
@@ -50,31 +45,6 @@ enum LocalInsights {
             fingerprint = joined.replacingOccurrences(of: #"[\s，。！？、]+"#, with: "", options: .regularExpression)
         }
 
-        func excerpt(matching term: String? = nil) -> String {
-            let trim = CharacterSet.whitespacesAndNewlines.union(CharacterSet(charactersIn: "#*>- "))
-            let title = entry.title.trimmingCharacters(in: trim)
-            let lines = entry.body.split(whereSeparator: { $0.isNewline || "。！？；".contains($0) })
-                .map { String($0).trimmingCharacters(in: trim) }.filter { $0.count >= 4 && $0 != title }
-            let relevant = lines.first { line in term.map { line.lowercased().contains($0) } ?? true }
-            let titleIsEvidence = term.map { title.lowercased().contains($0) } ?? true
-            let detail: String
-            if let relevant, !relevant.hasPrefix(title), title.count < 24, !title.hasPrefix("http") {
-                detail = title.isEmpty ? relevant : title + " · " + relevant
-            } else {
-                detail = titleIsEvidence && !title.isEmpty ? title : relevant ?? lines.first ?? title
-            }
-            // For a long sentence, make sure the cited word remains visible.
-            if let term, let match = detail.range(of: term, options: .caseInsensitive),
-               detail.distance(from: detail.startIndex, to: match.lowerBound) > 60 {
-                let start = detail.index(match.lowerBound, offsetBy: -32)
-                return "…" + clip(String(detail[start...]), 86)
-            }
-            return clip(detail, 88)
-        }
-    }
-
-    private static func clip(_ text: String, _ length: Int) -> String {
-        text.count > length ? String(text.prefix(length)) + "…" : text
     }
 
     static func isUrgent(_ title: String) -> Bool {
@@ -82,38 +52,6 @@ enum LocalInsights {
             options: [.regularExpression, .caseInsensitive]) != nil &&
             title.range(of: #"不紧急|不加急|不必|不用|无需|非紧急|not urgent"#,
             options: [.regularExpression, .caseInsensitive]) == nil
-    }
-
-    private static func priorities(_ entries: [InsightEntry]) -> [InsightSection] {
-        let scored = entries.map { entry -> (entry: InsightEntry, score: Int, reason: String) in
-            let urgent = isUrgent(entry.title)
-            let overdue = entry.due.contains("逾期")
-            let today = entry.due.contains("今天") || entry.due.contains("今日")
-            let clock = entry.due.range(of: #"\d{1,2}:\d{2}"#, options: .regularExpression)
-            var score = urgent ? 10_000 : 0
-            var reasons: [String] = urgent ? ["标题标明时限或紧急要求"] : []
-            if today, let clock {
-                let parts = entry.due[clock].split(separator: ":").compactMap { Int($0) }
-                score += 4_000 - (parts.first ?? 0) * 60 - (parts.last ?? 0)
-                reasons.append(entry.due + "，有明确时间")
-            } else if overdue {
-                let days = Int(entry.due.prefix(while: { $0 != "天" }).filter(\.isNumber)) ?? 0
-                score += 2_000 + min(365, days)
-                reasons.append(entry.due)
-            } else if !entry.due.isEmpty {
-                score += today ? 1_000 : 50
-                reasons.append(entry.due)
-            }
-            if !entry.topic.isEmpty { reasons.append(entry.topic) }
-            if reasons.isEmpty { reasons.append("未设置日期") }
-            let note = entry.body.split(whereSeparator: \.isNewline).first.map { String($0).trimmingCharacters(in: .whitespaces) }
-            var detail = reasons.joined(separator: " · ")
-            if let note, !note.isEmpty, note != entry.title { detail += "\n" + clip(note, 72) }
-            return (entry, score, detail)
-        }
-        return scored.sorted { $0.score > $1.score }.prefix(3).map {
-            InsightSection(heading: clip($0.entry.title, 56), detail: $0.reason, references: [$0.entry.id])
-        }
     }
 
     private struct Profile {
@@ -221,95 +159,5 @@ enum LocalInsights {
             return InsightChoice(entry: doc.entry.id, topic: winner?.id ?? semanticOnly ?? -1, confident: confident,
                                  duplicate: duplicate, actionable: action)
         }
-    }
-
-    private static func connections(_ docs: [Document]) -> [InsightSection] {
-        var postings: [String: [Int]] = [:]
-        var seen = Set<String>()
-        for i in docs.indices where seen.insert(docs[i].fingerprint).inserted {
-            for term in docs[i].terms { postings[term, default: []].append(i) }
-        }
-        let ranked = postings.compactMap { term, indices -> (String, Int)? in
-            guard indices.count >= 2 else { return nil }
-            let headings = indices.filter { docs[$0].title.contains(term) }.count
-            let score = 4 * headings + min(indices.count, 12) + min(term.count, 6)
-            return (term, score)
-        }.sorted { $0.1 == $1.1 ? $0.0 < $1.0 : $0.1 > $1.1 }
-        var result: [InsightSection] = []
-        var shown = Set<Int>()
-        for (term, _) in ranked {
-            let matches = (postings[term] ?? []).filter { !shown.contains($0) }
-            guard matches.count >= 2 else { continue }
-            let indices = matches.sorted { docs[$0].title.contains(term) && !docs[$1].title.contains(term) }.prefix(4)
-            let refs = indices.map { docs[$0].entry.id }
-            let snippets = indices.map { docs[$0].excerpt(matching: term) }
-            let sample = snippets.first ?? ""
-            let label = sample.range(of: term, options: .caseInsensitive).map { String(sample[$0]) } ?? term
-            result.append(.init(heading: label + " · " + String(matches.count) + " 条相关记录",
-                                detail: snippets.joined(separator: "\n"), references: refs))
-            shown.formUnion(indices)
-            if result.count == 8 { break }
-        }
-        if result.isEmpty {
-            var fallback = recap(docs)
-            if let first = fallback.first {
-                fallback[0] = .init(heading: "暂未发现明确关联", detail: "按时间回看原文要点。\n" + first.detail, references: first.references)
-            }
-            return fallback
-        }
-        return result
-    }
-
-    private static func recap(_ docs: [Document]) -> [InsightSection] {
-        let days = Dictionary(grouping: docs, by: { $0.entry.day })
-        let keys = days.keys.sorted()
-        let span = max(1, (keys.count + 7) / 8)
-        var result: [InsightSection] = []
-        if keys.count > 1 {
-            var topics: [String: [Int]] = [:]
-            for i in docs.indices {
-                for term in docs[i].terms { topics[term, default: []].append(i) }
-            }
-            let shared = topics.compactMap { term, indexes -> (term: String, days: [String], refs: [Int], weight: Int)? in
-                guard indexes.count > 1 else { return nil }
-                let dates = Set(indexes.map { docs[$0].entry.day }).sorted()
-                guard dates.count > 1 else { return nil }
-                let weight = dates.count * 4 + indexes.filter { docs[$0].title.contains(term) }.count
-                return (term, dates, indexes, weight)
-            }.sorted { $0.weight == $1.weight ? $0.term < $1.term : $0.weight > $1.weight }
-            if let trend = shared.first, let first = trend.days.first, let last = trend.days.last,
-               let start = trend.refs.first(where: { docs[$0].entry.day == first }),
-               let end = trend.refs.first(where: { docs[$0].entry.day == last }) {
-                let text = [start, end].map { docs[$0].entry.day + " · " + docs[$0].excerpt(matching: trend.term) }.joined(separator: "\n")
-                result.append(.init(heading: "「" + trend.term + "」在 " + String(trend.days.count) + " 天里出现",
-                                    detail: text, references: [docs[start].entry.id, docs[end].entry.id]))
-            }
-        }
-        for start in stride(from: 0, to: keys.count, by: span) {
-            let slice = keys[start..<min(start + span, keys.count)]
-            let events = slice.flatMap { days[$0] ?? [] }
-            let heading = slice.count == 1 ? keys[start] : keys[start] + " 至 " + (slice.last ?? "")
-            // Keep a representative excerpt from each part of a long interval.
-            var seen = Set<String>()
-            let distinct = events.filter { seen.insert($0.fingerprint).inserted }
-            let step = max(1, (distinct.count + 4) / 5)
-            var covered = Set<String>()
-            var selected: [Document] = []
-            for i in stride(from: 0, to: distinct.count, by: step) {
-                let bucket = distinct[i..<min(i + step, distinct.count)]
-                guard let event = bucket.max(by: { left, right in
-                    left.terms.subtracting(covered).count < right.terms.subtracting(covered).count
-                }) else { continue }
-                selected.append(event)
-                covered.formUnion(event.terms)
-            }
-            let detail = selected.map { event in
-                let prefix = slice.count > 1 ? event.entry.day + " · " : ""
-                return prefix + event.excerpt()
-            }.joined(separator: "\n")
-            result.append(.init(heading: heading + " · " + String(events.count) + " 条", detail: detail,
-                                references: selected.map { $0.entry.id }))
-        }
-        return result
     }
 }

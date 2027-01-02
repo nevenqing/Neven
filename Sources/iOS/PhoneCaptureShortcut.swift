@@ -49,8 +49,6 @@ struct PhoneTaskCaptureShortcut: AppIntent {
 
 struct PhoneAppShortcuts: AppShortcutsProvider {
     static var appShortcuts: [AppShortcut] {
-        AppShortcut(intent: VoiceCaptureShortcut(), phrases: ["用\(.applicationName)录音"],
-                    shortTitle: "开始录音", systemImageName: "mic.fill")
         AppShortcut(intent: NoteCaptureShortcut(), phrases: ["用\(.applicationName)记一笔"],
                     shortTitle: "快速笔记", systemImageName: "square.and.pencil")
         AppShortcut(
@@ -68,7 +66,10 @@ struct PhoneAppShortcuts: AppShortcutsProvider {
     }
 }
 
+// Keep the identifier for previously saved actions without advertising a
+// second recording entry point alongside the in-app hold gesture.
 struct VoiceCaptureShortcut: AppIntent {
+    static var isDiscoverable: Bool { false }
     static var title: LocalizedStringResource = "开始录音"
     static var openAppWhenRun: Bool { true }
     static var authenticationPolicy: IntentAuthenticationPolicy { .requiresAuthentication }

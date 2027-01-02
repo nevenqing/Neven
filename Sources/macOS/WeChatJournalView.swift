@@ -97,19 +97,14 @@ struct WeChatJournalView: View {
     private var dayKey: String { JournalInput.validDay(selectedDayKey) ? selectedDayKey : today }
     private var activeCategory: JournalSection? { JournalSection(rawValue: categoryFilter) }
     @State private var windowFilter = HistoryWindow.all
-    let presentInsight: (ContextInsightRequest) -> Void
     let createRequest: UUID?
     let draftDirectory: URL
     var initialMatch: UUID? = nil
     var initialSearch: String? = nil
     var searchEverywhere: (() -> Void)? = nil
-    var askRecords: ((Bool) -> Void)? = nil
     @State private var focusedMatch: UUID?
     @Environment(\.accessibilityReduceMotion) private var reduceMotion
     private var foldAnimation: Animation? { reduceMotion ? nil : .easeInOut(duration: 0.18) }
-    @State private var showsJournalChat = false
-    @State private var expandsJournalChat = false
-    @State private var journalConversations = ContextConversations()
     @State private var showsSearch = false
     @State private var searchText = ""
     @FocusState private var searchFocused: Bool
@@ -160,37 +155,6 @@ struct WeChatJournalView: View {
         let entries = JournalItem.chronological(items).compactMap { visibleEntry($0, day: day, terms: terms) }
         guard entries.contains(where: \.isExcerpt) else { return entries }
         return entries.sorted { DiaryBrowser.timeRank($0.timeLabel) < DiaryBrowser.timeRank($1.timeLabel) }
-    }
-
-    private var journalChatTitle: String {
-        let range = !searchTerms.isEmpty ? "搜索结果" : (windowFilter == .all ? dayKey : windowFilter.rawValue)
-        return ["日记", sourceFilter.isEmpty ? lens.rawValue : DiaryBrowser.sourceLabel(sourceFilter), range, categoryFilter].filter { !$0.isEmpty }.joined(separator: " · ")
-    }
-
-    private func journalChatRequest() -> ContextInsightRequest {
-        let selectedDays = windowFilter == .all && searchTerms.isEmpty ? [dayKey] : dateGroups.flatMap(\.days)
-        var days: [String: [CaptureBrowseCatalog.DiaryLine]] = [:]
-        for day in selectedDays {
-            let content = previewLines(day)
-            if !content.isEmpty { days[day] = content }
-        }
-        return ContextInsightRequest(title: journalChatTitle, days: days)
-    }
-
-    private var journalChat: some View {
-        let key = journalChatTitle + "/" + windowFilter.rawValue + "/" + searchText
-        return ContextConversationView(page: .init(title: journalChatTitle, days: [:]),
-            chat: journalConversations.session(key), resolve: journalChatRequest, catalog: { CaptureBrowseCatalog() },
-            preview: presentInsight, close: { showsJournalChat = false },
-            expand: { expandsJournalChat.toggle() }, expanded: expandsJournalChat,
-            askAll: { showsJournalChat = false; askRecords?(false) })
-            .frame(maxWidth: expandsJournalChat ? 680 : 424, maxHeight: expandsJournalChat ? 800 : 535)
-            .background(SuishouTheme.paper, in: RoundedRectangle(cornerRadius: 16))
-            .overlay { RoundedRectangle(cornerRadius: 16).strokeBorder(SuishouTheme.line).allowsHitTesting(false) }
-            .shadow(color: .black.opacity(0.16), radius: 15, y: 4)
-            .animation(foldAnimation, value: expandsJournalChat)
-            .padding(14)
-            .id(key)
     }
 
     private var activeSource: JournalSource? {
@@ -413,14 +377,6 @@ struct WeChatJournalView: View {
         }
         .frame(maxWidth: .infinity, maxHeight: .infinity)
         .background(SuishouTheme.paper)
-        .overlay(alignment: .bottomTrailing) {
-            if showsJournalChat {
-                journalChat
-            } else {
-                MacInsightLauncher(hint: "打开日记 AI 对话", action: { showsJournalChat = true }, talk: { askRecords?(true) })
-                    .padding(.trailing, 14).padding(.bottom, 16)
-            }
-        }
         .sheet(item: $taskDraft) { draft in
             JournalTaskSheet(draft: draft, topics: taskTopics) { title, topic, date in
                 guard let task = createTask(draft, title, topic, date) else { return false }

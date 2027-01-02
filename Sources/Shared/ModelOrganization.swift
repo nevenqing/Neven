@@ -88,7 +88,7 @@ enum ModelOrganization {
         let extract = extract && !local.records.values.contains { $0.category == .task }
         let offline = Preview(analysis: local, tasks: [:], count: 0)
         let topics = classify ? input.topics.map { Topic(id: $0.id, name: String($0.name.prefix(100))) } : []
-        guard input.mode == .organize, !topics.isEmpty || extract else { return offline }
+        guard !topics.isEmpty || extract else { return offline }
         let items = local.output.choices.compactMap { choice -> Item? in
             guard choice.duplicate < 0, let record = local.records[choice.entry],
                   CaptureCategory.filingDestinations.contains(record.category) else { return nil }
@@ -148,7 +148,7 @@ enum ModelOrganization {
                                        requiresReview: conflict || !grounded || (level != "high" && level != "medium"))
             }
         }
-        let updated = InsightAnalysis(input: input, output: .init(sections: [], choices: choices),
+        let updated = InsightAnalysis(input: input, output: .init(choices: choices),
                                       targets: local.targets, records: local.records)
         return Preview(analysis: updated, tasks: tasks, count: items.count)
     }

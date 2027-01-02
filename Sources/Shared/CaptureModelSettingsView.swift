@@ -19,8 +19,7 @@ struct CaptureModelSettingStatus: DynamicProperty {
     }
 }
 
-/// One service per device. Only the connection editor can expand a legacy
-/// organizer's scope to workspace questions and on-demand summaries.
+/// One model per device. Recording and diary access require separate consent.
 struct CaptureModelSettingsView: View {
     @AppStorage(CaptureModelPreferences.providerKey) private var selection = ""
     @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
@@ -40,7 +39,7 @@ struct CaptureModelSettingsView: View {
         if let editing { editor(editing) } else { settings }
         #else
         phoneSettings
-            .navigationTitle("智能助手")
+            .navigationTitle("智能服务")
             .navigationBarTitleDisplayMode(.inline)
             .sheet(item: $editing, onDismiss: { saved = Self.savedConnections() }) { service in
                 NavigationStack { editor(service) }
@@ -56,7 +55,6 @@ struct CaptureModelSettingsView: View {
     }
 
     @State private var confirmingLocal = false
-    @State private var demonstrating = false
 
     @State private var saved = CaptureModelSettingsView.savedConnections()
     @State private var switching: CaptureModelProvider?
@@ -170,12 +168,7 @@ struct CaptureModelSettingsView: View {
                 .accessibilityIdentifier("captureModelSettings")
             }
         } header: {
-            VStack(alignment: .leading, spacing: 12) {
-                Text("帮你从记录里找答案、整理分类和回顾进展。")
-                    .font(.callout).fontWeight(.regular).foregroundStyle(.secondary)
-                    .fixedSize(horizontal: false, vertical: true)
-                Text("这台 \(deviceName) 使用的服务")
-            }.textCase(nil)
+            Text("这台 \(deviceName) 使用的模型").textCase(nil)
         } footer: {
             #if os(macOS) && !BRACKET_PUBLIC_CN
             if current != nil && saved.count > 1 {
@@ -183,7 +176,7 @@ struct CaptureModelSettingsView: View {
             }
             #endif
             if legacy {
-                SettingStateLabel("仅授权整理，点右侧详情重新验证即可用于问答。", tone: .attention)
+                SettingStateLabel("仅授权整理。使用其他用途前，请点右侧详情重新验证。", tone: .attention)
             } else if current == nil && !selection.isEmpty {
                 SettingStateLabel("上次的连接需要重新验证，当前使用本机智能。", tone: .attention)
             } else if current != nil && !lastIssue.isEmpty {
@@ -192,57 +185,26 @@ struct CaptureModelSettingsView: View {
         }
     }
 
-    @ViewBuilder private var assistantSections: some View {
+    @ViewBuilder private var serviceSections: some View {
         let current = CaptureModelPreferences.config
-        let legacy = current != nil && approval.isEmpty
         serviceChoices
-
         Section {
-            if let current {
-                let route = legacy ? "本机智能" : current.provider.name
-                LabeledContent("向记录提问与回顾", value: route)
+            if current != nil {
                 Toggle("推荐分类", isOn: $classify).accessibilityIdentifier("modelClassify")
                 Toggle("提取任务", isOn: $extract).accessibilityIdentifier("modelExtract")
             } else {
-                LabeledContent("向记录提问", value: "查找原文、统计数量")
-                LabeledContent("智能分类", value: "推荐分类，确认后移动")
-                LabeledContent("整理与回顾", value: "梳理笔记、安排任务")
+                LabeledContent("分类建议", value: "本机匹配已有分类")
+                LabeledContent("任务识别", value: "本机识别时间和行动")
             }
-            Button {
-                demonstrating.toggle()
-            } label: {
-                HStack {
-                    Text("用本机示例试一试")
-                    Spacer()
-                    NevenActionIcon.forward.image(13)
-                        .rotationEffect(.degrees(demonstrating ? 90 : 0))
-                        .accessibilityHidden(true)
-                }
-                .foregroundStyle(.tint).contentShape(Rectangle())
-            }
-            .buttonStyle(.plain)
-            .accessibilityValue(demonstrating ? "已展开" : "已收起")
-            .accessibilityIdentifier("modelLocalDemo")
-            if demonstrating { LocalAssistantExample() }
         } header: {
-            Text(current.map { "\($0.provider.name) · 按需使用" } ?? "本机智能能做什么")
+            Text("智能分类")
         } footer: {
             VStack(alignment: .leading, spacing: 4) {
-                #if os(iOS)
-                Text("点列表上方的 AI 按钮提问。在「待分类」中可预览分类建议。")
-                #else
-                Text("点右下角的 AI 按钮提问。在「待分类」中可预览分类建议。")
-                #endif
-                if current != nil {
+                Text("在「待分类」预览建议，确认后才会移动记录。")
+                if let current {
                     Text(classify || extract
-                         ? "整理待分类内容时，每条最多发送 800 字。\(classify ? "推荐分类会附带分类名。" : "")确认后才会应用。"
-                         : "分类与任务建议仅在本机处理。")
-                } else {
-                    #if BRACKET_PUBLIC_CN
-                    Text("可先试用示例，确认后才会更改自己的记录。")
-                    #else
-                    Text("连接外部服务还可提取任务、自动生成标题和优化转写文字。")
-                    #endif
+                         ? "整理时每条最多发送 800 字给 \(current.provider.name)。\(classify ? "推荐分类会附带分类名。" : "")"
+                         : "分类和任务建议仅在本机处理。")
                 }
             }.fixedSize(horizontal: false, vertical: true)
         }
@@ -262,41 +224,26 @@ struct CaptureModelSettingsView: View {
         #endif
 
         #if os(iOS)
-        Section {
-            LabeledContent("单次录音与记一条", value: "Apple 语音识别")
-            DaySpeechMenu(inSettings: true).buttonStyle(.plain)
-        } header: {
-            Text("语音转写")
-        } footer: {
-            if current?.provider == .deepSeek && !legacy {
-                Text("全天录音的实时校正仅在查看全文时发送短片段。高精度还会在后台发送新录音的完整分段，按上传时长计费。")
-            } else {
-                #if BRACKET_PUBLIC_CN
-                Text("本机转写需要 iOS 26 或更高版本和中文语音资源。")
-                #else
-                Text("全天录音默认由 iPhone 转写。连接 DeepSeek 后可另行开启实时校正或高精度转写。")
-                #endif
-            }
-        }
+        PhoneTranscriptionSettings(fromWatch: false)
         #else
-        Section {
-            LabeledContent("语音转文字", value: "Apple 语音识别")
-            #if !BRACKET_PUBLIC_CN
-            if current != nil {
-                LabeledContent("自动日记", value: "在「自动日记」中单独授权")
-            }
-            #endif
-        } header: {
-            Text("其他功能")
-        } footer: {
-            Text("Mac 和 iPhone 的智能助手分别设置。")
+        Section("语音转写") {
+            LabeledContent("Mac 录音", value: "Apple 语音识别")
+            Button("查看 Apple Watch 转写设置") { WorkspaceSetup.open(.watch) }
+                .buttonStyle(.link)
         }
+        #if !BRACKET_PUBLIC_CN
+        Section {
+            Button("设置自动日记") { WorkspaceSetup.open(.schedule) }.buttonStyle(.link)
+        } footer: {
+            Text("自动日记单独授权。Mac 与 iPhone 分别选择模型。")
+        }
+        #endif
         #endif
     }
 
     #if os(iOS)
     private var phoneSettings: some View {
-        List { assistantSections }
+        List { serviceSections }
         .disabled(switching != nil)
         .alert("未切换服务", isPresented: Binding(get: { switchIssue != nil }, set: { if !$0 { switchIssue = nil } })) {
             Button("好", role: .cancel) {}
@@ -366,7 +313,7 @@ struct CaptureModelSettingsView: View {
     }
 
     private var settings: some View {
-        Form { assistantSections }
+        Form { serviceSections }
         .formStyle(.grouped)
         .toggleStyle(.switch)
         .disabled(switching != nil)
@@ -377,36 +324,45 @@ struct CaptureModelSettingsView: View {
     #endif
 }
 
-/// Use the same local lookup as a conversation, without visiting the
-/// user's library or starting a model session, even when an API is selected.
-private struct LocalAssistantExample: View {
-    private let question = "还有几项任务未完成？"
+#if os(iOS)
+/// Both paths use the same DaySpeechMenu and its per-connection audio grants.
+struct PhoneTranscriptionSettings: View {
+    let fromWatch: Bool
+    @AppStorage(CaptureModelPreferences.providerKey) private var provider = ""
+    @AppStorage(CaptureModelPreferences.approvalIDKey) private var approval = ""
 
-    private var answer: String {
-        let now = Date()
-        let records = [("预约体检", true), ("给绿植浇水", false)].map { name, done in
-            Capture(id: UUID(), text: name, kind: .task, link: nil,
-                    createdAt: now, dueDate: nil, completed: done, updatedAt: now)
-        }
-        let request = ContextInsightRequest(title: "示例任务", category: .task, filter: nil, records: records)
-        let result = ConversationMaterial(request, catalog: CaptureBrowseCatalog(), question: question)
-        guard result.exactAnswer != nil, !result.entries.isEmpty else { return "暂时没有找到相关任务。" }
-        return "还有 \(result.entries.count) 项未完成 · \(result.entries.map(\.title).joined(separator: "、"))"
+    private var canUseCloud: Bool {
+        provider == CaptureModelProvider.deepSeek.rawValue && !approval.isEmpty &&
+            CaptureModelPreferences.workspaceConfig?.provider == .deepSeek
     }
 
     var body: some View {
-        VStack(alignment: .leading, spacing: 8) {
-            Text("示例任务 · 预约体检（已完成）、给绿植浇水（未完成）")
-                .font(.callout).foregroundStyle(.secondary)
-            Text(question).fontWeight(.medium)
-            Text(answer).accessibilityIdentifier("modelLocalDemoAnswer")
-            Text("只用本机示例，不读取你的记录，也不调用外部服务。")
-                .font(.caption).foregroundStyle(.secondary)
+        Section {
+            LabeledContent("单次录音与记一条", value: "Apple 语音识别")
+                .accessibilityIdentifier("singleSpeechService")
+            DaySpeechMenu(inSettings: true).buttonStyle(.plain)
+            #if !BRACKET_PUBLIC_CN
+            if fromWatch && !canUseCloud {
+                NavigationLink("选择转写服务", destination: CaptureModelSettingsView())
+                    .accessibilityIdentifier("watchSpeechModel")
+            }
+            #endif
+        } header: {
+            Text("语音转写")
+        } footer: {
+            #if BRACKET_PUBLIC_CN
+            Text("本机转写需要 iOS 26 或更高版本和中文语音资源。")
+            #else
+            if canUseCloud {
+                Text("实时校正仅在查看全文时向 DeepSeek 发送语音片段。高精度转写还会在后台发送完整的新录音分段，按时长计费。")
+            } else {
+                Text("默认由 iPhone 转写，无需密钥。选择 DeepSeek 后，可单独开启全天记录的实时校正或高精度转写。")
+            }
+            #endif
         }
-        .fixedSize(horizontal: false, vertical: true)
-        .padding(.vertical, 4)
     }
 }
+#endif
 
 private struct CaptureModelEditor: View {
     let dismissEditor: () -> Void
@@ -833,11 +789,11 @@ private struct CaptureModelEditor: View {
 
     private var activationNotice: String {
         #if BRACKET_PUBLIC_CN
-        return "你主动提问、整理或回顾时，会按需向此服务发送问题、对话和记录片段，可能包含分类名、链接及附件名。不发送录音或附件文件。可随时切回本机智能。"
+        return "主动整理时会发送记录片段，可能包含分类名、链接及附件名。不发送录音或附件文件。可随时切回本机智能。"
         #elseif os(macOS)
-        return "工作区问答和整理会发送相关记录、分类与对话文字。知识梳理、今日优先级与阶段回顾会发送摘要片段。日记需在 Mac 单独授权。"
+        return "智能分类会按需发送记录片段及分类名。自动处理新笔记和自动日记需单独开启。"
         #else
-        return "启用后，问答、整理和回顾会按需发送问题、对话片段、相关记录及分类名。"
+        return "智能分类会按需发送记录片段及分类名。自动处理新笔记和上传语音需单独开启。"
         #endif
     }
 

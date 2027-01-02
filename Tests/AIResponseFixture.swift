@@ -1,5 +1,4 @@
-
-// Appended to each UI test's conversation class. No live model, account or stored messages.
+import Foundation
 enum AIResponseFixture {
     static let sample = """
     ## 今天的安排
@@ -46,28 +45,3 @@ enum AIResponseFixture {
         print("PASS native AI response Markdown, CJK emphasis, lists, breaks, links, code and table cells")
     }
 }
-
-#if os(macOS)
-extension WorkspaceAIChat {
-    static func markdownFixture() -> WorkspaceAIChat {
-        let chat = WorkspaceAIChat(scope: .all)
-        chat.messages = [.init(service: .init(config: nil, approval: "", journal: false),
-                               question: "今天有哪些安排？", answer: AIResponseFixture.sample,
-                               coverage: "模拟回复", availableIDs: [])]
-        return chat
-    }
-}
-#else
-extension ContextConversations {
-    func seedMarkdownReply() {
-        precondition(sessions.count == 1)
-        sessions.values.first!.seedReply()
-    }
-}
-extension ContextConversation {
-    fileprivate func seedReply() {
-        turns = [.init(question: "今天有哪些安排？", answer: AIResponseFixture.sample, source: "模拟回复",
-                       approval: nil, revisions: [:])]
-    }
-}
-#endif

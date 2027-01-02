@@ -112,15 +112,6 @@ struct PhoneInboxSnapshots: App {
         precondition(!PhoneTodayActivity.canCountDown(now, now: now))
         precondition(PhoneTodayActivity.canCountDown(now.addingTimeInterval(600), now: now))
         precondition(!PhoneTodayActivity.canCountDown(now.addingTimeInterval(8 * 3600), now: now))
-        for (category, filter, expected) in [
-            (CaptureCategory.task, InboxSmartFilter.taskAll, "梳理任务"),
-            (.task, .taskToday, "排优先级"), (.idea, .ideaUnsorted, "智能分类"),
-            (.collection, .collectionAll, "提炼要点"), (.idea, .memoWeek, "回顾重点")
-        ] {
-            let request = ContextInsightRequest(title: "", category: category, filter: filter, records: [])
-            precondition(request.previewLabel == expected)
-        }
-
         // Exercise the same guarded writes as lock-screen actions without requesting a live activity.
         let file = Self.documents.appendingPathComponent(UUID().uuidString).appendingPathComponent("commands.json")
         try! FileManager.default.createDirectory(at: file.deletingLastPathComponent(), withIntermediateDirectories: true)
@@ -188,15 +179,22 @@ struct PhoneInboxSnapshots: App {
                 let visible = sections.filter { $0.expandedInDrawer(collapsed, selected: selection) }
                 precondition(visible == [sections[1]] && visible.flatMap(\.items).map(\.id) == [key + ".unsorted"])
             }
-            precondition(unfiled.insightRequest(records: [record], terms: [])?.mode == .organize)
             precondition(unfiled.title == "待分类" && unfiled.entryTarget.topicID == nil && unfiled.entryTarget.category == record.category)
             precondition(unfiled.counts(for: [record])[unfiled.item!.id] == nil)
             precondition(unfiled.matches(record, in: unfiled.item, dates: unfiled.dates))
             var filed = record
             filed.topicAssignment = .init(category: record.category, topicID: "design", changedAt: now)
             precondition(!unfiled.matches(filed, in: unfiled.item, dates: unfiled.dates))
+            let mixed = [first, task, link].filter { $0.id != record.id } + [record, filed]
+            let request = unfiled.insightRequest(records: mixed, terms: [])
+            precondition(request?.category == record.category && request?.records.map(\.id) == [record.id])
+            var narrowed = unfiled
+            narrowed.time = page == .idea ? .ideaYesterday : page == .collection ? .collectionYesterday : .taskTomorrow
+            precondition(narrowed.insightRequest(records: mixed, terms: [])?.records.isEmpty == true)
             var topic = PhoneBrowseScope(page: page, catalog: catalog, selection: "design", now: now, calendar: calendar)
             precondition(topic.entryTarget.category == record.category && topic.entryTarget.topicID == "design")
+            precondition(topic.insightRequest(records: mixed, terms: []) == nil)
+            precondition(scope(page, day: now).insightRequest(records: mixed, terms: []) == nil)
             precondition(topic.matches(filed, in: topic.item, dates: topic.dates))
             if page == .task {
                 var draftKeys: Set<String> = [topic.entryDraftKey]
@@ -231,7 +229,7 @@ struct PhoneInboxSnapshots: App {
         let board = scene.hasPrefix("category")
         let page: CaptureCategory
         switch scene {
-        case "notes", "emptyNote", "memo", "chat", "filing", "knowledge", "recap", "quickNote", "categoryNotes", "categoryFlow", "categoryDual":
+        case "notes", "emptyNote", "memo", "filing", "quickNote", "categoryNotes", "categoryFlow", "categoryDual":
             page = .idea
         case "collection", "bookmarkDetail", "emptyCollection", "quickCollection", "categoryCollections":
             page = .collection
@@ -496,10 +494,6 @@ struct PhoneInboxSnapshots: App {
                 }
             }
             for text in ["明天联系产品经理", "明天联系产品经理"] {
-                _ = store.add(text, kindOverride: .thought, quickMemoText: text)
-            }
-        } else if ["knowledge", "recap"].contains(scene) {
-            for text in ["产品设计 · 首屏按钮与图标间距", "产品设计 · 加快录入", "明天联系产品经理", "明天联系产品经理"] {
                 _ = store.add(text, kindOverride: .thought, quickMemoText: text)
             }
         }
@@ -789,9 +783,7 @@ private extension PhoneInboxView {
         if ["today", "large", "drawer", "new", "schedule", "hold", "holdDemo", "tip"].contains(scene) {
             selections = [.task: InboxSmartFilter.taskToday.rawValue]
         }
-        if scene == "filing" || scene == "chat" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
-        if scene == "recap" { selections = [.idea: InboxSmartFilter.memoWeek.rawValue] }
-        if scene == "priority" { selections = [.task: InboxSmartFilter.taskToday.rawValue] }
+        if scene == "filing" { selections = [.idea: InboxSmartFilter.ideaUnsorted.rawValue] }
         if scene == "filteredProject" {
             selections = [.task: "reading"]
             timeByScope[scope.key] = .taskUndated
@@ -804,18 +796,10 @@ private extension PhoneInboxView {
                                           options: [.localOnly: true, .expirationDate: Date().addingTimeInterval(120)])
         }
         switch scene {
-        case "chat", "filing", "recap", "priority", "knowledge":
-            openConversation(scope, terms: [])
-            try? await Task.sleep(for: .milliseconds(650))
-            precondition(insight?.records.isEmpty == true && chatPreview == nil && chatHeight == .medium)
-            if scene == "chat" && ProcessInfo.processInfo.environment["SNAPSHOT_MARKDOWN"] == "1" {
-                chatHeight = .large
-                AIResponseFixture.verify()
-                conversations.seedMarkdownReply()
-            } else if scene != "chat" {
-                chatPreview = scope.insightRequest(records: store.records, terms: [])
-                try? await Task.sleep(for: .milliseconds(800))
-            }
+        case "filing":
+            insight = scope.insightRequest(records: store.records, terms: [])
+            precondition(insight?.records.isEmpty == false)
+            try? await Task.sleep(for: .milliseconds(800))
         case "voicePreview": startVoice(holding: true)
         case "drawer":
             if ProcessInfo.processInfo.environment["COLLAPSE_DRAWER_SECTIONS"] == "1" {

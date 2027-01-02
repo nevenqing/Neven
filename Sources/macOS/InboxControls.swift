@@ -58,18 +58,15 @@ struct InboxSearchField: NSViewRepresentable {
 
 struct InboxDeletionShortcut: NSViewRepresentable {
     let undo: () -> Bool
-    var handOffTask: (() -> Bool)? = nil
 
     func makeNSView(context: Context) -> Surface { Surface() }
     func updateNSView(_ view: Surface, context: Context) {
         view.undo = undo
-        view.handOffTask = handOffTask
     }
     static func dismantleNSView(_ view: Surface, coordinator: ()) { view.stop() }
 
     final class Surface: NSView {
         var undo: (() -> Bool)?
-        var handOffTask: (() -> Bool)?
         private var monitor: Any?
 
         override func viewDidMoveToWindow() {
@@ -80,14 +77,8 @@ struct InboxDeletionShortcut: NSViewRepresentable {
                 guard let self, let window = self.window, event.window === window, window.isKeyWindow,
                       window.attachedSheet == nil else { return event }
                 let modifiers = event.modifierFlags.intersection([.command, .option, .control, .shift])
-                let action: (() -> Bool)?
-                if modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "z" {
-                    action = self.undo
-                } else if modifiers == [.command, .option], event.keyCode == 36 || event.keyCode == 76,
-                          !event.isARepeat, NSApp.modalWindow == nil, RecordMenuTracking.window == nil {
-                    action = self.handOffTask
-                } else { return event }
-                guard let action, (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
+                guard modifiers == .command, event.charactersIgnoringModifiers?.lowercased() == "z",
+                      let action = self.undo, (window.firstResponder as? NSTextView)?.isEditable != true else { return event }
                 // Web content has its own editor/undo stack.
                 var view = window.firstResponder as? NSView
                 while let current = view {

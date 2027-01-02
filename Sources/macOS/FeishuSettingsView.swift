@@ -41,7 +41,7 @@ struct FeishuSettingsView: View {
                 }
                 if needsTool {
                     NevenActionIcon.warning.label("未检测到飞书命令行工具（lark-cli）").foregroundStyle(.orange)
-                    Text("指定会话收藏需要安装工具并登录飞书账号。只想生成日记，可直接去「自动日记」连接飞书，无需安装。")
+                    Text("指定会话收藏需要安装工具并登录飞书账号。只想生成日记，可直接去「连接器」连接飞书，无需安装。")
                         .fixedSize(horizontal: false, vertical: true).foregroundStyle(.secondary)
                     HStack {
                         Link("查看安装说明", destination: URL(string: "https://github.com/larksuite/cli")!)

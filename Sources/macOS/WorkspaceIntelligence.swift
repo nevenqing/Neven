@@ -10,13 +10,12 @@ struct IdeaSortFailure: LocalizedError {
 /// destinations, shell options, model identifiers or agent permissions.
 struct WorkspaceAnalysisRequest: Sendable {
     enum Purpose: Sendable {
-        case workspaceQuery, workspaceAnswer, workspaceSummary, classification
-        case journal, journalFeishuSummary
+        case classification, journal, journalFeishuSummary
 
         var isJournal: Bool {
             switch self {
             case .journal, .journalFeishuSummary: true
-            default: false
+            case .classification: false
             }
         }
     }
@@ -26,15 +25,12 @@ struct WorkspaceAnalysisRequest: Sendable {
 }
 
 protocol WorkspaceContentProvider: Sendable {
-    var name: String { get }
     var canWriteJournal: Bool { get }
-    var usesLocalWorkspace: Bool { get }
     func response(for request: WorkspaceAnalysisRequest) async throws -> Data
 }
 
 extension WorkspaceContentProvider {
     var canWriteJournal: Bool { true }
-    var usesLocalWorkspace: Bool { false }
 }
 
 enum WorkspaceIntelligenceError: LocalizedError {
@@ -51,7 +47,7 @@ enum WorkspaceIntelligenceError: LocalizedError {
 }
 
 enum WorkspaceIntelligence {
-    // Scoped injection follows child tasks (including batched queries). There
+    // Scoped injection follows child tasks (including journal batches). There
     // is no process-wide mutable override and no fallback to another service.
     @TaskLocal static var pinned: AIContentService?
     @TaskLocal static var provider: (any WorkspaceContentProvider)? = SelectedContentProvider()

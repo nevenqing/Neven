@@ -9,7 +9,6 @@ struct WorkspaceSettingsSidebar: View {
     @ObservedObject private var snip = SnipController.shared
     @ObservedObject var sync: CaptureFolderSync
     let followsSystemAppearance: Bool
-    let detected: AIInstallations
     private var status = WorkspaceSettingsStatus()
 
     var body: some View {
@@ -37,7 +36,7 @@ struct WorkspaceSettingsSidebar: View {
                             .font(.system(size: 11))
                             .lineLimit(1).monospacedDigit().truncationMode(.tail)
                         }
-                        .padding(.vertical, 5)
+                        .padding(.vertical, 3)
                         .frame(maxWidth: .infinity, alignment: .leading)
                         // Keep AppKit's selected row and keyboard navigation, including in inactive windows.
                         .background {
@@ -66,8 +65,11 @@ struct WorkspaceSettingsSidebar: View {
         case .capture:
             return WorkspaceSettingsStatus.shortcuts(quick, clipboard, selection, snip)
         case .sync: return sync.settingsStatus
-        case .ai: return status.assistant.summary
-        case .tasks: return status.tasks(detected)
+        case .ai: return status.model.summary
+        case .phone: return .init("轻点背面 · 语音")
+        case .watch: return .init("表盘 · 双指录音")
+        case .sources: return status.sources
+        case .permissions: return status.permissions
         case .schedule: return status.diary
         }
     }
@@ -76,9 +78,8 @@ struct WorkspaceSettingsSidebar: View {
 @MainActor
 struct WorkspaceSettingsStatus: DynamicProperty {
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
-    var assistant = CaptureModelSettingStatus()
-    @AppStorage(WorkspaceConfiguration.taskConnectionKey) private var delivery = true
-    @AppStorage(AITaskTarget.key) private var target = AITaskTarget.codex.rawValue
+    var model = CaptureModelSettingStatus()
+    @ObservedObject private var bridge = NowDotBridge.shared
 
     static func shortcuts(_ quick: QuickCaptureController, _ clipboard: ClipboardShelfController,
                           _ selection: SelectionCapture, _ snip: SnipController) -> SettingStatus {
@@ -88,11 +89,16 @@ struct WorkspaceSettingsStatus: DynamicProperty {
         return .init("\(active) 项快捷键已启用", tone: .ok)
     }
 
-    func tasks(_ detected: AIInstallations) -> SettingStatus {
-        guard WorkspaceConfiguration.current.allowsPersonalConnections, delivery,
-              let selected = AITaskTarget(rawValue: target) else { return .init("仅手动处理") }
-        if !detected.supportsTask(selected) { return .init(selected.name + " · 未检测到", tone: .attention) }
-        return .init(selected.name + (selected.opensDraft ? " · 复制" : " · 已选择"), tone: .choice)
+    var permissions: SettingStatus {
+        let count = bridge.access.count
+        return count == 0 ? .init("未授权") : .init("已授权 \(count) 个应用", tone: .choice)
+    }
+
+    var sources: SettingStatus {
+        if schedule.sources.usesWeChat && schedule.enabled && schedule.localUpdateProblem != nil {
+            return .init("微信更新待检查", tone: .attention)
+        }
+        return .init(schedule.allowsChatSources ? "日历 · 飞书 · 微信" : "日历 · 照片 · 位置")
     }
 
     var diary: SettingStatus {
@@ -111,7 +117,10 @@ private extension WorkspaceSetup.Page {
         case .capture: .orange
         case .sync: .cyan
         case .ai: .indigo
-        case .tasks: .blue
+        case .phone: .blue
+        case .watch: .pink
+        case .sources: .teal
+        case .permissions: .purple
         case .schedule: .green
         }
     }
@@ -125,10 +134,13 @@ struct WorkspaceSettingIcon: View {
         Group {
             switch page {
             case .general: NevenActionIcon.settings.image()
-            case .capture: NevenActionIcon.sources.image()
+            case .capture: NevenActionIcon.desktop.image()
             case .sync: NevenActionIcon.cloud.image()
-            case .ai: AIEyeArt.template(18)
-            case .tasks: NevenActionIcon.plane.image(18)
+            case .ai: NevenActionIcon.adjust.image()
+            case .phone: NevenActionIcon.phone.image()
+            case .watch: NevenActionIcon.watch.image()
+            case .sources: NevenActionIcon.sources.image()
+            case .permissions: NevenActionIcon.lock.image()
             case .schedule: NevenModule.diary.glyph(18)
             }
         }

@@ -42,7 +42,7 @@ private final class PublicPreviewFixture: URLProtocol, @unchecked Sendable {
         precondition(PublicEdition.modelService == "com.neven.bracketlist.capture-model.v1")
         precondition(NevenStorage.folder == "BracketList")
         precondition(WorkspaceSetup.selection("tasks") == .capture)
-        precondition(!WorkspaceSetup.Group.allCases.flatMap(\.pages).contains(.tasks))
+        precondition(WorkspaceSetup.Group.allCases.flatMap(\.pages) == [.capture, .phone, .watch, .sources, .schedule, .ai, .sync, .general])
 
         let original = personal.appendingPathComponent("captures.json")
         let originalStore = CaptureStore(fileURL: original)

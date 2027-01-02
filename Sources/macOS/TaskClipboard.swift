@@ -1,6 +1,6 @@
 import AppKit
 
-/// A local, text-only handoff. Never resolve attachments or consult an AI connection.
+/// Copy text locally without resolving or sharing attachment paths.
 enum TaskClipboard {
     static func text(for record: Capture) -> String? {
         guard record.category == .task, !record.completed, record.archivedTaskStatus == nil else { return nil }
@@ -16,8 +16,7 @@ enum TaskClipboard {
         return text.isEmpty ? nil : text
     }
 
-    /// Shared with draft creation. Attachments are handled separately by the draft only.
-    static func draftLines(for record: Capture) -> [String] {
+    private static func lines(for record: Capture) -> [String] {
         var lines: [String]
         switch record.category {
         case .idea, .memo: lines = [record.unifiedNoteText]
@@ -40,13 +39,13 @@ enum TaskClipboard {
         }
         var material = record
         if material.link?.isFileURL == true { material.link = nil }
-        let content = draftLines(for: material).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
+        let content = lines(for: material).joined(separator: "\n\n").trimmingCharacters(in: .whitespacesAndNewlines)
         guard !content.isEmpty else { return false }
         return writeText(content, to: board)
     }
 
     @MainActor
-    static func writeText(_ text: String, to board: NSPasteboard) -> Bool {
+    private static func writeText(_ text: String, to board: NSPasteboard) -> Bool {
         let item = NSPasteboardItem()
         // ClipboardStore skips transient entries even when clipboard history is enabled.
         guard item.setString(text, forType: .string),

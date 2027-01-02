@@ -13,6 +13,7 @@ private extension WeChatJournalSchedule.Sources {
 
 @MainActor
 struct JournalAutomationSettings: View {
+    let showSources: Bool
     @ObservedObject private var schedule = WeChatJournalSchedule.shared
     @ObservedObject private var documents = JournalDocumentStore.shared
     @State private var wechat: JournalSourceProbe?
@@ -39,37 +40,55 @@ struct JournalAutomationSettings: View {
 
     private var choice: WeChatJournalSchedule.Sources { proposed ?? schedule.sources }
     private var revising: Bool { schedule.enabled && choice != schedule.sources }
-    private var checked: Bool {
+    private var pending: WeChatJournalSchedule.Sources {
         let wechatReady = wechat?.usable == true ||
             (wechat?.needsUpdate == true && schedule.updatesWeChatLocally && !schedule.needsPublisherConfirmation)
-        return (!choice.usesWeChat || wechatReady || (schedule.enabled && schedule.sources.usesWeChat)) &&
-               (!choice.usesFeishu || feishu?.usable == true || (schedule.enabled && schedule.sources.usesFeishu))
+        let checkWeChat = choice.usesWeChat && !wechatReady && !(schedule.enabled && schedule.sources.usesWeChat)
+        let checkFeishu = choice.usesFeishu && feishu?.usable != true && !(schedule.enabled && schedule.sources.usesFeishu)
+        if checkWeChat { return checkFeishu ? .both : .wechat }
+        return checkFeishu ? .feishu : .local
+    }
+    private var checked: Bool { pending == .local }
+
+    private var checkTitle: String {
+        switch pending {
+        case .wechat: "检查微信"
+        case .feishu: "检查飞书"
+        case .both: "检查微信和飞书"
+        case .local: "管理连接器"
+        }
     }
 
     var body: some View {
         ScrollViewReader { scroll in
             Form {
-                currentSchedule.id("activeSchedule")
-                sources
-                if choice != .local && checked {
-                    JournalProcessingSettings(selection: choice, draft: $draftGrant)
+                if showSources {
+                    connectors
+                    RemoteCollectionGuide.phoneSources
+                } else {
+                    currentSchedule.id("activeSchedule")
+                    sources
+                    if choice != .local && checked {
+                        JournalProcessingSettings(selection: choice, draft: $draftGrant)
+                    }
+                    if revising {
+                        commitSection
+                    } else if schedule.enabled {
+                        lastRun
+                    }
+                    runningDetails
                 }
-                if revising {
-                    commitSection
-                } else if schedule.enabled {
-                    lastRun
-                }
-                runningDetails
             }
             .formStyle(.grouped)
+            .id(showSources)
             .disabled(starting)
             .onChange(of: schedule.enabled) { _, enabled in
-                if enabled { scroll.scrollTo("activeSchedule", anchor: .top) }
-                else { resetChecks() }
+                if !enabled { resetChecks() }
+                else if !showSources { scroll.scrollTo("activeSchedule", anchor: .top) }
             }
             .onChange(of: schedule.sources) { _, _ in
                 if !starting, proposed != nil { resetChecks() }
-                if schedule.enabled { scroll.scrollTo("activeSchedule", anchor: .top) }
+                if !showSources && schedule.enabled { scroll.scrollTo("activeSchedule", anchor: .top) }
             }
         }
         .sheet(isPresented: $previewing) { JournalFirstLook(savedDay: previewDay) }
@@ -78,8 +97,41 @@ struct JournalAutomationSettings: View {
 
     private func choose(_ value: WeChatJournalSchedule.Sources) {
         guard value != choice else { return }
-        resetChecks()
+        // A source verified on the connectors page remains valid for this
+        // settings session. Only the user's model consent is scope-specific.
+        resetConsent()
         proposed = value == schedule.sources ? nil : value
+    }
+
+    private var connectors: some View {
+        Section {
+            JournalCalendarSettings()
+            if schedule.allowsChatSources {
+                JournalConnectionSettings(pending: pending, wechat: $wechat, feishu: $feishu) {
+                    resetConsent()
+                }
+            }
+            HStack {
+                if !checked {
+                    SettingStateLabel(checkTitle + "昨天的资料", tone: .attention)
+                } else if proposed != nil {
+                    SettingStateLabel("待确认日记来源", tone: .choice)
+                } else {
+                    Text("选择日记来源和生成时间").foregroundStyle(.secondary)
+                }
+                Spacer()
+                Button("设置自动日记") { WorkspaceSetup.openJournal() }
+                    .accessibilityIdentifier("openDailyPlan")
+            }
+        } header: {
+            Text("这台 Mac")
+        } footer: {
+            if schedule.allowsChatSources {
+                Text("日历显示日程安排。连接微信或飞书后，在「自动日记」中选择要加入的聊天来源。")
+            } else {
+                Text("只读取所选日历。日程代表计划。")
+            }
+        }
     }
 
     private var sources: some View {
@@ -92,7 +144,7 @@ struct JournalAutomationSettings: View {
                 }
             } label: {
                 HStack {
-                    Text(schedule.enabled ? "本机记录与日历" : "本机记录")
+                    Text("本机记录")
                     Spacer()
                     Text(localSummary).font(.callout).foregroundStyle(.secondary)
                 }
@@ -106,22 +158,23 @@ struct JournalAutomationSettings: View {
                 }
                 .pickerStyle(.menu)
                 .accessibilityIdentifier("journalDailySources")
-                if choice != .local {
-                    JournalConnectionSettings(selection: choice, wechat: $wechat, feishu: $feishu) {
-                        resetConsent()
-                    }
-                }
+            }
+            HStack {
+                Text(schedule.allowsChatSources ? "日历与聊天授权" : "日历")
+                Spacer()
+                Button(checkTitle) { WorkspaceSetup.open(.sources) }
+                    .accessibilityIdentifier("openJournalConnectors")
             }
             if choice == .local {
                 LabeledContent("整理方式", value: "本机摘录")
             }
         } header: {
-            Text("记录来源")
+            Text("写入日记的内容")
         } footer: {
             if revising {
                 Text("确认更改前，仍按原计划使用\(schedule.sources.summary)。")
             } else if !checked {
-                Text("请先连接来源并检查昨天的资料。检查不会发送给 AI。")
+                Text("先在「连接器」检查昨天的资料。检查不会发送给 AI。")
             } else if !schedule.enabled && choice == .local {
                 Text("无需连接其他账号，按时间整理所选记录。")
             }
@@ -268,7 +321,7 @@ struct JournalAutomationSettings: View {
                 } else if status.incomplete || status.requiresFeishuLogin == true {
                     NevenActionIcon.clock.label(status.detail).foregroundStyle(.secondary)
                     if status.requiresFeishuLogin == true, schedule.sources.usesFeishu {
-                        Text("展开上方「飞书」，按提示重新授权。").foregroundStyle(.orange)
+                        Button("在连接器中重新授权飞书") { WorkspaceSetup.open(.sources) }.buttonStyle(.link)
                     }
                     if let retry = schedule.retryDate(for: day) {
                         Text(retry > .now ? "预计重试时间 " + retry.formatted(.dateTime.month().day().hour().minute()) : "等待自动重试")
@@ -305,15 +358,15 @@ struct JournalAutomationSettings: View {
         let available = DiarySettings.enabled(.standard)
         if selection == .local, available.intersection(DiarySettings.captures).isEmpty,
            !(available.contains(.calendar) && DiaryCalendarChoice.saved(.standard)?.provider != .feishu) {
-            startIssue = revising ? "所有本机记录已关闭。请点「保持原计划」，在「本机记录与日历」中开启至少一项后再切换。" :
-                "请至少选择一种本机记录，或添加聊天来源。"
+            startIssue = revising ? "所有本机记录已关闭。请点「保持原计划」，在「本机记录」中开启至少一项后再切换。" :
+                "请选择一种本机记录，或在「连接器」开启日历。"
             expanded = !revising
             return
         }
         let grant = draftGrant
         if let grant, !grant.matches(CaptureModelPreferences.workspaceConfig, selection: selection.rawValue) {
             draftGrant = nil
-            startIssue = "智能助手已变更，请重新选择整理方式。"
+            startIssue = "智能服务已变更，请重新选择整理方式。"
             return
         }
         startIssue = nil
@@ -428,12 +481,12 @@ private struct JournalProcessingSettings: View {
                 Text("默认只在本机整理。使用云端模型需单独确认，不影响其他功能。")
             } else if service == nil {
                 Text(provider.isEmpty
-                     ? "无需 API 即可在本机整理。也可在「智能助手」连接模型，再单独授权整理日记。"
-                     : "请先在「智能助手」验证并保存当前模型，再单独授权整理日记。")
+                     ? "无需 API 即可在本机整理。也可在「智能服务」连接模型，再单独授权整理日记。"
+                     : "请先在「智能服务」验证并保存当前模型，再单独授权整理日记。")
             } else {
                 Text(grantData == nil
-                     ? "开启后才会发送日记资料，工作区问答和智能整理的授权不受影响。"
-                     : "智能助手已变更，日记已切回本机摘录。请重新授权后再使用 API。")
+                     ? "开启后才会发送日记资料，不影响智能分类的授权。"
+                     : "智能服务已变更，日记已切回本机摘录。请重新授权后再使用 API。")
             }
         }
         .onChange(of: approvalID) { _, _ in draft = nil }

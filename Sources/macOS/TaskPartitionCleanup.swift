@@ -18,10 +18,15 @@ struct TaskPartitionCleanup {
         var title: String { record.taskDisplayTitle }
         var details: String {
             [classification, record.archivedTaskStatus?.label ?? (record.completed ? "已完成" : "未完成"),
-             record.dueDate.map(WorkspaceAI.day), record.taskRecurrence?.label, record.attachment?.title]
+             record.dueDate.map(Self.localDay), record.taskRecurrence?.label, record.attachment?.title]
                 .compactMap { $0 }.joined(separator: " · ")
         }
         var body: String { record.taskMarkdown ?? "" }
+
+        private static func localDay(_ date: Date) -> String {
+            let parts = Calendar.current.dateComponents([.year, .month, .day], from: date)
+            return String(format: "%04d-%02d-%02d", parts.year ?? 0, parts.month ?? 0, parts.day ?? 0)
+        }
     }
 
     struct Duplicates: Identifiable {

@@ -1,7 +1,7 @@
 import Foundation
 
 /// One per-device service for content. The diary requires separate permission
-/// bound to the active approval ID. Desktop task handoff uses neither.
+/// bound to the active approval ID. Audio has its own per-connection consent.
 enum CaptureModelPreferences {
     static let providerKey = "neven.captureModel.provider"
     static let approvalIDKey = "neven.captureModel.approvalID"

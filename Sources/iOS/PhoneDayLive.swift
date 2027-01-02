@@ -998,7 +998,7 @@ struct DaySpeechMenu: View {
             } label: {
                 HStack(spacing: 4) {
                     if inSettings {
-                        Text("全天录音").foregroundStyle(.primary)
+                        Text("全天记录").foregroundStyle(.primary)
                         Spacer()
                     }
                     Text(title)
@@ -1025,7 +1025,7 @@ struct DaySpeechMenu: View {
                       }, secondaryButton: .cancel(Text("取消")))
             }
         } else if inSettings {
-            LabeledContent("全天录音", value: "本机")
+            LabeledContent("全天记录", value: "本机").accessibilityIdentifier("dayLiveService")
         } else {
             Text("本机").font(.subheadline).foregroundStyle(.secondary)
         }

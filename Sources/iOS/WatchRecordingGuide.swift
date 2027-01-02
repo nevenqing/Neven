@@ -41,26 +41,23 @@ struct WatchRecordingEntries: View {
 }
 
 private enum RecordingMethod: String, CaseIterable {
-    case face, fingers, siri
+    case face, fingers
     var title: String {
         switch self {
-        case .face: "专属表盘"
+        case .face: "推荐表盘"
         case .fingers: "双指互点录音"
-        case .siri: "Siri 录音"
         }
     }
     var icon: SidebarIcon {
         switch self {
         case .face: .action(.watch)
         case .fingers: .action(.tap)
-        case .siri: .action(.waveform)
         }
     }
     var summary: String {
         switch self {
         case .face: "全天记录 · 记一条 · 打开应用"
         case .fingers: "互点两下开始，再互点两下结束"
-        case .siri: "在手表上说「切换 括号清单 录音」"
         }
     }
 }
@@ -120,12 +117,12 @@ private struct WatchRecordingGuide: View {
             case .face:
                 Section {
                     step(1, "选择表盘", "可用当前表盘，或在 Watch App 的表盘图库添加「模块」。长按手表表盘，点「编辑」，滑到「复杂功能」。")
-                    step(2, "放入按钮", "依次点底部三个位置，在「括号清单」中选「全天记录」「记一条」「括号清单」，按下表冠保存。")
+                    step(2, "放入按钮", "点一个可用位置，在「括号清单」中选「记一条」，按下表冠保存。")
                     step(3, "试试记一条", "点麦克风，首次使用请允许录音。看到计时后说话，点红色停止键保存。")
                 } header: {
-                    Text("手动添加")
+                    Text("保留现有表盘，手动添加按钮")
                 } footer: {
-                    Text("也可以只放常用的按钮。点括号图标打开应用，不会自动录音。")
+                    Text("还可以添加「全天记录」和「括号清单」。点括号图标只打开应用。")
                 }
             case .fingers:
                 Section {
@@ -139,7 +136,7 @@ private struct WatchRecordingGuide: View {
                     #endif
                 } footer: {
                     #if BRACKET_PUBLIC_CN
-                    Text("需要 watchOS 26 或更高版本。系统未列出录音动作时，请先用表盘的「记一条」或 Siri。")
+                    Text("需要 watchOS 26 或更高版本。系统未列出录音动作时，请先用表盘的「记一条」。")
                     #else
                     Text("需要 watchOS 26 或更高版本。手表上找不到时，在 iPhone 的指令详情中打开「在 Apple Watch 上显示」。")
                     #endif
@@ -150,18 +147,11 @@ private struct WatchRecordingGuide: View {
                     #else
                     step(3, "绑定互点两下", "手表「设置 → 无障碍（辅助功能）→ 辅助触控」，打开辅助触控和手势。在「互点两下 → 快捷指令」中选择刚添加的「括号清单 双指录音」。")
                     #endif
-                    step(4, "检查启用手势", "在「手势」里找到「启用手势」。如有「无」可选，可选它直接使用。若保留默认设置，抬腕后先握拳两次激活。")
+                    step(4, "检查启用手势", "在「手势」里找到「启用手势」。如有「无」可选，可选它直接使用。若保留启用手势，抬腕后先用它激活辅助触控。")
                 } header: {
                     Text("在 Apple Watch 上设置")
                 } footer: {
                     Text("辅助触控与系统通用互点手势不能同时使用。若出现「关闭无障碍功能」提示，点取消，保留辅助触控。")
-                }
-            case .siri:
-                Section {
-                    step(1, "对着手表说", "抬腕唤醒 Siri，或按住数码表冠，说「切换 括号清单 录音」。")
-                    step(2, "看到计时后说话", "首次使用允许麦克风。说完点右下角红色停止键，或再次运行「速记开关」。")
-                } footer: {
-                    Text("需要 watchOS 26 或更高版本。若 Siri 没找到指令，先在手表打开一次 括号清单。")
                 }
             }
             Section {
@@ -213,9 +203,7 @@ private struct WatchRecordingGuide: View {
 
     private func demo(_ t: Double) -> some View {
         let recording = t >= 1.13 && t < 3.85
-        let first = method == .siri ? 0.87 : 0.55
-        let last = method == .siri ? 3.85 : 3.50
-        let pulses = [first, 0.87, last, 3.85]
+        let pulses = [0.55, 0.87, 3.50, 3.85]
         let pulse = reduceMotion ? 0 : max(0, 1 - (pulses.map { abs(t - $0) }.min() ?? 1) / 0.17)
         return HStack(spacing: 24) {
             method.icon
@@ -403,7 +391,6 @@ private struct RecordingTrial: View {
             switch method {
             case .face: return "请轻点表盘上的「记一条」，或在手表的括号清单里点「记一条」。"
             case .fingers: return "请抬腕亮屏，拇指和食指快速互点两下。"
-            case .siri: return "请对手表说「切换 括号清单 录音」。"
             }
         case .recording: return method != .fingers ? "说完后点手表的红色停止键。" : "说完后，保持手表亮屏，拇指和食指互点两下。"
         case .transferring, .transcribing: return "若暂时离线，手表会在重连后继续传送。"

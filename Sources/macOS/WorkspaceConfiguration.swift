@@ -3,8 +3,6 @@ import Foundation
 /// Composition policy. A standalone build cannot inherit access to a signed-in
 /// CLI, even when preferences are restored from a personal installation.
 struct WorkspaceConfiguration: Sendable {
-    static let taskConnectionKey = "neven.connections.taskDelivery"
-    static let analysisKey = "neven.connections.workspaceAnalysis"
 
     #if NEVEN_STANDALONE || BRACKET_PUBLIC_CN
     static let current = Self(allowsPersonalConnections: false)
@@ -18,8 +16,8 @@ struct WorkspaceConfiguration: Sendable {
     static let setupHintKey = "neven.install.showSetup"
     static let confirmJournalSourceKey = "neven.install.confirmJournalSource"
 
-    // Run before constructing clipboard, chat or delivery services. Prior users
-    // may have never opened Settings and still rely on the original defaults.
+    // Detect old installations before starting clipboard or diary services.
+    // Legacy keys remain migration markers only. Never reactivate retired features.
     static func prepareInstallation(hasLocalData: Bool, defaults: UserDefaults = .standard) {
         if defaults.object(forKey: localFirstKey) != nil {
             // A previously local-first account with no chat schedule still
@@ -30,12 +28,12 @@ struct WorkspaceConfiguration: Sendable {
             }
             return
         }
-        let existingKeys = [taskConnectionKey, analysisKey, "feishuInbox.configuration",
+        let existingKeys = ["neven.connections.taskDelivery", "neven.connections.workspaceAnalysis",
+                            "feishuInbox.configuration",
                             "journal.wechat.dailySchedule.v1", "journal.local.dailySchedule.v1"]
         let isNew = !hasLocalData && !existingKeys.contains { defaults.object(forKey: $0) != nil }
         if isNew {
             defaults.set(true, forKey: confirmJournalSourceKey)
-            defaults.set(false, forKey: taskConnectionKey)
             defaults.set(true, forKey: setupHintKey)
         }
         defaults.set(isNew, forKey: localFirstKey)
@@ -46,9 +44,4 @@ struct WorkspaceConfiguration: Sendable {
     }
 
     var clipboardCaptureByDefault: Bool { allowsLegacyDefaults(.standard) }
-    var codexTasksEnabled: Bool { AITaskTarget.selected() == .codex }
-
-    func enabled(_ key: String, defaults: UserDefaults = .standard) -> Bool {
-        allowsPersonalConnections && (defaults.object(forKey: key) as? Bool ?? true)
-    }
 }

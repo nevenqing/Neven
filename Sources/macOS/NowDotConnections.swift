@@ -7,23 +7,12 @@ struct NowDotConnections: View {
     @State private var showing: NowDotClient?
     @State private var history = false
     @State private var showingMemory = false
-    @State private var expanded = false
+    @State private var expanded = true
 
     var body: some View {
-        if let memory = bridge.memory {
-            Section {
-                Button("AI 个人记忆…") { showingMemory = true }
-                    .accessibilityIdentifier("nowdot-memory")
-                    .accessibilityHint("管理可提供给 AI 的偏好、背景和目标")
-            } footer: {
-                Text("把希望不同模型都能了解的事写一次。保存于本机，在下方访问权限中按应用授权。")
-                    .fixedSize(horizontal: false, vertical: true)
-            }
-            .sheet(isPresented: $showingMemory) { NowDotMemoryPanel(memory: memory) }
-        }
         Section {
             DisclosureGroup(isExpanded: $expanded) {
-                Text("Jarvis 只读。其他应用初次连接可新增记录、读取自己新增的内容并回传结果。已有资料和个人记忆均需单独授权。")
+                Text("Jarvis 只读。其他应用初次连接可新增记录、读取自己新增的内容并追加结果。已有资料和个人记忆均需单独授权。")
                     .font(.callout).foregroundStyle(.secondary).fixedSize(horizontal: false, vertical: true)
                 ForEach(NowDotClient.allCases) { client in
                     HStack(spacing: 10) {
@@ -73,7 +62,7 @@ struct NowDotConnections: View {
             }
             .accessibilityIdentifier("externalPermissions")
         } footer: {
-            Text("拖入草稿无需授权。仅当你希望其他应用主动访问括号清单时，再开启权限。")
+            Text("只连接信任的应用。你可以随时调整访问范围或撤销授权。")
                 .fixedSize(horizontal: false, vertical: true)
         }
         .onAppear { bridge.refresh() }
@@ -108,6 +97,17 @@ struct NowDotConnections: View {
                 }
                 Text("仅保留最近 40 次访问的时间、操作和状态，不记录正文。").font(.caption).foregroundStyle(.secondary)
             }.padding(20).frame(width: 460, height: 380)
+        }
+        if let memory = bridge.memory {
+            Section {
+                Button("AI 个人记忆…") { showingMemory = true }
+                    .accessibilityIdentifier("nowdot-memory")
+                    .accessibilityHint("管理可提供给 AI 的偏好、背景和目标")
+            } footer: {
+                Text("把偏好、背景和目标保存在本机。只有单独授权的应用才能读取。")
+                    .fixedSize(horizontal: false, vertical: true)
+            }
+            .sheet(isPresented: $showingMemory) { NowDotMemoryPanel(memory: memory) }
         }
     }
 }
@@ -186,13 +186,13 @@ private struct NowDotPermissions: View {
                 if client != .jarvis {
                     Section {
                         Toggle("新增记录并读取自己新增的内容", isOn: setting(\.create))
-                        Toggle("将结果追加到交给它的任务", isOn: setting(\.results))
+                        Toggle("允许外部应用追加任务结果", isOn: setting(\.results))
                         Toggle("追加文字、移动分类和完成任务", isOn: setting(\.edit))
                         Toggle("读取记录中的图片和文本附件", isOn: setting(\.attachments))
                     } header: {
                         Text("允许操作")
                     } footer: {
-                        Text("修改限已开放的模块。回传会在原任务下追加摘要，保留原文和完成状态。")
+                        Text("应用可以给自己新增或获准修改的任务追加结果。追加结果会保留原文和完成状态。")
                     }
                 }
             }

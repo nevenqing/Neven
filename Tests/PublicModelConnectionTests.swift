@@ -66,8 +66,7 @@ enum PublicModelConnectionTests {
             } else if prompt.contains("花市采购") && prompt.contains("园艺") {
                 reply = #"{"items":[{"id":0,"topic":0,"confidence":"high","evidence":"薄荷","tasks":[]}]}"#
             } else {
-                precondition(prompt.contains("明天去哪") && prompt.contains("薄荷"))
-                reply = #"{"answer":"去花市","references":[],"changes":[]}"#
+                preconditionFailure("An unrecognized request left the device")
             }
             let response = try JSONSerialization.data(withJSONObject: ["choices": [["message": ["content": reply]]]])
             return (response, HTTPURLResponse(url: request.url!, statusCode: 200, httpVersion: nil, headerFields: nil)!)
@@ -95,20 +94,17 @@ enum PublicModelConnectionTests {
         precondition(journal.config == nil)
         print("PASS single HTTPS provider, fixed probe, opt-in, scoped credentials, no automatic speech/notes/diary")
 
-        let provider = SelectedContentProvider(selection: { $0 ? journal : selected }, complete: { value, system, prompt in
-            try await client.complete(value, system: system, prompt: prompt, jsonObject: true)
+        let provider = SelectedContentProvider(selection: { $0 ? journal : selected }, complete: { _, _, _ in
+            preconditionFailure("Public builds cannot submit journal content")
         })
+        precondition(!provider.canWriteJournal)
         try await WorkspaceIntelligence.$provider.withValue(provider) {
-            let item = WorkspaceAIItem(id: UUID(), category: "idea", title: "买薄荷", body: "去花市", created: "2026-01-01",
-                                       due: nil, completed: nil, group: nil, attachments: [], link: nil, hasAudio: false, archived: nil)
-            for scope in [WorkspaceAIScope.clipboard, .trash] {
-                let answer = try await WorkspaceAI.answer("有多少条记录", history: [], scope: scope,
-                                                          scopeTitle: "本机", items: [item], destinations: []) { _ in }
-                precondition(answer.reply.answer.contains("1 条"))
+            for purpose in [WorkspaceAnalysisRequest.Purpose.journal, .journalFeishuSummary] {
+                do {
+                    _ = try await WorkspaceIntelligence.run("禁止发送", schema: "{}", as: String.self, purpose: purpose)
+                    preconditionFailure("Public builds cannot submit journal content")
+                } catch WorkspaceIntelligenceError.unavailable {}
             }
-            let answer = try await WorkspaceAI.answer("明天去哪", history: [], scope: .module(.idea),
-                                                      scopeTitle: "笔记", items: [item], destinations: []) { _ in }
-            precondition(answer.reply.answer == "去花市")
         }
 
         let note = Capture(id: UUID(), text: "花市采购，明天去买薄荷", kind: .thought, link: nil,
@@ -121,7 +117,7 @@ enum PublicModelConnectionTests {
             try await client.complete(config, system: system, prompt: prompt, jsonObject: true)
         }
         precondition(preview.count == 1 && preview.analysis.output.choices.first?.topic == 0)
-        print("PASS user-triggered workspace and classification preview, clipboard and deleted items kept local")
+        print("PASS user-triggered classification preview and public journal restrictions")
 
         var other = draft
         other.baseURL = "https://different.invalid/v1"
