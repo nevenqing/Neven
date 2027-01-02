@@ -641,7 +641,7 @@ private struct DaySignal: View {
                 let paused = state.phase == .paused
                 let marked = state.phase == .marked
                 let icon: NevenActionIcon = stale ? .warning : paused ? .pause : marked ? .microphone : .waveform
-                let tint: Color = stale ? .secondary : paused ? .orange : .red
+                let tint: Color = stale ? .secondary : paused ? .primary : .red
                 let pulse = !stale && !paused && !reduce && phase == .active
                 icon.image(21)
                     .foregroundStyle(tint)

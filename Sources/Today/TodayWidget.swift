@@ -500,7 +500,7 @@ private typealias WatchContext = ActivityViewContext<WatchRecordingAttributes>
 
 private extension ActivityViewContext where Attributes == WatchRecordingAttributes {
     var dayURL: URL? { URL(string: appScheme + "://day-recording/" + attributes.session.uuidString) }
-    var dayInk: Color { isStale ? .secondary : state.phase == .paused ? .orange : .red }
+    var dayInk: Color { isStale ? .secondary : state.phase == .paused ? .primary : .red }
     var dayTitle: String {
         if isStale { return "等待手表同步" }
         switch state.phase {

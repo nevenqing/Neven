@@ -319,9 +319,14 @@ private struct RecordingPanel: View {
                 let statusX = width * 0.29
                 let statusY = height * 0.207
                 HStack(spacing: 5) {
-                    Circle()
-                        .fill(!ready ? Color.gray : paused ? Color.orange : WatchPalette.recording)
-                        .frame(width: 6, height: 6)
+                    if ready && paused {
+                        WatchFaceGlyph(action: .quick, size: 13, paused: true)
+                            .foregroundStyle(.white)
+                    } else {
+                        Circle()
+                            .fill(ready ? WatchPalette.recording : Color.gray)
+                            .frame(width: 6, height: 6)
+                    }
                     Text(!ready ? "准备中" : paused ? "已暂停" : "录音中")
                         .font(.system(size: min(statusSize, width * 0.077), weight: .semibold))
                         .lineLimit(1)
