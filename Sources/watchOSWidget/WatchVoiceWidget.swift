@@ -93,7 +93,6 @@ private struct VoiceWidgetLabel: View {
     }
     private var tint: Color {
         guard rendering == .fullColor else { return .primary }
-        if paused { return WatchFacePalette.paused }
         if family == .accessoryCircular { return .white }
         return live ? WatchFacePalette.glow : .primary
     }

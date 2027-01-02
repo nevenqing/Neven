@@ -560,7 +560,7 @@ private struct DayPanel: View {
             VStack(spacing: 1) {
                 HStack(spacing: 5) {
                     WatchFaceGlyph(action: .day, size: 17, paused: paused)
-                        .foregroundStyle(paused ? WatchFacePalette.paused : WatchPalette.glow)
+                        .foregroundStyle(paused ? Color.white : WatchPalette.glow)
                     Text(paused ? "全天已暂停" : "全天录音中")
                     DayClock(recorder: recorder)
                 }

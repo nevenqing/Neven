@@ -37,7 +37,7 @@ enum NevenActionIcon: String, CaseIterable {
     case refresh = "arrow.clockwise", sun = "sun.max", checked = "checkmark.circle.fill", empty = "circle"
     case boxEmpty = "square", boxDone = "checkmark.square", boxChecked = "checkmark.square.fill"
     case tap = "hand.tap", meal = "fork.knife", moon, skip = "forward.end", replay = "arrow.counterclockwise"
-    case dayWave = "waveform.circle", dayPause = "pause.circle"
+    case dayWave = "waveform.circle"
     case cloudWarning = "exclamationmark.icloud"
     case screenshot = "viewfinder", share = "square.and.arrow.up", command, drag = "cursorarrow"
     case quote = "text.quote", person, group = "person.2", meeting = "video"
@@ -676,7 +676,7 @@ enum NevenActionIcon: String, CaseIterable {
             box(2.5, 4, 19, 16, 3.5)
             c.addLines(between: [.init(x: 10, y: 8), .init(x: 16, y: 12), .init(x: 10, y: 16)])
             c.fillPath()
-        case .dayWave, .dayPause:
+        case .dayWave:
             // Leave the top and bottom open like the brand's brackets. A
             // closed ring would duplicate the circular complication bezel.
             for sign: CGFloat in [-1, 1] {
@@ -687,14 +687,9 @@ enum NevenActionIcon: String, CaseIterable {
                            control2: .init(x: outer, y: 16))
                 c.strokePath()
             }
-            if self == .dayPause {
-                line(9.7, 7.7, 9.7, 16.3)
-                line(14.3, 7.7, 14.3, 16.3)
-            } else {
-                line(7.7, 9.5, 7.7, 14.5)
-                line(12, 6.2, 12, 17.8)
-                line(16.3, 8.6, 16.3, 15.4)
-            }
+            line(7.7, 9.5, 7.7, 14.5)
+            line(12, 6.2, 12, 17.8)
+            line(16.3, 8.6, 16.3, 15.4)
         case .microphone:
             box(8.5, 2, 7, 12, 3.5)
             c.addArc(center: .init(x: 12, y: 10.5), radius: 7, startAngle: 0, endAngle: .pi, clockwise: false)

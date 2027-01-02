@@ -4,7 +4,6 @@ enum WatchFacePalette {
     static let idle = Color(red: 0.16, green: 0.17, blue: 0.19)
     static let active = Color(red: 0.25, green: 0.40, blue: 0.92)
     static let glow = Color(red: 0.58, green: 0.68, blue: 1)
-    static let paused = Color(red: 1, green: 0.75, blue: 0.32)
 }
 
 enum WatchFaceAction: String, CaseIterable, Identifiable {
@@ -43,7 +42,7 @@ enum WatchFaceMask: String, CaseIterable {
     var source: NevenActionIcon {
         switch self {
         case .day: .dayWave
-        case .pause: .dayPause
+        case .pause: .pause
         case .quick: .microphone
         }
     }
