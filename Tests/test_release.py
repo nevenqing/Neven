@@ -63,8 +63,9 @@ class PublishBuilds(unittest.TestCase):
             app.mkdir(parents=True)
             (app / "binary").write_text(str(self.number))
             if key == "iphone":
-                (app / "Watch").mkdir()
-                (app / "Watch/companion").write_text("embedded")
+                watch = app / "Watch" / store.APPS["watch"]
+                watch.mkdir(parents=True)
+                (watch / "binary").write_text(str(self.number))
 
     @staticmethod
     def inspect(key, app):
@@ -86,6 +87,56 @@ class PublishBuilds(unittest.TestCase):
 
     def version(self, key):
         return store.receipt(store.LATEST / key, key)["build"]
+
+    def test_watch_includes_verified_phone_first_even_on_retry(self):
+        for requested in [("watch",), ("watch", "iphone", "watch")]:
+            with self.subTest(requested=requested):
+                self.install.reset_mock()
+                self.run_update(*requested)
+                self.assertEqual([c.args[0] for c in self.install.call_args_list], ["iphone", "watch"])
+                self.assertTrue(self.install.call_args_list[0].kwargs["check_companion"])
+                self.assertEqual(self.version("iphone"), self.version("watch"))
+        self.mac.assert_not_called()
+
+    def test_watch_build_only_keeps_pair_without_installing(self):
+        self.run_update("watch", build_only=True)
+        self.install.assert_not_called()
+        self.assertEqual([self.version(k) for k in ("iphone", "watch")], ["1", "1"])
+
+    def test_watch_pair_rejects_stale_extension_or_version_before_install(self):
+        def stale_build(work, platforms):
+            self.build(work, platforms)
+            watch = work / "new/iphone" / store.APPS["iphone"] / "Watch" / store.APPS["watch"]
+            widget = watch / "PlugIns/Widget.appex"
+            widget.mkdir(parents=True)
+            (widget / "Assets.car").write_text("old")
+        with patch("release.build", side_effect=stale_build), self.assertRaisesRegex(RuntimeError, "内嵌"):
+            self.run_update("watch")
+        def stale_version(key, app):
+            data = self.inspect(key, app)
+            if key == "watch":
+                data["build"] = "2"
+            return data
+        with patch("release_store.inspect", side_effect=stale_version), self.assertRaisesRegex(RuntimeError, "构建号"):
+            self.run_update("watch")
+        self.install.assert_not_called()
+
+    def test_failed_phone_blocks_watch_even_if_mac_succeeds(self):
+        self.install.side_effect = RuntimeError("offline")
+        with self.assertRaisesRegex(RuntimeError, "跳过手表安装"):
+            self.run_update("watch", "mac")
+        self.install.assert_called_once()
+        self.assertEqual(self.install.call_args.args[0], "iphone")
+        self.assertEqual(self.version("mac"), "1")
+        self.assertFalse((store.LATEST / "watch").exists())
+
+    def test_failed_watch_keeps_verified_phone_without_claiming_pair_success(self):
+        self.install.side_effect = [None, RuntimeError("offline")]
+        with patch.dict("os.environ", DOT_TESTFLIGHT_TEAM="TESTTEAM01"), self.assertRaisesRegex(RuntimeError, "watch"):
+            self.run_update("watch")
+        self.assertEqual(self.version("iphone"), "1")
+        self.assertFalse((store.LATEST / "watch").exists())
+        self.beta.assert_not_called()
 
     def test_exact_reviewed_files_required_before_build(self):
         self.box.source.write_text("let version = 2\n")
@@ -127,7 +178,7 @@ class PublishBuilds(unittest.TestCase):
         self.assertEqual([self.version(k) for k in store.APPS], ["1", "2", "1"])
         self.assertEqual(self.install.call_count, 2)
         self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))
-        self.assertTrue((store.LATEST / "iphone/SuishouJi.app/Watch/companion").exists())
+        self.assertTrue((store.LATEST / "iphone/SuishouJi.app/Watch" / store.APPS["watch"]).is_dir())
         self.assertEqual(sorted(p.name for p in store.BUILD.iterdir()), ["archive", "latest"])
 
     def test_failed_push_never_discards_previous_and_retry_does_not_install(self):
@@ -167,7 +218,7 @@ class PublishBuilds(unittest.TestCase):
                 self.run_update("watch")
         self.box.source.write_text("let version = 3\n")
         self.run_update("mac")
-        self.install.assert_called_once()
+        self.assertEqual([c.args[0] for c in self.install.call_args_list], ["iphone", "watch"])
         self.assertEqual(self.version("watch"), "1")
         self.assertEqual(fixture.git("rev-list", "--count", "HEAD"), "3")
         self.assertEqual(self.box.remote_head(), fixture.git("rev-parse", "HEAD"))

@@ -72,6 +72,27 @@ class DeviceReleaseTests(unittest.TestCase):
             devices.install_device("watch", self.app)
         self.ctl.assert_not_called()
 
+    def test_watch_readback_catches_later_rollback_without_reinstalling(self):
+        bundle = devices.TARGETS["watch"][2]
+        (self.app / "Info.plist").write_bytes(plistlib.dumps(dict(
+            CFBundleIdentifier=bundle, CFBundleShortVersionString="1.2", CFBundleVersion="8")))
+        self.profile.return_value = {"ProvisionedDevices": ["id-wrist"]}
+        def readback(build):
+            item = dict(bundleIdentifier=bundle, version="1.2", bundleVersion=build)
+            return dict(deviceIdentifier="wrist", apps=[item])
+        for build in ("8", "7"):
+            with self.subTest(build=build), patch("release_devices.time.sleep") as wait:
+                self.ctl.reset_mock()
+                self.ctl.side_effect = [dict(devices=[device("wrist", "watch")]), {}, readback("8"), readback(build)]
+                if build == "7":
+                    with self.assertRaisesRegex(RuntimeError, "复查"):
+                        devices.install_device("watch", self.app)
+                else:
+                    devices.install_device("watch", self.app)
+                wait.assert_called_once_with(30)
+                self.assertEqual(self.ctl.call_count, 4)
+                self.assertEqual(self.ctl.call_args_list[2], self.ctl.call_args_list[3])
+
     def test_phone_and_embedded_watch_use_different_hardware_ids(self):
         rows = [device("phone"), device("wrist", "watch", state="disconnected")]
         watch = self.app / "Watch/SuishouWatch.app"

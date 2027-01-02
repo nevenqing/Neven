@@ -9,7 +9,7 @@
 | 检查项目状态及已保留的构建 | `python3 scripts/release.py check` |
 | 仅发布代码 | `python3 scripts/release.py publish -m "修复输入框定位"` |
 | 更新 Mac | `python3 scripts/release.py update mac` |
-| 更新 iPhone 与 Apple Watch | `python3 scripts/release.py update iphone watch` |
+| 更新 Apple Watch，自动一起更新配对的 iPhone | `python3 scripts/release.py update watch` 或 `python3 scripts/release.py update iphone watch` |
 | 三端一起更新 | `python3 scripts/release.py update mac iphone watch` |
 | 只编译留存，暂不安装 | `python3 scripts/release.py update iphone watch --build-only` |
 | 推送中断后继续 | `python3 scripts/release.py retry` |
@@ -59,7 +59,11 @@ Mac 常规图标 18 pt、菜单 16 pt、工具按钮热区 28 pt。iPhone 对应
 3. 仅为有变化的源码创建提交，正常推送到 [nevenqing/Neven](https://github.com/nevenqing/Neven) 的 `main`，回读远端提交号。公开范围包括三端源码、资源、工程、测试、发布脚本和列入清单的文档。新增的第三方依赖或其他未识别的工程文件先单独审查。不要把数据导出、敏感配置或签名材料放进源码。
 4. 只替换本次核验成功的平台。最新构建由各自的 `.neven-release.json` 记录版本、提交和文件摘要。手机包内嵌的手表应用、扩展及调试符号随对应构建保存。
 
-手表更新后核对配对 iPhone 的版本及对应构建内嵌的手表版本。两端一起更新时使用同一次构建。只更新手表时保留手机原状，如手机带有旧包则说明可能发生版本回退。两端重新连接后再次回读手表版本和构建号。
+每次更新 Apple Watch 都同时更新配对的 iPhone，避免手机重新下发旧版手表包。即使只指定 `watch` 或将它写在 `iphone` 前面，脚本也会按以下顺序执行。
+
+1. 同一次编译生成两端安装包，核对版本与构建号，并比较手机内嵌和独立手表包的完整内容，包括表盘扩展。任一项不符时停止安装。`--build-only` 同样核对并留存两端构建，不操作设备。
+2. 先安装并回读 iPhone。手机离线、安装失败或未核实版本时跳过手表，不绕过脚本单独安装。
+3. 再安装手表，立即回读并在 30 秒后复查同一设备的应用标识、版本和构建号。未通过复查时单独报告手表未核实。单独更新 iPhone 或 Mac 不触发手表安装。
 
 | 平台 | 唯一保留的发布构建 |
 | --- | --- |
@@ -71,7 +75,7 @@ Mac 常规图标 18 pt、菜单 16 pt、工具按钮热区 28 pt。iPhone 对应
 
 ## 失败处理
 
-- 所有设备均安装失败时，保留上次成功构建。部分成功时，已核验的平台照常发布，失败平台保留旧版并单独报告。重新连接后只更新缺失的平台。
+- 所有设备均安装失败时，保留上次成功构建。部分成功时，已核验的平台照常发布，失败平台保留旧版并单独报告。重新连接后重试缺失的平台，重试手表仍会一起更新 iPhone。
 - 手机与手表换开发团队时，需要在同一个团队分别登记两台设备。手机能装上仍可能缺少手表的签名。联合更新时，脚本会根据明确指定或唯一配对的手表，先核对手机内嵌的手表应用和表盘扩展是否包含该设备。若缺少，刷新 Xcode 中对应的描述文件，重新构建后再安装。通过 iPhone 的 Watch 应用安装时，还要到新版「设置 → 手表录音」确认已配对。同名图标或单独编译成功都不能作为验收依据。
 - 推送中断时，保留本地提交、`build/.neven-pending` 和上次成功构建。下次发布前会自动重试上次推送，也可以在网络恢复后执行 `retry`，无需再次安装。出现远端分叉时停止，先检查双方差异，将待处理目录另存到安全位置，协调合并后再从合并结果发布。禁止强推。
 - 并行发布由本仓库的文件锁串行保护。普通预检不会提交代码或操作设备。

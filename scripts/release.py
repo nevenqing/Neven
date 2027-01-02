@@ -77,6 +77,26 @@ def upload_beta(team):
     subprocess.run([sys.executable, "scripts/testflight.py", "upload", "--team", team], check=True)
 
 
+def update_platforms(requested):
+    platforms = list(dict.fromkeys(requested))
+    if "watch" in platforms:
+        # Keep the phone's bundled companion current even on a Watch retry.
+        platforms = [p for p in platforms if p not in ("iphone", "watch")]
+        platforms.extend(["iphone", "watch"])
+    return platforms
+
+
+def verify_watch_pair(new, verified):
+    phone, watch = verified["iphone"], verified["watch"]
+    if any(phone[k] != watch[k] for k in ("version", "build")):
+        raise RuntimeError("iPhone 和 Apple Watch 的版本或构建号不一致，已停止更新")
+    embedded = new / "iphone" / APPS["iphone"] / "Watch" / APPS["watch"]
+    standalone = new / "watch" / APPS["watch"]
+    # Include the watch face extension and assets, even for same-version rebuilds.
+    if not embedded.is_dir() or digest(embedded) != digest(standalone):
+        raise RuntimeError("iPhone 内嵌的手表包与独立手表包不一致，已停止更新")
+
+
 def finish():
     directory(PENDING)
     file = PENDING / JOB
@@ -147,7 +167,9 @@ def release(args):
     if remote and remote != base:
         raise RuntimeError("远端 main 已更新，请先核对远端改动再发布")
     mac_only = args.command == "from-mac"
-    platforms = ["mac"] if mac_only else list(dict.fromkeys(args.platforms))
+    platforms = ["mac"] if mac_only else update_platforms(args.platforms)
+    if "watch" in platforms:
+        print("Apple Watch 与 iPhone 同批构建。" + ("" if args.build_only else "先安装并核实 iPhone，再更新手表。"))
     failures = []
     with tempfile.TemporaryDirectory(prefix=".neven-work-", dir=BUILD) as temp:
         work = Path(temp)
@@ -165,6 +187,8 @@ def release(args):
         else:
             build(work, platforms)
         verified = {key: validate(key, new / key) for key in platforms}
+        if "watch" in platforms:
+            verify_watch_pair(new, verified)
         if pub.snapshot() != tree or pub.git("rev-parse", "HEAD") != base:
             raise RuntimeError("构建时出现新的代码改动，已暂停安装")
         if not args.build_only:
@@ -173,9 +197,11 @@ def release(args):
                 try:
                     if key == "mac":
                         mac_script("update-local-macos", app, INSTALLED)
+                    elif key == "watch" and "iphone" not in verified:
+                        raise RuntimeError("iPhone 更新未核实，已跳过手表安装，请重新执行 update watch")
                     else:
                         install_device(key, app, getattr(args, key + "_id"),
-                                       check_companion="watch" in args.platforms, watch_id=args.watch_id)
+                                       check_companion="watch" in platforms, watch_id=args.watch_id)
                 except (OSError, RuntimeError, subprocess.SubprocessError) as exc:
                     failures.append(f"{key} 安装未核实：{exc}")
                     print(failures[-1], file=sys.stderr)
@@ -213,7 +239,7 @@ def main():
     cli.set_defaults(platforms=[], build_only=False, message=None)
     commands = cli.add_subparsers(dest="command", required=True)
     update = commands.add_parser("update", help="构建、安装、核验、提交和保留最新构建")
-    update.add_argument("platforms", choices=list(APPS), nargs="+")
+    update.add_argument("platforms", choices=list(APPS), nargs="+", help="指定 watch 时自动包含 iPhone，先核实手机再安装手表")
     update.add_argument("--build-only", action="store_true", help="只编译签名并发布源码，不操作设备")
     update.add_argument("--iphone-id")
     update.add_argument("--watch-id")

@@ -4,6 +4,7 @@ from __future__ import annotations
 import json
 import plistlib
 import subprocess
+import time
 from pathlib import Path
 
 
@@ -110,12 +111,19 @@ def install_device(platform: str, app: Path, device: str | None = None, *,
             if len(watches) == 1:
                 _check_profiles("watch", app / "Watch/SuishouWatch.app", watches[0][1])
         _ctl("device", "install", "app", "--device", target, str(app.resolve()), timeout=150)
-        result = _ctl("device", "info", "apps", "--device", target, "--bundle-id", bundle)
         expected = (bundle, str(version), str(build))
-        matches = [(a["bundleIdentifier"], str(a["version"]), str(a["bundleVersion"]))
-                   for a in result["apps"] if a["bundleIdentifier"] == bundle]
-        if result["deviceIdentifier"] != target or matches != [expected]:
-            raise RuntimeError(f"{system} 未能核实本次安装的 Neven {version}（{build}）。")
+        # A paired phone can send its companion shortly after direct installation.
+        for delay in ((0, 30) if platform == "watch" else (0,)):
+            if delay:
+                print(f"手表首次核验通过，{delay} 秒后复查版本和构建号。", flush=True)
+                time.sleep(delay)
+            result = _ctl("device", "info", "apps", "--device", target, "--bundle-id", bundle)
+            matches = [(a["bundleIdentifier"], str(a["version"]), str(a["bundleVersion"]))
+                       for a in result["apps"] if a["bundleIdentifier"] == bundle]
+            if result["deviceIdentifier"] != target or matches != [expected]:
+                if delay:
+                    raise RuntimeError(f"手表复查未匹配 {version}（{build}），请检查配对手机及手表版本。")
+                raise RuntimeError(f"{system} 未能核实本次安装的 Neven {version}（{build}）。")
     except (OSError, ValueError, KeyError, TypeError, AttributeError, plistlib.InvalidFileException) as exc:
         raise RuntimeError(f"无法核验 {system} 的安装包或设备信息。") from exc
     print(f"{system} 已安装并核实 Neven {version}（{build}）")
