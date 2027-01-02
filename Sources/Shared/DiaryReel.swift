@@ -18,9 +18,12 @@ struct DiaryReel {
     let weatherRoute: DiaryWeather.Route
     let initial: Int
     let manual: Bool
+    let moments: [Scene]
+    let limit: Int
     let marks: [Int]
 
     init(_ index: DiaryDayIndex, until: Int, start: UUID? = nil, still: Bool = false, day: String = "") {
+        limit = min(1439, max(0, until))
         weatherRoute = .init(day, index.stops)
         stops = index.stops
         let all = index.points.prefix { $0.minute <= until }
@@ -44,18 +47,23 @@ struct DiaryReel {
                 break
             }
         }
-        let chosen = manual ? Array(all) : Self.highlights(all.filter { point in
+        // A finger can reach the whole day, including a photo in a burst
+        // skipped by the short automatic film. Never expand the AI payload.
+        let browsable = manual ? Array(all) : all.filter { $0.photo?.screenshot != true }
+        let chosen = manual ? browsable : Self.highlights(browsable.filter { point in
             guard let photo = point.photo else { return true }
-            return !photo.screenshot && !used.contains(photo.id)
+            return !used.contains(photo.id)
         }, paired: paired)
-        marks = Array(stride(from: 0, to: chosen.count, by: max(1, (chosen.count + 39) / 40)))
-        scenes = chosen.map { point in
+        func scene(_ point: Point) -> Scene {
             let image = point.photo ?? paired[point.id]
             let text = point.text.split(whereSeparator: \.isNewline).joined(separator: " ")
             let source = point.source
             return Scene(point: point, image: image, line: text.count > 78 ? String(text.prefix(76)) + "…" : text,
                          source: source.isEmpty ? "日记" : source)
         }
+        scenes = chosen.map(scene)
+        moments = manual ? scenes : browsable.map(scene)
+        marks = Array(Set(browsable.map(\.minute))).sorted()
     }
 
     private static func highlights(_ all: [Point], paired: [UUID: DiaryPhoto]) -> [Point] {
@@ -92,42 +100,81 @@ struct DiaryReel {
     var end: Double { Double(max(0, scenes.count - 1)) * Self.step + Self.dwell }
     func time(for index: Int) -> Double { min(end, max(0, Double(index) * Self.step)) }
 
-    /// Invert the easing curve when scrubbing. Hold intervals are only for
-    /// playback, never a dead zone under the user's finger.
-    func scrub(_ fraction: Double) -> Double {
-        let u = min(1, max(0, fraction))
-        if u == 1 || scenes.count <= 1 { return u * end }
-        let x = u * Double(scenes.count - 1)
-        let i = Int(x)
-        let mix = x - Double(i)
-        if mix == 0 { return time(for: i) }
-        let f = 0.5 - sin(asin(1 - 2 * mix) / 3)
-        return time(for: i) + Self.dwell + Self.travel * f
-    }
-
     struct Frame {
+        // During a quiet interval, position is the previous scene (-1 before the first).
         let position: Int
         let minute: Int
-        let left: Int
-        let blend: Double
-        let progress: Double
+        let scene: Scene?
         let visit: DiaryJourney.Stop?
+        let browsing: Bool
+        var progress: Double { Double(minute) / 1440 }
+
+        func step(_ delta: Int) -> Int {
+            position + (scene == nil && delta < 0 ? 0 : delta)
+        }
     }
 
-    func frame(_ seconds: Double, reduced: Bool = false) -> Frame? {
+    // Fixed clock coordinates are shared by the ruler, the surface gesture,
+    // all 24 hour ticks, and the running film. Only autoplay compresses gaps.
+    func scrub(_ fraction: Double) -> Frame {
+        browse(Int((min(1, max(0, fraction)) * 1440).rounded()))
+    }
+
+    func browse(_ time: Int, selecting index: Int? = nil) -> Frame {
+        let minute = min(limit, max(0, time))
+        if let index, moments.indices.contains(index), moments[index].point.minute == minute {
+            return makeFrame(minute, in: moments, at: index, browsing: true)
+        }
+        var low = 0, high = moments.count
+        while low < high {
+            let mid = (low + high) / 2
+            if moments[mid].point.minute <= minute { low = mid + 1 } else { high = mid }
+        }
+        return makeFrame(minute, in: moments, at: low - 1, browsing: true)
+    }
+
+    private func makeFrame(_ minute: Int, in track: [Scene], at previous: Int, browsing: Bool) -> Frame {
+        let visit = stops.uniqueVisit(at: minute)
+        func frame(_ index: Int, _ scene: Scene?) -> Frame {
+            .init(position: index, minute: minute, scene: scene, visit: visit, browsing: browsing)
+        }
+        // Between observations show sky and place, never the next message or
+        // plan. A nearby photo may span the gap only inside the same visit.
+        func photoDistance(_ index: Int) -> Int? {
+            guard track.indices.contains(index), let photo = track[index].point.photo, !photo.screenshot,
+                  abs(photo.minute - minute) <= 10, photo.stopID(in: stops) == visit?.id else { return nil }
+            return abs(photo.minute - minute)
+        }
+        if previous >= 0 {
+            let scene = track[previous]
+            let age = minute - scene.point.minute
+            if age == 0 { return frame(previous, scene) }
+            if scene.point.photo == nil && age <= 5,
+               stops.uniqueVisit(at: scene.point.minute)?.id == visit?.id {
+                return frame(previous, scene)
+            }
+        }
+        let before = photoDistance(previous)
+        if let after = photoDistance(previous + 1), after < (before ?? Int.max) {
+            return frame(previous + 1, track[previous + 1])
+        }
+        if before != nil { return frame(previous, track[previous]) }
+        return frame(previous, nil)
+    }
+
+    func frame(_ seconds: Double) -> Frame? {
         guard !scenes.isEmpty else { return nil }
         let t = max(0, min(end, seconds))
         let a = min(scenes.count - 1, Int(t / Self.step))
         let b = min(scenes.count - 1, a + 1)
         let f = max(0, min(1, (t - time(for: a) - Self.dwell) / Self.travel))
         let mix = f * f * (3 - 2 * f)
-        let position = mix < 0.5 ? a : b
         let m = scenes[a].point.minute
-        let minute = m + Int((Double(scenes[b].point.minute - m) * mix).rounded())
-        let visit = stops.uniqueVisit(at: minute)
-        return Frame(position: position, minute: minute, left: a, blend: reduced ? (mix < 0.5 ? 0 : 1) : mix,
-                     progress: scenes.count == 1 ? t / end : (Double(a) + mix) / Double(scenes.count - 1), visit: visit)
+        let next = scenes[b].point.minute
+        let minute = m + Int((Double(next - m) * mix).rounded())
+        return makeFrame(minute, in: scenes, at: next > m && minute == next ? b : a, browsing: false)
     }
+
 }
 
 extension Array where Element == DiaryJourney.Stop {
@@ -156,6 +203,9 @@ struct DiaryReplay: View {
     @State private var offset = 0.0
     @State private var began: TimeInterval?
     @State private var drag: (origin: Double, resume: Bool)?
+    @State private var cursor: DiaryReel.Frame?
+    @State private var dial: (x: CGFloat, minute: Double)?
+    @State private var feedback = 0
     @State private var initialized = false
     @State private var moving = false
     @State private var narrating = false
@@ -182,8 +232,8 @@ struct DiaryReplay: View {
                 } else {
                     TimelineView(.animation(minimumInterval: 1 / 30, paused: began == nil || !moving)) { _ in
                         let time = elapsed
-                        if let frame = reel.frame(time, reduced: reduced) {
-                            stage(frame, finished: time >= reel.end)
+                        if let frame = cursor ?? reel.frame(time) {
+                            stage(frame, finished: frame.browsing ? frame.minute >= reel.limit : time >= reel.end)
                                 .onChange(of: time >= reel.end) { _, finished in
                                     if finished && began != nil { seek(reel.end) }
                                 }
@@ -243,7 +293,7 @@ struct DiaryReplay: View {
             } catch { if !Task.isCancelled { failure = true } }
         }
         .onChange(of: phase) { _, value in
-            if value != .active { seek(elapsed); drag = nil; request = nil }
+            if value != .active { pause(); drag = nil; dial = nil; request = nil }
         }
         #if os(iOS)
         .statusBarHidden()
@@ -251,7 +301,7 @@ struct DiaryReplay: View {
     }
 
     private func stage(_ frame: DiaryReel.Frame, finished: Bool) -> some View {
-        let scene = reel.scenes[frame.position]
+        let count = frame.browsing ? reel.moments.count : reel.scenes.count
         let query = reel.weatherRoute.query(frame.visit)
         let data = query.flatMap { weather[$0] }
         let sky = reel.weatherRoute.instant(frame.minute).flatMap { $0 <= Date.now ? data?.sky(at: $0) : nil }
@@ -260,7 +310,7 @@ struct DiaryReplay: View {
             let compact = geo.size.height < 580
             let inset: CGFloat = geo.size.width < 500 ? 24 : 38
             ZStack {
-                DiaryScenery(reel: reel, frame: frame, sky: sky, animating: began != nil, reduced: reduced || drag != nil)
+                DiaryScenery(reel: reel, frame: frame, sky: sky, animating: began != nil, reduced: reduced)
                     .ignoresSafeArea().allowsHitTesting(false)
                 VStack(spacing: 0) {
                     HStack(spacing: 12) {
@@ -269,9 +319,9 @@ struct DiaryReplay: View {
                             .accessibilityIdentifier("diaryReplayClose")
                         Text(title).font(.subheadline.weight(.medium)).lineLimit(1).minimumScaleFactor(0.65)
                         Spacer(minLength: 0)
-                        if reel.manual, let photo = scene.point.photo, removePhoto != nil {
+                        if reel.manual, let photo = frame.scene?.point.photo, removePhoto != nil {
                             Button {
-                                seek(reel.time(for: frame.position))
+                                pause()
                                 removing = photo
                             } label: { icon(.trash) }
                             .accessibilityLabel("从日记移除照片")
@@ -279,7 +329,7 @@ struct DiaryReplay: View {
                         }
                         if model != nil {
                             Button {
-                                if alternatives.isEmpty { seek(elapsed); confirming = true }
+                                if alternatives.isEmpty { pause(); confirming = true }
                                 else { narrating.toggle() }
                             } label: {
                                 HStack(spacing: 4) {
@@ -290,7 +340,9 @@ struct DiaryReplay: View {
                                 }.frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
                             }.disabled(request != nil).accessibilityLabel(narrating ? "切回原文" : "AI 文字旁白")
                         }
-                        Text("\(frame.position + 1) / \(reel.scenes.count)")
+                        Text("\(frame.position + 1) / \(count)")
+                            .opacity(frame.scene == nil ? 0 : 1)
+                            .accessibilityHidden(frame.scene == nil)
                             .font(.footnote.monospacedDigit()).fixedSize()
                             .accessibilityIdentifier("diaryReplayPosition")
                     }
@@ -309,40 +361,41 @@ struct DiaryReplay: View {
                         }.shadow(color: .black.opacity(0.4), radius: 6, y: 1)
                         let height = geo.size.height * (compact ? 0.26 : 0.24)
                         ZStack(alignment: .topLeading) {
-                            ForEach([frame.left, frame.left + 1].filter(reel.scenes.indices.contains), id: \.self) { i in
-                                let fade = began == nil ? (i == frame.position ? 1.0 : 0.0) : (i == frame.left ? 1 - frame.blend : frame.blend)
-                                caption(reel.scenes[i], displayMinute: frame.minute, compact: compact)
-                                    .opacity(max(0, min(1, 1.45 * fade - 0.225)))
-                                    .offset(y: reduced || began == nil ? 0 : CGFloat(Double(i - frame.left) - frame.blend) * 16)
-                                    .accessibilityHidden(i != frame.position)
+                            if let scene = frame.scene {
+                                caption(scene, displayMinute: frame.minute, compact: compact)
+                                    .id(scene.id).transition(.opacity)
                             }
-                        }.frame(height: height, alignment: .topLeading)
+                        }
+                        .frame(maxWidth: .infinity, minHeight: height, maxHeight: height, alignment: .topLeading)
+                        .animation(reduced ? nil : .easeOut(duration: 0.13), value: frame.scene?.id)
                     }
                     .frame(maxWidth: .infinity, maxHeight: .infinity, alignment: .bottomLeading)
                     .contentShape(Rectangle()).gesture(surface(width: geo.size.width))
                     HStack {
-                        Button { close(scene.point) } label: {
-                            HStack(spacing: 4) {
-                                Text(scene.point.photo == nil ? "查看原文" : "查看这组照片")
-                                NevenActionIcon.forward.image(12)
-                            }.frame(minHeight: 44).contentShape(Rectangle())
-                        }.accessibilityIdentifier("diaryReplaySource")
+                        if let scene = frame.scene {
+                            Button { close(scene.point) } label: {
+                                HStack(spacing: 4) {
+                                    Text(scene.point.photo == nil ? "查看原文" : "查看这组照片")
+                                    NevenActionIcon.forward.image(12)
+                                }.frame(minHeight: 44).contentShape(Rectangle())
+                            }.accessibilityIdentifier("diaryReplaySource")
+                        }
                         Spacer(minLength: 0)
                         if finished && hasPrevious {
                             Button("重温前一天", action: earlier).accessibilityIdentifier("diaryReplayEarlier")
                         } else if !reduced && !tallText && !finished && drag == nil {
                             Text(began == nil ? "左右拨动时间" : "按住暂停 · 左右拨动").foregroundStyle(.white.opacity(0.76))
                         }
-                    }.font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
+                    }.frame(minHeight: 44).font(.footnote.weight(.medium)).lineLimit(1).minimumScaleFactor(0.76)
                     ruler(frame)
                     HStack(spacing: 36) {
-                        stepButton(frame.position, -1)
+                        stepButton(frame, -1)
                         Button { toggle() } label: {
                             icon(finished ? .replay : (began == nil ? .play : .pause), primary: true)
                         }.keyboardShortcut(.space, modifiers: [])
                             .accessibilityLabel(finished ? "重新播放" : (began == nil ? "播放" : "暂停"))
                             .accessibilityIdentifier("diaryReplayToggle")
-                        stepButton(frame.position, 1)
+                        stepButton(frame, 1)
                     }
                     .padding(.bottom, compact ? 10 : 22)
                 }
@@ -356,7 +409,7 @@ struct DiaryReplay: View {
                     }
                     .padding(.horizontal, 12)
                     .frame(minHeight: NevenActionIcon.target)
-                    .background(.black.opacity(0.38), in: Capsule())
+                    .background(.black.opacity(0.58), in: Capsule())
                     .frame(maxWidth: 680, alignment: .leading)
                     .padding(.horizontal, inset)
                     .padding(.top, compact ? 52 : 66)
@@ -364,9 +417,9 @@ struct DiaryReplay: View {
                 }
             }
         }
-        .task(id: query) {
-            guard let query, weather[query] == nil else { return }
-            if drag != nil { try? await Task.sleep(for: .milliseconds(90)) }
+        .task(id: phase == .active ? query : nil) {
+            guard phase == .active, let query, weather[query] == nil else { return }
+            if drag != nil || dial != nil { try? await Task.sleep(for: .milliseconds(80)) }
             guard !Task.isCancelled else { return }
             let result = await DiaryWeatherCache.shared.read(query)
             if !Task.isCancelled { weather[query] = result }
@@ -403,77 +456,136 @@ struct DiaryReplay: View {
             .frame(minWidth: 44, minHeight: 44).contentShape(Rectangle())
     }
 
-    private func stepButton(_ index: Int, _ delta: Int) -> some View {
-        let target = index + delta
-        return Button { seek(reel.time(for: target)) } label: {
+    private func step(_ frame: DiaryReel.Frame, _ delta: Int) {
+        let i = frame.step(delta)
+        if frame.browsing {
+            guard reel.moments.indices.contains(i) else { return }
+            cursor = reel.browse(reel.moments[i].point.minute, selecting: i)
+        } else if reel.scenes.indices.contains(i) {
+            seek(reel.time(for: i))
+        }
+    }
+
+    private func stepButton(_ frame: DiaryReel.Frame, _ delta: Int) -> some View {
+        let target = frame.step(delta)
+        let track = frame.browsing ? reel.moments : reel.scenes
+        return Button { step(frame, delta) } label: {
             icon(delta > 0 ? .forward : .back)
         }
         .keyboardShortcut(delta > 0 ? .rightArrow : .leftArrow, modifiers: [])
-        .disabled(!reel.scenes.indices.contains(target))
+        .disabled(!track.indices.contains(target))
         .accessibilityLabel(delta > 0 ? "下一幕" : "上一幕")
         .accessibilityIdentifier(delta > 0 ? "diaryReplayNext" : "diaryReplayPrevious")
     }
 
     private func ruler(_ frame: DiaryReel.Frame) -> some View {
         GeometryReader { proxy in
-            let width = max(1, proxy.size.width - 14)
+            let width = max(1, proxy.size.width - 16)
             ZStack(alignment: .leading) {
-                Capsule().fill(.white.opacity(0.25)).frame(height: 2)
-                Capsule().fill(.white).frame(width: width * frame.progress, height: 2)
-                ForEach(reel.marks, id: \.self) { i in
-                    Circle().fill(.white.opacity(0.8)).frame(width: 5, height: 5)
-                        .offset(x: width * Double(i) / Double(max(1, reel.scenes.count - 1)) - 2.5)
+                Canvas { ctx, _ in
+                    for hour in 0...24 {
+                        let x = 8 + width * Double(hour) / 24
+                        let major = hour.isMultiple(of: 6)
+                        let opacity = hour * 60 <= reel.limit + 1 ? 1.0 : 0.35
+                        let h: CGFloat = major ? 10 : 5
+                        ctx.fill(Path(CGRect(x: x - 0.5, y: 14 - h / 2, width: 1, height: h)),
+                                 with: .color(.white.opacity(opacity * (major ? 0.7 : 0.36))))
+                        if major {
+                            let label = Text(String(format: "%02d", hour)).font(.caption2.monospacedDigit())
+                                .foregroundColor(.white.opacity(opacity * 0.8))
+                            ctx.draw(label, at: CGPoint(x: x, y: 33))
+                        }
+                    }
+                    var lastX = -10.0
+                    for mark in reel.marks {
+                        let x = 8 + width * Double(mark) / 1440
+                        guard x - lastX >= 4 else { continue }
+                        ctx.fill(Path(ellipseIn: CGRect(x: x - 2, y: 12, width: 4, height: 4)), with: .color(.white))
+                        lastX = x
+                    }
                 }
+                Capsule().fill(.white.opacity(0.27)).frame(width: width, height: 1).offset(x: 8, y: -8)
+                Capsule().fill(.white.opacity(0.85)).frame(width: width * frame.progress, height: 1).offset(x: 8, y: -8)
                 Circle().fill(.white).frame(width: 14, height: 14)
-                    .offset(x: width * frame.progress - 7)
-            }.padding(.horizontal, 7).frame(height: 44).contentShape(Rectangle())
-                .gesture(DragGesture(minimumDistance: 0).onChanged { value in
-                    seek(reel.scrub((value.location.x - 7) / width))
-                })
+                    .offset(x: 1 + width * frame.progress, y: -8)
+            }
+            .frame(height: 44).contentShape(Rectangle())
+            .gesture(DragGesture(minimumDistance: 0).onChanged { value in
+                // Lift without shifting the time, then move horizontally for fine control.
+                let x = value.location.x
+                let speed = value.translation.height < -48 ? 0.15 : 1
+                var minute = (x - 8) * 1440 / width
+                if let dial { minute = dial.minute + (x - dial.x) * 1440 / width * speed }
+                minute = min(Double(reel.limit), max(0, minute))
+                dial = (x, minute)
+                browse(minute / 1440)
+            }.onEnded { _ in dial = nil })
         }
         .frame(height: 44)
+        #if os(iOS)
+        .sensoryFeedback(.selection, trigger: feedback)
+        #endif
         .accessibilityElement(children: .ignore).accessibilityLabel("拨动时间")
         .accessibilityValue(DiaryDayIndex.clock(frame.minute))
+        .accessibilityHint("上移手指可微调分钟")
         .accessibilityIdentifier("diaryReplayRuler")
         .accessibilityAdjustableAction { direction in
-            seek(reel.time(for: frame.position + (direction == .increment ? 1 : -1)))
+            step(frame, direction == .increment ? 1 : -1)
         }
+    }
+
+    private func browse(_ fraction: Double) {
+        let next = reel.scrub(fraction)
+        if let cursor, cursor.minute / 60 != next.minute / 60 { feedback += 1 }
+        if began != nil { pause() }
+        if cursor?.minute != next.minute { cursor = next }
     }
 
     private func surface(width: CGFloat) -> some Gesture {
         DragGesture(minimumDistance: 0).onChanged { value in
             if drag == nil {
-                drag = (reel.frame(elapsed)?.progress ?? 0, began != nil)
-                seek(elapsed)
+                drag = ((cursor ?? reel.frame(elapsed))?.progress ?? 0, began != nil)
+                pause()
             }
             let d = value.translation
             if let drag, abs(d.width) > max(4, abs(d.height)) {
-                seek(reel.scrub(drag.origin + d.width / max(1, width)))
+                browse(min(Double(reel.limit) / 1440, drag.origin + d.width / max(1, width)))
             }
         }.onEnded { value in
             defer { drag = nil }
             let d = value.translation
-            if d.height > max(64, abs(d.width) * 1.2), let frame = reel.frame(elapsed) {
-                close(reel.scenes[frame.position].point)
-            } else if drag?.resume == true && abs(d.width) < 5 && elapsed < reel.end {
+            if d.height > max(64, abs(d.width) * 1.2) {
+                close((cursor ?? reel.frame(elapsed))?.scene?.point)
+            } else if drag?.resume == true && cursor == nil && abs(d.width) < 5 && elapsed < reel.end {
                 began = now
             }
         }
     }
 
+    private func pause() {
+        if began != nil { seek(elapsed) }
+    }
+
     private func seek(_ time: Double) {
+        cursor = nil
         moving = false
         offset = min(reel.end, max(0, time))
         began = nil
     }
 
     private func toggle() {
-        if began != nil { seek(elapsed) }
-        else {
-            if offset >= reel.end { offset = 0 }
-            began = now
+        if began != nil { pause(); return }
+        if let cursor {
+            // Back to the short film. Skip idle stretches but never rewind
+            // to a different record just because the user stopped between two.
+            let target = reel.scenes.firstIndex { $0.point.minute >= cursor.minute }
+            seek(target.map { reel.time(for: $0) } ?? 0)
+        } else if offset >= reel.end {
+            offset = 0
         }
+        began = now
     }
+
 }
 
 /// No interpolated route. Between confirmed visits only the sky is visible.
@@ -485,33 +597,30 @@ private struct DiaryScenery: View {
     let reduced: Bool
 
     var body: some View {
-        let indices = (max(0, frame.left - 1)...min(frame.left + 1, reel.scenes.count - 1))
-        let images = indices.compactMap { reel.scenes[$0].image }
-        let unique = images.enumerated().filter { !images.prefix($0.offset).contains($0.element) }.map(\.element)
+        let image = frame.scene?.image
         return GeometryReader { bounds in
             let h = bounds.size.height
             ZStack {
                 DiaryDaylight(minute: frame.minute, weather: sky)
                     .transaction { $0.animation = nil }
-                ForEach(unique) { image in
-                    let a = frame.left
-                    let b = min(a + 1, reel.scenes.count - 1)
-                    let weight = (reel.scenes[a].image == image ? 1 - frame.blend : 0)
-                        + (reel.scenes[b].image == image ? frame.blend : 0)
-                    Color.clear.overlay {
-                        DiaryPhotoImage(item: image, expanded: reel.manual && weight > 0,
-                                        timestamp: false, cover: !image.screenshot)
+                ZStack {
+                    if let image {
+                        Color.clear.overlay {
+                            DiaryPhotoImage(item: image, expanded: reel.manual,
+                                            timestamp: false, cover: !image.screenshot)
+                        }
+                        .clipped()
+                        .frame(height: image.screenshot ? h * 0.36 : h)
+                        .offset(y: image.screenshot ? -h * 0.19 : 0)
+                        .id(image.id).transition(.opacity)
                     }
-                    .clipped()
-                    .scaleEffect(reduced || image.screenshot ? 1 : 1.045 - 0.045 * weight)
-                    .frame(height: image.screenshot ? h * 0.36 : h)
-                    .offset(y: image.screenshot ? -h * 0.19 : 0)
-                    .opacity(weight)
-                    .transaction { $0.animation = nil }
                 }
+                // A change of photograph completes in wall time, even when
+                // the ruler is released mid-gesture. Never freeze a dissolve.
+                .animation(reduced ? nil : .easeOut(duration: 0.19), value: image?.id)
                 if let sky {
                     DiarySkyEffects(sky: sky, minute: frame.minute, playing: animating && !reduced)
-                        .opacity(unique.isEmpty ? 1 : 0.58)
+                        .opacity(image == nil ? 1 : 0.42)
                         .transition(.opacity)
                 }
                 LinearGradient(stops: [
@@ -529,12 +638,8 @@ private struct DiaryScenery: View {
                 }
                 if let stop = frame.visit, let point = stop.coordinate {
                     let diameter = min(0.22 * h, bounds.size.width * 0.4)
-                    ReelMap(latitude: point.latitude, longitude: point.longitude)
-                        .equatable().id(stop.id)
-                        .frame(width: diameter, height: diameter)
-                        .clipShape(Circle())
-                        .overlay { Circle().strokeBorder(.white.opacity(0.4), lineWidth: 1) }
-                        .shadow(color: .black.opacity(0.18), radius: 16, y: 4)
+                    ReplayLocation(point: point, diameter: diameter, photo: image != nil, reduced: reduced)
+                        .id(stop.id)
                         .position(x: bounds.size.width - diameter / 2 - 26, y: h * 0.26)
                         .transition(.opacity)
                 }
@@ -542,6 +647,30 @@ private struct DiaryScenery: View {
             .animation(reduced ? nil : .easeOut(duration: 0.16), value: frame.visit?.id)
             .frame(width: bounds.size.width, height: h).clipped()
         }.accessibilityHidden(true)
+    }
+}
+
+/// Keep the map alive while the weather or photo changes inside one stop.
+private struct ReplayLocation: View {
+    let point: CLLocationCoordinate2D
+    let diameter: CGFloat
+    let photo: Bool
+    let reduced: Bool
+    @State private var arrived = false
+
+    var body: some View {
+        ReelMap(latitude: point.latitude, longitude: point.longitude)
+            .equatable().frame(width: diameter, height: diameter)
+            .clipShape(Circle())
+            .overlay { Circle().strokeBorder(.white.opacity(0.4), lineWidth: 1) }
+            .shadow(color: .black.opacity(0.18), radius: 16, y: 4)
+            .scaleEffect((photo ? 0.70 : 1) * (arrived || reduced ? 1 : 1.08), anchor: .topTrailing)
+            .animation(reduced ? nil : .easeOut(duration: 0.22), value: photo)
+            .task {
+                guard !reduced else { return }
+                do { try await Task.sleep(for: .milliseconds(300)) } catch { return }
+                withAnimation(.easeOut(duration: 0.30)) { arrived = true }
+            }
     }
 }
 

@@ -616,6 +616,7 @@ struct WeChatJournalView: View {
         let carry = unfiltered ? DiaryJourney.carryOver(day: day) { key in
             (documents.days[key]?.items ?? []).compactMap { item in
                 guard item.evidence.first?.source.rawValue == DiaryActivity.visit.rawValue,
+                      documents.days[key]?.displayChoices?[item.id]?.mode != .hide,
                       let entry = JournalVisibleEntry(item, source: nil) else { return nil }
                 return line(entry)
             }

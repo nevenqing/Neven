@@ -639,12 +639,38 @@ struct JournalLocalTimelineTest {
         let minutes = samples.compactMap { reel.frame($0)?.minute }
         precondition(minutes == minutes.sorted())
         for x in stride(from: 0.0, through: 1.0, by: 0.005) {
-            let frame = reel.frame(reel.scrub(x))!
-            precondition(abs(frame.progress - x) < 0.0001)
-            precondition(reel.frame(reel.scrub(x), reduced: true)?.position == frame.position)
+            let frame = reel.scrub(x)
+            precondition(frame.minute == min(630, Int((x * 1440).rounded())))
+            precondition(abs(frame.progress - min(630.0 / 1440, x)) <= 0.5 / 1440)
         }
         precondition(minutes == samples.reversed().compactMap { reel.frame($0)?.minute }.reversed())
         precondition(DiaryReel(timeline, until: 540).frame(0) == nil)
+        let carried = DiaryJourney(lines: [], carry: carry)
+        let overnight = DiaryDayIndex(carried, story: DiaryStory(carried), photos: [.init(id: "morning", minute: 30)])
+        let continuous = DiaryReel(overnight, until: 1439, day: next)
+        precondition(continuous.browse(30).visit?.id == stop.id && continuous.browse(30).scene?.image?.id == "morning")
+        precondition(continuous.browse(60).visit == nil)
+        let quiet = DiaryJourney(lines: [line("10:26"), line("18:58")], foldChats: false)
+        let index = DiaryDayIndex(quiet, story: DiaryStory(quiet), photos: [
+            .init(id: "swim1", minute: 976), .init(id: "swim2", minute: 993)
+        ])
+        let movie = DiaryReel(index, until: 1439)
+        precondition(movie.scrub(0).minute == 0 && movie.scrub(1).minute == 1439)
+        precondition(movie.scrub(0.5).minute == 720 && movie.scrub(0.5).scene == nil)
+        precondition(movie.browse(472).scene == nil && movie.browse(626).scene?.point.minute == 626)
+        precondition(movie.browse(984).scene?.image?.id == "swim1")
+        precondition(movie.browse(985).scene?.image?.id == "swim2")
+        precondition(movie.browse(1079).scene == nil && movie.browse(1137).scene == nil)
+        precondition(movie.browse(1138).scene?.point.minute == 1138)
+        for m in 0..<1440 {
+            let sample = movie.scrub(Double(m) / 1440)
+            precondition(sample.minute == m)
+            if let scene = sample.scene {
+                if let photo = scene.image { precondition(abs(photo.minute - m) <= 10) }
+                else { precondition((0...5).contains(m - scene.point.minute)) }
+            }
+        }
+        print("PASS 1440 real minutes, quiet intervals, nearest photograph and overnight photo-only day")
         try checkDiaryWeather()
         precondition(!DiaryReel(timeline, until: 1439).scenes.contains { $0.image?.screenshot == true })
         let review = DiaryReel(timeline, until: 1439, start: first.id)

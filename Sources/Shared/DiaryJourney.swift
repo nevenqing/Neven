@@ -144,7 +144,8 @@ struct DiaryJourney {
         return (1...7).flatMap { distance -> [Stop] in
             guard let prior = DiaryBrowser.calendar.date(byAdding: .day, value: -distance, to: date) else { return [] }
             return previous(DiaryBrowser.key(prior)).compactMap {
-                guard !$0.supplemental, let stop = Stop($0, offset: distance * 1440), stop.end > 0 else { return nil }
+                guard !$0.supplemental, $0.display?.mode != .hide,
+                      let stop = Stop($0, offset: distance * 1440), stop.end > 0 else { return nil }
                 return stop
             }
         }
@@ -162,7 +163,8 @@ struct DiaryJourney {
         summaryLines = sorted
         let events = sorted.filter { !folded($0) }
         highlights = events.filter { !$0.sources.contains(DiaryActivity.visit.rawValue) }
-        var locations = carry + events.compactMap { Stop($0) }
+        let continued = carry.sorted { $0.start < $1.start }
+        var locations = continued + events.compactMap { Stop($0) }
         let visitIDs = Set(locations.map(\.id))
         var groups = [Block]()
         var number = 0
@@ -175,6 +177,9 @@ struct DiaryJourney {
         }
         // Only a unique half-open time interval is a match. Never attach a
         // neighbouring recording, a calendar plan or an approximate daypart.
+        // A visit is already confirmed. Preserve its midnight-to-departure
+        // segment even if the only new observations arrive from PhotoKit later.
+        for i in continued.indices { addStop(i) }
         var assigned = [UUID: Int]()
         for line in events where !visitIDs.contains(line.id) {
             guard let time = Self.minute(line.time),

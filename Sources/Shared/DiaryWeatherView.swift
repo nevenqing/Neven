@@ -232,7 +232,8 @@ struct DiaryWeatherCredit: View {
     var body: some View {
         if let credit {
             Link(destination: credit.legalPageURL) {
-                AsyncImage(url: scheme == .dark ? credit.combinedMarkLightURL : credit.combinedMarkDarkURL) { phase in
+                // Apple names these assets for the background they sit on.
+                AsyncImage(url: scheme == .dark ? credit.combinedMarkDarkURL : credit.combinedMarkLightURL) { phase in
                     if let mark = phase.image {
                         mark.resizable().scaledToFit()
                     } else {
